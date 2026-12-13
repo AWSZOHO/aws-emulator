@@ -32,8 +32,9 @@
 //! integration is behind it (a `MOCK` that is served in full, and the `AWS_PROXY` Lambda
 //! proxy whose backend this emulator cannot call), WHICH verb and path the request names
 //! (a deployed one, a verb the method does not declare, a path the deployment holds no
-//! resource for), and HOW the request addresses the api (the api's own invoke host, and the
-//! reserved data-plane path prefix on the emulator's own endpoint).
+//! resource for — both of which are routes the stage holds no method for, so the credential
+//! each presented is what decides them), and HOW the request addresses the api (the api's own
+//! invoke host, and the reserved data-plane path prefix on the emulator's own endpoint).
 //!
 //! Authentication is genuinely ON for the rows: the control at the top of each test drives
 //! a modelled control-plane operation through the same router and asserts it is refused,
@@ -76,8 +77,8 @@ const EMULATOR_ENDPOINT: &str = "localhost:9297";
 /// is what an integration whose backend this emulator cannot call is answered with.
 const CONFIGURATION_ERROR: &str = "Internal server error";
 
-/// The sentence a request the deployment places no method for, and an `AWS_IAM` method
-/// reached with no credential at all, are answered with.
+/// The sentence an `AWS_IAM` method reached with no credential at all, and a request the
+/// deployment places no method for that carries none either, are answered with.
 const MISSING_TOKEN: &str = "Missing Authentication Token";
 
 /// The sentence an `AWS_IAM` method's caller is refused with when the access key id it
@@ -461,7 +462,11 @@ async fn every_signed_invoke_of_a_deployed_stage_is_answered_by_the_stage() {
                 session: false,
             },
             addressing: Addressing::OwnHost,
-            answer: Answer::Gateway(403, MISSING_TOKEN),
+            // A route the stage holds no method for is refused by what the CALLER presented:
+            // the credential this request carries is AUTHENTICATED before the stage says
+            // anything about what it holds at that path, and every credential this harness
+            // fabricates names none the emulator issued.
+            answer: Answer::Gateway(403, INVALID_TOKEN),
         },
         Row {
             case: "a signed request naming a verb the deployed method does not declare",

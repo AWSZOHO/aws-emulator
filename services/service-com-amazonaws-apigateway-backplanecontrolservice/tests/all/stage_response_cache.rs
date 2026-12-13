@@ -636,10 +636,11 @@ async fn rewrite_any_answer(
 /// RULE: what a stage's `methodSettings` and its cache entries are named by is the verb the
 /// serving method is PUT ON — the `ANY` catch-all included, where that is the method serving
 /// the request — and not the verb the client sent, which is what the method ARN the same
-/// request is AUTHORIZED against names. So a setting written under the catch-all's own key
-/// caches every verb it serves, a setting written under the verb a request carried names no
-/// method of the deployment and caches nothing, and the verbs of one `ANY` method share the
-/// entries it holds.
+/// request is AUTHORIZED against names, and what decides whether a request may be answered
+/// from the cluster at all. So a setting written under the catch-all's own key caches every
+/// CACHEABLE verb it serves, a setting written under the verb a request carried names no
+/// method of the deployment and caches nothing, and a POST the catch-all serves reaches the
+/// integration whatever the cluster holds for that method.
 #[tokio::test]
 async fn an_any_served_request_is_cached_under_the_verb_its_method_is_put_on() {
     // Rows differ along the METHOD half of the `methodSettings` key caching is turned on
@@ -686,14 +687,26 @@ async fn an_any_served_request_is_cached_under_the_verb_its_method_is_put_on() {
             again.body
         );
         if *cached {
-            // One `ANY` method is one method, so the entry it filled is the entry every verb
-            // it serves reads: the POST is answered what the GET had the cluster hold rather
-            // than the rewritten answer.
+            // One `ANY` method is one method, so the entry it filled is named by that
+            // method — but WHICH requests may be answered from it is decided by the verb each
+            // of them carries: a POST is a request that acts, so its response is never one the
+            // cluster serves and it reaches the integration, which now answers the rewritten
+            // body.
             let other_verb = invoke(&gateway, &api, "POST", &path, &[]).await;
             assert_eq!(
-                other_verb.body, FIRST_BODY,
-                "case {case}: expected the entry the catch-all's GET filled, got {:?}",
+                other_verb.body, SECOND_BODY,
+                "case {case}: expected the POST to reach the integration rather than the entry \
+                 the catch-all's GET filled, got {:?}",
                 other_verb.body
+            );
+            // ... and the GET still reads the entry it filled, so the POST neither read it nor
+            // replaced it.
+            let still_held = invoke(&gateway, &api, "GET", &path, &[]).await;
+            assert_eq!(
+                still_held.body, FIRST_BODY,
+                "case {case}: expected the entry the catch-all's GET filled to be held still, \
+                 got {:?}",
+                still_held.body
             );
         }
     }

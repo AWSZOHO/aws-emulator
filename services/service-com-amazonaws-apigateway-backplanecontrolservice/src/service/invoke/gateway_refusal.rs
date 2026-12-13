@@ -458,6 +458,118 @@ pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 5] = [
 /// [`request_too_large`].
 pub(super) const REQUEST_TOO_LARGE_TYPE: &str = "REQUEST_TOO_LARGE";
 
+/// The documented limit on the HEADER LINES of one request to a REST API: API Gateway's
+/// "Total combined size of request line and header values" quota is 20,480 bytes for a REST
+/// API, and it is one of the quotas the service lists as not adjustable.
+pub const MAX_COMBINED_HEADER_BYTES: usize = 20_480;
+
+/// The one sentence this endpoint refuses a request whose header lines are over
+/// [`MAX_COMBINED_HEADER_BYTES`] with, naming the bound `limit` it enforced.
+///
+/// Fixed text but for that number, like the sentence an over-long BODY earns
+/// (`service_common::front_door::content_length_exceeded_message`, the same family of
+/// endpoint-size refusals): nothing of the request — no header name, no value, no size it
+/// actually sent — reaches a caller the endpoint refused.
+fn header_size_exceeded_message(limit: usize) -> String {
+    format!("HTTP header is larger than {limit} bytes.")
+}
+
+/// How many bytes of HEADER LINES `req` carries, as this endpoint counts them: every line it
+/// arrived with, as that line is written on the wire — its name, the `: ` that separates the
+/// value, the value, and the line ending.
+///
+/// The line is counted whole because the quota is over the request's header BLOCK rather than
+/// over the values alone: what the endpoint admits is how much of the request it had to read.
+/// The measure is of what the request SENT, so a name sent twice is counted twice.
+fn sent_header_bytes(req: &RtRequest) -> usize {
+    req.headers()
+        .iter()
+        .map(|(name, value)| name.len() + value.len() + HEADER_LINE_FRAMING_BYTES)
+        .sum()
+}
+
+/// The bytes one header line spends on framing: the `: ` between the name and the value, and
+/// the `\r\n` that ends the line.
+const HEADER_LINE_FRAMING_BYTES: usize = 4;
+
+/// The refusal a request whose header lines are over [`MAX_COMBINED_HEADER_BYTES`] earns, or
+/// `None` for one within the bound.
+///
+/// Read at the funnel every invoke enters ([`serve`]), beside the payload bound, so it is the
+/// ENDPOINT's limit: the api's own records are unread and the stage, the route, the
+/// authorization, the validator and the integration are never reached, which is why a
+/// developer's customization of a gateway response does not reach it. A request exactly at the
+/// bound is within it and served normally, as the payload bound beside it treats one.
+///
+/// Answered through the same `REQUEST_TOO_LARGE` gateway response as an over-sized payload and
+/// under the same media type ([`EDGE_REFUSAL_CONTENT_TYPE`]): both are the endpoint refusing
+/// the SIZE of what arrived, so the body is the sentence as text rather than the JSON envelope
+/// a gateway response of an api renders.
+pub(super) fn oversized_headers(req: &RtRequest) -> Option<GatewayRefusal> {
+    (sent_header_bytes(req) > MAX_COMBINED_HEADER_BYTES).then(|| GatewayRefusal {
+        response_type: REQUEST_TOO_LARGE_TYPE,
+        message: Some(Cow::Owned(header_size_exceeded_message(
+            MAX_COMBINED_HEADER_BYTES,
+        ))),
+        error_type: None,
+        validation_detail: Cow::Borrowed(""),
+        message_member: MESSAGE_MEMBER,
+    })
+}
+
+/// The documented limit on the length of the METHOD ARN of one request to a REST API: API
+/// Gateway's "ARN length" quota for a method ARN is 1,600 bytes, and it is one of the quotas
+/// the service lists as not adjustable.
+pub const MAX_METHOD_ARN_BYTES: usize = 1600;
+
+/// The label this endpoint answers an over-long request URI through. The model's
+/// `GatewayResponseType` has no value for this class — a gateway response is a record OF an
+/// api, and this refusal is taken with the api's records unread — so the type names no
+/// customization a developer could write, and the status it carries is stated beside it
+/// ([`edge_refusal_status`]).
+pub(super) const REQUEST_URI_TOO_LONG_TYPE: &str = "REQUEST_URI_TOO_LONG";
+
+/// The request's own path pushes the METHOD ARN past [`MAX_METHOD_ARN_BYTES`]: `414`, carrying
+/// the sentence API Gateway refuses an over-long request URI with and the exception class the
+/// endpoint reports it in.
+///
+/// The bound exists because the method ARN is what an invoke is AUTHORIZED against and logged
+/// under: a request whose ARN does not fit is one no decision could be keyed on, so the
+/// endpoint refuses it rather than serving past the bound.
+pub(super) const REQUEST_URI_TOO_LONG: GatewayRefusal = GatewayRefusal {
+    response_type: REQUEST_URI_TOO_LONG_TYPE,
+    message: Some(Cow::Borrowed("Request URI too long")),
+    error_type: Some("RequestURITooLongException"),
+    validation_detail: Cow::Borrowed(""),
+    message_member: MESSAGE_MEMBER,
+};
+
+/// The status an EDGE refusal the model's `GatewayResponseType` names no value for is answered
+/// with, or `None` for every refusal answered through a gateway response of the api (whose
+/// status that type's own row gives, [`crate::state::default_gateway_status_code`]).
+fn edge_refusal_status(response_type: &str) -> Option<u16> {
+    (response_type == REQUEST_URI_TOO_LONG_TYPE).then_some(414)
+}
+
+/// The refusal a request whose METHOD ARN is over [`MAX_METHOD_ARN_BYTES`] earns, or `None`
+/// for one within the bound.
+///
+/// The ARN is the one every decision about the call is taken about
+/// ([`resource_policy::method_arn_of`]), built from the api, the stage, the verb the client
+/// sent and the path it addressed — so this is read as soon as those are resolved and before
+/// the stage's records are read at all: a request over the bound is refused whether or not the
+/// deployment holds a method for the path it named.
+pub(super) fn over_method_arn_bound(
+    region: &str,
+    api_id: &str,
+    stage: &str,
+    verb: &str,
+    request_path: &str,
+) -> Option<GatewayRefusal> {
+    let arn = resource_policy::method_arn_of(region, api_id, stage, verb, request_path);
+    (arn.len() > MAX_METHOD_ARN_BYTES).then_some(REQUEST_URI_TOO_LONG)
+}
+
 /// The method's request validator declares `validateRequestBody` and the request's payload
 /// does not satisfy the JSON Schema of the `Model` the method maps its content type to:
 /// `400` `{"message": "Invalid request body"}` through `BAD_REQUEST_BODY`.
@@ -863,8 +975,11 @@ pub fn refusal_rendering(
     refusal: GatewayRefusal,
     call: Option<&TemplateInputs>,
 ) -> RenderedRefusal {
-    let documented = crate::state::default_gateway_status_code(refusal.response_type)
-        .and_then(|code| code.parse::<u16>().ok())
+    let documented = edge_refusal_status(refusal.response_type)
+        .or_else(|| {
+            crate::state::default_gateway_status_code(refusal.response_type)
+                .and_then(|code| code.parse::<u16>().ok())
+        })
         .unwrap_or(UNPLACEABLE_REFUSAL_STATUS);
     let class_default = if documented < 500 { DEFAULT_4XX } else { DEFAULT_5XX };
     let customized = customizations.and_then(|responses| {

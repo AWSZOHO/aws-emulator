@@ -213,29 +213,50 @@ pub struct Call<'a> {
     pub caller: Caller<'a>,
 }
 
+/// The ARN of the method a call of `verb` on `request_path` addresses, in the api `api_id`'s
+/// Region: `arn:aws:execute-api:{region}:{account}:{api-id}/{stage}/{verb}/{path}`.
+///
+/// The path carries no leading `/` of its own — the ARN's separator is already there — so the
+/// root resource is the ARN ending in the verb and a slash, which is the form AWS reports it
+/// in.
+///
+/// The ONE writer of that ARN, so everything keyed on it agrees: the resource an authorization
+/// decision is taken about ([`Call::method_arn`]), the ARN an authorizer is handed, and the
+/// LENGTH the endpoint bounds a request by before it serves one
+/// (`super::invoke::over_method_arn_bound`) are the same string.
+#[must_use]
+pub fn method_arn_of(
+    region: &str,
+    api_id: &str,
+    stage: &str,
+    verb: &str,
+    request_path: &str,
+) -> String {
+    ::emulator_server::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!(
+            "{api_id}/{stage}/{verb}/{path}",
+            path = request_path.trim_start_matches('/'),
+        ),
+    )
+}
+
 impl Call<'_> {
     /// The ARN of the method this call addresses:
     /// `arn:aws:execute-api:{region}:{account}:{api-id}/{stage}/{verb}/{path}`, where the
     /// path is the one the client addressed ([`Self::request_path`]).
     ///
-    /// The path carries no leading `/` of its own — the ARN's separator is already there —
-    /// so the root resource is the ARN ending in the verb and a slash, which is the form
-    /// AWS reports it in.
-    ///
     /// This is the resource every DECISION is taken about. What a REFUSAL states is
     /// [`Self::reported_resource`], which masks the account.
     #[must_use]
     pub fn method_arn(&self) -> String {
-        ::emulator_server::emulator_arn(
-            ARN_SERVICE,
+        method_arn_of(
             self.region,
-            &format!(
-                "{api}/{stage}/{verb}/{path}",
-                api = self.api_id,
-                stage = self.stage,
-                verb = self.verb,
-                path = self.request_path.trim_start_matches('/'),
-            ),
+            self.api_id,
+            self.stage,
+            self.verb,
+            self.request_path,
         )
     }
 

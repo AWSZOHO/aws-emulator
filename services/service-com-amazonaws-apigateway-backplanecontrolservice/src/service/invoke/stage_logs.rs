@@ -443,6 +443,17 @@ fn planned<Eng: Send + Sync + 'static>(
             .map(|(path, (verb, _))| (path, verb))
     });
     let (matched_path, verb) = matched.unwrap_or((resource_path.as_str(), req.method()));
+    // The `Resource` the request reached, which the access log names as `$context.resourceId`:
+    // the one the DEPLOYMENT holds at the matched path, since that is the tree the stage
+    // serves. A request that matched none has no resource to name.
+    let resource_id = deployment
+        .and_then(|deployment| {
+            deployment
+                .resources
+                .values()
+                .find(|resource| resource.path == matched_path)
+        })
+        .map_or("", |resource| resource.id.as_str());
     // The verb the CLIENT SENT, which is what a log says about the request's HTTP method:
     // `$context.httpMethod` of the access-log format (rendered by `call_context`) and the
     // execution log's own method line. It is NOT the `verb` above, which names the deployed
@@ -452,13 +463,16 @@ fn planned<Eng: Send + Sync + 'static>(
     let request_verb = crate::ops::put_method::wire_verb(req.method());
     let status = response.status().as_u16();
     let mut context = super::call_context(
-        &api.id,
-        stage_name,
-        matched_path,
-        // What the CLIENT addressed within the api, which `$context.path` reports
-        // stage-qualified: a parameterised resource's template is `matched_path`, and the
-        // path asked for is this.
-        &resource_path,
+        &super::Routed {
+            api_id: &api.id,
+            stage: stage_name,
+            resource_path: matched_path,
+            resource_id,
+            // What the CLIENT addressed within the api, which `$context.path` reports
+            // stage-qualified: a parameterised resource's template is `matched_path`, and the
+            // path asked for is this.
+            request_path: &resource_path,
+        },
         req,
         ids,
         ::std::time::SystemTime::now(),

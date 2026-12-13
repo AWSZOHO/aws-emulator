@@ -99,6 +99,13 @@ const SIGV4_SCHEME: &str = "AWS4-HMAC-SHA256";
 /// The sentence API Gateway refuses a request it can place no credential for with.
 const MISSING_TOKEN: &str = "Missing Authentication Token";
 
+/// The sentence API Gateway names back the route of a request it holds no method for, to a
+/// caller whose credential it authenticated and whose policies admit the method ARN it named:
+/// the route within the stage and the HTTP method looked for.
+fn no_method_for(route: &str, verb: &str) -> String {
+    format!("No method found matching route {route} for http method {verb}.")
+}
+
 /// How long a poll loop waits for a state another service owes, and how often it looks again.
 /// Generous: what is under test is what the endpoint answers, never how fast the host reaches a
 /// transition.
@@ -871,9 +878,12 @@ async fn what_the_request_half_described_is_what_the_endpoint_received() {
         "case {case:?}: expected the body the request carried, got {echo}"
     );
 
-    // A path the deployment holds no resource for is answered by the ENDPOINT itself — the
-    // refusal API Gateway states for a request it can place no route for — and the field
-    // resolves to that answer rather than failing.
+    // A path the deployment holds no resource for is answered by the ENDPOINT itself, and the
+    // field resolves to that answer rather than failing. This call is SIGNED under the data
+    // source's own `awsIamConfig`, and a route the stage holds no method for is refused by what
+    // the caller presented: a credential the endpoint authenticates, whose policies admit the
+    // method ARN it named, is told what it asked for is not there rather than that it presented
+    // no credential.
     let case = "a path the deployment holds nothing at";
     let (value, errors) = selected(case, &served, "unservedSigned").await;
     assert!(
@@ -882,14 +892,15 @@ async fn what_the_request_half_described_is_what_the_endpoint_received() {
     );
     assert_eq!(
         value["statusCode"].as_u64(),
-        Some(403),
+        Some(404),
         "case {case:?}: expected the endpoint's own refusal of an unserved path, got {value}"
     );
     let stated = echoed(case, &value);
     assert_eq!(
         stated["message"].as_str(),
-        Some(MISSING_TOKEN),
-        "case {case:?}: expected the endpoint's sentence for an unplaceable request, got {stated}"
+        Some(no_method_for(UNSERVED_PATH, "GET").as_str()),
+        "case {case:?}: expected the endpoint's sentence naming the route it holds no method \
+         for, got {stated}"
     );
 }
 

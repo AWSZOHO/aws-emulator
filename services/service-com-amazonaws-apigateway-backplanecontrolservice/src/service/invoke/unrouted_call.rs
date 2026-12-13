@@ -3,27 +3,28 @@
 //! What a deployed stage answers a call NO deployed method serves.
 //!
 //! A stage resolves the method a request is served by from the path it addressed and the verb
-//! it used. Where that resolution finds nothing, what the endpoint answers depends on what the
-//! deployment holds at the path and on whether the request authenticated anybody:
+//! it used. Where that resolution finds nothing, what the endpoint answers depends on whether
+//! the request authenticated anybody:
 //!
-//! * a path the deployment holds NO resource for is a route the endpoint cannot place at all,
-//!   and so is one carrying no credential: `403` `{"message":"Missing Authentication Token"}`,
-//!   the refusal API Gateway answers an unplaceable request with;
-//! * a path the deployment DOES hold a resource for, reached with a SigV4 credential, is
-//!   AUTHORIZED before the method is resolved: `execute-api:Invoke` on the ARN built from the
-//!   verb the request used and the path it addressed, decided from the caller's own policies
-//!   and the api's document exactly as a served method's invoke is
-//!   ([`super::execute_api_authorization`]). A caller that may not invoke that ARN is refused
-//!   `403` with the authorization sentence and learns nothing about which verbs the resource
-//!   defines; a caller that may is told the resource it asked for is not there — `404` through
-//!   the `RESOURCE_NOT_FOUND` gateway response, naming the route and the method looked for
-//!   ([`resource_not_found`]).
+//! * a request carrying NO credential authenticated nobody for a decision to be taken about:
+//!   `403` `{"message":"Missing Authentication Token"}`, the refusal API Gateway answers an
+//!   unplaceable request with;
+//! * a request carrying a SigV4 credential is AUTHORIZED before the method is resolved:
+//!   `execute-api:Invoke` on the ARN built from the verb the request used and the path it
+//!   addressed, decided from the caller's own policies and the api's document exactly as a
+//!   served method's invoke is ([`super::execute_api_authorization`]). A caller that may not
+//!   invoke that ARN is refused `403` with the authorization sentence and learns nothing about
+//!   what the deployment holds; a caller that may is told what it asked for is not there —
+//!   `404` through the `RESOURCE_NOT_FOUND` gateway response, naming the route and the method
+//!   looked for ([`resource_not_found`]).
 //!
-//! So the answer to "is this verb defined here?" is only ever given to a caller allowed to ask,
-//! which is the ordering AWS takes: the authorization decision is about the method ARN the
+//! So the answer to "is this route here?" is only ever given to a caller allowed to ask, which
+//! is the ordering AWS takes: the authorization decision is about the method ARN the
 //! request names, and that ARN is built from the request rather than from the deployment — a
-//! grant can name a verb no method serves, and a refusal is about the ask rather than about
-//! what exists.
+//! grant can name a verb and a path no method serves, and a refusal is about the ask rather
+//! than about what exists. Which is also why a path the deployment holds NO resource for is
+//! answered the same way as one it does: both are routes the stage holds no method for, and
+//! what distinguishes the answers is what the CALLER presented, not which of the two it hit.
 //!
 //! Nothing here writes to this service's records; resolving the caller materialises the session
 //! expiries the clock has already made due, as the gate beside it does.
@@ -41,9 +42,8 @@ use super::{
 };
 use crate::state::DeploymentEntry;
 
-/// The deployment holds a resource at the path the request addressed, and the caller may
-/// invoke it — there is simply no method for the verb it used: `404` through
-/// `RESOURCE_NOT_FOUND`, whose own documented status is `404`
+/// The deployment holds no method for the route the request addressed, and the caller may
+/// invoke it: `404` through `RESOURCE_NOT_FOUND`, whose own documented status is `404`
 /// ([`crate::state::default_gateway_status_code`]).
 ///
 /// The sentence NAMES what was looked for: the route — the path within the stage, with no
@@ -96,7 +96,8 @@ pub(super) struct Unrouted<'a> {
     /// The path WITHIN the stage that the client addressed, leading `/` included.
     pub resource_path: &'a str,
     /// The deployed resource whose path matched it ([`addressed_resource_path`]), or `None`
-    /// when the deployment holds none.
+    /// when the deployment holds none — which is a route the stage holds no method for just
+    /// as much as a resource carrying no method of this verb is.
     pub addressed: Option<&'a str>,
     /// The interface VPC endpoint the request arrived through, when the endpoint it was
     /// addressed on names one.
@@ -111,12 +112,9 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
     unrouted: &Unrouted<'_>,
     now: ::std::time::SystemTime,
 ) -> GatewayRefusal {
-    // A path the deployment holds no resource for is a route the endpoint cannot place, and a
-    // request carrying no credential authenticated nobody to decide about: both are the
-    // missing-token refusal, which is what API Gateway answers each with.
-    let Some(addressed) = unrouted.addressed else {
-        return MISSING_AUTHENTICATION_TOKEN;
-    };
+    // A request carrying no credential authenticated nobody, so there is no principal for a
+    // policy to be read against: it is the missing-token refusal, which is what API Gateway
+    // answers an unplaceable request with.
     if !carries_sigv4_credential(req) {
         return MISSING_AUTHENTICATION_TOKEN;
     }
@@ -149,7 +147,12 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
         api_id: unrouted.api_id,
         stage: unrouted.stage,
         verb: &verb,
-        resource_path: addressed,
+        // The deployed resource whose path matched, where the deployment holds one: it names
+        // the deployed method a grant to API Gateway would be narrowed by. For a path the
+        // deployment holds no resource for there is no template to name, so the path the
+        // request addressed stands for it — the ARN the decision itself is taken about is
+        // built from the request either way ([`resource_policy::Call::method_arn`]).
+        resource_path: unrouted.addressed.unwrap_or(unrouted.resource_path),
         request_path: unrouted.resource_path,
         source_vpce: unrouted.source_vpce,
         source_ip: Some(source_ip.as_str()),

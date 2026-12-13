@@ -678,6 +678,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ("apiId".to_string(), input.rest_api_id.clone()),
                 ("httpMethod".to_string(), verb.clone()),
                 ("resourcePath".to_string(), resource_path.clone()),
+                // The `Resource` this call addresses, which `$context.resourceId` names: the
+                // very id the caller named it by, as a request to a deployed stage reports
+                // the id of the resource its path matched.
+                (
+                    crate::service::invoke::RESOURCE_ID_MEMBER.to_string(),
+                    input.resource_id.clone(),
+                ),
                 (
                     "path".to_string(),
                     path.unwrap_or(resource_path.as_str()).to_string(),

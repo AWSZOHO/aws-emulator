@@ -3,19 +3,19 @@
 //! End-to-end tests for the ORDER in which a deployed stage decides a call no deployed method
 //! serves: the authorization decision comes first, and the routing answer only afterwards.
 //!
-//! THE RULE UNDER TEST: a request to a path the deployment holds a RESOURCE for, carrying a
-//! SigV4 credential, is authorized before the stage resolves which method serves it —
-//! `execute-api:Invoke` on the ARN built from the VERB the request used and the path it
-//! addressed. A caller the documents do not allow that ARN is refused `403` with
-//! `x-amzn-ErrorType: AccessDeniedException` and the authorization sentence about that very
-//! ARN, learning nothing about which verbs the resource defines; a caller they do allow is
-//! told what was looked for and not found — `404`, naming the route and the HTTP method. A
-//! path the deployment holds no resource for, and any request carrying no credential at all,
-//! stay the refusal API Gateway answers an unplaceable route with: `403`
+//! THE RULE UNDER TEST: a request carrying a SigV4 credential is authorized before the stage
+//! resolves which method serves it — `execute-api:Invoke` on the ARN built from the VERB the
+//! request used and the path it addressed. A caller the documents do not allow that ARN is
+//! refused `403` with `x-amzn-ErrorType: AccessDeniedException` and the authorization sentence
+//! about that very ARN, learning nothing about what the deployment holds; a caller they do
+//! allow is told what was looked for and not found — `404`, naming the route and the HTTP
+//! method. A request carrying NO credential at all authenticated nobody for either decision to
+//! be taken about, and stays the refusal API Gateway answers an unplaceable route with: `403`
 //! `{"message":"Missing Authentication Token"}`.
 //!
-//! So a least-privilege grant is the boundary for a verb the api does not define too, and the
-//! existence of a route is not something an unauthorized caller can probe.
+//! So a least-privilege grant is the boundary for a verb the api does not define too, and
+//! neither the existence of a route nor its absence is something an unauthorized caller can
+//! probe.
 //!
 //! The table spans what the rule generalises over: whether the deployment holds a resource at
 //! the path (a resource with a method, a resource with NO method at all, and a path with no
@@ -135,7 +135,8 @@ enum Answer {
     /// `403` with the authorization sentence, closed by this reason.
     Denied(Reason),
     /// `404`: the caller may invoke the ARN it named, and the stage holds no method for it —
-    /// the sentence naming the route and the HTTP method looked for.
+    /// the sentence naming the route and the HTTP method looked for, whether the deployment
+    /// holds a resource at that path or none at all.
     NotFound,
     /// `403` `{"message":"Missing Authentication Token"}` — the route the endpoint cannot
     /// place at all.
@@ -228,6 +229,22 @@ async fn authorization_is_decided_before_the_method_is_resolved() {
             "GET",
             UNKNOWN.to_string(),
             true,
+            Answer::NotFound,
+        ),
+        (
+            "that same path under a grant naming only the item's GET",
+            true,
+            "GET",
+            UNKNOWN.to_string(),
+            true,
+            Answer::Denied(Reason::NoIdentityGrant),
+        ),
+        (
+            "that same path, carrying no credential",
+            false,
+            "GET",
+            UNKNOWN.to_string(),
+            false,
             Answer::MissingToken,
         ),
     ];

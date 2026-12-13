@@ -22,8 +22,10 @@
 //! identity, and the event goes to the target's dead-letter queue carrying `NO_PERMISSIONS`
 //! and that answer's own sentence. A stage that ANSWERS and does not take the event is the
 //! other class: a 5xx is retried within the target's `RetryPolicy` and then dead-lettered
-//! with the status the stage answered, while a matched event the stage served is delivered and
-//! dead-letters nothing.
+//! with the status the stage answered, a 4xx the endpoint refuses the event with (a route it
+//! holds no method for, named back to the authorized identity this role IS) is dead-lettered
+//! on the first attempt without being tried again, and a matched event the stage served is
+//! delivered and dead-letters nothing.
 //!
 //! Only a cross-service suite can pin this: the rule, its target and the dead letter are
 //! EventBridge's, the stage and its integration are API Gateway's, the role that decides the
@@ -33,8 +35,8 @@
 //! The rows vary what the rule generalises over: the DETAIL the event carries (so the path
 //! and header the delivery contributes are the event's, not one recorded value), whether the
 //! event matches the rule at all (a `detail-type` differing only in letter case is not the
-//! rule's), and how the delivery ends — served, withheld for want of the invoke grant, and
-//! answered 5xx by the stage and retried.
+//! rule's), and how the delivery ends — served, withheld for want of the invoke grant,
+//! answered 5xx by the stage and retried, and answered 4xx and not retried.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -888,18 +890,20 @@ async fn a_delivery_to_a_stage_that_fails_is_dead_lettered_with_what_it_came_to(
             retries: Some(RETRIES_ALLOWED),
         },
         Failure {
-            // A method of this api the deployment holds none of, which the stage answers
-            // through the gateway response for a request matching no method: a 4xx is the
-            // endpoint REFUSING the event, so it is dead-lettered on the first attempt
-            // without being tried again. The status that answer carries is the one an invoke
-            // endpoint gives a request it does not admit, so the condition is the one a `403`
-            // names whatever the stage refused it for.
+            // A route of this api the deployment holds no method for. The delivery is signed
+            // with a role whose grant DOES admit the method ARN it named, so the endpoint
+            // names the route back rather than refusing the credential: `404`, a 4xx that is
+            // the endpoint REFUSING the event, so it is dead-lettered on the first attempt
+            // without being tried again. The condition is the delivery's own classification of
+            // that status — the permissions condition belongs to the `403` the ungranted row
+            // above earns, which is the answer a credential the api's documents do not admit
+            // gets whatever route it named.
             case: "a stage answering 4xx, which is not retried",
             source: "sim2real.orders.unrouted",
             path: "nowhere/*",
             granted: true,
-            code: NO_PERMISSIONS,
-            message: "Got status code \"403\" while trying to invoke \"POST ",
+            code: CONNECTION_FAILURE,
+            message: "Got status code \"404\" while trying to invoke \"POST ",
             names_the_url: true,
             retries: None,
         },

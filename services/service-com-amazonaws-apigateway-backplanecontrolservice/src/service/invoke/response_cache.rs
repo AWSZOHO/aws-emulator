@@ -80,11 +80,32 @@ fn cluster_is_up(stage: &StageEntry) -> bool {
 /// the deployed method and not about the request. A stage's `methodSettings` are keyed by the
 /// configured method ([`method_settings_in_force`]), as the execution log's and the metrics'
 /// readings of that same map are, and an entry of the cache belongs to the method whose
-/// response it holds ([`cache_key`]).
+/// response it holds ([`cache_key`]). WHETHER this request may be answered from the cluster at
+/// all is the one decision taken about the verb the CLIENT sent ([`cacheable_method`]).
 ///
 /// `policy` is the api's own resource policy and `call` the call it decides, which together
 /// say whether this caller may ask for the held entry to be reloaded
 /// ([`resource_policy::authorizes_invalidation`]).
+/// Whether a response to a request of `verb` is one a cache may hold and answer: the SAFE,
+/// cacheable methods.
+///
+/// A cache answers a later request with an earlier request's response, which is only ever
+/// right where the request does not change what it addresses: `GET` and `HEAD` are the methods
+/// whose responses are cacheable by default, and `HEAD` is a `GET` without the body. A `POST`,
+/// `PUT`, `PATCH` or `DELETE` is a request that ACTS, so its response says what that act did
+/// and is never served to another caller — which is why stage caching holds the answers of the
+/// safe methods and leaves the rest to reach their integration every time.
+///
+/// The verb read here is the one the CLIENT SENT, not the one the serving method is configured
+/// under: one `ANY` method serves every verb, so whether a request of it may be answered from
+/// the cluster is decided by the request and not by the method's name. What an ENTRY is named
+/// by is still the configured verb ([`cache_key`]), so the entries one `ANY` method holds stay
+/// one method's.
+fn cacheable_method(verb: &str) -> bool {
+    let verb = wire_verb(verb);
+    verb == "GET" || verb == "HEAD"
+}
+
 pub(super) fn cache_plan(
     stage: &StageEntry,
     integration: Option<&GetIntegrationOutput>,
@@ -96,6 +117,12 @@ pub(super) fn cache_plan(
 ) -> Caching {
     let matched_path = call.resource_path;
     let verb = configured_verb;
+    // A request whose own method is not cacheable is served by its integration every time,
+    // whatever the stage's settings say about the method serving it ([`cacheable_method`]):
+    // nothing is read from the cluster for it and nothing it answered is held there.
+    if !cacheable_method(call.verb) {
+        return Caching::Off;
+    }
     let Some(settings) = method_settings_in_force(stage, matched_path, verb) else {
         return Caching::Off;
     };

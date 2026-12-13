@@ -59,8 +59,9 @@ const APIGATEWAY_TRUST: &str = concat!(
     r#""Principal":{"Service":"apigateway.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#
 );
 
-/// The header whose value the templates below read out of the parameter map, named as the
-/// templates spell it.
+/// The header whose value the templates below read out of the parameter map, as the rows send
+/// it: the DIRECT template names it in this same spelling and the bound one in the canonical
+/// spelling of a field name, which is what each surface resolves a header by.
 const SOURCE_HEADER: &str = "x-order-src";
 
 /// The query-string parameter the templates below read out of the parameter map.
@@ -92,14 +93,17 @@ const DIRECT_TEMPLATE: &str = concat!(
 
 /// The same integration request, with the parameter map BOUND by a `#set` first and read
 /// through that binding — the form every documented example of this reference opens with.
-/// The header is named exactly as the rows that reach this resource send it, because a
-/// binding is read by the keys the map carries.
+/// The header is named in the CANONICAL spelling of a field name, because a binding is read by
+/// the keys the map carries and that is the spelling the endpoint reports a header line under
+/// (the transport folds every field name before a request reaches the api, so the bytes a
+/// client wrote are not recoverable). A read through the reference surface itself matches any
+/// spelling, which the `orders` rows above assert.
 const BOUND_TEMPLATE: &str = concat!(
     "#set($all = $input.params())",
     "Action=SendMessage&MessageBody={",
     r#""pathId":"$util.urlEncode($all.path.id)","#,
     r#""pathMember":"$util.urlEncode($all.get('path').get('id'))","#,
-    r#""src":"$util.urlEncode($all.header.get('x-order-src'))","#,
+    r#""src":"$util.urlEncode($all.header.get('X-Order-Src'))","#,
     r#""tier":"$util.urlEncode($all.querystring.get('tier'))","#,
     r#""absent":"$util.urlEncode($all.path.get('nothing-sent-this'))","#,
     r#""oneArgument":"$util.urlEncode($input.params('id'))","#,

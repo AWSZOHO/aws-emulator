@@ -1209,12 +1209,14 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     // anything the api's own records decide: not the stage, the route, the authorization, the
     // validator or the integration, and not the content coding `minimumCompressionSize` asks
     // for either — so a developer's records cannot change the bytes of a refusal taken before
-    // they were read.
-    let answered = match oversized_payload(req) {
+    // they were read. The bound on the request's own HEADER LINES is the endpoint's in exactly
+    // the same way, and is read beside it ([`oversized_headers`]).
+    let answered = match oversized_payload(req).or_else(|| oversized_headers(req)) {
         Some(refusal) => {
             tracing::warn!(
-                limit = MAX_REQUEST_PAYLOAD_BYTES,
-                "the request's payload is over the payload limit of a REST API"
+                payload_limit = MAX_REQUEST_PAYLOAD_BYTES,
+                header_limit = MAX_COMBINED_HEADER_BYTES,
+                "the request is over a size limit of a REST API's endpoint"
             );
             refusal_response(None, refusal)
         }
@@ -1432,6 +1434,27 @@ async fn serving<Eng: Send + Sync + 'static>(
             let Some((stage_name, resource_path)) = split_stage(resolved.invoke_path) else {
                 break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
             };
+            // The METHOD ARN this request names is bounded, and the bound is the endpoint's:
+            // the ARN is what the invoke is authorized against and logged under, so a request
+            // whose own path pushes it past the bound is refused before anything about the
+            // stage, the route, the authorization or the integration is read
+            // ([`over_method_arn_bound`]) — which is why a developer's customization of a
+            // gateway response, a record OF an api, does not reach it.
+            if let Some(refusal) = over_method_arn_bound(
+                api.arn_region(),
+                &api.id,
+                stage_name,
+                &wire_verb(req.method()),
+                &resource_path,
+            ) {
+                tracing::warn!(
+                    limit = MAX_METHOD_ARN_BYTES,
+                    api_id = %api.id,
+                    stage = %stage_name,
+                    "the method ARN this request names is over the bound this endpoint admits"
+                );
+                break 'planned Planned::answered(refusal_response(None, refusal));
+            }
             let Some(stage) = api.stages.get(stage_name) else {
                 break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
             };
@@ -1658,13 +1681,19 @@ async fn serving<Eng: Send + Sync + 'static>(
             let stage_variables = release.stage_variables.clone();
 
             let mut context = call_context(
-                &api.id,
-                &stage.stage_name,
-                matched_path,
-                // The path the CLIENT addressed within the api, which `$context.path` reports
-                // stage-qualified: the template `matched_path` carries a parameter's name, and
-                // the path asked for carries its value.
-                &resource_path,
+                &Routed {
+                    api_id: &api.id,
+                    stage: &stage.stage_name,
+                    resource_path: matched_path,
+                    // The `Resource` that path matched, which `$context.resourceId` names:
+                    // the id the deployment holds the resource under, which is the one
+                    // `CreateResource` reported for it.
+                    resource_id: deployed_resource.map_or("", |resource| resource.id.as_str()),
+                    // The path the CLIENT addressed within the api, which `$context.path`
+                    // reports stage-qualified: the template `matched_path` carries a
+                    // parameter's name, and the path asked for carries its value.
+                    request_path: &resource_path,
+                },
                 req,
                 ids,
                 SystemTime::now(),
@@ -4370,14 +4399,48 @@ pub fn sent_query_parameters(query: &str) -> BTreeMap<String, String> {
     sent
 }
 
-/// The HEADERS `req` carries, by name as it was sent: the first value under each name.
+/// The HEADERS `req` carries, by name, under the HTTP CANONICAL spelling of each name: the
+/// first value sent under it.
+///
+/// This is the map a mapping template reads the request's header lines off
+/// (`$input.params().header`, `method.request.header.{name}`), so the NAMES in it are the ones
+/// a template iterating the map sees. API Gateway delivers a header line to the integration
+/// under the name it was sent with, and the transport this emulator is reached over folds
+/// every field name to lower case before a request gets here (an HTTP field name compares
+/// case-insensitively, so the bytes a client wrote are not recoverable): the spelling reported
+/// is therefore the canonical one for that name — each `-`-separated token capitalized, the
+/// form HTTP field names are written in and the form a client sends them in. Every LOOKUP by
+/// name stays case-insensitive ([`mapping_template`]), so which spelling is stored changes no
+/// reference that names one header.
 fn sent_headers(req: &RtRequest) -> BTreeMap<String, String> {
     let mut sent = BTreeMap::new();
     for (name, value) in req.headers().iter() {
-        sent.entry(name.to_string())
+        sent.entry(canonical_header_name(name))
             .or_insert_with(|| value.to_string());
     }
     sent
+}
+
+/// `name` in the HTTP canonical spelling of a field name: every `-`-separated token with its
+/// first character upper-cased and the rest left as written, which is how a field name is
+/// written on the wire (`Content-Type`, `X-Amzn-Trace-Id`).
+///
+/// A token already carrying upper-case characters keeps them, so a name that reached this
+/// emulator with its own spelling intact is not re-cased; only the first character of each
+/// token is decided here.
+fn canonical_header_name(name: &str) -> String {
+    let mut canonical = String::with_capacity(name.len());
+    for (position, token) in name.split('-').enumerate() {
+        if position > 0 {
+            canonical.push('-');
+        }
+        let mut characters = token.chars();
+        if let Some(first) = characters.next() {
+            canonical.extend(first.to_uppercase());
+            canonical.push_str(characters.as_str());
+        }
+    }
+    canonical
 }
 
 /// EVERY value `req` carries under each header name, in the order sent.
@@ -4444,223 +4507,6 @@ fn request_host_of(req: &RtRequest) -> Option<String> {
         .get("host")
         .or_else(|| authority_of(req.uri()))
         .map(str::to_string)
-}
-
-/// The `$context` values of this call, keyed by the member path a mapping template writes.
-///
-/// Only what the api's own records and the request itself say about the call: which api and
-/// stage answered it, the method it reached, the path it arrived at, WHICH REQUEST it is and
-/// WHEN it arrived, the account the api belongs to, the endpoint it was addressed on and the
-/// address it came from. A member no value here names is a reference the template is not
-/// rendered from at all.
-///
-/// `ids` are the ids this call is named by ([`CallIds`]): `$context.requestId` is the one the
-/// response is reported under, so a mapping template and the header a client reads the id off
-/// name ONE request, and `$context.extendedRequestId` is "the same request's id under the
-/// member API Gateway reports it in" (`crate::ops::update_stage` holds that reading for an
-/// access-log format) — the one the endpoint minted, which nothing the request carried
-/// decides. The instants are `now`'s, in the units each member documents: `requestTime` in
-/// the Common Log Format the access log writes it in and `requestTimeEpoch` in milliseconds.
-///
-/// `resource_path` is the TEMPLATE the deployment matched, which `$context.resourcePath`
-/// names, and `request_path` is the path within the api the CLIENT addressed, which
-/// `$context.path` names together with the stage ([`stage_qualified_path`]) — the two differ
-/// for a parameterised resource, and only the second is what was asked for.
-///
-/// What the method's AUTHORIZATION published is added by the caller, once the authorizer has
-/// decided: a user pool's claims under `authorizer.claims.<name>` (the member path a
-/// template reads a signed-in user by, `$context.authorizer.claims.sub`) and a custom
-/// authorizer's own values under `authorizer.<key>`. A method whose authorization publishes
-/// none adds no member, so such a reference stays unrendered.
-///
-/// `httpMethod` is the verb the CLIENT SENT, read off the request here rather than taken
-/// from the method that serves it: "the HTTP method used" is a value of the call, and the
-/// verbs it may be are the HTTP methods a request can carry. The [`ANY_METHOD`] catch-all is
-/// not one of them — it is the name a method is CONFIGURED under, the stand-in for every verb
-/// (the same reading [`http_integration`] applies to an integration's own `httpMethod`) — so
-/// a request served by it renders its own verb, exactly as one served by a method of that
-/// verb does.
-fn call_context(
-    api_id: &str,
-    stage: &str,
-    resource_path: &str,
-    request_path: &str,
-    req: &RtRequest,
-    ids: &CallIds,
-    now: SystemTime,
-) -> BTreeMap<String, String> {
-    let mut context: BTreeMap<String, String> = [
-        ("apiId", api_id.to_string()),
-        ("stage", stage.to_string()),
-        ("httpMethod", wire_verb(req.method())),
-        ("resourcePath", resource_path.to_string()),
-        ("path", stage_qualified_path(stage, request_path)),
-        ("accountId", ::engine::emulator_account_id().to_string()),
-        ("requestId", ids.request_id.clone()),
-        ("extendedRequestId", ids.extended_request_id.clone()),
-        ("requestTimeEpoch", epoch_millis(now).to_string()),
-        ("identity.sourceIp", source_address_of(req)),
-        // "The request protocol, for example, HTTP/1.1" (`$context.protocol`): every
-        // request this data plane is handed arrives over the emulator's own HTTP/1.1
-        // front door, which is the protocol version a client sends it with.
-        (PROTOCOL_MEMBER, HTTP_PROTOCOL.to_string()),
-    ]
-    .into_iter()
-    .map(|(member, value)| (member.to_string(), value))
-    .collect();
-    if let Some(stated) = common_log_time(now) {
-        context.insert("requestTime".to_string(), stated);
-    }
-    if let Some(host) = request_host_of(req) {
-        if let Some((prefix, _)) = host.split_once('.') {
-            context.insert("domainPrefix".to_string(), prefix.to_string());
-        }
-        context.insert("domainName".to_string(), host);
-    }
-    if let Some(agent) = req.headers().get(USER_AGENT_HEADER) {
-        context.insert("identity.userAgent".to_string(), agent.to_string());
-    }
-    context
-}
-
-/// The `$context` member path prefix of every value that says WHO made a call — the address
-/// it came from, the user agent it declared, and the principal its authorization
-/// authenticated ([`authenticated_identity`]).
-///
-/// `pub(super)` because a PROXY integration's event reports that whole namespace as its
-/// `requestContext.identity` ([`lambda_proxy`]): one reading of who called, so the event the
-/// function is handed, the template the integration renders and the record the stage logs
-/// cannot name one caller three ways.
-pub(super) const IDENTITY_MEMBER_PREFIX: &str = "identity.";
-
-/// The `$context.identity` members that name the PRINCIPAL a method's authorization
-/// authenticated for a call, keyed by the member path a reference reads each by.
-///
-/// `$context.identity.accessKey` is "the AWS access key associated with the request",
-/// `accountId` "the AWS account ID associated with the request", `caller` "the principal
-/// identifier of the caller making the request", `user` "the principal identifier of the user
-/// making the request" and `userArn` "the Amazon Resource Name (ARN) of the effective user of
-/// the request" — all of them facts about the credential the request SIGNED with, so each is
-/// read off the principal that credential speaks for
-/// ([`execute_api_authorization::AuthenticatedCaller`]) and off nothing else. API Gateway
-/// authenticates such a principal for an `AWS_IAM` method and for no other
-/// `authorizationType`, so a call it authenticated nobody for carries none of these members
-/// at all rather than carrying them empty.
-///
-/// What is reported of the credential is its access key ID — the identifier AWS names in this
-/// very member, which authenticates nothing on its own. The secret the request signed with,
-/// the session token it presented and the signature it computed are reported nowhere: the
-/// headers they travel in stay withheld from an integration's event and from a
-/// passed-through request ([`lambda_proxy`]).
-fn authenticated_identity(
-    authenticated: execute_api_authorization::AuthenticatedCaller,
-) -> BTreeMap<String, String> {
-    let member = |name: &str| format!("{IDENTITY_MEMBER_PREFIX}{name}");
-    BTreeMap::from([
-        (member("accessKey"), authenticated.access_key),
-        (member("accountId"), authenticated.account_id),
-        (member("caller"), authenticated.principal_id.clone()),
-        (member("user"), authenticated.principal_id),
-        (member("userArn"), authenticated.arn),
-    ])
-}
-
-/// The path the api's OWN endpoint carries for a call of `stage` that addressed
-/// `request_path` within the api: the stage segment and then that path.
-///
-/// `$context.path` is "the request path" — "for a non-proxy request URL of
-/// `https://{rest-api-id}.execute-api.{region}.amazonaws.com/{stage-name}/root/child`, the
-/// `$context.path` value is `/{stage-name}/root/child`" — so it is the path the api is
-/// reached at, which carries the stage and NOTHING of the endpoint a client happened to
-/// reach this emulator by: the addressings this plane is claimed under
-/// ([`resolve`]) name the api in the host or ahead of the stage in the path, and neither is
-/// part of the path the api serves. A client that cannot resolve the api's own invoke host
-/// therefore reads the same value as one that can.
-///
-/// `pub(super)` because a PROXY integration's event reports that same path under
-/// `requestContext.path` ([`lambda_proxy`]) — one reading, so the record a stage logs and the
-/// event its function is handed cannot name one request's path two ways.
-///
-/// `request_path` is the api-relative path as this plane's ONE reader of an invoke path
-/// resolved it ([`split_stage`]), which drops empty segments: a target spelled `/{stage}//x`
-/// or `/{stage}/x/` names the same resource of the deployment as `/{stage}/x`, and this
-/// emulator reports that resolved path rather than keeping each spelling of it — AWS
-/// documents the value for the plain form only.
-pub(super) fn stage_qualified_path(stage: &str, request_path: &str) -> String {
-    format!("/{stage}{request_path}")
-}
-
-/// The request header the caller's user agent travels in, which `$context.identity.userAgent`
-/// reports.
-const USER_AGENT_HEADER: &str = "user-agent";
-
-/// The protocol version `$context.protocol` reports: "the request protocol, for example,
-/// HTTP/1.1", which is the version the emulator's own front door serves a request over.
-const HTTP_PROTOCOL: &str = "HTTP/1.1";
-
-/// The `$context` member that protocol is reported under.
-///
-/// `pub(super)` because a PROXY integration's event reports the same value as its
-/// `requestContext.protocol` ([`lambda_proxy`]): one reading of what the request arrived
-/// over, so the record a stage logs and the event its function is handed cannot name one
-/// request's protocol two ways.
-pub(super) const PROTOCOL_MEMBER: &str = "protocol";
-
-/// The request header the address the request came from is recorded in where it reached the
-/// emulator through a forwarder.
-const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
-
-/// The address a request that no forwarder recorded an address for came from: this emulator
-/// is reached in process or over the loopback interface, so that is where such a request
-/// arrived from.
-const LOOPBACK_SOURCE_ADDRESS: &str = "127.0.0.1";
-
-/// The address this call came from, as `$context.identity.sourceIp` reports it ("the source
-/// IP address of the TCP connection making the request"): the FIRST hop a forwarder recorded
-/// where the request reached the emulator through one, and the loopback address otherwise.
-fn source_address_of(req: &RtRequest) -> String {
-    source_address(req.headers().get(FORWARDED_FOR_HEADER))
-}
-
-/// The address a request whose forwarded-for header is `forwarded` came from; see
-/// [`source_address_of`].
-///
-/// `pub(super)` because a PROXY integration's event reports the same address under the same
-/// rule, off the call's own header map rather than off the wire request
-/// ([`lambda_proxy::identity`]) — one rule, one place.
-pub(super) fn source_address(forwarded: Option<&str>) -> String {
-    forwarded
-        .and_then(|forwarded| forwarded.split(',').next())
-        .map(str::trim)
-        .filter(|address| !address.is_empty())
-        .unwrap_or(LOOPBACK_SOURCE_ADDRESS)
-        .to_string()
-}
-
-/// The instant `at` in the Common Log Format API Gateway reports `requestTime` in
-/// (`dd/Mon/yyyy:HH:mm:ss +0000`), built from the one HTTP-date rendering this tree has, so
-/// there is no second calendar here.
-fn common_log_time(at: SystemTime) -> Option<String> {
-    // The HTTP date is `Wed, 21 Oct 2015 07:28:00 GMT`: the same fields, in the same units.
-    let http_date = ::aws_smithy_types::DateTime::from(at)
-        .fmt(::aws_smithy_types::date_time::Format::HttpDate)
-        .ok()?;
-    let (_weekday, rest) = http_date.split_once(", ")?;
-    let mut fields = rest.split(' ');
-    let day = fields.next()?;
-    let month = fields.next()?;
-    let year = fields.next()?;
-    let time = fields.next()?;
-    Some(format!("{day}/{month}/{year}:{time} +0000"))
-}
-
-/// The instant `at` in milliseconds since the epoch, which is the unit `requestTimeEpoch`
-/// reports.
-fn epoch_millis(at: SystemTime) -> i64 {
-    at.duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .and_then(|since| i64::try_from(since.as_millis()).ok())
-        .unwrap_or_default()
 }
 
 /// The `$context` member path an authorizer's claims are published under.
@@ -4773,161 +4619,6 @@ fn sigv4_credential_elements(req: &RtRequest) -> Option<Vec<String>> {
     (!elements.is_empty()).then_some(elements)
 }
 
-/// The gateway responses the DEPLOYMENT this request resolves to captured, or `None` where
-/// it resolves no deployment at all.
-///
-/// A refusal taken at the EDGE — before the serving above has resolved the stage and its
-/// release — is still shaped by what the stage SERVES, so the api, the stage its path names
-/// and the deployment that stage points at are resolved here, by the same readings the
-/// serving uses ([`resolve`], [`split_stage`]). A request whose path names no stage of the
-/// api, or a stage with no deployment, carries no snapshot and so earns the uncustomized
-/// refusal.
-///
-/// The map is CLONED because the caller renders the refusal with the store lock released;
-/// it holds a developer's customizations alone, so it is empty for almost every api.
-fn deployed_gateway_responses(
-    store: &crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState,
-    addressed: &Addressed<'_>,
-) -> Option<GatewayResponses> {
-    let resolved = resolve(store, addressed)?;
-    let (stage_name, _) = split_stage(resolved.invoke_path)?;
-    let stage = resolved.api.stages.get(stage_name)?;
-    let release = canary_release::released(stage, canary_release::traffic_draw());
-    resolved
-        .api
-        .deployments
-        .get(&release.deployment_id)
-        .map(|deployment| deployment.gateway_responses.clone())
-}
-
-/// One gateway-response refusal of a call this plane has not resolved to a deployed method,
-/// rendered as the API serves it on the wire.
-///
-/// Such a refusal is taken before the request names a method at all — the edge's own size
-/// refusal, an endpoint serving no api of this account, a web ACL's block — so there is no
-/// `$context` for the customization of the response to be rendered against
-/// ([`refusal_response_of_call`] is what a refusal of a RESOLVED call takes).
-///
-/// `deployed` are the gateway responses the DEPLOYMENT this request resolved to captured,
-/// and `None` where it resolved none — a stage this api has no deployment for, a path that
-/// names no stage: there is then no snapshot for a customization to be read out of, so the
-/// refusal is the uncustomized one ([`refusal_rendering`]).
-pub(super) fn refusal_response(
-    deployed: Option<&GatewayResponses>,
-    refusal: GatewayRefusal,
-) -> RtResponse {
-    refusal_response_of_call(deployed, None, refusal)
-}
-
-/// One gateway-response refusal, rendered as the API serves it on the wire.
-///
-/// The response NAMES the error shape it is the wire form of, in the header an SDK reads a
-/// restJson1 error code out of, for every refusal whose exception class is known
-/// ([`GatewayRefusal::error_type`]) — the endpoint's own classes, not only the ones this
-/// service's control-plane model declares.
-///
-/// `call` is what every template of the call is rendered against, for the customization of
-/// the response type the deployment captured ([`refusal_rendering`]).
-fn refusal_response_of_call(
-    deployed: Option<&GatewayResponses>,
-    call: Option<&TemplateInputs>,
-    refusal: GatewayRefusal,
-) -> RtResponse {
-    let content_type = refusal.content_type();
-    let rendered = refusal_rendering(deployed, refusal, call);
-    let mut response = response_with(rendered.status, content_type, rendered.body);
-    for (name, value) in rendered.headers {
-        if let Err(refused) = response
-            .headers_mut()
-            .try_insert(name.to_ascii_lowercase(), value)
-        {
-            tracing::warn!(
-                header = %name,
-                error = %refused,
-                "the gateway response's mapped header cannot be sent on the wire and is \
-                 skipped"
-            );
-        }
-    }
-    response
-}
-
-/// One data-plane response: a status, a content type and a body.
-///
-/// The data plane is plain HTTPS rather than a modelled operation, so it answers in the
-/// envelope API Gateway answers in — a JSON body — instead of this service's restJson1
-/// error envelope.
-///
-/// The content type is a key of a stored `responseTemplates` map, which no operation
-/// restricts to a media type, so it is inserted with `try_insert` rather than the panicking
-/// `insert`: a value the wire cannot carry is left off the response instead of failing the
-/// request.
-fn response_with(status: u16, content_type: &str, body: Vec<u8>) -> RtResponse {
-    let length = body.len();
-    let mut response = RtResponse::new(
-        StatusCode::try_from(status).unwrap_or(
-            StatusCode::try_from(UNPLACEABLE_REFUSAL_STATUS).expect("500 is a valid status"),
-        ),
-        SdkBody::from(body),
-    );
-    if let Err(refused) = response
-        .headers_mut()
-        .try_insert("content-type", content_type.to_string())
-    {
-        tracing::warn!(
-            error = %refused,
-            "the integration response's content type cannot be sent on the wire and is \
-             left off the response"
-        );
-    }
-    let _ = response
-        .headers_mut()
-        .try_insert("content-length", length.to_string());
-    response
-}
-
-/// The host a buffered request ADDRESSED, by the one reading of that question
-/// (`service_common::data_plane_addressing::addressed_authority`): the authority of an
-/// absolute-form request target when the request carries one, and the `Host` header
-/// otherwise.
-fn request_host(parts: &http::request::Parts) -> Option<&str> {
-    ::service_common::data_plane_addressing::addressed_authority_of(
-        parts.uri.authority().map(http::uri::Authority::as_str),
-        parts.headers.get("host").and_then(|host| host.to_str().ok()),
-    )
-}
-
-/// The authority of an absolute request URI, or `None` when the URI is origin-form.
-fn authority_of(uri: &str) -> Option<&str> {
-    let (_scheme, rest) = uri.split_once("://")?;
-    Some(match rest.find('/') {
-        Some(path_start) => &rest[..path_start],
-        None => rest,
-    })
-}
-
-/// The path component of a request URI, with any scheme, authority and query removed.
-fn path_of(uri: &str) -> &str {
-    // The query is dropped FIRST: a query VALUE may carry `://`, which a scheme scan over
-    // the whole URI would mistake for the authority.
-    let without_query = uri.split('?').next().unwrap_or(uri);
-    match without_query.split_once("://") {
-        Some((_scheme, authority_and_path)) => match authority_and_path.find('/') {
-            Some(path_start) => &authority_and_path[path_start..],
-            None => "/",
-        },
-        None => without_query,
-    }
-}
-
-/// The query component of a request URI: everything after the first `?`.
-fn query_of(uri: &str) -> &str {
-    match uri.find('?') {
-        Some(mark) => &uri[mark + 1..],
-        None => "",
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -4996,3 +4687,13 @@ use call_identity::CallIds;
 /// more, in a file of its own: the one concern that is about an address OUTLIVING the api it
 /// was published for rather than about serving one.
 mod endpoint_space;
+/// The VALUES OF ONE CALL — the `$context` map a template, a log record and a proxy event of
+/// the call read, and the readings of who called and when — in a file of its own, re-exported
+/// so every reader of a call's values reaches them by the one path.
+mod call_values;
+pub(crate) use call_values::*;
+
+/// The WIRE RESPONSE this plane sends, and the readers of a request's own target, in a file of
+/// its own, re-exported for the same reason.
+mod wire_response;
+pub(crate) use wire_response::*;
