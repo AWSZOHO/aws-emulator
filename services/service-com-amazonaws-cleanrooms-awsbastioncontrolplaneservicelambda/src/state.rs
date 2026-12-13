@@ -84,7 +84,8 @@ use crate::ops::types::{
     ConfiguredTableAssociationAnalysisRule, ConfiguredTableAssociationAnalysisRulePolicy,
     ConfiguredTableAssociationAnalysisRulePolicyV1, ConfiguredTableAssociationSchemaTypeProperties,
     ConfiguredTableAssociationSummary, DataEncryptionMetadata, DifferentialPrivacyParameters,
-    DifferentialPrivacyTemplateParametersOutput, ErrorMessageConfiguration, MLMemberAbilities,
+    DifferentialPrivacyTemplateParametersOutput, ErrorMessageConfiguration, IdMappingTable,
+    MLMemberAbilities,
     MemberChangeSpecification, MemberSpecification, MemberSummary, Membership,
     MembershipJobComputePaymentConfig, MembershipMLPaymentConfig,
     MembershipModelInferencePaymentConfig, MembershipModelTrainingPaymentConfig,
@@ -118,6 +119,11 @@ pub use protected_query_run::*;
 /// namespace each one references — resolved where that namespace lives.
 mod id_namespace_associations;
 pub use id_namespace_associations::*;
+
+/// The ID mapping tables a membership holds, and the Entity Resolution ID mapping
+/// workflow each one is created from — resolved where that workflow lives.
+mod id_mapping_tables;
+pub use id_mapping_tables::*;
 
 /// The protected jobs a membership holds, and the summary a listing reports each one
 /// through — derived from that one stored job.
@@ -953,6 +959,16 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// name identifies an association within its membership, so two of one membership
     /// cannot share one.
     pub id_namespace_association_by_name: HashMap<(String, String), String>,
+    /// ID mapping tables by `IdMappingTable.id`. The modelled shape is stored as-is, like
+    /// every other membership sub-resource here: every one of its members is absolute, so
+    /// nothing is derived per caller. See [`id_mapping_tables`].
+    pub id_mapping_tables: HashMap<String, IdMappingTable>,
+    /// ID mapping table ids in creation order — the order a listing pages in.
+    pub id_mapping_table_order: Vec<String>,
+    /// `(membership id, table name) -> ID mapping table id`: the index that makes a repeat
+    /// create under one name a conflict rather than a second resource. The name identifies
+    /// a table within its membership, so two of one membership cannot share one.
+    pub id_mapping_table_by_name: HashMap<(String, String), String>,
 }
 
 /// Shorthand for this service's state struct.
@@ -1655,6 +1671,10 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
                 .id_namespace_associations
                 .values()
                 .any(|held| held.association.arn == resource_arn)
+            || self
+                .id_mapping_tables
+                .values()
+                .any(|table| table.arn == resource_arn)
     }
 
     /// Drop every configured table association of `membership_id` — the records, their
