@@ -144,8 +144,7 @@ pub fn quota_message() -> String {
 /// [`super::mint_data_automation_library_arn`] builds and rests its uniqueness on (the
 /// creating instant's nanoseconds-within-the-second, then the store's never-rolled-back
 /// sequence number in full 64-bit width), and `region` is reduced to a region label through
-/// the shared `service_common::arn::region_label` grammar — non-empty, at most 20
-/// characters, only `[a-z0-9-]` — so the whole value stays inside the pattern and well
+/// [`super::arn_region_label`] — so the whole value stays inside the pattern and well
 /// under 128 characters whatever a caller signs for.
 #[must_use]
 pub fn mint_ingestion_job_arn(
@@ -156,7 +155,7 @@ pub fn mint_ingestion_job_arn(
     let id = format!("{:08x}-{:016x}", created_at.subsec_nanos(), sequence);
     ::engine::emulator_arn(
         super::ARN_SERVICE,
-        ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION),
+        super::arn_region_label(region),
         &format!("{INGESTION_JOB_RESOURCE_PREFIX}{id}"),
     )
 }

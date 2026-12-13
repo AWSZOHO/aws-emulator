@@ -1091,12 +1091,36 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsBedrockdataautomationAmazonbedrockkeystonebuildtimeserviceState>)
 }
 
+/// The Region field every ARN this service builds carries: `region` reduced to a
+/// Region LABEL through the shared `service_common::arn::region_label` grammar —
+/// non-empty, at most `service_common::arn::MAX_REGION_LENGTH` characters, only
+/// `[a-z0-9-]` — and [`DEFAULT_REGION`] for a value outside it.
+///
+/// Every `*Arn` pattern of this service states the field as `[a-zA-Z0-9-]*` inside a
+/// `@length(..128)` value, so a value outside that grammar would mint an ARN the
+/// modelled pattern refuses: the create would answer one, store the record under it,
+/// and then every operation that takes the ARN back — bound to a member carrying the
+/// same pattern — would be refused by the framework's constraint walk before any
+/// handler ran, stranding the record with its name reservation and its quota slot.
+/// Single-homed here so no minter of this service can skip the reduction.
+#[must_use]
+pub fn arn_region_label(region: &str) -> &str {
+    ::service_common::arn::region_label(region).unwrap_or(DEFAULT_REGION)
+}
+
 /// The region this request was signed for, or [`DEFAULT_REGION`] when it carries
-/// no SigV4 credential scope. Only ARN minting needs it; every other operation
+/// no SigV4 credential scope. Only ARN building needs it; every other operation
 /// keys on the ARN the caller supplies.
+///
+/// The Region field of a SigV4 credential scope is arbitrary caller text — the shared
+/// parser rejects only an EMPTY one — so the value is reduced through
+/// [`arn_region_label`] at this boundary, where it enters the service, rather than at
+/// each place an ARN is built from it.
 pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
-    emulator_server::sigv4_credential_scope(&ctx.parts().headers)
-        .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)
+    emulator_server::sigv4_credential_scope(&ctx.parts().headers).map_or_else(
+        || DEFAULT_REGION.to_string(),
+        |scope| arn_region_label(&scope.region).to_string(),
+    )
 }
 
 /// Mint a fresh blueprint ARN for `region`.
@@ -1107,14 +1131,20 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 /// is 25 of them: the creating instant's nanoseconds-within-the-second, then the
 /// store's sequence number in FULL 64-bit width. Uniqueness rests on that
 /// sequence alone — it is never rolled back and never truncated here — so no two
-/// records of one store ever share an id, whatever the clock does.
+/// records of one store ever share an id, whatever the clock does. `region` is
+/// reduced through [`arn_region_label`], so the whole value stays inside the pattern
+/// and well under 128 characters whatever a caller signs for.
 pub fn mint_blueprint_arn(
     region: &str,
     created_at: ::aws_smithy_types::DateTime,
     sequence: u64,
 ) -> String {
     let id = format!("{:08x}-{:016x}", created_at.subsec_nanos(), sequence);
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("blueprint/{id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        arn_region_label(region),
+        &format!("blueprint/{id}"),
+    )
 }
 
 /// Mint a fresh DataAutomationProject ARN for `region`.
@@ -1124,14 +1154,20 @@ pub fn mint_blueprint_arn(
 /// so the resource id is 12..36 characters of `[a-zA-Z0-9-]` — the same id space
 /// [`mint_blueprint_arn`] mints into, under this service's other resource type, so
 /// the two share one id format and one uniqueness argument (the store's sequence
-/// number, never rolled back and never truncated).
+/// number, never rolled back and never truncated) — and one reduction of `region`
+/// through [`arn_region_label`], so the whole value stays inside the pattern and well
+/// under 128 characters whatever a caller signs for.
 pub fn mint_project_arn(
     region: &str,
     created_at: ::aws_smithy_types::DateTime,
     sequence: u64,
 ) -> String {
     let id = format!("{:08x}-{:016x}", created_at.subsec_nanos(), sequence);
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("data-automation-project/{id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        arn_region_label(region),
+        &format!("data-automation-project/{id}"),
+    )
 }
 
 /// Mint a fresh DataAutomationLibrary ARN for `region`.
@@ -1143,10 +1179,9 @@ pub fn mint_project_arn(
 /// service's library resource type, so the three share one id format and one
 /// uniqueness argument (the store's sequence number, never rolled back and never
 /// truncated). Unlike the project pattern this one admits no `aws` account field, and
-/// `region` is reduced to a region label through the shared
-/// `service_common::arn::region_label` grammar — non-empty, at most 20 characters,
-/// only `[a-z0-9-]` — so the whole value stays inside the pattern and well under 128
-/// characters whatever a caller signs for.
+/// `region` is reduced to a region label through [`arn_region_label`] — so the whole
+/// value stays inside the pattern and well under 128 characters whatever a caller signs
+/// for.
 pub fn mint_data_automation_library_arn(
     region: &str,
     created_at: ::aws_smithy_types::DateTime,
@@ -1155,7 +1190,7 @@ pub fn mint_data_automation_library_arn(
     let id = format!("{:08x}-{:016x}", created_at.subsec_nanos(), sequence);
     ::engine::emulator_arn(
         ARN_SERVICE,
-        ::service_common::arn::region_label(region).unwrap_or(DEFAULT_REGION),
+        arn_region_label(region),
         &format!("data-automation-library/{id}"),
     )
 }
@@ -1170,10 +1205,10 @@ pub fn mint_data_automation_library_arn(
 /// them, or it would name a job no caller could ever address. The resource id is the
 /// one [`mint_blueprint_arn`] builds and rests its uniqueness on (the creating instant's
 /// nanoseconds-within-the-second, then the store's never-rolled-back sequence number in
-/// full 64-bit width), and `region` is reduced to a region label through the shared
-/// `service_common::arn::region_label` grammar — non-empty, at most 20 characters, only
-/// `[a-z0-9-]`, which is the form the pattern's region field states — so the whole value
-/// stays inside the pattern and well under 128 characters whatever a caller signs for.
+/// full 64-bit width), and `region` is reduced to a region label through
+/// [`arn_region_label`], which is the form the pattern's region field states — so the
+/// whole value stays inside the pattern and well under 128 characters whatever a caller
+/// signs for.
 pub fn mint_blueprint_optimization_invocation_arn(
     region: &str,
     created_at: ::aws_smithy_types::DateTime,
@@ -1182,7 +1217,7 @@ pub fn mint_blueprint_optimization_invocation_arn(
     let id = format!("{:08x}-{:016x}", created_at.subsec_nanos(), sequence);
     ::engine::emulator_arn(
         ARN_SERVICE,
-        ::service_common::arn::region_label(region).unwrap_or(DEFAULT_REGION),
+        arn_region_label(region),
         &format!("{OPTIMIZATION_INVOCATION_RESOURCE_PREFIX}{id}"),
     )
 }

@@ -36,16 +36,13 @@ use crate::ops::types::ValidationException;
 /// once and never formatted.
 pub const WRONG_REGION_MESSAGE: &str = "The provided ARN is invalid for the service region";
 
-/// The Region label a value is compared under: the grammar every ARN this service MINTS
-/// carries in that field (`super::mint_data_automation_library_arn` reduces the request's
-/// Region through the same shared reader), so an ARN this service handed out is always
-/// admitted by the ARN it was minted for.
-fn region_label(region: &str) -> &str {
-    ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION)
-}
-
 /// Whether `library_arn` names a library of a Region OTHER than the one `ctx`'s request was
 /// signed for.
+///
+/// The Region compared against is the one `super::request_region` reports, which is the
+/// request's Region already reduced to the label grammar every ARN this service MINTS
+/// carries in that field — so an ARN this service handed out is always admitted by the
+/// endpoint it was minted at.
 ///
 /// `false` for a value that is no ARN of this service's namespace at all: such a value is
 /// the modelled `@pattern`'s business, and the framework's constraint walk has already
@@ -58,7 +55,7 @@ pub fn names_another_region(
     let Some(parsed) = ::service_common::arn::parse_of(library_arn, super::ARN_SERVICE) else {
         return false;
     };
-    parsed.region != region_label(&super::request_region(ctx))
+    parsed.region != super::request_region(ctx)
 }
 
 /// The refusal an operation answers for a `libraryArn` this endpoint does not admit, or
