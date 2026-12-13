@@ -26,11 +26,11 @@
 //!   ([`super::FORBIDDEN_REQUEST_MESSAGE`]).
 //! * Nothing this service holds ever carried the ARN, which is a request naming an ABSENT
 //!   resource. The absence is reported through the most specific absence shape the SERVING
-//!   operation's own model declares — the modelled `BadRequestException` (HTTP 400) for the
-//!   operations that report one — identified by the `NotFound` code, with the sentence the
-//!   classifier's one parameter: the one part of the refusal that differs between callers,
-//!   naming the resource the ARN was addressed AS ([`AddressedResource`]) where the caller is
-//!   addressed by that ARN.
+//!   operation's own model declares — the modelled `NotFoundException` (HTTP 404) where it
+//!   declares one, else the modelled `BadRequestException` (HTTP 400) — identified by the
+//!   `NotFound` code, with the sentence the classifier's one parameter: the one part of the
+//!   refusal that differs between callers, naming the resource the ARN was addressed AS
+//!   ([`AddressedResource`]) where the caller is addressed by that ARN.
 //!
 //! Which SHAPE carries each class is therefore the reporting handler's to pick, out of the
 //! shapes its own model declares, which is why [`classify_unresolved_arn`] answers in a
@@ -41,12 +41,10 @@
 //! ([`unresolved_arn_decision`]) and report that class through its own shape.
 //!
 //! Not every operation reports absence at all, so not every operation resolves an ARN
-//! through this rule: `DescribeAppInstanceBot` discloses nothing about a bot the caller is
-//! not holding, so every `AppInstanceBotArn` it resolves no live bot under earns the
-//! permanent refusal whatever left it unresolvable, and `DescribeAppInstanceAdmin` is
-//! addressed by a PAIR of ARNs naming a promotion rather than by the ARN of a resource of
-//! this store, and holding no promotion for that pair means the caller administers nothing
-//! here, so that read answers the permanent refusal and has no absence arm to decide.
+//! through this rule: `DescribeAppInstanceAdmin` is addressed by a PAIR of ARNs naming a
+//! promotion rather than by the ARN of a resource of this store, and holding no promotion for
+//! that pair means the caller administers nothing here, so that read answers the permanent
+//! refusal and has no absence arm to decide.
 //!
 //! Reads only: whichever way it answers, nothing is written.
 
@@ -57,7 +55,8 @@ use super::{
 
 /// The `Code` a report of an ARN this service holds no resource under carries, whichever
 /// absence shape the serving operation's model declares it through — the modelled
-/// `BadRequestException` (HTTP 400) for the operations that report one.
+/// `NotFoundException` (HTTP 404) where it declares one, else the modelled
+/// `BadRequestException` (HTTP 400).
 pub const NOT_FOUND_CODE: &str = "NotFound";
 
 /// The `Code` of the modelled permanent refusal (`ForbiddenException`).

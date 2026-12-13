@@ -415,10 +415,13 @@ struct AddressedCall {
 /// Every operation of this service that is ADDRESSED to an app instance, to one of its
 /// users or to one of its bots, built over the three ARNs given.
 ///
-/// `DescribeAppInstanceBot` is not here: it discloses no absence at all, answering every
-/// `AppInstanceBotArn` it resolves no live bot under with the permanent refusal rather than
-/// with the absence the rows below expect of the second half of the table; the suite that
-/// owns the bot rule asserts that (`app_instance_bot_description`).
+/// `DescribeAppInstanceBot` is not here: it is the one operation of this model that declares
+/// a 404 shape, so it reports an absence through the modelled `NotFoundException` (404)
+/// rather than through the `BadRequestException` (400) the second half of the table expects
+/// of every row; the suite that owns the bot rule asserts that
+/// (`app_instance_bot_description`), and
+/// [`every_absence_is_reported_through_the_shape_each_model_declares`] walks the shape each
+/// model declares across the operations addressed by an ARN of this store.
 /// `DescribeAppInstanceAdmin` is out for another reason: the grant it addresses is the
 /// resource it resolves, so it answers the permanent refusal for any pair of ARNs it
 /// holds no promotion for.
@@ -1659,5 +1662,256 @@ async fn one_decision_refuses_an_unresolvable_arn_on_every_route_that_reads_it()
         1,
         "case \"ARNs that never named anything over {asked:?}\": expected one class and one \
          Code from the shared decision, got {absent_verdicts:?}"
+    );
+}
+
+/// The only shape in this model with HTTP status 404.
+///
+/// Source: `smithy_query(query="digest")` lists `"errors": ["NotFoundException"]` under
+/// `DescribeAppInstanceBot` and under no other operation, and
+/// `smithy_query(query="shape",shape="NotFoundException")` gives `"httpError": 404` with the
+/// doc "One or more of the resources in the request does not exist in the system".
+const ABSENCE_SHAPE_404: &str = "NotFoundException";
+
+/// The absence shape every operation of this service declares, and so the one an operation
+/// whose model declares no 404 shape reports an absence through
+/// (`smithy_query(query="digest")`: `BadRequestException` is one of the service's
+/// `common_errors`, with `"httpError": 400`).
+const ABSENCE_SHAPE_400: &str = "BadRequestException";
+
+/// The response header a REST+JSON client resolves a failure's error SHAPE from, which is
+/// the class an SDK reports.
+const ERROR_SHAPE_HEADER: &str = "x-amzn-errortype";
+
+/// One operation addressed by an ARN of this store, with the absence shape ITS OWN model
+/// declares — which is what decides the shape and the status its report of an absence
+/// carries.
+struct AbsenceShapeRoute {
+    label: &'static str,
+    method: &'static str,
+    /// The request line, built from the ARNs under test.
+    path: fn(&Addressed) -> String,
+    /// The request body, for an operation that takes one.
+    body: fn(&Addressed) -> Option<Value>,
+    /// The ARN the call is addressed BY, from those same ARNs.
+    addressed: fn(&Addressed) -> String,
+    /// The model's shape name for the resource that ARN was addressed as, which is how the
+    /// absent-resource sentence names it.
+    addressed_kind: &'static str,
+    /// The HTTP status the absence shape its model declares carries.
+    status: u16,
+    /// That shape's name, as the wire names it.
+    shape: &'static str,
+}
+
+/// Every operation addressed by an ARN of this store, spanning the three resource kinds and
+/// the three verbs, with the absence shape its own model declares.
+///
+/// `DescribeAppInstanceBot` is the ONE row carrying the 404 shape, because it is the one
+/// operation of this model that declares one; every other row declares none and so reports
+/// the absence through the 400 shape. Source for each route and its required members:
+/// `smithy_query(query="digest")` and this crate's `OPERATIONS.md`.
+fn routes_reporting_an_absence() -> Vec<AbsenceShapeRoute> {
+    vec![
+        AbsenceShapeRoute {
+            label: "DescribeAppInstanceBot",
+            method: "GET",
+            path: |arns| format!("/app-instance-bots/{}", uri_encode(&arns.bot)),
+            body: |_arns| None,
+            addressed: |arns| arns.bot.clone(),
+            addressed_kind: "AppInstanceBot",
+            status: 404,
+            shape: ABSENCE_SHAPE_404,
+        },
+        AbsenceShapeRoute {
+            label: "UpdateAppInstanceBot",
+            method: "PUT",
+            path: |arns| format!("/app-instance-bots/{}", uri_encode(&arns.bot)),
+            body: |_arns| Some(json!({ "Name": "written", "Metadata": "" })),
+            addressed: |arns| arns.bot.clone(),
+            addressed_kind: "AppInstanceBot",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+        AbsenceShapeRoute {
+            label: "DeleteAppInstanceBot",
+            method: "DELETE",
+            path: |arns| format!("/app-instance-bots/{}", uri_encode(&arns.bot)),
+            body: |_arns| None,
+            addressed: |arns| arns.bot.clone(),
+            addressed_kind: "AppInstanceBot",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+        AbsenceShapeRoute {
+            label: "DescribeAppInstanceUser",
+            method: "GET",
+            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.user)),
+            body: |_arns| None,
+            addressed: |arns| arns.user.clone(),
+            addressed_kind: "AppInstanceUser",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+        AbsenceShapeRoute {
+            label: "UpdateAppInstanceUser",
+            method: "PUT",
+            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.user)),
+            body: |_arns| Some(json!({ "Name": "written", "Metadata": "" })),
+            addressed: |arns| arns.user.clone(),
+            addressed_kind: "AppInstanceUser",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+        AbsenceShapeRoute {
+            label: "DeleteAppInstanceUser",
+            method: "DELETE",
+            path: |arns| format!("/app-instance-users/{}", uri_encode(&arns.user)),
+            body: |_arns| None,
+            addressed: |arns| arns.user.clone(),
+            addressed_kind: "AppInstanceUser",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+        AbsenceShapeRoute {
+            label: "DescribeAppInstance",
+            method: "GET",
+            path: |arns| format!("/app-instances/{}", uri_encode(&arns.instance)),
+            body: |_arns| None,
+            addressed: |arns| arns.instance.clone(),
+            addressed_kind: "AppInstance",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+        AbsenceShapeRoute {
+            label: "UpdateAppInstance",
+            method: "PUT",
+            path: |arns| format!("/app-instances/{}", uri_encode(&arns.instance)),
+            body: |_arns| Some(json!({ "Name": "written", "Metadata": "" })),
+            addressed: |arns| arns.instance.clone(),
+            addressed_kind: "AppInstance",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+        AbsenceShapeRoute {
+            label: "DeleteAppInstance",
+            method: "DELETE",
+            path: |arns| format!("/app-instances/{}", uri_encode(&arns.instance)),
+            body: |_arns| None,
+            addressed: |arns| arns.instance.clone(),
+            addressed_kind: "AppInstance",
+            status: 400,
+            shape: ABSENCE_SHAPE_400,
+        },
+    ]
+}
+
+/// RULE: an operation addressed by an ARN this service holds no live resource under reports
+/// the absence through the MOST SPECIFIC absence shape its OWN model declares — the modelled
+/// `NotFoundException` (HTTP 404) where the operation declares one, else the modelled
+/// `BadRequestException` (HTTP 400) — carrying the one `NotFound` code and the one sentence
+/// naming the resource the ARN was addressed as; an ARN at or under a DELETED `AppInstance`
+/// is no absence at all and earns the one modelled permanent refusal from every one of them.
+///
+/// The rows span what the rule generalises over: WHICH absence shape the serving operation's
+/// model declares (the one operation of this model declaring a 404 shape, and the eight
+/// beside it declaring none), the verb it answers on, and which of the three kinds the ARN
+/// is addressed as — and each row is driven over both ways an ARN names no live resource,
+/// plus a child ARN a LIVE parent never minted, which no deletion was involved in at all.
+#[tokio::test]
+async fn every_absence_is_reported_through_the_shape_each_model_declares() {
+    let emulator = Emulator::new();
+    let (deleted, never_existed) = deleted_and_never_existed(&emulator, "absence-shape").await;
+
+    // A third set: children a LIVE `AppInstance` never minted, so the absence is reported
+    // under a parent that is still there. The instance's own ARN is one segment off the live
+    // one, so it too names nothing.
+    let live = emulator
+        .app_instance("absence-shape-minting-parent", "tok-absence-shape-minting")
+        .await;
+    let never_minted = Addressed {
+        user: format!("{live}/user/00000000-0000-4000-8000-000000000000"),
+        bot: format!("{live}/bot/00000000-0000-4000-8000-000000000000"),
+        instance: format!("{live}x"),
+    };
+
+    // Every row that reports an absence must agree on the `Code` a client branches on, read
+    // off the wire rather than assumed; only the SHAPE is the operation's own.
+    let mut absence_codes: BTreeSet<String> = BTreeSet::new();
+    let mut reported_404: Vec<&str> = Vec::new();
+
+    for route in routes_reporting_an_absence() {
+        for (cause, arns) in [
+            ("an ARN whose AppInstance never existed", &never_existed),
+            ("a child ARN a live AppInstance never minted", &never_minted),
+        ] {
+            let case = format!("{} addressed by {cause}", route.label);
+            let arn = (route.addressed)(arns);
+            let sentence = format!("{} {arn} does not exist", route.addressed_kind);
+            let (status, headers, answer) = emulator
+                .call_with_headers(route.method, &(route.path)(arns), (route.body)(arns))
+                .await;
+            let wire_shape = headers.get(ERROR_SHAPE_HEADER).map(|value| {
+                value
+                    .to_str()
+                    .expect("the error-shape header is a shape name")
+                    .to_string()
+            });
+            assert_eq!(
+                (
+                    status,
+                    wire_shape.as_deref(),
+                    answer["__type"].as_str(),
+                    answer["Code"].as_str(),
+                    answer["Message"].as_str()
+                ),
+                (
+                    route.status,
+                    Some(route.shape),
+                    Some(route.shape),
+                    Some("NotFound"),
+                    Some(sentence.as_str())
+                ),
+                "case {case:?}: expected the absence through {} ({}), got {status} \
+                 {wire_shape:?} {answer:?}",
+                route.shape,
+                route.status
+            );
+            absence_codes.insert(answer["Code"].as_str().unwrap_or_default().to_string());
+        }
+
+        // The other arm of the same rule: an ARN at or under a DELETED `AppInstance` is a
+        // request this caller may no longer make, so every one of these operations answers
+        // the one permanent refusal whatever absence shape its model declares.
+        let arn = (route.addressed)(&deleted);
+        let (status, answer) = emulator
+            .call(route.method, &(route.path)(&deleted), (route.body)(&deleted))
+            .await;
+        assert_eq!(
+            (status, answer["Code"].as_str(), answer["Message"].as_str()),
+            (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
+            "case {:?} addressed by the deleted {} {arn}: expected the one permanent \
+             refusal, got {status} {answer:?}",
+            route.label,
+            route.addressed_kind
+        );
+
+        if route.status == 404 {
+            reported_404.push(route.label);
+        }
+    }
+
+    assert_eq!(
+        absence_codes.len(),
+        1,
+        "expected every operation to report the absence with one Code, got {absence_codes:?}"
+    );
+    // The shape follows what the model DECLARES, not the operation's name or verb: the one
+    // operation declaring a 404 shape is the only one answering 404.
+    assert_eq!(
+        reported_404,
+        vec!["DescribeAppInstanceBot"],
+        "expected only the operation whose model declares a 404 shape to report one, got \
+         {reported_404:?}"
     );
 }
