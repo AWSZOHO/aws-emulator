@@ -207,7 +207,11 @@ async fn a_completed_deployment_is_refused_with_its_internal_state() {
                 "terminateBlueInstancesOnDeploymentSuccess": {
                     "action": "TERMINATE",
                     "terminationWaitTimeInMinutes": 2880,
-                }
+                },
+                "deploymentReadyOption": {
+                    "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                    "waitTimeInMinutes": 0,
+                },
             }),
             stopped_by_caller: true,
             status: "Stopped",
@@ -234,7 +238,11 @@ async fn a_completed_deployment_is_refused_with_its_internal_state() {
                 "terminateBlueInstancesOnDeploymentSuccess": {
                     "action": "KEEP_ALIVE",
                     "terminationWaitTimeInMinutes": 0,
-                }
+                },
+                "deploymentReadyOption": {
+                    "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                    "waitTimeInMinutes": 0,
+                },
             }),
             stopped_by_caller: false,
             status: "Failed",
@@ -443,12 +451,21 @@ async fn every_deployment_status_has_its_internal_state_name() {
 /// A `blueGreenDeploymentConfiguration` that terminates the original instances
 /// after `minutes` of waiting, which is what holds such a deployment open and
 /// gives `SkipWaitTimeForInstanceTermination` a wait to drop.
+///
+/// It states its `deploymentReadyOption` as well, because a configuration a
+/// deployment group may carry has to say when the replacement environment starts
+/// taking traffic; rerouting it straight away leaves each case about the
+/// termination wait alone.
 fn terminating_blue_green(minutes: i64) -> Value {
     json!({
         "terminateBlueInstancesOnDeploymentSuccess": {
             "action": "TERMINATE",
             "terminationWaitTimeInMinutes": minutes,
-        }
+        },
+        "deploymentReadyOption": {
+            "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+            "waitTimeInMinutes": 0,
+        },
     })
 }
 

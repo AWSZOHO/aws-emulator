@@ -1119,6 +1119,14 @@ async fn an_all_at_once_cutover_moves_the_listener_onto_the_replacement_task_set
                         "action": "TERMINATE",
                         "terminationWaitTimeInMinutes": 0,
                     },
+                    // A blue/green configuration a deployment group may carry has
+                    // to say when the replacement task set starts taking the
+                    // production traffic; continuing straight away is the option
+                    // that leaves each row here about the cutover itself.
+                    "deploymentReadyOption": {
+                        "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                        "waitTimeInMinutes": 0,
+                    },
                 },
                 "ecsServices": [{ "clusterName": CLUSTER, "serviceName": row.service_name }],
                 "loadBalancerInfo": {

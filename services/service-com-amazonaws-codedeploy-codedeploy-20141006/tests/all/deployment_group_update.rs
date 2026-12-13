@@ -50,9 +50,12 @@ async fn seed_baseline_group(emulator: &Emulator, application: &str) {
             json!({"applicationName": application, "computePlatform": "Server"}),
         )
         .await;
-    emulator
-        .ok("CreateDeploymentGroup", baseline(application))
-        .await;
+    let request = baseline(application);
+    // The Auto Scaling groups the baseline names are Amazon EC2 Auto Scaling's
+    // resources, resolved against that service before a deployment group may name
+    // them, so they are created through its own API first.
+    emulator.given_auto_scaling_groups_of(&request).await;
+    emulator.ok("CreateDeploymentGroup", request).await;
 }
 
 /// An `UpdateDeploymentGroup` request for `group` of `application`, with
@@ -68,7 +71,6 @@ fn update_request(application: &str, group: &str, patch: &Value) -> Value {
     }
     body
 }
-
 /// The `deploymentGroupInfo` `GetDeploymentGroup` answers for `group`.
 async fn read_group(emulator: &Emulator, application: &str, group: &str) -> Value {
     emulator
@@ -370,16 +372,12 @@ async fn an_update_replaces_only_the_members_it_names() {
         seed_baseline_group(&emulator, &application).await;
         let before = read_group(&emulator, &application, GROUP).await;
 
-        let answered = emulator
-            .ok(
-                "UpdateDeploymentGroup",
-                update_request(&application, GROUP, patch),
-            )
-            .await;
-        assert_eq!(
-            answered["hooksNotCleanedUp"],
-            json!([]),
-            "case {case:?}: expected no hooks left behind, got {answered:?}"
+        let request = update_request(&application, GROUP, patch);
+        emulator.given_auto_scaling_groups_of(&request).await;
+        let answered = emulator.ok("UpdateDeploymentGroup", request).await;
+        assert!(
+            answered["hooksNotCleanedUp"].is_null(),
+            "case {case:?}: expected no hooks left behind to be reported at all, got {answered:?}"
         );
 
         let after = read_group(&emulator, &application, GROUP).await;
@@ -613,16 +611,17 @@ async fn a_refused_update_answers_its_modelled_error_and_changes_nothing() {
             "a suspendable process in the wrong case",
             json!({"ec2DeploymentOptions": {"autoScalingGroupProcessesToSuspend": ["terminate"]}}),
             // The member is a modelled enum (Terminate | AZRebalance |
-            // InstanceRefresh | ScheduledActions, case sensitive), so the
-            // boundary validator refuses it before the handler runs.
-            "ValidationException",
+            // InstanceRefresh | ScheduledActions, case sensitive), and CodeDeploy
+            // answers its own error for a name outside it rather than a generic
+            // validation failure.
+            "InvalidAutoScalingGroupProcessToSuspendException",
         ),
         (
             "a process CodeDeploy cannot suspend",
             json!({"ec2DeploymentOptions": {
                 "autoScalingGroupProcessesToSuspend": ["Terminate", "Reboot"],
             }}),
-            "ValidationException",
+            "InvalidAutoScalingGroupProcessToSuspendException",
         ),
         (
             "a blank replacement service role",
@@ -805,12 +804,9 @@ async fn an_update_accepts_every_published_bound() {
     for (index, (case, patch, expectations)) in cases.iter().enumerate() {
         let application = format!("app-bound-{index}");
         seed_baseline_group(&emulator, &application).await;
-        let (status, body) = emulator
-            .call(
-                "UpdateDeploymentGroup",
-                update_request(&application, GROUP, patch),
-            )
-            .await;
+        let request = update_request(&application, GROUP, patch);
+        emulator.given_auto_scaling_groups_of(&request).await;
+        let (status, body) = emulator.call("UpdateDeploymentGroup", request).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected the published bound to be accepted, got {status} {body:?}"

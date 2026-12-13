@@ -698,6 +698,14 @@ async fn deploy_and_move_the_route(row: &Row) {
                         "action": "TERMINATE",
                         "terminationWaitTimeInMinutes": 0,
                     },
+                    // A blue/green configuration a deployment group may carry has
+                    // to say when the replacement task set starts taking the
+                    // production traffic; continuing straight away is the option
+                    // that leaves each row here about the move itself.
+                    "deploymentReadyOption": {
+                        "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                        "waitTimeInMinutes": 0,
+                    },
                 },
                 "ecsServices": [{ "clusterName": CLUSTER, "serviceName": row.service_name }],
                 "loadBalancerInfo": {

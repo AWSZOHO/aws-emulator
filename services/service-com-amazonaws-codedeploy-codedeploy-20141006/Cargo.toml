@@ -43,6 +43,12 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # `CreateRole` wrote — which needs the owning service's state TYPE
 # (`state::service_role`).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# A deployment group's `autoScalingGroups` name Amazon EC2 Auto Scaling groups,
+# which are that service's resources: each name is resolved against the store that
+# service's own handlers write — the very records `CreateAutoScalingGroup` wrote —
+# through the shared engine, which needs the owning service's state TYPE
+# (`state::auto_scaling_groups`). No cycle: that crate does not depend on this one.
+service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
 # A revision that names an S3 object keeps the deployment's AppSpec in that
 # object, so the revision is resolved against Amazon S3's own object store
 # through the shared engine, which needs the owning service's state TYPE
@@ -124,6 +130,10 @@ percent-encoding = "2.3"
 # both are mounted beside CodeDeploy on one engine by the shared test harness.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# A deployment group's `autoScalingGroups` are resolved against Amazon EC2 Auto
+# Scaling's own records, so the shared test harness mounts that service beside
+# CodeDeploy and creates the groups a suite names through its own API.
+service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
 # A client with no shell on a host reads it through Systems Manager Run Command, which is
 # how the `Server`-platform suite proves the revision a deployment installed is on the
 # instance for the agent in its guest to read.

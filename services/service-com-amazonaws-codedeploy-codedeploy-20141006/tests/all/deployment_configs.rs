@@ -411,9 +411,12 @@ async fn an_inapplicable_or_out_of_range_member_is_refused() {
         ),
         // zonalConfig
         (
+            // A zonal deployment goes round one Availability Zone of INSTANCES at
+            // a time, so a platform that has no such fleet is refused for the
+            // platform itself.
             "zonal-on-lambda",
             json!({"computePlatform": "Lambda", "zonalConfig": {"monitorDurationInSeconds": 60}}),
-            "InvalidZonalDeploymentConfigurationException",
+            "InvalidComputePlatformException",
         ),
         (
             "zonal-monitor-duration-negative",
@@ -514,7 +517,10 @@ async fn a_value_on_a_published_bound_is_accepted() {
                 "zonalConfig": {
                     "firstZoneMonitorDurationInSeconds": 0,
                     "monitorDurationInSeconds": 0,
-                    "minimumHealthyHostsPerZone": {"type": "FLEET_PERCENT", "value": 100},
+                    // The per-zone percentage leaves instances available in the
+                    // zone and instances to deploy to, so 99 is the value just
+                    // inside its top bound.
+                    "minimumHealthyHostsPerZone": {"type": "FLEET_PERCENT", "value": 99},
                 },
             }),
         ),

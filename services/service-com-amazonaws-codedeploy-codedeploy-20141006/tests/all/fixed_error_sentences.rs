@@ -489,6 +489,7 @@ async fn group_with(emulator: &Emulator, application: &str, platform: &str, extr
         request[member] = value;
     }
     crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
+    emulator.given_auto_scaling_groups_of(&request).await;
     emulator.ok("CreateDeploymentGroup", request).await;
 }
 
@@ -512,7 +513,9 @@ async fn a_deployment_that_resolves_no_target_answers_one_fixed_sentence() {
         (
             "an-ec2-tag-set",
             "Server",
-            json!({"ec2TagSet": {"ec2TagSetList": [[filter("Name", "web", "KEY_ONLY")]]}}),
+            // A key-only filter carries no value for the service to ignore, so the
+            // row states the key alone.
+            json!({"ec2TagSet": {"ec2TagSetList": [[{"Key": "Name", "Type": "KEY_ONLY"}]]}}),
         ),
         (
             "an-auto-scaling-group",

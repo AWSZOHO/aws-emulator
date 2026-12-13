@@ -682,7 +682,14 @@ async fn a_stop_and_its_rollback_are_published_to_the_triggers_that_select_them(
             "terminateBlueInstancesOnDeploymentSuccess": {
                 "action": "TERMINATE",
                 "terminationWaitTimeInMinutes": 60,
-            }
+            },
+            // A configuration a group may carry has to state when the replacement
+            // environment takes traffic; rerouting it straight away leaves this
+            // case about the termination wait alone.
+            "deploymentReadyOption": {
+                "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                "waitTimeInMinutes": 0,
+            },
         },
         "ec2TagFilters": [{"Key": "Name", "Value": "web", "Type": "KEY_AND_VALUE"}],
     });

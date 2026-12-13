@@ -462,6 +462,13 @@ async fn continue_deployment_classifies_the_deployment_before_the_wait_type() {
                     "action": "TERMINATE",
                     "terminationWaitTimeInMinutes": 2880,
                 },
+                // A configuration a group may carry has to state when the
+                // replacement environment takes traffic; rerouting it straight
+                // away leaves this case about the termination wait alone.
+                "deploymentReadyOption": {
+                    "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                    "waitTimeInMinutes": 0,
+                },
             },
         }),
     )

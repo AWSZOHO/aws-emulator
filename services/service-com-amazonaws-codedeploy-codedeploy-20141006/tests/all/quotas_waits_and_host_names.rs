@@ -481,7 +481,14 @@ async fn continue_deployment_refuses_by_type_before_progress() {
             "terminateBlueInstancesOnDeploymentSuccess": {
                 "action": "KEEP_ALIVE",
                 "terminationWaitTimeInMinutes": 0,
-            }
+            },
+            // A configuration a group may carry has to state when the replacement
+            // environment takes traffic; rerouting it straight away leaves this
+            // case about the waits alone.
+            "deploymentReadyOption": {
+                "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                "waitTimeInMinutes": 0,
+            },
         }),
     )
     .await;
@@ -596,7 +603,13 @@ async fn continuing_a_termination_wait_completes_the_deployment() {
                 "terminateBlueInstancesOnDeploymentSuccess": {
                     "action": "TERMINATE",
                     "terminationWaitTimeInMinutes": minutes,
-                }
+                },
+                // See the configuration above: the ready option every stored
+                // configuration states, rerouting traffic straight away.
+                "deploymentReadyOption": {
+                    "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                    "waitTimeInMinutes": 0,
+                },
             }),
         )
         .await;

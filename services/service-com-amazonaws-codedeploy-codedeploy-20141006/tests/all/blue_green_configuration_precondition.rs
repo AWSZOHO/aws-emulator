@@ -38,12 +38,27 @@ use crate::codedeploy_lifecycle::{error_code, require_platform_members, Emulator
 /// judged.
 const SERVICE_ROLE: &str = "arn:aws:iam::123456789012:role/CodeDeployRole";
 
-/// A blue/green configuration naming what becomes of the ORIGINAL environment.
+/// A blue/green configuration naming what becomes of the ORIGINAL environment,
+/// beside the ready option every configuration a group may carry has to state.
 fn terminating_config() -> Value {
     json!({
         "terminateBlueInstancesOnDeploymentSuccess": {
             "action": "TERMINATE",
             "terminationWaitTimeInMinutes": 60,
+        },
+        "deploymentReadyOption": {
+            "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+            "waitTimeInMinutes": 0,
+        },
+    })
+}
+
+/// A blue/green configuration naming nothing but the ready option.
+fn ready_option_config() -> Value {
+    json!({
+        "deploymentReadyOption": {
+            "actionOnTimeout": "STOP_DEPLOYMENT",
+            "waitTimeInMinutes": 10,
         }
     })
 }
@@ -145,10 +160,11 @@ async fn a_blue_green_configuration_is_stored_whatever_style_the_call_states() {
             "IN_PLACE",
         ),
         (
-            // The member is stored however much of it is filled in.
-            "an all-empty configuration beside an in-place style",
+            // The member is stored however many of its other options are filled
+            // in, so long as it states the ready one.
+            "a configuration stating only the ready option, beside an in-place style",
             json!({"deploymentType": "IN_PLACE", "deploymentOption": "WITHOUT_TRAFFIC_CONTROL"}),
-            json!({}),
+            ready_option_config(),
             "IN_PLACE",
         ),
     ];

@@ -74,6 +74,17 @@ fn invalid_registration_status(value: &str) -> String {
     format!("Registration status {value} is not valid.")
 }
 
+/// The `InvalidAutoScalingGroupProcessToSuspendException` sentence: the process
+/// name the request asked CodeDeploy to suspend, stated as the error's own
+/// sentence — which tells a process a deployment may not suspend apart from a name
+/// that is no Auto Scaling process at all — rather than as the constraint
+/// validator's generic echo. The rule and both sentences live in
+/// [`crate::state::auto_scaling_processes`], so every operation taking the member
+/// words the refusal identically.
+fn invalid_auto_scaling_process(value: &str) -> String {
+    crate::state::auto_scaling_processes::unsuspendable_process_message(value)
+}
+
 /// What CodeDeploy answers for a refused input member: the modelled error for an
 /// ABSENT (or empty) value — with the fixed sentence that error carries — and
 /// the modelled error for a value that is present but not one the service
@@ -302,6 +313,20 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         "instanceTypeFilter",
         None,
         Some(("InvalidInstanceTypeException", None)),
+    ),
+    (
+        // The framework reports a violated member by the ROOT segment of its
+        // path, and `EC2DeploymentOptions` carries exactly one member — the
+        // `autoScalingGroupProcessesToSuspend` list, whose entries are the
+        // modelled process names — so a refusal under this member is a refusal of
+        // one of those names, and CodeDeploy answers it with its own error and its
+        // own sentence about that name.
+        "ec2DeploymentOptions",
+        None,
+        Some((
+            "InvalidAutoScalingGroupProcessToSuspendException",
+            Some(invalid_auto_scaling_process),
+        )),
     ),
     // `targetFilters` is a map whose KEY is the enumerated filter name, and the
     // framework captures no key constraints, so such a value is not refused at the

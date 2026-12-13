@@ -186,6 +186,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // A filter the request SENDS has to filter on something: an `s3KeyPrefix`
+        // present but empty states no prefix at all, so it is refused with this
+        // operation's own `InvalidKeyPrefixFilterException` rather than silently
+        // ignored and answered with an unfiltered listing. Asked before the
+        // cross-member precondition below: a filter that states nothing is
+        // refused for itself, whatever other filter stands beside it.
+        if input.s3_key_prefix.as_deref().is_some_and(str::is_empty) {
+            return Err(
+                ListApplicationRevisionsErrorModeled::InvalidKeyPrefixFilterException(
+                    InvalidKeyPrefixFilterException {
+                        message: Some(
+                            "S3 object key prefix filter is specified but missing".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
         // A key prefix filters the objects WITHIN a bucket, so it says nothing on
         // its own: the cross-member precondition is this operation's own
         // `BucketNameFilterRequiredException`, and it is checked before any

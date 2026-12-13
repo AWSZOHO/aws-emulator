@@ -327,6 +327,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // And every EC2 tag filter this update would store has to state what its
+        // own type selects on, the same reading `CreateDeploymentGroup` applies
+        // ([`crate::state::ec2_tag_filter_gate`]): a group may not be moved onto a
+        // filter that describes no tag either. Only the filters the REQUEST names
+        // are judged — the ones the stored group keeps were judged when they were
+        // set.
+        if let Some(message) = crate::state::ec2_tag_filter_gate::ec2_tag_filter_refusal(
+            input.ec2_tag_filters.as_deref(),
+            input.ec2_tag_set.as_ref(),
+        ) {
+            return Err(UpdateDeploymentGroupErrorModeled::InvalidEC2TagException(
+                InvalidEC2TagException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
         // The alarm rules live in `crate::state` so that every operation
         // accepting an alarm configuration refuses the same malformed requests.
         // How MANY alarms the configuration carries is judged differently here:
@@ -414,11 +431,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         // NOTE on `ec2DeploymentOptions.autoScalingGroupProcessesToSuspend`:
-        // its member is a modelled enum, so the boundary validator already
-        // refuses a process name CodeDeploy does not know (and refuses one in
-        // the wrong case — the names are case sensitive) before this handler
-        // runs. `InvalidAutoScalingGroupProcessToSuspendException` therefore has
-        // nothing left to answer here.
+        // its member is a modelled enum, so the boundary validator refuses a
+        // process name CodeDeploy does not know (and refuses one in the wrong
+        // case — the names are case sensitive) before this handler runs, in this
+        // service's own words for that refusal
+        // (`crate::service`'s refusal table, over
+        // [`crate::state::auto_scaling_processes`]). What is left for the handler
+        // is the part the member's VALUES cannot state: that the group has an
+        // Auto Scaling group for the processes to be suspended on, judged below
+        // once the group being updated has been resolved.
         //
         // `serviceRoleArn` carries no modelled constraint, so a blank
         // replacement reaches the handler; a group always has a service role, so
@@ -445,6 +466,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
+        // The Auto Scaling groups the group would deploy to after this update are
+        // resolved against the store the service that OWNS them writes, exactly as
+        // a created group's are: a group may not be moved onto a name the account
+        // holds no group for either. Only the names the REQUEST states are
+        // resolved — the ones the stored group keeps were resolved when they were
+        // set. The read is made with this service's store unlocked and the verdict
+        // applied below ([`crate::state::auto_scaling_groups`]).
+        let auto_scaling_refusal = crate::state::auto_scaling_groups::missing_groups_message(
+            &*self.engine,
+            input.auto_scaling_groups.as_deref().unwrap_or_default(),
+        );
         // The Amazon ECS services the group would target after this update are
         // resolved against the service that OWNS them, exactly as a created
         // group's are: a group may not be moved onto a pair that cannot be loaded,
@@ -521,6 +553,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(message),
                     },
                 ));
+            }
+            // And the Auto Scaling groups it would deploy to, resolved above
+            // against the service that owns them: a name the account holds no
+            // group for is refused here, so the stored group keeps the groups it
+            // had.
+            if let Some(message) = auto_scaling_refusal {
+                return Err(
+                    UpdateDeploymentGroupErrorModeled::InvalidAutoScalingGroupException(
+                        InvalidAutoScalingGroupException {
+                            message: Some(message),
+                        },
+                    ),
+                );
+            }
+            // The Auto Scaling processes this update would have suspended are
+            // suspended on the group's Auto Scaling groups AFTER the update — the
+            // list this request names, or the one the stored group keeps where it
+            // names none — so an update may not leave a group asking to suspend
+            // processes it has no Auto Scaling group to suspend them on either
+            // ([`crate::state::auto_scaling_processes`]). Only the processes the
+            // REQUEST names are judged; the ones the stored group keeps were
+            // judged when they were set.
+            if crate::state::auto_scaling_processes::no_group_to_suspend_on(
+                input
+                    .ec2_deployment_options
+                    .as_ref()
+                    .and_then(|options| options.auto_scaling_group_processes_to_suspend.as_deref()),
+                input
+                    .auto_scaling_groups
+                    .as_deref()
+                    .unwrap_or(stored.auto_scaling_groups.as_slice()),
+            ) {
+                return Err(
+                    UpdateDeploymentGroupErrorModeled::InvalidAutoScalingGroupProcessToSuspendException(
+                        InvalidAutoScalingGroupProcessToSuspendException {
+                            message: Some(
+                                crate::state::auto_scaling_processes::NO_AUTO_SCALING_GROUP
+                                    .to_string(),
+                            ),
+                        },
+                    ),
+                );
             }
             // The load balancer the group would route its traffic through AFTER
             // this update: the same precondition `CreateDeploymentGroup` applies
@@ -811,11 +885,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(UpdateDeploymentGroupOutput {
             // `hooksNotCleanedUp` reports the Auto Scaling groups whose
-            // CodeDeploy lifecycle hooks could NOT be removed. This emulator
-            // installs no hooks on anything, so there is never one left behind,
-            // and "no data" is the EMPTY list, answered for every update, as
-            // `DeleteDeploymentGroup` answers the same member.
-            hooks_not_cleaned_up: Some(Vec::new()),
+            // CodeDeploy lifecycle hooks could NOT be removed, and the member's
+            // own documentation makes the ABSENCE of data the statement that
+            // every hook was removed: "if the output contains no data, and the
+            // corresponding deployment group contained at least one Auto Scaling
+            // group, CodeDeploy successfully removed all corresponding Auto
+            // Scaling lifecycle event hooks"
+            // (`smithy_query(query="doc",shape="UpdateDeploymentGroupOutput",member="hooksNotCleanedUp")`).
+            // This emulator installs no hooks on anything, so there is never one
+            // left behind and the answer carries no data at all, which is what an
+            // update that cleaned everything up reports.
+            hooks_not_cleaned_up: None,
         })
     }
 }

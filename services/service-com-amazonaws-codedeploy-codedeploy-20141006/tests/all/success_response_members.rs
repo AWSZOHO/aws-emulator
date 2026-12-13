@@ -12,12 +12,19 @@
 //!   and `...shape="BatchGetDeploymentInstancesOutput"`: "Information about
 //!   errors that might have occurred during the API call") is the EMPTY string
 //!   on a batch no part of which failed;
-//! * the `hooksNotCleanedUp` list of the two deployment-group writers that
-//!   report it (`smithy_query(query="shape",shape="DeleteDeploymentGroupOutput")`
-//!   and `...shape="UpdateDeploymentGroupOutput"`) is the EMPTY list when no
-//!   Auto Scaling lifecycle hook was left behind;
+//! * the `hooksNotCleanedUp` list of `DeleteDeploymentGroup`
+//!   (`smithy_query(query="shape",shape="DeleteDeploymentGroupOutput")`) is the
+//!   EMPTY list when no Auto Scaling lifecycle hook was left behind;
 //! * a deployment group a read answers reports only the members its modelled
 //!   shape declares.
+//!
+//! One member is the other way round, and says so on its own shape: the
+//! `hooksNotCleanedUp` of `UpdateDeploymentGroup`, whose documentation makes the
+//! ABSENCE of data the statement that there was nothing to report ("if the output
+//! contains no data, … CodeDeploy successfully removed all corresponding Auto
+//! Scaling lifecycle event hooks",
+//! `smithy_query(query="doc",shape="UpdateDeploymentGroupOutput",member="hooksNotCleanedUp")`),
+//! so an update that cleaned everything up carries no such member at all.
 //!
 //! The rows of each table differ along what the rule generalises over — the
 //! SHAPE and SIZE of the batch, which members the group was created with, and
@@ -244,15 +251,17 @@ async fn seed_group(emulator: &Emulator, application: &str, platform: &str, extr
         request[member] = value;
     }
     crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
+    emulator.given_auto_scaling_groups_of(&request).await;
     emulator.ok("CreateDeploymentGroup", request).await;
     group
 }
 
-/// RULE: both writers that report `hooksNotCleanedUp` answer it as the empty
-/// list when no Auto Scaling lifecycle hook was left behind — whatever the group
-/// they acted on carried.
+/// RULE: `DeleteDeploymentGroup` reports `hooksNotCleanedUp` as the empty list
+/// when no Auto Scaling lifecycle hook was left behind, while
+/// `UpdateDeploymentGroup` reports no data for the member at all — whatever the
+/// group they acted on carried.
 #[tokio::test]
-async fn a_group_write_reports_an_empty_left_behind_hook_list() {
+async fn a_group_write_reports_the_hooks_it_left_behind() {
     let emulator = Emulator::new();
     for (index, (case, platform, extras)) in group_cases().into_iter().enumerate() {
         let application = format!("hook-list-{index:02}");
@@ -268,7 +277,12 @@ async fn a_group_write_reports_an_empty_left_behind_hook_list() {
                 }),
             )
             .await;
-        assert_no_hooks_left(&updated, case);
+        assert!(
+            updated["hooksNotCleanedUp"].is_null(),
+            "case {case:?}: expected the update to report no hooks left behind at all, got {:?} \
+             in {updated:?}",
+            updated["hooksNotCleanedUp"]
+        );
 
         let deleted = emulator
             .ok(

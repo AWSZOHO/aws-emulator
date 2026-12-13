@@ -24,6 +24,11 @@ async fn seed(emulator: &Emulator, application: &str, groups: &[String]) {
         .ok("CreateApplication", json!({"applicationName": application}))
         .await;
     for group in groups {
+        // The Auto Scaling group the selector names is one of Amazon EC2 Auto
+        // Scaling's resources, so it is created through that service before a
+        // deployment group may name it.
+        let auto_scaling_group = format!("asg-{}", group.len());
+        emulator.given_auto_scaling_group(&auto_scaling_group).await;
         emulator
             .ok(
                 "CreateDeploymentGroup",
@@ -31,7 +36,7 @@ async fn seed(emulator: &Emulator, application: &str, groups: &[String]) {
                     "applicationName": application,
                     "deploymentGroupName": group,
                     "serviceRoleArn": SERVICE_ROLE,
-                    "autoScalingGroups": [format!("asg-{}", group.len())],
+                    "autoScalingGroups": [auto_scaling_group],
                     "onPremisesInstanceTagFilters": [
                         {"Key": "group", "Value": group, "Type": "KEY_AND_VALUE"},
                     ],

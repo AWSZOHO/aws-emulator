@@ -129,9 +129,15 @@ impl Emulator {
         emulator
     }
 
-    /// The one constructor behind all of them: CodeDeploy, and each of CloudWatch,
-    /// AWS Lambda, IAM and the Amazon SNS/Amazon SQS pair the caller asks for, on
-    /// one shared engine.
+    /// The one constructor behind all of them: CodeDeploy, Amazon EC2 Auto Scaling,
+    /// and each of CloudWatch, AWS Lambda, IAM and the Amazon SNS/Amazon SQS pair
+    /// the caller asks for, on one shared engine.
+    ///
+    /// Auto Scaling is mounted for EVERY variant because a deployment group's
+    /// `autoScalingGroups` are resolved against that service's own records before
+    /// the group is stored, so a suite that names one creates it through that
+    /// service's own API ([`Emulator::given_auto_scaling_group`]) rather than
+    /// naming a group the account does not have.
     fn mounted(cloudwatch: bool, lambda: bool, iam: bool, notifications: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
@@ -141,6 +147,11 @@ impl Emulator {
             service_com_amazonaws_codedeploy_codedeploy_20141006::EmulatedService::new(Arc::clone(
                 &engine,
             )),
+        );
+        router.register_service(
+            service_com_amazonaws_autoscaling_autoscaling_2011_01_01::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
         );
         if cloudwatch {
             router.register_service(
@@ -438,6 +449,125 @@ impl Emulator {
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
         (status, String::from_utf8_lossy(response.body()).to_string())
+    }
+
+    /// One `awsQuery` request against the Amazon EC2 Auto Scaling emulator through
+    /// the same front door, answering its HTTP status and XML body.
+    ///
+    /// Auto Scaling's model declares `awsQuery`
+    /// (`smithy_query(query="service_info")`), so its parameters travel as a form
+    /// body and its answer comes back as XML; the SigV4 credential scope is what
+    /// routes it to the `autoscaling` signing name, and the suite verifies no
+    /// signature.
+    pub(crate) async fn auto_scaling_query(
+        &self,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> (u16, String) {
+        let mut body = format!("Action={action}&Version=2011-01-01");
+        for (name, value) in params {
+            body.push('&');
+            body.push_str(&form_encode(name));
+            body.push('=');
+            body.push_str(&form_encode(value));
+        }
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", "autoscaling.us-east-1.amazonaws.com")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/autoscaling/\
+                 aws4_request, SignedHeaders=host, Signature=0000",
+            )
+            .body(bytes::Bytes::from(body))
+            .expect("the request is well formed");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, String::from_utf8_lossy(response.body()).to_string())
+    }
+
+    /// Create the Auto Scaling group `name` through Amazon EC2 Auto Scaling's OWN
+    /// `CreateAutoScalingGroup`, so a deployment group may name it.
+    ///
+    /// The group is created empty (a maximum of one instance and a desired capacity
+    /// of none), because what a suite needs from it is that the account HOLDS it:
+    /// which instances it launches is that service's own subject. A group launches
+    /// from a LAUNCH TEMPLATE, which is one of Amazon EC2's resources, so the
+    /// template is put in EC2's own store through that service's own writer first —
+    /// the way Auto Scaling's own suites seed one — and this emulator mounts no EC2
+    /// for CodeDeploy's suites to create it over the wire.
+    pub(crate) async fn given_auto_scaling_group(&self, name: &str) {
+        // Idempotent: a suite that names one group from several rows asks for it
+        // once per row, and the account holds it after the first.
+        if let Some(held) =
+            service_com_amazonaws_autoscaling_autoscaling_2011_01_01::state::service_state(
+                &*self.engine,
+            )
+        {
+            if held.lock().groups.contains_key(name) {
+                return;
+            }
+        }
+        let template = "codedeploy-lt";
+        {
+            let ec2 = service_com_amazonaws_ec2_amazonec2::state::service_state(&*self.engine)
+                .expect("the EC2 store is on this engine");
+            let mut store = ec2.lock();
+            if store.launch_template_id_for_name(template).is_none() {
+                store.insert_launch_template(
+                    service_com_amazonaws_ec2_amazonec2::state::LaunchTemplateSpec {
+                        name: template.to_string(),
+                        created_by: engine::emulator_arn("iam", "", "root"),
+                        create_time: std::time::SystemTime::now(),
+                        tags: Vec::new(),
+                        operator: None,
+                        version_description: None,
+                        data: service_com_amazonaws_ec2_amazonec2::ops::types::RequestLaunchTemplateData {
+                            image_id: Some("ami-0123456789abcdef0".to_string()),
+                            instance_type: Some("t3.micro".to_string()),
+                            ..Default::default()
+                        },
+                    },
+                );
+            }
+        }
+        let (status, body) = self
+            .auto_scaling_query(
+                "CreateAutoScalingGroup",
+                &[
+                    ("AutoScalingGroupName", name),
+                    ("LaunchTemplate.LaunchTemplateName", template),
+                    ("MinSize", "0"),
+                    ("MaxSize", "1"),
+                    ("DesiredCapacity", "0"),
+                    ("AvailabilityZones.member.1", "us-east-1a"),
+                ],
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "CreateAutoScalingGroup for {name} must succeed, got {status}: {body}"
+        );
+    }
+
+    /// Create every Auto Scaling group `request` names in its `autoScalingGroups`
+    /// member, so a deployment-group write that names them is served.
+    ///
+    /// A deployment group's `autoScalingGroups` are resolved against Amazon EC2 Auto
+    /// Scaling's own records, so a suite whose case is not ABOUT that resolution
+    /// hands the request through here first and the names it states exist.
+    pub(crate) async fn given_auto_scaling_groups_of(&self, request: &Value) {
+        for name in request["autoScalingGroups"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|name| name.as_str().map(str::to_string))
+        {
+            self.given_auto_scaling_group(&name).await;
+        }
     }
 
     /// One `awsQuery` request against the Amazon SNS emulator through the same

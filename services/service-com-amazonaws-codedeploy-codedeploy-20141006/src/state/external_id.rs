@@ -35,6 +35,16 @@ use super::ComAmazonawsCodedeployCodedeploy20141006State;
 /// nothing about the request, so every such refusal answers this one text.
 pub const EXTERNAL_ID_REQUIRED: &str = "External Id is required.";
 
+/// The sentence the refusal of a call whose external-id FILTER names no external
+/// resource carries.
+///
+/// The operation that deletes by external id is ABOUT the resource the id names,
+/// so a call naming none is missing its subject ([`EXTERNAL_ID_REQUIRED`]); an
+/// operation that merely FILTERS by it was asked for a filter it cannot build, and
+/// says so — fixed text either way, naming neither the member's value nor anything
+/// else of the request.
+pub const EXTERNAL_ID_FILTER_EMPTY: &str = "External Id can not be empty.";
+
 /// `external_id` when the request NAMED an external resource, `None` when it named
 /// none.
 ///
@@ -48,6 +58,21 @@ pub const EXTERNAL_ID_REQUIRED: &str = "External Id is required.";
 #[must_use]
 pub fn stated(external_id: Option<&str>) -> Option<&str> {
     external_id.filter(|id| !id.trim().is_empty())
+}
+
+/// The refusal an external-id FILTER earns, or `None` when the request either
+/// names an external resource or filters on none at all.
+///
+/// A member the request left out asks for no filtering, which is no fault; one it
+/// SENT while naming no external resource ([`stated`]) asks for a filter on
+/// nothing, which is [`EXTERNAL_ID_FILTER_EMPTY`] rather than an unfiltered
+/// listing — a caller must not be answered records it believes were filtered.
+#[must_use]
+pub fn empty_filter_refusal(external_id: Option<&str>) -> Option<&'static str> {
+    match external_id {
+        Some(sent) if stated(Some(sent)).is_none() => Some(EXTERNAL_ID_FILTER_EMPTY),
+        _ => None,
+    }
 }
 
 impl ComAmazonawsCodedeployCodedeploy20141006State {
@@ -130,6 +155,47 @@ mod tests {
 
         for (case, sent, expected) in cases {
             let answered = stated(*sent);
+            assert_eq!(
+                &answered, expected,
+                "case {case:?}: expected {expected:?} from {sent:?}, got {answered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_filter_naming_no_external_resource_is_refused_rather_than_ignored() {
+        // Rows differ along WHAT the filter member carries: an id with content
+        // (every form [`stated`] accepts), the member absent, and every way a
+        // present member can name nothing.
+        let cases: &[(&str, Option<&str>, Option<&str>)] = &[
+            ("the member absent, so nothing is filtered", None, None),
+            (
+                "a CloudFormation stack ARN",
+                Some("arn:aws:cloudformation:us-west-2:123456789012:stack/blue-green/0123abcd"),
+                None,
+            ),
+            ("a bare stack id", Some("stack/blue-green"), None),
+            ("one character", Some("x"), None),
+            (
+                "an id surrounded by space",
+                Some(" padded-id "),
+                None,
+            ),
+            ("the member empty", Some(""), Some(EXTERNAL_ID_FILTER_EMPTY)),
+            (
+                "the member all blanks",
+                Some("   "),
+                Some(EXTERNAL_ID_FILTER_EMPTY),
+            ),
+            (
+                "the member a tab and a newline",
+                Some("\t\n"),
+                Some(EXTERNAL_ID_FILTER_EMPTY),
+            ),
+        ];
+
+        for (case, sent, expected) in cases {
+            let answered = empty_filter_refusal(*sent);
             assert_eq!(
                 &answered, expected,
                 "case {case:?}: expected {expected:?} from {sent:?}, got {answered:?}"

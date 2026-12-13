@@ -423,7 +423,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // And every EC2 tag filter the group would be described by has to state
+        // what its own type selects on: a filter selecting instances on a tag
+        // VALUE while naming none describes no tag, so the group is refused
+        // rather than created ([`crate::state::ec2_tag_filter_gate`], which
+        // `UpdateDeploymentGroup` asks the same question of). Judged from the
+        // request alone, before the store is touched.
+        if let Some(message) = crate::state::ec2_tag_filter_gate::ec2_tag_filter_refusal(
+            input.ec2_tag_filters.as_deref(),
+            input.ec2_tag_set.as_ref(),
+        ) {
+            return Err(CreateDeploymentGroupErrorModeled::InvalidEC2TagException(
+                InvalidEC2TagException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+        // The Auto Scaling processes the group asks to have suspended are
+        // suspended on the group's OWN Auto Scaling groups, so a request naming
+        // processes for a group that has none asks for nothing that could happen
+        // ([`crate::state::auto_scaling_processes`]). Judged from the request
+        // alone — this is the group's whole configuration — and before anything
+        // is stored. A process name outside the modelled set is refused by the
+        // boundary with this same error (`crate::service`).
+        if crate::state::auto_scaling_processes::no_group_to_suspend_on(
+            input
+                .ec2_deployment_options
+                .as_ref()
+                .and_then(|options| options.auto_scaling_group_processes_to_suspend.as_deref()),
+            input.auto_scaling_groups.as_deref().unwrap_or_default(),
+        ) {
+            return Err(
+                CreateDeploymentGroupErrorModeled::InvalidAutoScalingGroupProcessToSuspendException(
+                    InvalidAutoScalingGroupProcessToSuspendException {
+                        message: Some(
+                            crate::state::auto_scaling_processes::NO_AUTO_SCALING_GROUP.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
 
+        // A deployment group deploys to the instances its Auto Scaling groups
+        // hold, so each name is resolved against the store the service that OWNS
+        // those groups writes, before anything of this group is stored: a name no
+        // group answers to names no fleet. The verdict is read here, with this
+        // service's store unlocked — the two stores are never held at once — and
+        // APPLIED below, once the application the request names has been resolved,
+        // for the reason the role verdict is
+        // ([`crate::state::auto_scaling_groups`]).
+        let auto_scaling_refusal = crate::state::auto_scaling_groups::missing_groups_message(
+            &*self.engine,
+            input.auto_scaling_groups.as_deref().unwrap_or_default(),
+        );
         // A group's `ecsServices` name resources of ANOTHER service, so each pair
         // is LOADED from the service that owns it before anything is stored: a
         // group that named a cluster or a service the account does not have, or a
@@ -501,6 +555,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(message),
                     },
                 ));
+            }
+            // And the Auto Scaling groups it would deploy to, resolved above
+            // against the service that owns them: a name the account holds no
+            // group for is refused here, so nothing is stored for it.
+            if let Some(message) = auto_scaling_refusal {
+                return Err(
+                    CreateDeploymentGroupErrorModeled::InvalidAutoScalingGroupException(
+                        InvalidAutoScalingGroupException {
+                            message: Some(message),
+                        },
+                    ),
+                );
             }
             // The deployment the group's style DESCRIBES, now that the
             // application whose compute platform decides which deployments can be

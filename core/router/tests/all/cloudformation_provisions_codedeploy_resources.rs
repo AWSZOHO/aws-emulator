@@ -114,11 +114,12 @@ const DEPLOYMENT_POLL: Duration = Duration::from_millis(50);
 /// records, which this suite mounts no IAM to hold.
 const SERVICE_ROLE_ARN: &str = "arn:aws:iam::123456789012:role/CodeDeployServiceRole";
 
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly
-/// as `core/router/src/lib.rs` mounts them. Request authentication is off, as in every
-/// other suite here; the in-process callback CloudFormation makes signs its request either
-/// way (the credential scope is what routes it).
-fn build_router() -> MultiServiceRouter {
+/// The emulator with the services this suite exercises, mounted on ONE engine exactly
+/// as `core/router/src/lib.rs` mounts them, answered beside the engine so a case can
+/// seed the resources of another service the declarations name. Request authentication
+/// is off, as in every other suite here; the in-process callback CloudFormation makes
+/// signs its request either way (the credential scope is what routes it).
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -128,9 +129,103 @@ fn build_router() -> MultiServiceRouter {
         )),
     );
     router.register_service(
-        service_com_amazonaws_codedeploy_codedeploy_20141006::EmulatedService::new(engine),
+        service_com_amazonaws_codedeploy_codedeploy_20141006::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
     );
-    router
+    // A declared deployment group names Amazon EC2 Auto Scaling groups, which
+    // CodeDeploy resolves against that service's own records before it stores the
+    // group, so that service is mounted here and the groups the templates below
+    // name are created through it ([`given_auto_scaling_groups`]).
+    router.register_service(
+        service_com_amazonaws_autoscaling_autoscaling_2011_01_01::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    (router, engine)
+}
+
+/// Call one Amazon EC2 Auto Scaling operation over its awsQuery wire.
+async fn auto_scaling(
+    router: &MultiServiceRouter,
+    action: &str,
+    members: &[(&str, &str)],
+) -> (u16, String) {
+    let mut body = format!("Action={action}&Version=2011-01-01");
+    for (key, value) in members {
+        body.push('&');
+        body.push_str(&form_encode(key));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", "autoscaling.us-east-1.amazonaws.com")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", authorization("autoscaling", "us-east-1"))
+        .body(Bytes::from(body))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, String::from_utf8_lossy(response.body()).to_string())
+}
+
+/// Create the Auto Scaling groups `names` through Amazon EC2 Auto Scaling's own
+/// `CreateAutoScalingGroup`, so a deployment group a template declares may name
+/// them.
+///
+/// A group launches from a LAUNCH TEMPLATE, which is one of Amazon EC2's resources,
+/// so the template is put in that service's own store through its own writer first:
+/// this suite is about the template's mapping onto CodeDeploy's resources, not about
+/// how a launch template comes to exist.
+async fn given_auto_scaling_groups(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    names: &[&str],
+) {
+    let template = "codedeploy-stack-lt";
+    {
+        let ec2 = service_com_amazonaws_ec2_amazonec2::state::service_state(&**engine)
+            .expect("the EC2 store is on this engine");
+        let mut store = ec2.lock();
+        if store.launch_template_id_for_name(template).is_none() {
+            store.insert_launch_template(
+                service_com_amazonaws_ec2_amazonec2::state::LaunchTemplateSpec {
+                    name: template.to_string(),
+                    created_by: engine::emulator_arn("iam", "", "root"),
+                    create_time: std::time::SystemTime::now(),
+                    tags: Vec::new(),
+                    operator: None,
+                    version_description: None,
+                    data: service_com_amazonaws_ec2_amazonec2::ops::types::RequestLaunchTemplateData {
+                        image_id: Some("ami-0123456789abcdef0".to_string()),
+                        instance_type: Some("t3.micro".to_string()),
+                        ..Default::default()
+                    },
+                },
+            );
+        }
+    }
+    for name in names {
+        let (status, body) = auto_scaling(
+            router,
+            "CreateAutoScalingGroup",
+            &[
+                ("AutoScalingGroupName", name),
+                ("LaunchTemplate.LaunchTemplateName", template),
+                ("MinSize", "0"),
+                ("MaxSize", "1"),
+                ("DesiredCapacity", "0"),
+                ("AvailabilityZones.member.1", "us-east-1a"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "CreateAutoScalingGroup for {name} must succeed, got {status}: {body}"
+        );
+    }
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service` in `region`, which
@@ -825,7 +920,8 @@ fn reported_name(
 /// template declared, and deleting the stack deletes them there.
 #[tokio::test]
 async fn a_stack_provisions_the_codedeploy_resources_its_template_declares() {
-    let router = build_router();
+    let (router, engine) = build_router();
+    given_auto_scaling_groups(&router, &engine, &["asg-blue", "asg-green"]).await;
 
     for (index, row) in rows().into_iter().enumerate() {
         let case = row.case;
@@ -1135,7 +1231,7 @@ async fn a_stack_provisions_the_codedeploy_resources_its_template_declares() {
 /// would reject: `ApplicationName` is the other half of a group's identity.
 #[tokio::test]
 async fn a_deployment_group_declaring_no_application_fails_the_stack() {
-    let router = build_router();
+    let (router, _engine) = build_router();
     let case = "a deployment group declaration with no ApplicationName";
     let region = "us-west-1";
     let template = json!({
@@ -1205,7 +1301,7 @@ async fn a_deployment_group_declaring_no_application_fails_the_stack() {
 /// not happen.
 #[tokio::test]
 async fn a_deployment_group_the_owning_service_refuses_fails_the_stack() {
-    let router = build_router();
+    let (router, _engine) = build_router();
     let case = "a group declared under an application nothing holds";
     let region = "eu-central-1";
 

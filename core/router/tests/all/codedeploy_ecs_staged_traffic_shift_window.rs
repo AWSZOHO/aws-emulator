@@ -740,6 +740,14 @@ async fn stage_the_production_route(row: &Row) {
                     "action": "TERMINATE",
                     "terminationWaitTimeInMinutes": 0,
                 },
+                // A blue/green configuration a deployment group may carry has to
+                // say when the replacement task set starts taking the production
+                // traffic; continuing straight away is the option that leaves this
+                // case about the shift window itself.
+                "deploymentReadyOption": {
+                    "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+                    "waitTimeInMinutes": 0,
+                },
             },
             "ecsServices": [{ "clusterName": CLUSTER, "serviceName": SERVICE }],
             "loadBalancerInfo": {

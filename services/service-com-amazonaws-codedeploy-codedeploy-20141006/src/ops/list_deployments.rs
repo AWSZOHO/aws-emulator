@@ -193,6 +193,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // A filter the request SENDS has to filter on something: an `externalId`
+        // present while naming no external resource
+        // ([`crate::state::external_id`]) asks for a filter on nothing, so it is
+        // refused with this operation's own `InvalidExternalIdException` rather
+        // than ignored and answered with an unfiltered listing.
+        if let Some(message) =
+            crate::state::external_id::empty_filter_refusal(input.external_id.as_deref())
+        {
+            return Err(
+                ListDeploymentsErrorModeled::InvalidExternalIdException(
+                    InvalidExternalIdException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
         // The two filters are a PAIR: "If applicationName is specified, then
         // deploymentGroupName must be specified. If it is not specified, then
         // deploymentGroupName must not be specified"

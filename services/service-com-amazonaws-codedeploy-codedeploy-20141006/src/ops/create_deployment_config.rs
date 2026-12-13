@@ -306,11 +306,55 @@ fn increment_fault(member: &str, percentage: i32, interval: i32) -> Option<Strin
     })
 }
 
+/// `InvalidZonalDeploymentConfigurationException` (HTTP 400): the sentence a
+/// per-zone `FLEET_PERCENT` value outside the share of a zone's fleet it can mean
+/// is refused with.
+///
+/// Entirely fixed text: it names the setting, the type it was configured with and
+/// the range that type leaves, so the rejected value does not appear in it. The
+/// per-zone minimum is a share of ONE Availability Zone's instances that has to
+/// remain available while the deployment runs there, so it has to leave something
+/// available (a positive share) and something to deploy to (less than the whole
+/// zone) — unlike the configuration's own `minimumHealthyHosts`, which is a bound
+/// on the whole fleet and takes each end of the percentage range.
+const PER_ZONE_PERCENT_OUT_OF_RANGE: &str =
+    "The value of the 'Minimum health hosts per zone' setting when configured with a 'Type' \
+     value of 'FLEET_PERCENT' must be positive and less than 100.";
+
+/// `InvalidComputePlatformException` (HTTP 400): the sentence a `zonalConfig` on a
+/// compute platform that has no instance fleet to go round one zone at a time is
+/// refused with.
+///
+/// Entirely fixed text: it names the kind of deployment the member describes and
+/// the platform that performs it, so the platform the request named does not stand
+/// in it.
+const ZONAL_NEEDS_AN_INSTANCE_FLEET: &str =
+    "Zonal deployments are only supported with EC2 deployments.";
+
+/// The longest monitor duration a `zonalConfig` may wait, in seconds: the service
+/// bounds each of its two durations at TWELVE HOURS, which the sentence a longer
+/// one is refused with states ([`monitor_duration_out_of_range`]).
+const MAX_MONITOR_DURATION_SECONDS: i64 = 12 * 60 * 60;
+
+/// The sentence a zonal monitor duration outside the wait it can describe is
+/// refused with.
+///
+/// Fixed text but for the MEMBER it is about — the two durations carry the same
+/// bounds and each names itself — and the rejected value does not appear in it: the
+/// sentence states the rule the value broke, which is the same rule at either end.
+fn monitor_duration_out_of_range(member: &str) -> String {
+    format!(
+        "The value of the '{member}' setting must not be negative and must not exceed 12 hours."
+    )
+}
+
 /// Why a `zonalConfig` is not one CodeDeploy accepts, or `None` when it is.
 ///
 /// Both monitor durations are "a period of time, in seconds, that CodeDeploy must
-/// wait", so neither can be negative, and the per-zone minimum is the same (type,
-/// value) pair as `minimumHealthyHosts`.
+/// wait", so neither can be negative nor longer than the service waits at all
+/// ([`MAX_MONITOR_DURATION_SECONDS`]), and the per-zone minimum is the same (type,
+/// value) pair as `minimumHealthyHosts` — read with the per-zone range its own
+/// setting carries ([`PER_ZONE_PERCENT_OUT_OF_RANGE`]).
 fn zonal_config_fault(config: &ZonalConfig) -> Option<String> {
     for (member, seconds) in [
         (
@@ -322,13 +366,19 @@ fn zonal_config_fault(config: &ZonalConfig) -> Option<String> {
             config.monitor_duration_in_seconds,
         ),
     ] {
-        if let Some(value) = seconds.filter(|value| *value < 0) {
-            return Some(format!(
-                "{member} {value} is not a period of time in seconds: it cannot be negative"
-            ));
+        if seconds.is_some_and(|value| !(0..=MAX_MONITOR_DURATION_SECONDS).contains(&value)) {
+            return Some(monitor_duration_out_of_range(member));
         }
     }
     config.minimum_healthy_hosts_per_zone.as_ref().and_then(|per_zone| {
+        // A per-zone `FLEET_PERCENT` share has to leave instances available in
+        // the zone and instances to deploy to, so each end of the percentage
+        // range is outside it; every other reading of the pair is the one
+        // `minimumHealthyHosts` gets.
+        if per_zone.r#type.as_deref() == Some(FLEET_PERCENT) {
+            return (!(1..=99).contains(&per_zone.value))
+                .then(|| PER_ZONE_PERCENT_OUT_OF_RANGE.to_string());
+        }
         healthy_hosts_fault(
             "minimumHealthyHostsPerZone",
             "minimum healthy hosts per zone",
@@ -457,15 +507,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if let Some(zonal) = &input.zonal_config {
-            let fault = if on_instance_fleet {
-                zonal_config_fault(zonal)
-            } else {
-                Some(format!(
-                    "zonalConfig deploys to one Availability Zone of instances at a time, so it \
-                     does not apply to a {compute_platform} deployment configuration"
-                ))
-            };
-            if let Some(message) = fault {
+            // A zonal deployment goes round one Availability Zone of INSTANCES at
+            // a time, so the member is admissible only on the compute platform
+            // that has such a fleet: a configuration of any other platform is
+            // refused for the PLATFORM — `InvalidComputePlatformException`, which
+            // is what the request got wrong — rather than for the contents of the
+            // member, which are never read for it.
+            if !on_instance_fleet {
+                return Err(
+                    CreateDeploymentConfigErrorModeled::InvalidComputePlatformException(
+                        InvalidComputePlatformException {
+                            message: Some(ZONAL_NEEDS_AN_INSTANCE_FLEET.to_string()),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            if let Some(message) = zonal_config_fault(zonal) {
                 return Err(
                     CreateDeploymentConfigErrorModeled::InvalidZonalDeploymentConfigurationException(
                         InvalidZonalDeploymentConfigurationException {

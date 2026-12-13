@@ -18,6 +18,12 @@
 //! the request is accepted, and it is the DEPLOYMENT that fails on it once it
 //! reads what the content declares (`super::appspec`).
 //!
+//! The S3 form, which names an OBJECT, has to address one: `bucket`, `key` and
+//! `bundleType` say which bucket it is in, which key it is at and which form the
+//! artifacts are packaged in (`smithy_query(query="shape",shape="S3Location")`),
+//! so a location stating fewer than all three addresses no artifact and is
+//! refused where it is read, exactly as an inline form stating nothing is.
+//!
 //! Every operation taking a `revision` — the one that deploys it, the one that
 //! registers it, and the two that read one back — asks here, so the same request
 //! earns the same refusal whichever of them it was sent to.
@@ -34,6 +40,9 @@ pub enum Refusal {
     NoLocation,
     /// The revision is an inline one stating neither its content nor its digest.
     EmptyInlineContent,
+    /// The revision names an S3 object without saying all of which bucket it is
+    /// in, which key it is at and which form it is packaged in.
+    IncompleteS3Location,
 }
 
 /// The sentence `refusal` is answered with. Fixed text in both cases: neither
@@ -47,6 +56,7 @@ pub fn message(refusal: Refusal) -> &'static str {
              AppSpec content location"
         }
         Refusal::EmptyInlineContent => "Content and Sha256 value of the string can't both be empty",
+        Refusal::IncompleteS3Location => "Bucket, Key and BundleType must be specified",
     }
 }
 
@@ -57,7 +67,22 @@ pub fn message(refusal: Refusal) -> &'static str {
 /// naming an artifact elsewhere carries no inline document to be empty, and an
 /// inline member beside such a location is not what that revision is read from.
 pub fn key(revision: &RevisionLocation) -> Result<String, Refusal> {
-    if revision.s3_location.is_none() && revision.git_hub_location.is_none() {
+    if let Some(s3) = revision.s3_location.as_ref() {
+        // An S3 revision is an OBJECT, and all three of `bucket`, `key` and
+        // `bundleType` are what say which object and how it is read
+        // (`smithy_query(query="shape",shape="S3Location")`): the bucket it is
+        // in, the key it is at, and the file type the artifacts are packaged in,
+        // which is how the bundle is unpacked ([`super::revision_bundle`]). A
+        // location missing any of them addresses no artifact, so it is refused
+        // here rather than taken for a revision — the same reading every
+        // operation taking a revision gets.
+        if !states(s3.bucket.as_deref())
+            || !states(s3.key.as_deref())
+            || !states(s3.bundle_type.as_deref())
+        {
+            return Err(Refusal::IncompleteS3Location);
+        }
+    } else if revision.git_hub_location.is_none() {
         // The inline forms in the precedence `super::revision_key` reads them in,
         // so the member asked about is the member the identity is cut from.
         let inline = revision
@@ -189,12 +214,13 @@ mod tests {
                 Some(Refusal::NoLocation),
             ),
             (
-                "an S3 location, which carries no inline document",
+                "an S3 location addressing an object, which carries no inline document",
                 RevisionLocation {
                     revision_type: Some("S3".to_string()),
                     s3_location: Some(S3Location {
                         bucket: Some("artifacts".to_string()),
                         key: Some("app.zip".to_string()),
+                        bundle_type: Some("zip".to_string()),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -225,6 +251,96 @@ mod tests {
         }
     }
 
+    /// An `S3Location` carrying exactly the members the row names.
+    fn s3(
+        bucket: Option<&str>,
+        key: Option<&str>,
+        bundle_type: Option<&str>,
+    ) -> RevisionLocation {
+        RevisionLocation {
+            revision_type: Some("S3".to_string()),
+            s3_location: Some(S3Location {
+                bucket: bucket.map(str::to_string),
+                key: key.map(str::to_string),
+                bundle_type: bundle_type.map(str::to_string),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_s3_revision_that_addresses_no_object_is_refused() {
+        // Rows differ along WHICH of the three members addressing the object the
+        // location leaves out, and along whether it was omitted or sent empty;
+        // the bundle types are `BundleType`'s own values
+        // (`smithy_query(query="shape",shape="BundleType")`: tar | tgz | zip |
+        // YAML | JSON).
+        let cases: &[(&str, RevisionLocation, Option<Refusal>)] = &[
+            (
+                "all three members",
+                s3(Some("artifacts"), Some("prod/app.zip"), Some("zip")),
+                None,
+            ),
+            (
+                "all three, the bundle a YAML document",
+                s3(Some("artifacts"), Some("prod/appspec.yaml"), Some("YAML")),
+                None,
+            ),
+            (
+                "no bundle type",
+                s3(Some("artifacts"), Some("prod/app.zip"), None),
+                Some(Refusal::IncompleteS3Location),
+            ),
+            (
+                // Unreachable through the boundary, which refuses a value outside
+                // `BundleType`'s set before any handler runs; stated so a member
+                // the boundary stops bounding is still refused here.
+                "an empty bundle type",
+                s3(Some("artifacts"), Some("prod/app.zip"), Some("")),
+                Some(Refusal::IncompleteS3Location),
+            ),
+            (
+                "no key",
+                s3(Some("artifacts"), None, Some("tgz")),
+                Some(Refusal::IncompleteS3Location),
+            ),
+            (
+                "an empty key",
+                s3(Some("artifacts"), Some(""), Some("tgz")),
+                Some(Refusal::IncompleteS3Location),
+            ),
+            (
+                "no bucket",
+                s3(None, Some("prod/app.tar"), Some("tar")),
+                Some(Refusal::IncompleteS3Location),
+            ),
+            (
+                "an empty bucket",
+                s3(Some(""), Some("prod/app.tar"), Some("tar")),
+                Some(Refusal::IncompleteS3Location),
+            ),
+            (
+                "the bucket alone",
+                s3(Some("artifacts"), None, None),
+                Some(Refusal::IncompleteS3Location),
+            ),
+            (
+                "an S3 location stating nothing at all",
+                s3(None, None, None),
+                Some(Refusal::IncompleteS3Location),
+            ),
+        ];
+
+        for (case, revision, expected) in cases {
+            let answered = key(revision).err();
+            assert_eq!(
+                &answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_refusals_carry_their_own_sentence() {
         let empty = message(Refusal::EmptyInlineContent);
@@ -237,6 +353,12 @@ mod tests {
         assert_ne!(
             no_location, empty,
             "case the two refusals: each states its own cause, got {no_location:?}"
+        );
+        let incomplete = message(Refusal::IncompleteS3Location);
+        assert_eq!(
+            incomplete, "Bucket, Key and BundleType must be specified",
+            "case the S3 location addressing no object: expected the sentence naming the three \
+             members, got {incomplete:?}"
         );
     }
 }

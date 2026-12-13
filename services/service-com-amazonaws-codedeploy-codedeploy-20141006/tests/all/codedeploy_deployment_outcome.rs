@@ -30,6 +30,7 @@ async fn group_with(emulator: &Emulator, application: &str, platform: &str, extr
         request[member] = value;
     }
     crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
+    emulator.given_auto_scaling_groups_of(&request).await;
     emulator.ok("CreateDeploymentGroup", request).await;
 }
 

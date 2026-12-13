@@ -204,12 +204,21 @@ fn blue_green_style() -> Value {
 
 /// A `blueGreenDeploymentConfiguration` that takes `action` on the original
 /// instances after `minutes` of waiting.
+///
+/// It states its `deploymentReadyOption` as well, because a configuration a
+/// deployment group may carry has to say when the replacement environment starts
+/// taking traffic; the option that reroutes it straight away is the one that
+/// leaves each case here about the termination wait alone.
 fn blue_green_config(action: &str, minutes: i32) -> Value {
     json!({
         "terminateBlueInstancesOnDeploymentSuccess": {
             "action": action,
             "terminationWaitTimeInMinutes": minutes,
-        }
+        },
+        "deploymentReadyOption": {
+            "actionOnTimeout": "CONTINUE_DEPLOYMENT",
+            "waitTimeInMinutes": 0,
+        },
     })
 }
 
