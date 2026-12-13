@@ -349,17 +349,62 @@ pub fn asset_bundle_import_job_limit_message(aws_account_id: &str, max: usize) -
     )
 }
 
+/// What a request did with a pair of members of which exactly one must be set.
+///
+/// The two ways such a pair can be wrong are distinct negative classes, and QuickSight
+/// words them differently, so the class is what the message is rendered from
+/// ([`exclusive_members_message`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExclusiveMembers {
+    /// The request set neither member, so it named nothing.
+    Neither,
+    /// The request set both members, so it named two things where one was asked for.
+    Both,
+}
+
+/// The refusal QuickSight reports for a pair of members of which exactly one must be set,
+/// when a request set neither of them or both.
+///
+/// Both halves of this wording are fixed text: the service states, of the two members it
+/// names, whether they are `null` in the request or `present` in it, and then what the
+/// caller must do about it — add one, or remove one. Nothing of the request's own values
+/// appears, because the members themselves are what is wrong; the only variable parts are
+/// the two member names, each stated as the service spells it. The member stated FIRST is
+/// the one the service names first.
+pub fn exclusive_members_message(first: &str, second: &str, stated: ExclusiveMembers) -> String {
+    match stated {
+        ExclusiveMembers::Neither => format!(
+            "Both {first} and {second} are null in the request - one or the other must be set"
+        ),
+        ExclusiveMembers::Both => format!(
+            "Both {first} and {second} are present in the request - only one should be set"
+        ),
+    }
+}
+
+/// The `S3Uri` member of an import source, as the service's own refusal spells it: the
+/// service words this pair about an asset bundle INPUT source whatever the modelled shape
+/// of the request member is called.
+const ASSET_BUNDLE_IMPORT_SOURCE_S3_URI: &str = "AssetBundleInputSource.S3Uri";
+
+/// The `Body` member of an import source, spelled as [`ASSET_BUNDLE_IMPORT_SOURCE_S3_URI`]
+/// is.
+const ASSET_BUNDLE_IMPORT_SOURCE_BODY: &str = "AssetBundleInputSource.Body";
+
 /// The refusal `StartAssetBundleImportJob` reports for an `AssetBundleImportSource` that
-/// names no file to import.
+/// names no file to import, or two.
 ///
 /// The member documents two ways to provide the file — the zip's bytes in `Body`, or the
-/// `S3Uri` of an object holding it — and a source that states neither names nothing to
-/// import, so the sentence names the member and the rule it broke, the way every refusal of
-/// a member's own rule in this service is worded ([`asset_bundle_resource_arn_message`]).
-pub fn asset_bundle_import_source_message() -> String {
-    "Invalid AssetBundleImportSource. Exactly one of Body and S3Uri must name the asset \
-     bundle file to import"
-        .to_string()
+/// `S3Uri` of an object holding it — so a source that states neither names nothing to
+/// import and one that states both names no single file either. Those are two distinct
+/// classes on one error code, so each gets its own text
+/// ([`exclusive_members_message`]), with the `S3Uri` named before the `Body`.
+pub fn asset_bundle_import_source_message(stated: ExclusiveMembers) -> String {
+    exclusive_members_message(
+        ASSET_BUNDLE_IMPORT_SOURCE_S3_URI,
+        ASSET_BUNDLE_IMPORT_SOURCE_BODY,
+        stated,
+    )
 }
 
 /// The refusal QuickSight reports for an identifier whose value lies outside the grammar

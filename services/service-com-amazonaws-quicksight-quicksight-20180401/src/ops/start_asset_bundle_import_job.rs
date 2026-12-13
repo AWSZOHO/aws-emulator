@@ -224,17 +224,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Where the file comes from is the one thing about the request that can be judged
         // before any job exists: the member documents the two ways to provide it, and a
-        // source that names neither names nothing to import.
-        let Some(source) = ImportSource::named_by(&input.asset_bundle_import_source) else {
-            return Err(
-                StartAssetBundleImportJobErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(crate::state::asset_bundle_import_source_message()),
-                        request_id: Some(request_id),
-                    },
-                )
-                .into(),
-            );
+        // source that names neither names nothing to import, while one that names both
+        // names no single file. The two are distinct negative classes of the member, and
+        // the message is the only thing telling them apart on this error, so each is
+        // reported with its own text.
+        let source = match ImportSource::named_by(&input.asset_bundle_import_source) {
+            Ok(source) => source,
+            Err(stated) => {
+                return Err(
+                    StartAssetBundleImportJobErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            message: Some(crate::state::asset_bundle_import_source_message(stated)),
+                            request_id: Some(request_id),
+                        },
+                    )
+                    .into(),
+                );
+            }
         };
         // An `S3Uri` names an object of the account's own object storage, which is read over
         // this emulator's in-process hop — before any store guard is taken, because it
@@ -472,13 +478,18 @@ enum ImportSource {
 }
 
 impl ImportSource {
-    /// The file `source` names, or `None` when it names none: the member is "set to either
-    /// `Body` or `S3Uri`", so a source stating both names no one file either.
-    fn named_by(source: &AssetBundleImportSource) -> Option<Self> {
+    /// The file `source` names — or, when it names no one file, WHICH of the two ways it
+    /// broke the member's rule: the member is "set to either `Body` or `S3Uri`", so a
+    /// source stating neither and a source stating both are each wrong, and differently
+    /// so.
+    fn named_by(
+        source: &AssetBundleImportSource,
+    ) -> Result<Self, crate::state::ExclusiveMembers> {
         match (&source.body, &source.s3_uri) {
-            (Some(body), None) => Some(Self::Body(body.clone())),
-            (None, Some(s3_uri)) => Some(Self::S3Uri(s3_uri.clone())),
-            _ => None,
+            (Some(body), None) => Ok(Self::Body(body.clone())),
+            (None, Some(s3_uri)) => Ok(Self::S3Uri(s3_uri.clone())),
+            (None, None) => Err(crate::state::ExclusiveMembers::Neither),
+            (Some(_), Some(_)) => Err(crate::state::ExclusiveMembers::Both),
         }
     }
 

@@ -1324,49 +1324,11 @@ async fn a_failed_import_undoes_its_asset_changes_only_where_the_request_asked_f
     }
 }
 
-#[tokio::test]
-async fn a_source_that_names_no_one_file_is_refused() {
-    let (router, _engine) = emulator();
-    let expected_message =
-        "Invalid AssetBundleImportSource. Exactly one of Body and S3Uri must name the asset \
-         bundle file to import";
-    // (case, the source the request carries)
-    let rows: [(&str, Value); 2] = [
-        ("a source that states neither member", json!({})),
-        (
-            "a source that states both",
-            json!({
-                "Body": aws_smithy_types::base64::encode(b"PK\x03\x04"),
-                "S3Uri": "s3://bundles/everything.qs",
-            }),
-        ),
-    ];
-    for (case, source) in rows {
-        let (status, body) = start_import(
-            &router,
-            ACCOUNT,
-            &json!({
-                "AssetBundleImportJobId": "import-no-source",
-                "AssetBundleImportSource": source,
-            }),
-        )
-        .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected 400, got {status} with {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "InvalidParameterValueException",
-            "case {case:?}: the refusal must be the modelled one: {body}"
-        );
-        assert_eq!(
-            body["Message"],
-            json!(expected_message),
-            "case {case:?}: the refusal must name the member and its rule: {body}"
-        );
-    }
-}
+// A source that names no one file — neither of its two members, or both of them — needs
+// only QuickSight to refuse it, so the table that drives both of those negative classes,
+// their two distinct texts and the absence of any job record lives in that service's own
+// crate, as
+// `services/service-com-amazonaws-quicksight-quicksight-20180401/tests/all/asset_bundle_import_source.rs`.
 
 #[tokio::test]
 async fn a_file_that_is_not_an_asset_bundle_fails_the_job() {
