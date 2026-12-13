@@ -221,9 +221,10 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// Record every application the request names as belonging to the wave, answering how
     /// many memberships that CHANGED.
     ///
-    /// Membership is the application record's one wave (see [`Application::wave_id`]), so
-    /// an application already in another wave moves into this one and an application
-    /// already in this one is left exactly as it is — which is what makes a repeat of the
+    /// Membership is the application record's one wave (see [`Application::wave_id`]), and
+    /// an application belongs to ONE wave: one already in ANOTHER wave conflicts with the
+    /// request ([`application_already_in_another_wave`]) rather than moving, and one
+    /// already in THIS wave is left exactly as it is — which is what makes a repeat of the
     /// same request change nothing. `at` is the instant a membership that did change
     /// records as the application's `lastModifiedDateTime`.
     pub fn associate_applications_with_wave(
@@ -233,16 +234,23 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         application_ids: &[String],
         at: &str,
     ) -> Result<usize, WaveMembershipRefusal> {
-        let targets = self.membership_targets(account_id, wave_id, application_ids)?;
+        let targets = self.membership_targets(
+            account_id,
+            wave_id,
+            application_ids,
+            WaveMembershipChange::Join,
+        )?;
         Ok(self.set_wave_membership(&targets, Some(wave_id), at))
     }
 
     /// Take every application the request names out of the wave, answering how many
     /// memberships that CHANGED.
     ///
-    /// Only an application this wave actually holds leaves it: one in ANOTHER wave keeps
-    /// that wave, and one in no wave stays in none, so a repeat of the same request — and
-    /// a request naming an application that was never in the wave — changes nothing.
+    /// Only an application this wave actually holds can leave it: one in ANOTHER wave, and
+    /// one in no wave at all, is not a membership there is anything to clear, so the
+    /// request conflicts with the application's current state
+    /// ([`application_not_in_wave`]) instead of answering a success for a membership that
+    /// never existed.
     pub fn disassociate_applications_from_wave(
         &mut self,
         account_id: &str,
@@ -250,33 +258,33 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         application_ids: &[String],
         at: &str,
     ) -> Result<usize, WaveMembershipRefusal> {
-        let targets = self.membership_targets(account_id, wave_id, application_ids)?;
-        let held: Vec<String> = targets
-            .into_iter()
-            .filter(|application_id| {
-                self.applications
-                    .get(application_id)
-                    .is_some_and(|application| {
-                        application.wave_id.as_deref() == Some(wave_id)
-                    })
-            })
-            .collect();
-        Ok(self.set_wave_membership(&held, None, at))
+        let targets = self.membership_targets(
+            account_id,
+            wave_id,
+            application_ids,
+            WaveMembershipChange::Leave,
+        )?;
+        Ok(self.set_wave_membership(&targets, None, at))
     }
 
     /// The applications a membership change may touch: every one the request named,
     /// resolved in `account_id` and deduplicated, with the wave resolved first.
     ///
     /// Nothing is written from here, so a request naming one id the account holds no
-    /// record of is refused with NOTHING changed rather than half applied. A resource
-    /// this account does not hold is missing, and an ARCHIVED wave or application
-    /// conflicts with the request: an archived record is not modifiable, the same rule
-    /// `UpdateApplication` refuses an edit to an archived application by.
+    /// record of is refused with NOTHING changed rather than half applied. The three
+    /// questions are asked in passes over the WHOLE list, so what a request is told about
+    /// does not depend on which id came first: every id must name a record this account
+    /// holds (`ResourceNotFoundException`), then no record it names may be ARCHIVED — an
+    /// archived record is not modifiable, the same rule `UpdateApplication` refuses an
+    /// edit to an archived application by — and then each application must already be in
+    /// the membership the change needs, as [`WaveMembershipChange::refusal_for`] states it
+    /// for each direction.
     fn membership_targets(
         &self,
         account_id: &str,
         wave_id: &str,
         application_ids: &[String],
+        change: WaveMembershipChange,
     ) -> Result<Vec<String>, WaveMembershipRefusal> {
         let wave = self
             .wave_of(account_id, wave_id)
@@ -285,20 +293,33 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             return Err(WaveMembershipRefusal::Conflict(wave_archived(wave_id)));
         }
         let mut targets: Vec<String> = Vec::with_capacity(application_ids.len());
+        let mut named: Vec<&Application> = Vec::with_capacity(application_ids.len());
         for application_id in application_ids {
             let application = self
                 .application_of(account_id, application_id)
                 .ok_or_else(|| {
                     WaveMembershipRefusal::NotFound(application_not_found(application_id))
                 })?;
-            if application.is_archived() {
-                return Err(WaveMembershipRefusal::Conflict(application_archived(
-                    application_id,
-                )));
-            }
             // The same id twice in one list names one application, so it is placed once.
             if !targets.iter().any(|known| known == application_id) {
                 targets.push(application_id.clone());
+                named.push(application);
+            }
+        }
+        for application in &named {
+            if application.is_archived() {
+                return Err(WaveMembershipRefusal::Conflict(application_archived(
+                    &application.application_id,
+                )));
+            }
+        }
+        for application in &named {
+            if let Some(conflict) = change.refusal_for(
+                wave_id,
+                &application.application_id,
+                application.wave_id.as_deref(),
+            ) {
+                return Err(WaveMembershipRefusal::Conflict(conflict));
             }
         }
         Ok(targets)
@@ -330,6 +351,99 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             changed += 1;
         }
         changed
+    }
+}
+
+/// Which direction a membership change asks for, and therefore which membership the
+/// application must already be in for the request to be servable.
+///
+/// An application belongs to ONE wave, so each direction has exactly one state it
+/// conflicts with: joining conflicts with a membership of ANOTHER wave, and leaving
+/// conflicts with anything other than a membership of the wave the request names. The two
+/// operations share one resolution pass ([
+/// `ComAmazonawsMgnApplicationmigrationserviceState::membership_targets`]), so the
+/// direction is what the pass is given rather than a second pass per operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveMembershipChange {
+    /// `AssociateApplications`: the application is to belong to the wave named.
+    Join,
+    /// `DisassociateApplications`: the application is to stop belonging to it.
+    Leave,
+}
+
+impl WaveMembershipChange {
+    /// The modelled conflict for asking this change of an application whose wave is
+    /// `held`, or `None` when the change is servable (including when it has nothing left
+    /// to do, which is what makes a repeat of the request change nothing).
+    fn refusal_for(
+        self,
+        wave_id: &str,
+        application_id: &str,
+        held: Option<&str>,
+    ) -> Option<ConflictException> {
+        match self {
+            // Already in this wave: nothing to do, which is a success. In another wave:
+            // the single-wave-per-application invariant is what the request breaks.
+            Self::Join if held.is_some_and(|held| held != wave_id) => {
+                Some(application_already_in_another_wave(application_id))
+            }
+            Self::Leave if held != Some(wave_id) => {
+                Some(application_not_in_wave(application_id, wave_id))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The sentence Application Migration Service words an association that would put an
+/// application in a second wave with: WHOLLY fixed text, carrying no part of the request —
+/// the application it is about is named by the `errors` entry beside it.
+const APPLICATION_ALREADY_IN_ANOTHER_WAVE_MESSAGE: &str =
+    "Application is already associated with another wave.";
+
+/// What the `errors` entry of that refusal states the failure IS: the service's own
+/// identifier for the condition, which it reports in place of prose.
+const APPLICATION_ALREADY_IN_ANOTHER_WAVE_DETAIL: &str =
+    "ErrorMessages.APPLICATION_ALREADY_ASSOCIATED_WITH_WAVE";
+
+/// The modelled refusal for associating an application that already belongs to ANOTHER
+/// wave: an application belongs to one wave, so the request conflicts with the membership
+/// the application already has.
+///
+/// The per-resource half of the refusal travels in `errors`, which names the application
+/// at fault and its kind; the top-level message is the fixed sentence for the condition.
+pub fn application_already_in_another_wave(application_id: &str) -> ConflictException {
+    ConflictException {
+        message: Some(APPLICATION_ALREADY_IN_ANOTHER_WAVE_MESSAGE.to_string()),
+        code: None,
+        resource_id: None,
+        resource_type: None,
+        errors: Some(vec![ErrorDetails {
+            message: Some(APPLICATION_ALREADY_IN_ANOTHER_WAVE_DETAIL.to_string()),
+            // Stated and empty: the detail carries no code of its own.
+            code: Some(String::new()),
+            resource_id: Some(application_id.to_string()),
+            resource_type: Some(APPLICATION_RESOURCE_TYPE.to_string()),
+        }]),
+    }
+}
+
+/// The modelled refusal for disassociating an application the named wave does not hold —
+/// one in another wave, or one in no wave at all: there is no membership to clear, so the
+/// request conflicts with the application's current state rather than answering a success
+/// for a membership that never existed.
+///
+/// The sentence names both ids the request paired, taken from the request itself, and the
+/// refusal carries no `errors`: the condition is about the pair, not about one resource.
+pub fn application_not_in_wave(application_id: &str, wave_id: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "Application {application_id} is not associated with wave {wave_id}."
+        )),
+        code: None,
+        resource_id: None,
+        resource_type: None,
+        errors: None,
     }
 }
 

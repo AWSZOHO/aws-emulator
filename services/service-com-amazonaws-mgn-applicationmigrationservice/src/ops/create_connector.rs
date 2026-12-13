@@ -12,9 +12,13 @@
 //! check, so a malformed `ssmInstanceID` and a well-formed one on an uninitialized
 //! account surface two different refusals.
 //!
-//! The operation is `@idempotent` and models no idempotency token, so a repeat of a
-//! request every member of which matches a stored connector answers that connector
-//! rather than minting a second one.
+//! A connector name identifies a connector within its account, and so does the SSM
+//! instance it runs commands on, and the operation models no idempotency token: a create
+//! under a name the account already holds is refused with `ConflictException` (409) and
+//! the code `ConnectorNameAlreadyExists`, and one naming an instance a connector already
+//! runs on with the same status and the code for that condition. `ConflictException` is a
+//! shape the SERVICE models that this operation does not list, so it is widened in
+//! through `extra_errors` below.
 //!
 //! The store is bounded by `crate::state::CONNECTOR_QUOTA` and refuses past it with the
 //! modelled `ValidationException` (400) — the only client refusal this operation models
@@ -106,12 +110,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // answer when the engine carries no store for this service.
 #[smithy_macros::operation_error(
     "com.amazonaws.mgn#CreateConnector",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ConflictException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum CreateConnectorErrorModeled {
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
 }
 
@@ -196,25 +201,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tags: std::collections::BTreeMap<String, String> =
             input.tags.clone().unwrap_or_default().into_iter().collect();
 
-        // `@idempotent` with no idempotency token: a request every member of which
-        // matches a stored connector is a replay of that connector.
-        if let Some(existing) = store.connectors_of(&account).into_iter().find(|connector| {
-            connector.matches_request(
-                &input.name,
-                &input.ssm_instance_id,
-                input.ssm_command_config.as_ref(),
-                &tags,
-            )
-        }) {
-            let replayed = existing.to_shape();
+        // Two members identify a connector within its account, and the operation carries
+        // no idempotency token, so a create naming either of them conflicts with the
+        // connector holding it rather than minting a second one. The SSM INSTANCE is
+        // read first: a request whose name and instance are both taken is refused about
+        // the instance.
+        if store
+            .connector_on_ssm_instance(&account, &input.ssm_instance_id)
+            .is_some()
+        {
             crate::state::audit(
                 ctx.parts(),
                 Self::NAME,
                 &account,
-                &existing.connector_id,
-                "replayed",
+                &input.ssm_instance_id,
+                "refused: ConflictException",
             );
-            return Ok(replayed);
+            return Err(CreateConnectorErrorModeled::ConflictException(
+                crate::state::connector_ssm_instance_in_use(),
+            )
+            .into());
+        }
+
+        // The name identifies the connector the same way — and EXACTLY, so two names
+        // differing only in case are two connectors.
+        if store.connector_named(&account, &input.name).is_some() {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.name,
+                "refused: ConflictException",
+            );
+            return Err(CreateConnectorErrorModeled::ConflictException(
+                crate::state::connector_name_in_use(),
+            )
+            .into());
         }
 
         // The store is bounded per account AND in total: see

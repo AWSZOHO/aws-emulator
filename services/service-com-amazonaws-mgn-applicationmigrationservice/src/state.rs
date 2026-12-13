@@ -121,7 +121,7 @@ use crate::ops::types::{
     ApplicationAggregatedStatus, CidrMapping, ConflictException, ConnectorSsmCommandConfig,
     CreateApplicationOutput, CreateConnectorOutput, CreateNetworkMigrationDefinitionOutput,
     CreateReplicationConfigurationTemplateOutput, CreateWaveOutput, DataReplicationInfo,
-    InsightMessage, InternalServerException, LaunchedInstance, LifeCycle,
+    ErrorDetails, InsightMessage, InternalServerException, LaunchedInstance, LifeCycle,
     NetworkMigrationExecution as NetworkMigrationExecutionShape,
     NetworkMigrationInsight as NetworkMigrationInsightShape, NetworkMigrationMappingJobDetails,
     NetworkMigrationMappingJobProgress, NetworkMigrationMappingJobProgressStep,
@@ -499,6 +499,21 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         self.applications
             .get(application_id)
             .filter(|app| app.account_id == account_id)
+    }
+
+    /// The application of `account_id` carrying `name`, compared WITHOUT REGARD TO CASE,
+    /// or `None`.
+    ///
+    /// Within one account an application name identifies the application a caller asked
+    /// for, and the identity is case-insensitive: the recorded refusal of a create whose
+    /// name differs from a stored application's only in case reports that application, so
+    /// two names that differ only in case are one name. The ONE reading of that identity —
+    /// `CreateApplication` refuses a name it finds here, and `UpdateApplication` refuses a
+    /// rename onto one.
+    pub fn application_named(&self, account_id: &str, name: &str) -> Option<&Application> {
+        self.applications_of(account_id)
+            .into_iter()
+            .find(|application| application.name.eq_ignore_ascii_case(name))
     }
 
     /// Mutable access to the application `application_id` names within `account_id`.
@@ -1905,14 +1920,17 @@ const APPLICATION_RESOURCE_TYPE: &str = "Application";
 /// The modelled refusal for a `name` another of the account's applications already
 /// carries: within one account an application name identifies the application a caller
 /// asked for, so a second one under the same name conflicts with it.
+///
+/// The sentence is the one Application Migration Service words this refusal with: fixed
+/// text around the `name` the request asked for, with the application already holding
+/// that name reported in `resourceId` beside it — the only two values the refusal
+/// carries.
 pub fn application_name_in_use(name: &str, application_id: &str) -> ConflictException {
     ConflictException {
-        message: Some(format!(
-            "Application {application_id} already uses the name {name}."
-        )),
+        message: Some(format!("Application with name {name} already exists")),
         code: None,
         resource_id: Some(application_id.to_string()),
-        resource_type: Some(APPLICATION_RESOURCE_TYPE.to_string()),
+        resource_type: None,
         errors: None,
     }
 }
@@ -2140,18 +2158,28 @@ pub fn unresumable_pagination_token() -> ValidationException {
 
 /// The `ValidationExceptionReason` for a request a member of which is not acceptable.
 ///
-/// Taken from the model's own generated value list rather than retyped, so the spelling
-/// cannot drift from the model: [`validation_exception_reason`] fails the build if the
-/// model stops declaring it. The ONE definition of this value for the service — every
-/// handler that words a field validation reaches it here.
-pub const VALIDATION_FIELD_FAILED: &str = validation_exception_reason("fieldValidationFailed");
+/// Application Migration Service carries this member as the model enum entry's NAME
+/// rather than as the value it declares: every recorded refusal of this API shows the
+/// SCREAMING_SNAKE_CASE form in the body (a refused field validation reports
+/// `FIELD_VALIDATION_FAILED`, a refused initialization reports `OTHER`), so that is what
+/// a client branching on `reason` reads. The declared value the name belongs to is
+/// asserted at compile time below, so the pair cannot drift from the model.
+pub const VALIDATION_FIELD_FAILED: &str = "FIELD_VALIDATION_FAILED";
 
 /// The `ValidationExceptionReason` for a request this service cannot serve for a reason
 /// that is NOT about a member of it: the operation is known, the body parsed, and no
 /// field is at fault, so the remaining value the model declares is the one that classifies
-/// it. Taken from the model's own generated value list exactly as
-/// [`VALIDATION_FIELD_FAILED`] is, and the ONE definition of this value for the service.
-pub const VALIDATION_OTHER: &str = validation_exception_reason("other");
+/// it. Carried in the same form as [`VALIDATION_FIELD_FAILED`], and the ONE definition of
+/// this value for the service.
+pub const VALIDATION_OTHER: &str = "OTHER";
+
+/// The model still declares the two reasons the constants above are the wire form of: the
+/// build fails on a model that stops declaring either, rather than leaving this service
+/// answering a reason the model no longer carries.
+const _: (&str, &str) = (
+    validation_exception_reason("fieldValidationFailed"),
+    validation_exception_reason("other"),
+);
 
 /// The `ValidationExceptionReason` value the model spells `wanted`, resolved at compile
 /// time against `ops::types::VALIDATION_EXCEPTION_REASON_VALUES` (generated from the

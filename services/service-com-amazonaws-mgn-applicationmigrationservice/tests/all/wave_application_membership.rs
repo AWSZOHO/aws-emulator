@@ -4,14 +4,17 @@
 //! `DisassociateApplications`.
 //!
 //! THE RULE UNDER TEST: wave membership is a single-valued property of the APPLICATION
-//! record, so associating records the named wave on each named application — one already
-//! in another wave moves, one already in this wave is untouched — and disassociating
-//! clears it on exactly the applications that wave holds. Both answer the modelled empty
-//! success (HTTP 200, a response shape that declares no member), both resolve the wave and
-//! every application in the account the request acts on BEFORE writing anything, refusing
-//! an id that account holds no record of with `ResourceNotFoundException` (404), and both
-//! are `@idempotent`: a repeat of the same request answers the same success and changes
-//! nothing.
+//! record, and an application belongs to ONE wave, so associating records the named wave
+//! on each named application only while none of them belongs to ANOTHER wave — one
+//! already in this wave is untouched, one in another wave is the modelled
+//! `ConflictException` (409) — and disassociating clears it only on applications this wave
+//! actually holds, refusing a pair it does not hold with the same conflict. A served
+//! change answers the modelled empty success (HTTP 200, a response shape that declares no
+//! member), both operations resolve the wave and every application in the account the
+//! request acts on BEFORE writing anything, refusing an id that account holds no record of
+//! with `ResourceNotFoundException` (404), and a repeat of a request that was served
+//! changes nothing — the association is already what it asked for, and the disassociation
+//! has nothing left to clear, which is the conflict.
 //!
 //! The rows differ along what the rule generalises over: how many applications one call
 //! names (one, several, a subset, the modelled maximum), whether the list repeats an id,
@@ -103,6 +106,20 @@ pub(crate) async fn associate(mgn: &Mgn, case: &str, body: &Value) {
 pub(crate) async fn disassociate(mgn: &Mgn, case: &str, body: &Value) {
     let (status, raw) = membership_call(mgn, "DisassociateApplications", body).await;
     assert_empty_success(case, "DisassociateApplications", status, &raw);
+}
+
+/// `operation`, asserting the modelled `ConflictException` (409) a membership the request
+/// cannot be served against is refused with, and answering the refusal body so a caller
+/// can read the wording and the `errors` it carries.
+pub(crate) async fn membership_conflicts(mgn: &Mgn, case: &str, operation: &str, body: &Value) -> Value {
+    let (status, answer) = mgn.call(operation, body).await;
+    assert_eq!(
+        (status, error_code(&answer)),
+        (CONFLICT_STATUS, CONFLICT),
+        "case {case:?}: {operation} expected {CONFLICT_STATUS} {CONFLICT}, got {status} with \
+         {answer:?}"
+    );
+    answer
 }
 
 /// The one application `application_id` names, as `ListApplications` reports it.
@@ -334,7 +351,7 @@ async fn membership_round_trips_through_state_for_every_shape_of_request() {
         );
 
         // The teardown path: disassociating takes exactly those applications back out, and
-        // repeating it changes nothing either.
+        // repeating it is the conflict — there is no membership left to clear.
         disassociate(&mgn, case, &request).await;
         for id in &distinct {
             assert_eq!(
@@ -355,7 +372,19 @@ async fn membership_round_trips_through_state_for_every_shape_of_request() {
             }
             cleared
         };
-        disassociate(&mgn, case, &request).await;
+        let refused =
+            membership_conflicts(&mgn, case, "DisassociateApplications", &request).await;
+        assert_eq!(
+            refused["message"].as_str(),
+            Some(
+                format!(
+                    "Application {} is not associated with wave {wave_id}.",
+                    distinct[0]
+                )
+                .as_str()
+            ),
+            "case {case:?}: the refusal names the pair the request asked for, got {refused:?}"
+        );
         for (id, stamp) in distinct.iter().zip(&cleared) {
             assert_eq!(
                 (
@@ -363,17 +392,18 @@ async fn membership_round_trips_through_state_for_every_shape_of_request() {
                     last_modified(&mgn, case, id).await
                 ),
                 (None, stamp.clone()),
-                "case {case:?}: a repeated disassociation must change nothing about \
+                "case {case:?}: a refused disassociation must change nothing about \
                  application {id:?}"
             );
         }
     }
 }
 
-/// An application belongs to ONE wave: associating it to another one moves it, and
-/// disassociating it from a wave that does not hold it leaves it where it is.
+/// An application belongs to ONE wave: a second association conflicts rather than moving
+/// it, it moves only once it has left the wave it was in, and disassociating it from a
+/// wave that does not hold it conflicts too.
 #[tokio::test]
-async fn an_application_belongs_to_one_wave_and_moves_between_them() {
+async fn an_application_belongs_to_one_wave_and_moves_only_once_it_has_left() {
     let case = "move between waves";
     let mgn = Mgn::new();
     mgn.initialize().await;
@@ -390,9 +420,47 @@ async fn an_application_belongs_to_one_wave_and_moves_between_them() {
         "case {case:?}: the application must be in the first wave"
     );
 
-    // A disassociation naming the OTHER wave does not hold it, so nothing changes.
+    // Associating it to the second wave conflicts: it already belongs to another one, and
+    // the refusal names the application at fault in `errors`.
     let stamp = last_modified(&mgn, case, &application_id).await;
-    disassociate(&mgn, case, &request(&second)).await;
+    let refused = membership_conflicts(
+        &mgn,
+        case,
+        "AssociateApplications",
+        &request(&second),
+    )
+    .await;
+    assert_eq!(
+        refused["message"].as_str(),
+        Some("Application is already associated with another wave."),
+        "case {case:?}: the refusal states the condition, got {refused:?}"
+    );
+    assert_eq!(
+        (
+            refused["errors"][0]["resourceId"].as_str(),
+            refused["errors"][0]["resourceType"].as_str(),
+        ),
+        (Some(application_id.as_str()), Some("Application")),
+        "case {case:?}: the refusal's errors name the application at fault, got {refused:?}"
+    );
+    assert_eq!(
+        (
+            wave_of(&mgn, case, &application_id).await,
+            last_modified(&mgn, case, &application_id).await
+        ),
+        (Some(first.clone()), stamp.clone()),
+        "case {case:?}: a refused association must leave the membership alone"
+    );
+
+    // A disassociation naming the OTHER wave conflicts as well: that wave does not hold
+    // the application, so there is nothing for it to clear.
+    membership_conflicts(
+        &mgn,
+        case,
+        "DisassociateApplications",
+        &request(&second),
+    )
+    .await;
     assert_eq!(
         (
             wave_of(&mgn, case, &application_id).await,
@@ -403,7 +471,8 @@ async fn an_application_belongs_to_one_wave_and_moves_between_them() {
          leave its membership alone"
     );
 
-    // Associating it to the second wave moves it: it is in the second and in no other.
+    // It moves once it has left the wave it was in.
+    disassociate(&mgn, case, &request(&first)).await;
     associate(&mgn, case, &request(&second)).await;
     assert_eq!(
         wave_of(&mgn, case, &application_id).await.as_deref(),

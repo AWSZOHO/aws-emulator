@@ -9,12 +9,11 @@
 //!   and `ListWaves` reports exactly the stored record — filtered by the request's
 //!   `filters` and cut into `maxResults`-sized pages a `nextToken` resumes. The wave's
 //!   `totalApplications` is COUNTED from the applications assigned to it, so it follows
-//!   the records rather than a second counter. A repeat of the same request is the
-//!   `@idempotent` replay of the same wave; a repeat under a taken name with different
-//!   members is the modelled `ConflictException`.
+//!   the records rather than a second counter. A repeat under a taken name — the same
+//!   request included — is the modelled `ConflictException`.
 //! * `CreateConnector` mints a `connectorID` in the modelled shape and an ARN, stores
 //!   the connector with every member the request supplied, and `ListConnectors` reports
-//!   it; a repeat of the same request replays the same connector.
+//!   it; a repeat under its name or its SSM instance is the modelled `ConflictException`.
 //! * `DeleteLaunchConfigurationTemplate` removes the account's template and answers 204
 //!   with no body; the same call again is the modelled `ResourceNotFoundException`.
 //!
@@ -233,19 +232,21 @@ async fn a_wave_is_created_and_listed_through_state() {
             "case {case:?}: no wave is archived, so the filter selects none, got {archived:?}"
         );
 
-        // The same request again is the `@idempotent` replay of the same wave.
-        let (status, replayed) = mgn.call("CreateWave", &request).await;
+        // The same request again is refused: the wave's name is taken, and the operation
+        // carries no idempotency token, so there is no second wave and no replay.
+        let (status, refused) = mgn.call("CreateWave", &request).await;
         assert_eq!(
-            (status, replayed.clone()),
-            (201, created.clone()),
-            "case {case:?}: a repeat of the same request must replay the same wave, got {status} \
-             with {replayed:?}"
+            (status, error_code(&refused)),
+            (409, "ConflictException"),
+            "case {case:?}: a repeat under the wave's name must be 409 ConflictException, got \
+             {status} with {refused:?}"
         );
-        let (_, after_replay) = mgn.call("ListWaves", &json!({})).await;
+        let (_, after_refusal) = mgn.call("ListWaves", &json!({})).await;
         assert_eq!(
-            after_replay["items"].as_array().map(Vec::len),
+            after_refusal["items"].as_array().map(Vec::len),
             Some(1),
-            "case {case:?}: a replay must not store a second wave, got {after_replay:?}"
+            "case {case:?}: a refused repeat must not store a second wave, got \
+             {after_refusal:?}"
         );
     }
 }
@@ -489,18 +490,30 @@ async fn a_connector_is_created_and_listed_through_state() {
             "case {case:?}: a filter naming another connector must select none, got {other:?}"
         );
 
-        // The same request again replays the same connector.
-        let (status, replayed) = mgn.call("CreateConnector", &request).await;
+        // The same request again is refused: both a connector's name and the SSM instance
+        // it runs on identify it within the account, so the repeat conflicts rather than
+        // replaying or minting a second one — and with both taken, the instance is the
+        // condition stated.
+        let (status, refused) = mgn.call("CreateConnector", &request).await;
         assert_eq!(
-            (status, replayed.clone()),
-            (201, created.clone()),
-            "case {case:?}: a repeat of the same request must replay the same connector, got \
-             {status} with {replayed:?}"
+            (status, error_code(&refused)),
+            (409, "ConflictException"),
+            "case {case:?}: a repeat of the same request must be 409 ConflictException, got \
+             {status} with {refused:?}"
+        );
+        assert_eq!(
+            (refused["message"].as_str(), refused["code"].as_str()),
+            (
+                Some("Connector with the same SSM instance ID already exists."),
+                Some("ConnectorSsmInstanceIdAlreadyExists"),
+            ),
+            "case {case:?}: the refusal states the condition and its code, got {refused:?}"
         );
 
-        // A request differing in one member is a different connector.
+        // A request under a free name AND a free instance is a different connector.
         let mut different = request.clone();
         different["name"] = json!("second-connector");
+        different["ssmInstanceID"] = json!("mi-zzzzzzzzzzzzzzzzz");
         let (status, second) = mgn.call("CreateConnector", &different).await;
         assert_eq!(
             status, 201,

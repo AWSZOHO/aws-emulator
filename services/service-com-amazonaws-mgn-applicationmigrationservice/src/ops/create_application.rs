@@ -11,12 +11,11 @@
 //! [`crate::state::Application::to_created_shape`]).
 //!
 //! An application name identifies an application within its account, and the operation
-//! models no idempotency token, so the name is what decides between the two answers a
-//! repeat can get: a request every member of which matches a stored application is an
-//! `@idempotent` replay and answers that application, while a request whose name is
-//! taken but whose other members differ is the modelled `ConflictException` (409). An
-//! account therefore cannot hold two applications under one name — a narrowing stated
-//! here because the model cannot express it.
+//! models no idempotency token, so a create under a name the account already holds is the
+//! modelled `ConflictException` (409) naming the application that holds it — there is no
+//! answer that hands back the existing application. An account therefore cannot hold two
+//! applications under one name — a narrowing stated here because the model cannot express
+//! it.
 //!
 //! The store is bounded by `crate::state::APPLICATION_QUOTA` and refuses past it with
 //! the modelled `ServiceQuotaExceededException` (402), so a caller cannot grow the
@@ -211,25 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .collect();
 
-        // An application name identifies an application within its account, so the
-        // name decides between the two answers a repeat can get:
-        //   * every member matches the stored record -> `@idempotent` replay, answer it;
-        //   * the name is taken but something else differs -> the modelled conflict.
-        if let Some(existing) = store
-            .applications_of(&account)
-            .into_iter()
-            .find(|app| app.name == input.name)
-        {
-            if existing.description == input.description && existing.tags == tags {
-                crate::state::audit(
-                    ctx.parts(),
-                    Self::NAME,
-                    &account,
-                    &existing.application_id,
-                    "replayed",
-                );
-                return Ok(existing.to_created_shape());
-            }
+        // An application name identifies an application within its account and the
+        // operation carries no idempotency token, so a create under a name the account
+        // already holds conflicts with the application holding it rather than answering
+        // that application or minting a second one under the same name. The comparison
+        // disregards case: see `crate::state::application_named`.
+        if let Some(existing) = store.application_named(&account, &input.name) {
             let conflict =
                 crate::state::application_name_in_use(&input.name, &existing.application_id);
             crate::state::audit(

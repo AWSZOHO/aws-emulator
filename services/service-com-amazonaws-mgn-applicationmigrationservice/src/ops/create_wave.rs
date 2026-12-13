@@ -10,10 +10,8 @@
 //! while the account is uninitialized.
 //!
 //! A wave name identifies a wave within its account, and the operation models no
-//! idempotency token, so the name is what decides between the two answers a repeat can
-//! get: a request every member of which matches a stored wave is an `@idempotent`
-//! replay and answers that wave, while a request whose name is taken but whose other
-//! members differ is the modelled `ConflictException` (409) — the narrowing
+//! idempotency token, so a create under a name the account already holds is the modelled
+//! `ConflictException` (409) naming the wave that holds it — the narrowing
 //! `CreateApplication` states for an application name, which the model cannot express
 //! for either.
 //!
@@ -201,26 +199,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tags: std::collections::BTreeMap<String, String> =
             input.tags.clone().unwrap_or_default().into_iter().collect();
 
-        // A wave name identifies a wave within its account, so the name decides between
-        // the two answers a repeat can get:
-        //   * every member matches the stored record -> `@idempotent` replay, answer it;
-        //   * the name is taken but something else differs -> the modelled conflict.
+        // A wave name identifies a wave within its account and the operation carries no
+        // idempotency token, so a create under a name the account already holds conflicts
+        // with the wave holding it rather than answering that wave or minting a second
+        // one under the same name.
         if let Some(existing) = store
             .waves_of(&account)
             .into_iter()
             .find(|wave| wave.name == input.name)
         {
-            if existing.description == input.description && existing.tags == tags {
-                let replayed = store.wave_shape(existing);
-                crate::state::audit(
-                    ctx.parts(),
-                    Self::NAME,
-                    &account,
-                    replayed.wave_id.as_deref().unwrap_or_default(),
-                    "replayed",
-                );
-                return Ok(replayed);
-            }
             let conflict = crate::state::wave_name_in_use(&input.name, &existing.wave_id);
             crate::state::audit(
                 ctx.parts(),

@@ -683,25 +683,21 @@ async fn an_unissued_next_token_is_refused() {
     }
 }
 
-/// `CreateApplication` is `@idempotent`: an identical repeat is one application. A
-/// request whose name is taken but whose other members differ is the modelled
-/// `ConflictException`, and a request with a free name is another application.
+/// `CreateApplication` carries no idempotency token, so a name the account already holds
+/// is the modelled `ConflictException` whatever the rest of the request says — an
+/// identical repeat included — and a request with a free name is another application.
 #[tokio::test]
-async fn create_application_is_idempotent_and_names_are_unique_per_account() {
+async fn an_application_name_is_unique_per_account() {
     let mgn = Mgn::new();
     mgn.initialize().await;
 
     let request = json!({"name": "billing-app", "description": "demo", "tags": {"env": "dev"}});
-    let first = mgn.create("repeat", &request).await;
-    let repeat = mgn.create("repeat", &request).await;
-    assert_eq!(
-        first, repeat,
-        "a repeat of an identical CreateApplication must answer the record the first call created"
-    );
+    let first = mgn.create("first", &request).await;
 
-    // Rows differ along which member changes: a changed name is a new application,
-    // anything else under a taken name is a conflict.
+    // Rows differ along which member changes under a taken name — including nothing at
+    // all, the identical repeat: the name alone decides the answer.
     let conflicts = [
+        ("the identical request again", request.clone()),
         ("another description", json!({"name": "billing-app", "description": "other", "tags": {"env": "dev"}})),
         ("another tag value", json!({"name": "billing-app", "description": "demo", "tags": {"env": "prod"}})),
         ("no tags", json!({"name": "billing-app", "description": "demo"})),
@@ -712,7 +708,19 @@ async fn create_application_is_idempotent_and_names_are_unique_per_account() {
         assert_eq!(
             (status, error_code(&body)),
             (409, "ConflictException"),
-            "case {case:?}: a taken name with different members must be 409 ConflictException, got {status} with {body:?}"
+            "case {case:?}: a taken name must be 409 ConflictException, got {status} with {body:?}"
+        );
+        assert_eq!(
+            (
+                body["message"].as_str(),
+                body["resourceId"].as_str(),
+            ),
+            (
+                Some("Application with name billing-app already exists"),
+                first["applicationID"].as_str(),
+            ),
+            "case {case:?}: the refusal names the name asked for and the application \
+             holding it, got {body:?}"
         );
     }
 

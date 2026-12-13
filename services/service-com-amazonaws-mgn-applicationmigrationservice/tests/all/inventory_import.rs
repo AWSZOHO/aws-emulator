@@ -1026,6 +1026,12 @@ async fn the_import_flow_runs_once_the_served_account_is_initialized() {
         // the account this emulator serves, so both are served.
         let mut named = request.clone();
         named["accountID"] = json!(EMULATOR_ACCOUNT);
+        // A name identifies a resource within its account, and both asks act on ONE
+        // account, so the second asks under a name of its own rather than conflicting
+        // with what the first created.
+        if let Some(name) = request["name"].as_str() {
+            named["name"] = json!(format!("{name}-named"));
+        }
         let asked: Vec<(&str, Value)> = if *addresses_an_account {
             vec![("no accountID", request.clone()), ("the served account", named)]
         } else {

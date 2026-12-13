@@ -46,11 +46,13 @@ const REGION: &str = "us-west-2";
 const VALIDATION: &str = "ValidationException";
 const VALIDATION_STATUS: u16 = 400;
 
-/// The `ValidationExceptionReason` such a failure carries. Source:
-/// `smithy_query(query="shape",shape="ValidationExceptionReason")`, whose declared values
-/// are `unknownOperation`, `cannotParse`, `fieldValidationFailed` and this one — the value
-/// for a failure that is about neither the operation, nor parsing, nor a field.
-const REASON_OTHER: &str = "other";
+/// The `ValidationExceptionReason` such a failure carries, in the form this service
+/// answers it on the wire. Source: `smithy_query(query="shape",
+/// shape="ValidationExceptionReason")`, whose declared values are `unknownOperation`,
+/// `cannotParse`, `fieldValidationFailed` and this one — the value for a failure that is
+/// about neither the operation, nor parsing, nor a field; mgn carries the model enum
+/// entry's NAME, which is what the recorded refusals of this API show.
+const REASON_OTHER: &str = "OTHER";
 
 /// The status the model states for this operation's success
 /// (`smithy_query(query="operation",operation="InitializeService")`: `http` code 204).

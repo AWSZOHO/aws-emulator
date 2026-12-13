@@ -73,30 +73,6 @@ impl Connector {
             ssm_command_config: self.ssm_command_config_shape(),
         }
     }
-
-    /// Whether this connector carries exactly what a `CreateConnector` request asked
-    /// for: the operation is `@idempotent` and models no idempotency token, so a repeat
-    /// of a request every member of which matches a stored connector is a replay of that
-    /// connector rather than a second one.
-    ///
-    /// The request's command configuration is compared as the EFFECTIVE one it asks for,
-    /// so a request naming none asks for the same connector as one naming both flags
-    /// off.
-    pub fn matches_request(
-        &self,
-        name: &str,
-        ssm_instance_id: &str,
-        ssm_command_config: Option<&ConnectorSsmCommandConfig>,
-        tags: &BTreeMap<String, String>,
-    ) -> bool {
-        self.name == name
-            && self.ssm_instance_id == ssm_instance_id
-            && self.tags == *tags
-            && same_ssm_command_config(
-                &self.ssm_command_config,
-                &effective_ssm_command_config(ssm_command_config),
-            )
-    }
 }
 
 /// The SSM command configuration of a connector whose create named none: both
@@ -121,18 +97,6 @@ pub fn effective_ssm_command_config(
         .unwrap_or_else(default_ssm_command_config)
 }
 
-/// Whether two `ssmCommandConfig` members are the same configuration — the generated
-/// shape carries no equality impl, so the comparison is over its members.
-fn same_ssm_command_config(
-    stored: &ConnectorSsmCommandConfig,
-    wanted: &ConnectorSsmCommandConfig,
-) -> bool {
-    stored.s3_output_enabled == wanted.s3_output_enabled
-        && stored.output_s3_bucket_name == wanted.output_s3_bucket_name
-        && stored.cloud_watch_output_enabled == wanted.cloud_watch_output_enabled
-        && stored.cloud_watch_log_group_name == wanted.cloud_watch_log_group_name
-}
-
 impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// Every connector of `account_id`, in creation order.
     pub fn connectors_of(&self, account_id: &str) -> Vec<&Connector> {
@@ -149,6 +113,30 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         self.connectors
             .get(connector_id)
             .filter(|connector| connector.account_id == account_id)
+    }
+
+    /// The connector of `account_id` carrying `name`, or `None`: within one account a
+    /// connector's name identifies the connector a caller asked for, so this is what a
+    /// create reads before it mints anything.
+    pub fn connector_named(&self, account_id: &str, name: &str) -> Option<&Connector> {
+        self.connectors_of(account_id)
+            .into_iter()
+            .find(|connector| connector.name == name)
+    }
+
+    /// The connector of `account_id` whose SSM instance is `ssm_instance_id`, or `None`.
+    ///
+    /// One SSM-managed instance runs one account's connector: the instance identifies the
+    /// connector as much as the name does, so this is the second thing a create reads
+    /// before it mints anything.
+    pub fn connector_on_ssm_instance(
+        &self,
+        account_id: &str,
+        ssm_instance_id: &str,
+    ) -> Option<&Connector> {
+        self.connectors_of(account_id)
+            .into_iter()
+            .find(|connector| connector.ssm_instance_id == ssm_instance_id)
     }
 
     /// The connector of `account_id` the ARN `arn` addresses, or `None`.
@@ -201,6 +189,60 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
 /// The ARN of a connector: `arn:aws:mgn:<region>:<account>:connector/<connectorID>`.
 pub fn connector_arn(region: &str, connector_id: &str) -> String {
     ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("connector/{connector_id}"))
+}
+
+/// The sentence Application Migration Service words a duplicate connector name with:
+/// WHOLLY fixed text, carrying no part of the request — the name a caller sent is not
+/// echoed back, so every such refusal reads the same.
+const CONNECTOR_NAME_IN_USE_MESSAGE: &str = "Connector with the same name already exists.";
+
+/// The `code` such a refusal carries: the discriminator a client branches on to tell this
+/// conflict from the others the service answers 409 for.
+const CONNECTOR_NAME_ALREADY_EXISTS: &str = "ConnectorNameAlreadyExists";
+
+/// The modelled refusal for a `name` another of the account's connectors already carries.
+///
+/// Within one account a connector name identifies the connector a caller asked for, and
+/// `CreateConnector` carries no idempotency token, so a create under a taken name
+/// conflicts with the connector holding it rather than minting a second one. The refusal
+/// carries the fixed sentence and the code, and nothing else: it names neither the name
+/// requested nor the connector already holding it.
+pub fn connector_name_in_use() -> ConflictException {
+    ConflictException {
+        message: Some(CONNECTOR_NAME_IN_USE_MESSAGE.to_string()),
+        code: Some(CONNECTOR_NAME_ALREADY_EXISTS.to_string()),
+        resource_id: None,
+        resource_type: None,
+        errors: None,
+    }
+}
+
+/// The sentence Application Migration Service words a duplicate SSM instance with: the
+/// same wholly fixed form as [`CONNECTOR_NAME_IN_USE_MESSAGE`], about the other member
+/// that identifies a connector.
+const CONNECTOR_SSM_INSTANCE_IN_USE_MESSAGE: &str =
+    "Connector with the same SSM instance ID already exists.";
+
+/// The `code` that refusal carries: the condition's own discriminator, named after the
+/// member at fault exactly as [`CONNECTOR_NAME_ALREADY_EXISTS`] is.
+const CONNECTOR_SSM_INSTANCE_ALREADY_EXISTS: &str = "ConnectorSsmInstanceIdAlreadyExists";
+
+/// The modelled refusal for an `ssmInstanceID` another of the account's connectors already
+/// runs on.
+///
+/// One SSM-managed instance runs one connector of an account — a second connector on the
+/// same instance would have two of them issuing commands through it — so a create naming a
+/// taken instance conflicts with the connector already on it. Worded like the name
+/// refusal: the fixed sentence for the condition and its code, naming nothing the request
+/// carried.
+pub fn connector_ssm_instance_in_use() -> ConflictException {
+    ConflictException {
+        message: Some(CONNECTOR_SSM_INSTANCE_IN_USE_MESSAGE.to_string()),
+        code: Some(CONNECTOR_SSM_INSTANCE_ALREADY_EXISTS.to_string()),
+        resource_id: None,
+        resource_type: None,
+        errors: None,
+    }
 }
 
 /// The modelled refusal when the emulator's own [`CONNECTOR_QUOTA`] is reached:

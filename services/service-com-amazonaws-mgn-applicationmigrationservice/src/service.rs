@@ -21,8 +21,10 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly, or serve one through a front that answers ahead of the generated
+//!   walk. THIS SERVICE USES IT: an operation whose model binds a `@range` member
+//!   to the query string is served through [`ranged_query_parameters`], which
+//!   answers a parameter outside that range in the modelled `ValidationException`.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS SERVICE REWORDS IT: a request body whose member
 //!   violates a modelled VALUE constraint is MGN's front-end `BadRequestException`,
@@ -93,6 +95,11 @@ pub mod authorization;
 /// the body's `__type`. See that module's own docs.
 mod wire;
 
+/// How a request PARAMETER outside the range the model declares for it is refused: the
+/// service's own modelled `ValidationException`, which the framework's refusal renderer
+/// cannot carry. See that module's own docs.
+mod ranged_query_parameters;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
@@ -154,6 +161,30 @@ fn is_value_constraint(violation: &Violation) -> bool {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The front that answers an out-of-range query-string parameter in the modelled
+    /// `ValidationException`, one per operation whose model binds such a member — see
+    /// [`ranged_query_parameters`].
+    ranged_query_front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
+}
+
+/// One [`ranged_query_parameters::RangedQueryParameters`] per operation named, keyed by
+/// the operation's own `Operation::NAME` — the key the router resolves a request to, read
+/// off the operation rather than spelled out, so an operation cannot be registered under a
+/// key the router will not resolve.
+macro_rules! ranged_query_front {
+    ($($op:ty),+ $(,)?) => {{
+        let mut front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>> =
+            std::collections::HashMap::new();
+        $(
+            front.insert(
+                <$op as smithy_server_runtime::Operation>::NAME,
+                Box::new(ranged_query_parameters::RangedQueryParameters::<$op>(
+                    ::std::marker::PhantomData,
+                )) as Box<dyn ErasedOperation>,
+            );
+        )+
+        front
+    }};
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -163,6 +194,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            // Every operation whose model binds a `@range` member to the query string:
+            // `DescribeVcenterClients`' `maxResults` is the only one this model declares
+            // (see `ranged_query_parameters::is_ranged_query_member`).
+            ranged_query_front: ranged_query_front![
+                crate::ops::describe_vcenter_clients::DescribeVcenterClients<Eng>,
+            ],
         }
     }
 }
@@ -311,12 +348,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // An operation whose model binds a `@range` member to the query string is served
+        // through its `RangedQueryParameters` front, so a parameter outside that range is
+        // refused in this service's own `ValidationException` — with the `reason` a client
+        // reads it through — instead of the framework's generic refusal body, which
+        // carries neither that member nor this service's `__type` form. Every other
+        // request, and every request the front finds nothing to refuse in, resolves
+        // through the generated routing table unchanged.
+        let routing_key = self.routing_key(req).ok()?;
+        self.ranged_query_front
+            .get(routing_key)
+            .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -336,6 +378,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Everything else keeps the framework's wording: an absent `@required` member
         // (see [`is_value_constraint`]) and an authentication refusal, which is not an
         // input-constraint failure at all.
+        //
+        // A value carried in the QUERY STRING is not body validation and does not reach
+        // here: [`ranged_query_parameters`] answers it ahead of the walk, in the modelled
+        // `ValidationException` this renderer cannot carry.
         match refusal {
             Refusal::Invalid(violations)
                 if !violations.is_empty() && violations.iter().all(is_value_constraint) =>

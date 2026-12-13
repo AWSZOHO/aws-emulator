@@ -4,11 +4,12 @@
 //! `DisassociateApplications` calls.
 //!
 //! THE RULE UNDER TEST: wave membership is a single-valued property of the APPLICATION
-//! record, so the state any sequence of membership calls leaves is exactly the fold of
-//! that sequence — associating records the named wave on every application the call names
-//! (taking it out of whatever wave held it), disassociating clears it on exactly the named
-//! applications that wave holds, and repeating a call changes nothing — and every reader
-//! of membership agrees with that fold: the application's own `waveID`, the
+//! record and an application belongs to ONE wave, so the state any sequence of membership
+//! calls leaves is exactly the fold of that sequence — a call is SERVED only when every
+//! application it names is already in the membership the call needs (none of them in
+//! another wave, for an association; all of them in the named wave, for a disassociation),
+//! and any other call is refused whole with `ConflictException` and changes nothing — and
+//! every reader of membership agrees with that fold: the application's own `waveID`, the
 //! `waveIDs` filter that selects a wave's applications, and the `totalApplications` the
 //! wave counts.
 //!
@@ -34,8 +35,8 @@ use serde_json::json;
 
 use crate::application_lifecycle::Mgn;
 use crate::wave_application_membership::{
-    associate, create_application, create_wave, disassociate, last_modified, total_applications,
-    wave_of,
+    associate, create_application, create_wave, disassociate, last_modified,
+    membership_conflicts, total_applications, wave_of,
 };
 
 /// The status `ListApplications` and `ListWaves` answer.
@@ -247,38 +248,56 @@ async fn a_drawn_sequence_of_membership_calls_folds_into_the_state_every_reader_
             );
             let request = json!({"waveID": wave_id, "applicationIDs": named});
 
-            // The rule, folded over the drawn step: associating puts every named
-            // application in this wave whatever wave held it; disassociating clears only
-            // those this wave holds.
-            for application_id in &named {
-                let membership = expected
-                    .get_mut(application_id)
-                    .unwrap_or_else(|| panic!("case {case:?}: {application_id:?} is in the pool"));
+            // The rule, folded over the drawn step: a call is served only when every
+            // application it names is already in the membership it needs — none of them
+            // in ANOTHER wave for an association, all of them in this wave for a
+            // disassociation — and any other call is refused whole and changes nothing.
+            let served = named.iter().all(|application_id| {
+                let held = expected
+                    .get(application_id)
+                    .unwrap_or_else(|| panic!("case {case:?}: {application_id:?} is in the pool"))
+                    .as_deref();
                 match operation {
-                    Operation::Associate => *membership = Some(wave_id.clone()),
-                    Operation::Disassociate => {
-                        if membership.as_deref() == Some(wave_id.as_str()) {
-                            *membership = None;
-                        }
-                    }
+                    Operation::Associate => held.is_none_or(|held| held == wave_id),
+                    Operation::Disassociate => held == Some(wave_id.as_str()),
+                }
+            });
+            if served {
+                for application_id in &named {
+                    let membership = expected.get_mut(application_id).unwrap_or_else(|| {
+                        panic!("case {case:?}: {application_id:?} is in the pool")
+                    });
+                    *membership = match operation {
+                        Operation::Associate => Some(wave_id.clone()),
+                        Operation::Disassociate => None,
+                    };
                 }
             }
 
-            match operation {
-                Operation::Associate => associate(&mgn, &case, &request).await,
-                Operation::Disassociate => disassociate(&mgn, &case, &request).await,
+            // Every reader agrees with the fold, whether the call was served or refused:
+            // a refused call writes nothing.
+            match (served, operation) {
+                (true, Operation::Associate) => associate(&mgn, &case, &request).await,
+                (true, Operation::Disassociate) => disassociate(&mgn, &case, &request).await,
+                (false, operation) => {
+                    membership_conflicts(&mgn, &case, operation.name(), &request).await;
+                }
             }
             assert_membership(&mgn, &case, &waves, &expected).await;
 
-            // `@idempotent`: the identical call again answers the same success and changes
-            // nothing — not the membership, and not the records' own timestamps.
+            // The identical call again changes nothing — not the membership, and not the
+            // records' own timestamps: an association it already satisfied is served and
+            // writes nothing, and a disassociation it already satisfied now has nothing
+            // left to clear, which is the conflict.
             let mut stamps = Vec::with_capacity(applications.len());
             for application_id in &applications {
                 stamps.push(last_modified(&mgn, &case, application_id).await);
             }
             match operation {
-                Operation::Associate => associate(&mgn, &case, &request).await,
-                Operation::Disassociate => disassociate(&mgn, &case, &request).await,
+                Operation::Associate if served => associate(&mgn, &case, &request).await,
+                _ => {
+                    membership_conflicts(&mgn, &case, operation.name(), &request).await;
+                }
             }
             assert_membership(&mgn, &case, &waves, &expected).await;
             for (application_id, stamp) in applications.iter().zip(&stamps) {

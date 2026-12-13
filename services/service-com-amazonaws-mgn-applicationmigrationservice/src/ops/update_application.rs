@@ -200,12 +200,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(|name| {
                     store
-                        .applications_of(&account)
-                        .into_iter()
-                        .find(|other| {
-                            other.name == *name
-                                && other.application_id != input.application_id
-                        })
+                        .application_named(&account, name)
+                        .filter(|other| other.application_id != input.application_id)
                         .map(|other| (name.clone(), other.application_id.clone()))
                 })
                 .map(|(name, other_id)| crate::state::application_name_in_use(&name, &other_id)),
