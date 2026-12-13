@@ -459,8 +459,9 @@ async fn a_bad_request_is_refused_with_the_error_modelled_for_its_member() {
     // `approvalRuleTemplateName` is `@required` and 1..100 characters
     // (`smithy_query(query="operation",
     //   operation="BatchAssociateApprovalRuleTemplateWithRepositories")`), so a name
-    // that is absent or empty and a name past the bound each have their own modelled
-    // error, and so does an absent `repositoryNames`.
+    // the request did not send, a name it sent carrying no character and a name past
+    // the bound each have their own modelled error, and so does an absent
+    // `repositoryNames`.
     for (case, body, expected) in [
         (
             "no template name",
@@ -470,7 +471,7 @@ async fn a_bad_request_is_refused_with_the_error_modelled_for_its_member() {
         (
             "an empty template name",
             json!({ "approvalRuleTemplateName": "", "repositoryNames": held.clone() }),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "one character past the published maximum",

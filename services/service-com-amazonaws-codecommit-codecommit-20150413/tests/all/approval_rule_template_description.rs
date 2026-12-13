@@ -328,7 +328,7 @@ async fn a_description_update_is_refused_with_the_modeled_error() {
                 "approvalRuleTemplateName": "",
                 "approvalRuleTemplateDescription": "anything",
             }),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "a name longer than the modelled maximum of 100",

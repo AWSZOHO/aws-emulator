@@ -490,7 +490,7 @@ async fn a_name_that_can_name_no_template_is_refused_with_its_modelled_error() {
         (
             "a name shorter than the modelled minimum of 1",
             json!({ "approvalRuleTemplateName": "" }),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "a name of nothing but spaces",

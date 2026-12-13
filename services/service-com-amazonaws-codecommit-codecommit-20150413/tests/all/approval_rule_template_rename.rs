@@ -450,7 +450,7 @@ async fn a_rename_naming_no_template_or_no_name_at_all_is_refused() {
                 "oldApprovalRuleTemplateName": "",
                 "newApprovalRuleTemplateName": "whatever",
             }),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "an empty new name: one character below the published minimum",
@@ -458,7 +458,7 @@ async fn a_rename_naming_no_template_or_no_name_at_all_is_refused() {
                 "oldApprovalRuleTemplateName": ORIGINAL,
                 "newApprovalRuleTemplateName": "",
             }),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "a new name one character past the published maximum",

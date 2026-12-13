@@ -741,6 +741,63 @@ pub const APPROVAL_RULE_TEMPLATE_IN_USE_MESSAGE: &str =
      repositories. You cannot delete a template if it is associated with a repository. \
      Disassociate the template from all repositories in your AWS account, and then try again.";
 
+/// `ApprovalRuleTemplateNameRequiredException`'s message: a FIXED sentence that
+/// states the requirement and then that no name was given, carrying no value from
+/// the request.
+///
+/// It is not the error shape's documented sentence ("An approval rule template name
+/// is required, but was not specified."), which is prose about the class for a reader
+/// of the API reference; this is the text the SERVICE answers that code with. Worded
+/// here once for the request boundary (`crate::service::refusal_for`) and for every
+/// handler that raises the code, so no operation words it differently.
+pub const APPROVAL_RULE_TEMPLATE_NAME_REQUIRED_MESSAGE: &str =
+    "An approval rule template name is required, but no approval rule template name was provided.";
+
+/// `InvalidApprovalRuleTemplateNameException`'s message for a name that IS carried
+/// and holds no character: a FIXED sentence stating the requirement and the two forms
+/// that absence of a value takes.
+///
+/// `ApprovalRuleTemplateName` is `@length min 1`, so such a name is refused at the
+/// request boundary; the service tells it apart from a name it was never given — that
+/// one is [`APPROVAL_RULE_TEMPLATE_NAME_REQUIRED_MESSAGE`] with the required code —
+/// and answers this class instead, because the member was supplied and what it
+/// carried is not a name. Distinct from
+/// [`invalid_approval_rule_template_name_message`], which words the same code for a
+/// name that does carry characters and still names no template.
+pub const EMPTY_APPROVAL_RULE_TEMPLATE_NAME_MESSAGE: &str =
+    "A name for an approval rule is required, but the value for the name was either empty or null.";
+
+/// `InvalidApprovalRuleTemplateNameException`'s message for a name LONGER than the
+/// maximum `ApprovalRuleTemplateName` declares: the requirement, that the value it
+/// carried is not valid, and then the rule the value broke — the number of characters
+/// a name may not exceed, and then where the service's limits are published.
+///
+/// The bound in the sentence is the MODELLED maximum, handed in by whoever rejected
+/// the name (the request boundary reads it off the violated `@length`), so the text
+/// cannot state a limit the model does not declare. The one place this crate words a
+/// name past that bound, as [`EMPTY_APPROVAL_RULE_TEMPLATE_NAME_MESSAGE`] is the one
+/// place it words a name carrying no character.
+pub fn approval_rule_template_name_too_long_message(max_characters: i64) -> String {
+    format!(
+        "A name for an approval rule template is required, but the value is not valid. Approval \
+         rule template names cannot exceed the following number of characters: \
+         {max_characters}. For more information, see Limits in the AWS CodeCommit User Guide."
+    )
+}
+
+/// `ApprovalRuleTemplateContentRequiredException`'s message: a FIXED sentence that
+/// states the requirement and then that no content was given, carrying no value from
+/// the request.
+///
+/// It is not the error shape's documented sentence ("The content for the approval rule
+/// template is empty. You must provide some content for an approval rule template. The
+/// content cannot be null."), which is prose about the class for a reader of the API
+/// reference. Worded here once for the request boundary (which refuses the member's
+/// `@length min 1` and its absence) and for the handlers that reach content carrying
+/// nothing but whitespace past it, so the two cannot word the code differently.
+pub const APPROVAL_RULE_TEMPLATE_CONTENT_REQUIRED_MESSAGE: &str =
+    "Content for an approval rule template is required, but no content was provided.";
+
 /// Is this an approval rule template NAME one that can name a template at all?
 ///
 /// `ApprovalRuleTemplateName`'s `@length` 1..100 is refused at the request boundary

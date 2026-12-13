@@ -302,9 +302,17 @@ async fn a_template_name_the_service_cannot_resolve_is_refused_with_its_modelled
         "case \"one character past the published maximum\": expected \
          InvalidApprovalRuleTemplateNameException, got {code:?}"
     );
-    for (case, body) in [
-        ("an empty name", json!({ "approvalRuleTemplateName": "" })),
-        ("no name member", json!({})),
+    for (case, body, expected) in [
+        (
+            "an empty name",
+            json!({ "approvalRuleTemplateName": "" }),
+            "InvalidApprovalRuleTemplateNameException",
+        ),
+        (
+            "no name member",
+            json!({}),
+            "ApprovalRuleTemplateNameRequiredException",
+        ),
     ] {
         let code = error(
             &router,
@@ -314,8 +322,8 @@ async fn a_template_name_the_service_cannot_resolve_is_refused_with_its_modelled
         )
         .await;
         assert_eq!(
-            code, "ApprovalRuleTemplateNameRequiredException",
-            "case {case:?}: expected ApprovalRuleTemplateNameRequiredException, got {code:?}"
+            code, expected,
+            "case {case:?}: expected {expected}, got {code:?}"
         );
     }
 }

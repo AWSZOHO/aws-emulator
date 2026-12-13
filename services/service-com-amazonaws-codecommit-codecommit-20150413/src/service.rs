@@ -489,29 +489,46 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "InvalidOrderException",
             "The specified sort order is not valid.",
         ),
+        // Every member that carries an `ApprovalRuleTemplateName` names an approval
+        // rule template, so each takes the template-name errors:
+        // `UpdateApprovalRuleTemplateName` addresses the template in
+        // `oldApprovalRuleTemplateName` and names the one it asks for in
+        // `newApprovalRuleTemplateName`. A member the request did not send at all is
+        // the REQUIRED class, worded with the one sentence this crate states for it.
         (
             "approvalRuleTemplateName" | "oldApprovalRuleTemplateName" | "newApprovalRuleTemplateName",
             _,
         ) if missing => (
             "ApprovalRuleTemplateNameRequiredException",
-            "An approval rule template name is required, but was not specified.",
+            crate::state::APPROVAL_RULE_TEMPLATE_NAME_REQUIRED_MESSAGE,
         ),
         (
             "approvalRuleTemplateName" | "oldApprovalRuleTemplateName" | "newApprovalRuleTemplateName",
             ViolationKind::MinLength(_),
         ) => (
-            // A name that is present but empty names no template either, so it is
-            // the same failure as not specifying one.
-            "ApprovalRuleTemplateNameRequiredException",
-            "An approval rule template name is required, but was not specified.",
+            // A name that IS carried and holds no character is refused by
+            // `ApprovalRuleTemplateName`'s `@length min 1`, and the service tells that
+            // case apart from a name it was never given: the member was supplied and
+            // what it carried is not a name, which is the NOT-VALID class, worded with
+            // the sentence this crate states for a value that is empty or null.
+            "InvalidApprovalRuleTemplateNameException",
+            crate::state::EMPTY_APPROVAL_RULE_TEMPLATE_NAME_MESSAGE,
         ),
         (
             "approvalRuleTemplateName" | "oldApprovalRuleTemplateName" | "newApprovalRuleTemplateName",
-            _,
-        ) => (
-            "InvalidApprovalRuleTemplateNameException",
-            "The name of the approval rule template is not valid. Template names must be between 1 and 100 valid characters in length.",
-        ),
+            ViolationKind::MaxLength(max),
+        ) => {
+            return Some(Refused {
+                code: "InvalidApprovalRuleTemplateNameException".to_string(),
+                // A name past the bound is told apart from the other ways a name can
+                // be unusable too: the sentence states the rule the value broke, and
+                // the number in it is the MODELLED maximum the walk rejected the value
+                // against rather than one written here, so no fixed row of this table
+                // could state it. Worded in one place
+                // (`crate::state::approval_rule_template_name_too_long_message`).
+                message: crate::state::approval_rule_template_name_too_long_message(*max),
+            })
+        }
         // `newRuleContent` is deliberately NOT listed: UpdateApprovalRuleTemplateContent
         // and UpdatePullRequestApprovalRuleContent both spell their content member that
         // way while modelling different error classes for it (the template's and the
@@ -537,11 +554,11 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         ),
         ("approvalRuleTemplateContent", _) if missing => (
             "ApprovalRuleTemplateContentRequiredException",
-            "The content for the approval rule template is empty. You must provide some content for an approval rule template. The content cannot be null.",
+            crate::state::APPROVAL_RULE_TEMPLATE_CONTENT_REQUIRED_MESSAGE,
         ),
         ("approvalRuleTemplateContent", ViolationKind::MinLength(_)) => (
             "ApprovalRuleTemplateContentRequiredException",
-            "The content for the approval rule template is empty. You must provide some content for an approval rule template. The content cannot be null.",
+            crate::state::APPROVAL_RULE_TEMPLATE_CONTENT_REQUIRED_MESSAGE,
         ),
         ("approvalRuleTemplateContent", _) => (
             "InvalidApprovalRuleTemplateContentException",

@@ -678,7 +678,7 @@ async fn a_name_that_names_no_template_is_refused_with_the_modeled_error() {
         (
             "an empty name",
             Some(String::new()),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "no name member",

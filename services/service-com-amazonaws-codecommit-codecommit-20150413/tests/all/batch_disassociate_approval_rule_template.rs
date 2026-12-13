@@ -626,7 +626,7 @@ async fn a_bad_request_is_refused_with_the_error_modelled_for_its_member() {
         (
             "an empty template name",
             json!({ "approvalRuleTemplateName": "", "repositoryNames": held.clone() }),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "a name of nothing but spaces",

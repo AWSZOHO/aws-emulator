@@ -154,23 +154,25 @@ async fn each_published_bound_of_the_input_members_is_accepted_and_one_past_it_r
         code, "InvalidApprovalRuleTemplateNameException",
         "a name one character past the modelled maximum"
     );
-    for (case, body) in [
+    for (case, body, expected) in [
         (
             "an empty name",
             json!({
                 "approvalRuleTemplateName": "",
                 "approvalRuleTemplateContent": valid,
             }),
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "no name member",
             json!({ "approvalRuleTemplateContent": valid }),
+            "ApprovalRuleTemplateNameRequiredException",
         ),
     ] {
         let code = error(&router, "CreateApprovalRuleTemplate", &body, 400).await;
         assert_eq!(
-            code, "ApprovalRuleTemplateNameRequiredException",
-            "case {case:?}: names no template"
+            code, expected,
+            "case {case:?}: names no template, expected {expected}, got {code:?}"
         );
     }
 

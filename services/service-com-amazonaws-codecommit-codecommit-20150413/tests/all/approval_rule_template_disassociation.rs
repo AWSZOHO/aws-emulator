@@ -461,7 +461,7 @@ async fn a_name_either_side_never_held_is_refused_and_releases_nothing() {
                 "approvalRuleTemplateName": "",
                 "repositoryName": stored_repository,
             }),
-            "ApprovalRuleTemplateNameRequiredException",
+            "InvalidApprovalRuleTemplateNameException",
         ),
         (
             "a template name one character past the modelled maximum of 100",

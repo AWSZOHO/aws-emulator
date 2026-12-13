@@ -205,15 +205,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // "The content for the approval rule template is empty. You must provide
-        // some content for an approval rule template." The modelled minimum length
-        // is 1, so whitespace-only content reaches here.
+        // Content that carries no content is the REQUIRED class, worded with the one
+        // sentence this crate states for it
+        // (`crate::state::APPROVAL_RULE_TEMPLATE_CONTENT_REQUIRED_MESSAGE`), exactly
+        // as `CreateApprovalRuleTemplate` words it. The modelled minimum length is 1,
+        // so whitespace-only content reaches here.
         if input.new_rule_content.trim().is_empty() {
             return Err(
                 UpdateApprovalRuleTemplateContentErrorModeled::ApprovalRuleTemplateContentRequiredException(
                     ApprovalRuleTemplateContentRequiredException {
                         message: Some(
-                            "the content for the approval rule template is empty".to_string(),
+                            crate::state::APPROVAL_RULE_TEMPLATE_CONTENT_REQUIRED_MESSAGE
+                                .to_string(),
                         ),
                     },
                 )
