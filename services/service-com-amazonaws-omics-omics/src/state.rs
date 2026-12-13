@@ -2587,6 +2587,11 @@ pub const READ_SET_PAGE_TOKEN_TAG: &str = "rs_";
 /// next page resumes at.
 pub const REFERENCE_IMPORT_JOB_PAGE_TOKEN_TAG: &str = "rij_";
 
+/// The same, for `ListReadSetImportJobs`. A job is keyed by its numeric `ImportJobId`
+/// inside the sequence store that holds it, so that listing's token names the job the
+/// next page resumes at.
+pub const READ_SET_IMPORT_JOB_PAGE_TOKEN_TAG: &str = "rsij_";
+
 /// The same, for `ListBatch`. A run batch is keyed by its numeric `BatchId`, so that
 /// listing's token names the batch the next page resumes at.
 pub const BATCH_PAGE_TOKEN_TAG: &str = "batch_";

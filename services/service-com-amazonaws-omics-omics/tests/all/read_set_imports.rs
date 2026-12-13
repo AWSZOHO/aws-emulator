@@ -45,10 +45,10 @@ use crate::read_set_upload_parts::md5_hex;
 use crate::run_output_objects::{Emulator, POLL_DEADLINE, POLL_PAUSE, REGION};
 
 /// The bucket every source file of this suite is staged in.
-const BUCKET: &str = "omics-read-set-sources";
+pub(crate) const BUCKET: &str = "omics-read-set-sources";
 
 /// A service role ARN satisfying the modelled `RoleArn` (len 20..2048, `^arn:.*`).
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/OmicsReadSetImportRole";
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/OmicsReadSetImportRole";
 
 /// Every terminal value of the modelled `ReadSetImportJobStatus`: what a poll waits for.
 /// Source: `smithy_query(query="shape",shape="ReadSetImportJobStatus")` -> SUBMITTED |
@@ -67,7 +67,7 @@ const ID_WIDTH: (usize, usize) = (10, 36);
 
 /// One emulator with this service and the object store mounted on one engine, holding the
 /// bucket the sources below are staged in.
-async fn emulator_with_bucket() -> Emulator {
+pub(crate) async fn emulator_with_bucket() -> Emulator {
     let emulator = Emulator::new();
     emulator
         .s3()
@@ -80,7 +80,7 @@ async fn emulator_with_bucket() -> Emulator {
 }
 
 /// Stage one source file at `key`, through Amazon S3's own API.
-async fn stage(emulator: &Emulator, key: &str, content: &[u8]) {
+pub(crate) async fn stage(emulator: &Emulator, key: &str, content: &[u8]) {
     emulator
         .s3()
         .put_object()
@@ -104,7 +104,7 @@ fn gzipped(content: &[u8]) -> Vec<u8> {
 }
 
 /// `POST /sequencestore` — the store every import below writes into.
-async fn create_store(emulator: &Emulator, name: &str) -> String {
+pub(crate) async fn create_store(emulator: &Emulator, name: &str) -> String {
     let (status, body) = emulator
         .call("POST", "/sequencestore", Some(&json!({ "name": name })))
         .await;
@@ -119,7 +119,7 @@ async fn create_store(emulator: &Emulator, name: &str) -> String {
 }
 
 /// `POST /sequencestore/{id}/importjob` — `StartReadSetImportJob`.
-async fn start_import(emulator: &Emulator, store: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn start_import(emulator: &Emulator, store: &str, body: &Value) -> (u16, Value) {
     emulator
         .call(
             "POST",
@@ -130,7 +130,7 @@ async fn start_import(emulator: &Emulator, store: &str, body: &Value) -> (u16, V
 }
 
 /// `GET /sequencestore/{store}/importjob/{id}` — `GetReadSetImportJob`.
-async fn get_import_job(emulator: &Emulator, store: &str, id: &str) -> (u16, Value) {
+pub(crate) async fn get_import_job(emulator: &Emulator, store: &str, id: &str) -> (u16, Value) {
     emulator
         .call(
             "GET",
@@ -181,7 +181,7 @@ fn assert_id_form(case: &str, id: &str) {
 
 /// The job once the clock has moved it to a terminal status: the CONDITION is polled, so a
 /// fast machine never waits and a loaded one still settles.
-async fn settled_job(emulator: &Emulator, store: &str, id: &str, case: &str) -> Value {
+pub(crate) async fn settled_job(emulator: &Emulator, store: &str, id: &str, case: &str) -> Value {
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
         let (status, body) = get_import_job(emulator, store, id).await;
