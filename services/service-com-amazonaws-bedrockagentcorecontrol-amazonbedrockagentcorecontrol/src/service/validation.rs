@@ -77,6 +77,15 @@
 //!    snapshot of this endpoint's model declares `ValidationExceptionField` with `name`
 //!    instead, and a client of the policy surface reads the one the wire carries.
 //!
+//! 10. the MEMBER PATH every form names its member by — rule 2's dotted path, and the
+//!     pointer rules 6 and 9 build out of it — is the MODEL's own traversal from the
+//!     operation's input to the offending member, so every segment of it is a member the
+//!     request's shape really has. A path reported with a union crossed but not named is
+//!     read back against this service's whole model ([`MODELLED_PATHS`], the tree's one
+//!     statement of that rule): what a union's read does not name is the variant that makes
+//!     the rest of the path resolve, and a path the model reads no way or more than one way
+//!     is stated exactly as reported. Nothing else about the violation changes.
+//!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are what the framework
 //! already answers a constraint failure with on this `restJson1` service, and what every
 //! operation of this service models for one; they are restated, not changed, because a
@@ -84,6 +93,7 @@
 //! the code.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use aws_smithy_schema::{Schema, ShapeId, TraitMap};
 use aws_smithy_schema_server::constraints::{
@@ -146,6 +156,24 @@ pub(super) const VALUE_LESS_FAMILIES: &[&str] = &[
     "online-evaluation-configs",
     "datasets",
 ];
+
+/// This service's Smithy model: the one source for the shape graph a refusal's member path
+/// is read against (rule 10).
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads, carried as one DEFLATE stream and
+/// inflated on the first read rather than held expanded in this binary's read-only data.
+static MODEL_JSON: smithy_model_embed::CompressedModel =
+    smithy_model_embed::CompressedModel::new(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol.json.deflate"
+    )));
+
+/// The shape graph of [`MODEL_JSON`], which every member path a refusal names is read
+/// against (rule 10), so a path states the traversal the model declares rather than the one
+/// the read of an absent member could name.
+static MODELLED_PATHS: LazyLock<service_common::member_path::ModelledPaths> =
+    LazyLock::new(|| service_common::member_path::ModelledPaths::from_model(MODEL_JSON.as_str()));
 
 /// The clause a collection states around its element shape's constraint set (rule 4).
 const ELEMENT_SET_OPEN: &str = "Member must satisfy constraint: [";
@@ -384,11 +412,16 @@ fn stated(
     let mut fields: Vec<StatedField> = Vec::new();
     for violation in violations {
         let element = list_of_element(&violation.path);
-        let path = element.unwrap_or(violation.path.as_str());
+        // The path the WALK reported, which is what the sets and renderings collected per
+        // member above are keyed by, and the path the MODEL traverses to that member
+        // (rule 10), which is what every clause and every field entry below names.
+        let reported = element.unwrap_or(violation.path.as_str());
+        let modelled = MODELLED_PATHS.modelled(reported);
+        let path = modelled.as_str();
         let requirement = match (element, form) {
             // Built from these same violations, so a collection named by one of them is
             // always in the map.
-            (Some(_), _) => nested(element_sets.get(path)?),
+            (Some(_), _) => nested(element_sets.get(reported)?),
             (None, Form::Counted) => requirement_of(&violation.kind)?,
             (None, Form::Pointer) => pointer_form::requirement(path, &violation.kind)?,
             (None, Form::Policy) => policy_form::requirement(path, &violation.kind)?,
@@ -917,6 +950,67 @@ mod tests {
                 actual, expected,
                 "case {case:?}: expected {modelled:?} to be quoted as {expected:?}, got \
                  {actual:?}"
+            );
+        }
+    }
+
+    /// RULE 10: the member path a clause names is this model's own traversal to the
+    /// offending member — the union variants the read of an absent member does not name
+    /// restored — while a path the model already traverses, or reads more than one way, is
+    /// stated exactly as the walk reported it.
+    ///
+    /// Sources: `smithy_query(query="closure", operation="CreateGatewayTarget")` for the
+    /// union chains (`TargetConfiguration` = union{`mcp` -> `McpTargetConfiguration` =
+    /// union{`apiGateway` -> `ApiGatewayTargetConfiguration`, `lambda` ->
+    /// `McpLambdaTargetConfiguration`, …}, …} and `PrivateEndpoint` =
+    /// union{`managedVpcResource` -> `ManagedVpcResource`, …}) and
+    /// `smithy_query(query="operation", operation="UpdateGatewayTarget")` for the member
+    /// paths that cross none.
+    #[test]
+    fn a_member_path_is_this_models_own_traversal() {
+        // (case, the path the walk reports, the path the model traverses)
+        let rows: [(&str, &str, &str); 7] = [
+            (
+                "a member two union variants in",
+                "targetConfiguration.stage",
+                "targetConfiguration.mcp.apiGateway.stage",
+            ),
+            (
+                "a member one structure further in, under the same two variants",
+                "targetConfiguration.apiGatewayToolConfiguration.toolFilters",
+                "targetConfiguration.mcp.apiGateway.apiGatewayToolConfiguration.toolFilters",
+            ),
+            (
+                "another variant of the same union",
+                "targetConfiguration.lambdaArn",
+                "targetConfiguration.mcp.lambda.lambdaArn",
+            ),
+            (
+                "a different union of the same request",
+                "privateEndpoint.vpcIdentifier",
+                "privateEndpoint.managedVpcResource.vpcIdentifier",
+            ),
+            (
+                "a path that already names its variants is unchanged",
+                "targetConfiguration.mcp.apiGateway.stage",
+                "targetConfiguration.mcp.apiGateway.stage",
+            ),
+            (
+                "a member at the top of an input, crossing no union",
+                "targetConfiguration",
+                "targetConfiguration",
+            ),
+            (
+                "a member no shape of this model declares",
+                "somethingElse.notAMember",
+                "somethingElse.notAMember",
+            ),
+        ];
+        for (case, reported, expected) in rows {
+            let actual = MODELLED_PATHS.modelled(reported);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

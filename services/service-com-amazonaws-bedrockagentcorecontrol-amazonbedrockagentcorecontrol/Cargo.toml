@@ -9,6 +9,9 @@ build = "build.rs"
 [dependencies]
 # The shared request-claim rule for a SigV4 signing name several services share.
 service-common = { path = "../common" }
+# Carries this service's own Smithy model into the build compressed, for the shape graph
+# a refusal's member path is read against (src/service/validation.rs).
+smithy-model-embed = { path = "../smithy-model-embed" }
 engine = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
@@ -92,6 +95,8 @@ cedar-policy = "4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Writes that compressed copy of the model out of the shipped file.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # Declares one `mod` per `tests/all/<name>.rs`, so a suite file is the only thing a

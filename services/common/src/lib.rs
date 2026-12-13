@@ -1173,6 +1173,10 @@ pub mod schedule_expression;
 /// Which member paths a boundary refusal states no value for, read from a service's own
 /// Smithy model: the members it marks `@sensitive`.
 pub mod sensitive_members;
+/// The member path a boundary refusal NAMES, read against a service's own Smithy model: the
+/// model's whole traversal from the operation's input to the offending member, union members
+/// included — which the read of an ABSENT required member does not name.
+pub mod member_path;
 /// The cross-service calls one emulated service is making AS ITS OWN SERVICE PRINCIPAL, on
 /// behalf of one of its resources — written by the calling service for as long as its call
 /// is in flight, read by the service that has to authorize that call and cannot read the

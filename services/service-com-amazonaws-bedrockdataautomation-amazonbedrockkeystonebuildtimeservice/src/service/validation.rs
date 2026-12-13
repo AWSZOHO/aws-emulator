@@ -24,9 +24,10 @@
 //! value in — and this service drops it, the same drop it makes for the classes above.
 //!
 //! The member path a clause names is the model's own traversal to the offending member, so
-//! every segment of it is a member the request's shape has: [`member_path`] states that
-//! rule, and it is what restores the union variants the read of an absent member does not
-//! name.
+//! every segment of it is a member the request's shape has: `service_common::member_path`
+//! states that rule for every service, and it is what restores the union variants the read
+//! of an absent member does not name. [`member_path`] is this service's own model read
+//! against it.
 //!
 //! The code stays the modelled `ValidationException` (HTTP 400) — what the framework
 //! already answered — so nothing a client branches on changes, only the words.
