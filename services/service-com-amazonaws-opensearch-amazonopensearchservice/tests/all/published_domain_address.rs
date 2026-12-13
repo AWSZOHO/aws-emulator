@@ -208,6 +208,73 @@ pub(crate) async fn at_address(
     .await
 }
 
+/// `PUT /{index}` at the ADDRESS the control plane published for a domain, asserting the
+/// create was acknowledged.
+///
+/// The address-aware twin of the bulk suite's own `created_index`
+/// ([`super::domain_rest_bulk_and_index_apis`]), which takes a bare host: ONE rendering here,
+/// beside [`at_address`], so a suite that drives an index through a published value — which may
+/// carry a path prefix — does not grow a copy of the split.
+pub(crate) async fn created_index_at(
+    emulator: &Emulator,
+    address: &str,
+    case: &str,
+    index: &str,
+    body: Value,
+) {
+    let answer = at_address(
+        emulator,
+        address,
+        DEFAULT_ACCESS_KEY_ID,
+        "PUT",
+        &format!("/{index}"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        (answer.status, answer.body["acknowledged"].as_bool()),
+        (200, Some(true)),
+        "case {case:?}: expected the create of index {index:?} at {address:?} to be \
+         acknowledged, got {} with {:?}",
+        answer.status,
+        answer.body
+    );
+}
+
+/// The documents `GET /{index}/_count` reports at the ADDRESS the control plane published for a
+/// domain — the count API's own reading of what that cluster can see.
+///
+/// The address-aware twin of the bulk suite's `counted`, for the same reason as
+/// [`created_index_at`].
+pub(crate) async fn counted_at(
+    emulator: &Emulator,
+    address: &str,
+    case: &str,
+    index: &str,
+) -> i64 {
+    let answer = at_address(
+        emulator,
+        address,
+        DEFAULT_ACCESS_KEY_ID,
+        "GET",
+        &format!("/{index}/_count"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected 200 from the count of {index:?} at {address:?}, got {} with \
+         {:?}",
+        answer.status, answer.body
+    );
+    answer.body["count"].as_i64().unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a count of {index:?} from {address:?}, got {} with {:?}",
+            answer.status, answer.body
+        )
+    })
+}
+
 /// The `error.type` a refused data-plane answer carries.
 fn error_type(answer: &Answer) -> String {
     answer.body["error"]["type"]
