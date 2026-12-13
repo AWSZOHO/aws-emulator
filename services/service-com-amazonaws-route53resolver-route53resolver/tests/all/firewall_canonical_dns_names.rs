@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the ONE spelling a DNS Firewall resource holds a DNS
+//! End-to-end tests for the ONE spelling a DNS Firewall DOMAIN LIST holds a DNS
 //! name in.
 //!
-//! The rule under test: a DNS name a DNS Firewall resource is given is stored
-//! canonical — rooted with exactly one trailing dot and case folded — and every
-//! reader projects that one spelling, whatever spelling the request wrote. DNS
-//! labels are compared without regard to case (RFC 4343 §1) and a name is
+//! The rule under test: a name a domain list is given is stored canonical —
+//! rooted with exactly one trailing dot and case folded — and every reader
+//! projects that one spelling, whatever spelling the request wrote. The entries
+//! of a domain list are the names the firewall MATCHES a query against, DNS
+//! labels are compared without regard to case (RFC 4343 §1), and a name is
 //! written relative to the root, which is written as a trailing dot (RFC 1035
-//! §3.1), so `Foo.test` and `foo.test.` are ONE name: they are one entry of a
-//! domain list rather than two, and one override target rather than two. The
-//! reduction is idempotent, so writing the canonical spelling again changes
+//! §3.1), so `Foo.test` and `foo.test.` are ONE entry of a list rather than two.
+//! The reduction is idempotent, so writing the canonical spelling again changes
 //! nothing.
 //!
-//! Neither `FirewallDomainName` nor `BlockOverrideDomain` carries a `pattern` or
-//! a `format` in the model
-//! (`smithy_query(query="shape",shape="FirewallDomainName,BlockOverrideDomain")`),
-//! so the canonical form is recorded behavior.
+//! This holds for the names a list MATCHES ON and for nothing else: a rule's
+//! `BlockOverrideDomain` is a record value the rule carries rather than a name
+//! the service matches or resolves, and is reported exactly as submitted — see
+//! [`super::firewall_block_override_target`].
 //!
-//! The tables span what the rule generalises over: the case of the name written
+//! The table spans what the rule generalises over: the case of the name written
 //! (lower, upper, mixed), whether it arrived rooted, the kind of labels it
 //! carries (ASCII, a punycode/ACE label case folding leaves alone, an
 //! underscored label, a single label), whether it is a wildcard, and the
@@ -86,52 +86,6 @@ const DOMAIN_ROWS: &[NameRow] = &[
         canonical: "localhost.",
     },
 ];
-
-/// The spellings a rule's block override target is written with, and the one
-/// spelling the rule reports it in.
-const OVERRIDE_ROWS: &[NameRow] = &[
-    NameRow {
-        case: "an unrooted override target",
-        written: "override.example.com",
-        canonical: "override.example.com.",
-    },
-    NameRow {
-        case: "an override target already rooted",
-        written: "override.example.com.",
-        canonical: "override.example.com.",
-    },
-    NameRow {
-        case: "an override target in mixed case",
-        written: "OverRide.Example.COM",
-        canonical: "override.example.com.",
-    },
-    NameRow {
-        case: "a punycode override target",
-        written: "XN--E1AFMKFD.Example",
-        canonical: "xn--e1afmkfd.example.",
-    },
-    NameRow {
-        case: "a single-label override target",
-        written: "SinkHole",
-        canonical: "sinkhole.",
-    },
-];
-
-/// Create one rule group and answer the id Route 53 Resolver minted for it.
-async fn rule_group(router: &Emulator, name: &str) -> String {
-    let created = ok(
-        router,
-        "CreateFirewallRuleGroup",
-        json!({ "CreatorRequestId": format!("group-{name}"), "Name": name }),
-    )
-    .await;
-    string_member(
-        created
-            .get("FirewallRuleGroup")
-            .expect("the create answers with the FirewallRuleGroup"),
-        "Id",
-    )
-}
 
 /// Create one domain list and answer the id Route 53 Resolver minted for it.
 async fn domain_list(router: &Emulator, name: &str) -> String {
@@ -307,90 +261,3 @@ async fn two_spellings_of_one_name_written_together_are_one_entry() {
     );
 }
 
-/// A rule reports its block override target in the canonical spelling, whichever
-/// spelling created or updated it, and a later read reports the same one.
-#[tokio::test]
-async fn a_rule_reports_its_block_override_target_canonical() {
-    let router = emulator();
-    let group = rule_group(&router, "override-group").await;
-
-    for (index, NameRow {
-        case,
-        written,
-        canonical,
-    }) in OVERRIDE_ROWS.iter().enumerate()
-    {
-        // One domain list per row, so each rule matches a source of its own and
-        // is addressable by it.
-        let list = domain_list(&router, &format!("override-{index}")).await;
-        let created = ok(
-            &router,
-            "CreateFirewallRule",
-            json!({
-                "CreatorRequestId": format!("override-{index}"),
-                "FirewallRuleGroupId": group,
-                "FirewallDomainListId": list,
-                "Name": format!("override-{index}"),
-                "Priority": 100 + i64::try_from(index).expect("a small index") * 10,
-                "Action": "BLOCK",
-                "BlockResponse": "OVERRIDE",
-                "BlockOverrideDomain": written,
-                "BlockOverrideDnsType": "CNAME",
-                "BlockOverrideTtl": 60,
-            }),
-        )
-        .await;
-        let rule = created
-            .get("FirewallRule")
-            .unwrap_or_else(|| panic!("case {case:?}: the create answers the rule, got {created}"));
-        assert_eq!(
-            string_member(rule, "BlockOverrideDomain"),
-            *canonical,
-            "case {case:?}: the create must report the canonical override target, got {created}"
-        );
-
-        // A later read reports the same one, so what the rule HOLDS is the
-        // canonical name and not something the response computed.
-        let listed = ok(
-            &router,
-            "ListFirewallRules",
-            json!({ "FirewallRuleGroupId": group }),
-        )
-        .await;
-        let found = listed
-            .get("FirewallRules")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("case {case:?}: the listing carries FirewallRules"))
-            .iter()
-            .find(|rule| string_member(rule, "FirewallDomainListId") == list)
-            .unwrap_or_else(|| panic!("case {case:?}: the rule must be listed, got {listed}"))
-            .clone();
-        assert_eq!(
-            string_member(&found, "BlockOverrideDomain"),
-            *canonical,
-            "case {case:?}: a later read must report the canonical override target, got {found}"
-        );
-
-        // The update path reduces the name the same way: the row's name written
-        // in upper case is the same override target, so the rule reports the
-        // canonical spelling again.
-        let updated = ok(
-            &router,
-            "UpdateFirewallRule",
-            json!({
-                "FirewallRuleGroupId": group,
-                "FirewallDomainListId": list,
-                "BlockOverrideDomain": written.to_uppercase(),
-            }),
-        )
-        .await;
-        let rule = updated
-            .get("FirewallRule")
-            .unwrap_or_else(|| panic!("case {case:?}: the update answers the rule, got {updated}"));
-        assert_eq!(
-            string_member(rule, "BlockOverrideDomain"),
-            *canonical,
-            "case {case:?}: the update must report the canonical override target, got {updated}"
-        );
-    }
-}

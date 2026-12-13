@@ -1174,13 +1174,16 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             priority: Some(request.priority),
             action: Some(request.action.to_string()),
             block_response: request.block_response.map(str::to_string),
-            // The override target is a DNS NAME the rule answers the blocked
-            // query with, so it is stored canonical
-            // ([`firewall_domain_canonical`]) and every reader projects that one
-            // spelling — the same reduction the domains of a domain list get.
-            block_override_domain: request
-                .block_override_domain
-                .map(firewall_domain_canonical),
+            // The override target is "the custom DNS record to send back in
+            // response to the query", whose format `BlockOverrideDnsType`
+            // "determines" — a record VALUE the rule carries, not a name the
+            // service resolves, and the model constrains it only by length
+            // (`smithy_query(query="shape",shape="BlockOverrideDomain")`: no
+            // pattern, no normalization). So it is held exactly as the request
+            // wrote it, and every reader reports that same string. Rooting it
+            // would also push a 255-character value — the length the model
+            // admits — past its own bound.
+            block_override_domain: request.block_override_domain.map(str::to_string),
             block_override_dns_type: request.block_override_dns_type.map(str::to_string),
             block_override_ttl: request.block_override_ttl,
             creator_request_id: Some(request.creator_request_id.to_string()),
@@ -1482,8 +1485,9 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         if let Some(value) = request.block_response {
             rule.block_response = Some(value.to_string());
         }
+        // Held as the request wrote it, for the reason the create states.
         if let Some(value) = request.block_override_domain {
-            rule.block_override_domain = Some(firewall_domain_canonical(value));
+            rule.block_override_domain = Some(value.to_string());
         }
         if let Some(value) = request.block_override_dns_type {
             rule.block_override_dns_type = Some(value.to_string());
