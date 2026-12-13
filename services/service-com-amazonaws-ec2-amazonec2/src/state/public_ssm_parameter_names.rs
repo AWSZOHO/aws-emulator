@@ -11,7 +11,7 @@
 //! spellings of one name are the two readings here, and the image record this store keeps and
 //! the catalog of parameter names it projects for Parameter Store cannot spell it two ways.
 //!
-//! Amazon publishes some AMIs under MORE than one public name — a family's kernel-pinned name
+//! AWS publishes some AMIs under MORE than one public name — a family's kernel-pinned name
 //! and the version-independent name of the same family, which resolve to the same AMI while
 //! that kernel is the family's default, and the Ubuntu releases Canonical publishes under a
 //! release's codename as well as its number ([`published_parameter_pairs`], the two tables read
@@ -30,9 +30,9 @@
 /// the image member reports its name under therefore does not carry.
 const NAME_SEPARATOR: char = '/';
 
-/// The name `Image$PublicSsmParameterName` reports for an image Amazon publishes the public
+/// The name `Image$PublicSsmParameterName` reports for an image AWS publishes the public
 /// parameter `parameter_name` for: the name as it lies in the public namespace, under the
-/// version-independent name of its family where Amazon publishes the image under more than
+/// version-independent name of its family where AWS publishes the image under more than
 /// one.
 ///
 /// The ONE place an image record's member is written from a parameter name
