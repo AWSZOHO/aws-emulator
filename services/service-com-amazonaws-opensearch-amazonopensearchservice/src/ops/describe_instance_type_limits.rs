@@ -176,6 +176,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
 
+        // `InstanceType` names an instance type the SERVICE publishes — the published
+        // catalog is the record of which ones exist — so a value outside it names no
+        // instance type at all. The member is off the request boundary
+        // (`skip_validation` in `src/ops/types/`, which can only hold it to the modelled
+        // `OpenSearchPartitionInstanceType` snapshot and would refuse a family the service
+        // has published since), so this is where the rule is applied, in the clause and the
+        // order a boundary refusal states
+        // ([`crate::state::unpublished_instance_type_refusal`]) — and FIRST, where that
+        // boundary refusal would have been stated: it is a constraint on the value the
+        // label carries, decided before anything the request names is resolved.
+        if let Some(refusal) = crate::state::unpublished_instance_type_refusal(
+            &::aws_smithy_schema_server::constraints::path::member("InstanceType"),
+            &input.instance_type,
+        ) {
+            return Err(
+                DescribeInstanceTypeLimitsErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         // "Version of OpenSearch or Elasticsearch, in the format Elasticsearch_X.Y or
         // OpenSearch_X.Y" — the limits are a function of that release, so the label is
         // RESOLVED against the published catalog rather than merely read apart: a value
@@ -184,22 +203,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // admits plenty of such values, so passing it is not resolving.
         let version = crate::state::resolve_engine_version("EngineVersion", &input.engine_version)
             .map_err(DescribeInstanceTypeLimitsErrorModeled::ValidationException)?;
-
-        // `InstanceType` names an instance type the SERVICE publishes — the published
-        // catalog is the record of which ones exist — so a value outside it names no
-        // instance type at all. NOTE the boundary this check sits behind: this member is
-        // an `OpenSearchPartitionInstanceType` path label, so the request boundary
-        // refuses every value outside the MODELLED set before the handler runs, which
-        // includes the families the service has added to its catalog since. Until the
-        // model carries them, limits cannot be asked for one of those families whatever
-        // this check allows; the check is the catalog-based backstop for the values that
-        // do reach here, so the rule holds however the request arrived.
-        if !crate::state::publishes_instance_type(&input.instance_type) {
-            return Err(DescribeInstanceTypeLimitsErrorModeled::ValidationException(
-                crate::state::unknown_instance_type("InstanceType", &input.instance_type),
-            )
-            .into());
-        }
 
         // An instance type the named engine release does not offer — a family
         // introduced for a later release — cannot run that version, so the pairing is

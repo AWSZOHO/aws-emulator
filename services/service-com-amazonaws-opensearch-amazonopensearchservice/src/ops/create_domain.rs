@@ -288,6 +288,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateDomainErrorModeled::ValidationException(refusal).into());
         }
 
+        // A `ClusterConfig` member naming an instance type the service publishes no entry
+        // for is a value that member does not admit — an INPUT constraint on the same
+        // terms, so it is stated here too, before anything is resolved or written
+        // ([`crate::state::unpublished_cluster_instance_type_refusal`]) and by the same
+        // rule the update path applies. The set is the catalog the service PUBLISHES
+        // rather than the `OpenSearchPartitionInstanceType` snapshot this model carries,
+        // which is why the members are off the request boundary and this is where the
+        // rule is applied.
+        if let Some(refusal) =
+            crate::state::unpublished_cluster_instance_type_refusal(input.cluster_config.as_ref())
+        {
+            return Err(CreateDomainErrorModeled::ValidationException(refusal).into());
+        }
+
         // The VPC and the Availability Zones a VPC-access domain reports are DERIVED from
         // the subnets the request names, and a subnet is the resource of the service that
         // owns subnets: they are RESOLVED there, before the store is touched, because an

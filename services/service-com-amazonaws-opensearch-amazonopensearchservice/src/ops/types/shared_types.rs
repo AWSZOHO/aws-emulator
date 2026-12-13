@@ -251,7 +251,20 @@ pub struct IamIdentityCenterOptions {
     pub iam_identity_center_application_arn: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#ClusterConfig")]
+// `skip_validation = ["InstanceType", "DedicatedMasterType"]`: the instance types a request
+// may name are the ones this service PUBLISHES, which this model's
+// `OpenSearchPartitionInstanceType` does not declare in full (see
+// `crate::state::instance_types`) — the boundary walk can only hold these members to the
+// modelled set, and would refuse a type the service offers. The operations that take a
+// cluster configuration apply the published set themselves, in the clause and the order a
+// boundary refusal states ([`crate::state::unpublished_cluster_instance_type_refusal`]).
+// `skip_validation` drops only these members' constraint traits, so `WarmType` — whose
+// `OpenSearchWarmPartitionInstanceType` declares the whole warm family the catalog
+// publishes — is still judged by the boundary walk exactly as the model declares it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.opensearch#ClusterConfig",
+    skip_validation = ["InstanceType", "DedicatedMasterType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ClusterConfig {
     pub instance_type: Option<String>,
@@ -288,7 +301,12 @@ pub struct NodeOption {
     pub node_config: Option<NodeConfig>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#NodeConfig")]
+// `skip_validation = ["Type"]`: a node option's instance type is held to the published set
+// for the same reason `ClusterConfig`'s two are, above.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.opensearch#NodeConfig",
+    skip_validation = ["Type"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct NodeConfig {
     pub enabled: Option<bool>,

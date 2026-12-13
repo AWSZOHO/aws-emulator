@@ -16,7 +16,7 @@
 //! lexicographic.
 
 use serde_json::json;
-use service_com_amazonaws_opensearch_amazonopensearchservice::state::nameable_instance_types;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::published_instance_types;
 use service_common::validation_message::enum_value_bucket;
 
 use super::constraint_refusal_messages::message;
@@ -71,7 +71,7 @@ fn listed(answer: &Answer, case: &str) -> Vec<String> {
 async fn the_value_set_is_listed_in_the_order_computed_from_the_values() {
     let emulator = Emulator::new();
 
-    let published = nameable_instance_types();
+    let published = published_instance_types();
 
     // The rows span the members the type is carried in and the calls one client makes: a
     // URI label asked twice, and a member nested in a structure on another operation.

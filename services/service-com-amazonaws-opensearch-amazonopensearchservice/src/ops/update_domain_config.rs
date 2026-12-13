@@ -471,6 +471,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::custom_endpoint`]) — so the handler does, before the lookup.
         if let Some(refusal) = [
             crate::state::log_type_key_refusal(input.log_publishing_options.as_ref()),
+            // A `ClusterConfig` member naming an instance type the service publishes no
+            // entry for is a value that member does not admit: an input constraint too,
+            // stated before anything is resolved
+            // ([`crate::state::unpublished_cluster_instance_type_refusal`]) and by the same
+            // rule the create path applies. It is judged on the REQUEST's own container,
+            // which is what the boundary would have held to the member's value set.
+            crate::state::unpublished_cluster_instance_type_refusal(input.cluster_config.as_ref()),
             crate::state::custom_endpoint::custom_endpoint_refusal(
                 input.domain_endpoint_options.as_ref(),
             ),

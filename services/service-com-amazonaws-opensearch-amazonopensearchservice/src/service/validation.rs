@@ -685,15 +685,21 @@ fn report_at(path: String, value: &str, kind: ViolationKind) -> String {
 /// member's name as the MODEL spells it and `admitted` the values the service takes, in any
 /// order: the order the clause lists them in is this front door's own.
 pub(crate) fn enum_value_set_report(member: &str, value: &str, admitted: &[&str]) -> String {
+    published_value_set_report(&constraints::path::member(member), value, admitted)
+}
+
+/// The same report at an already-spelled member PATH, for a member nested in a structure
+/// or in a collection: `path` is the whole dotted path a clause states, as
+/// `constraints::path` spells one.
+///
+/// Everything else is [`enum_value_set_report`]'s — the envelope, the clause and the ORDER
+/// the set is listed in — so the two cannot word one rule two ways.
+pub(crate) fn published_value_set_report(path: &str, value: &str, admitted: &[&str]) -> String {
     let listed = hashed_enum_order(admitted)
         .into_iter()
         .map(str::to_string)
         .collect();
-    report_at(
-        constraints::path::member(member),
-        value,
-        ViolationKind::EnumValue(listed),
-    )
+    report_at(path.to_owned(), value, ViolationKind::EnumValue(listed))
 }
 
 /// The `ValidationException` message for a MAP whose KEY broke a constraint the map's KEY
@@ -1231,12 +1237,10 @@ pub(crate) fn published_pattern_report(path: &str, value: &str, expression: &str
 /// on this service's `restJson1` protocol — carrying [`envelope`]'s message, so the code
 /// a client branches on travels with the message it is given.
 ///
-/// What the message states is decided in six steps, in this order: a request whose IAM
+/// What the message states is decided in five steps, in this order: a request whose IAM
 /// role ARN cannot be read as one is answered with [`invalid_role_arn`] alone, and one
 /// whose DOMAIN ARN cannot be read as one with [`invalid_domain_arn`] alone, because both
-/// steps run before the input's constraints are reported on; the instance-type value
-/// set is stated as the catalog the service publishes
-/// ([`in_published_instance_types`]); every enumerated type's
+/// steps run before the input's constraints are reported on; every enumerated type's
 /// value set the walk reported is stated in the order this service states it
 /// ([`in_hashed_enum_order`]); every `@pattern` is
 /// quoted as the service publishes it ([`restated`]); and every member [`STATED`] records
@@ -1245,6 +1249,10 @@ pub(crate) fn published_pattern_report(path: &str, value: &str, expression: &str
 /// members this report states without their value
 /// ([`members_stated_without_their_value`], read off the violations as the walk reported
 /// them).
+///
+/// A value set the SERVICE publishes rather than this model declares is stated by the
+/// operation that holds a member to it, never here: no boundary violation of such a set
+/// ever reaches this seam ([`published_value_set_report`]).
 ///
 /// `None` for anything that is not a constraint refusal (an unauthenticated caller keeps
 /// the framework's 403 code and wording), and `None` when there is nothing to state.
@@ -1268,52 +1276,12 @@ pub(super) fn aws_validation_refusal(refusal: &Refusal) -> Option<Refused> {
     worded(
         ordered
             .iter()
-            .map(in_published_instance_types)
-            .map(|violation| in_hashed_enum_order(&violation))
+            .map(in_hashed_enum_order)
             .map(|violation| restated(&violation))
             .flat_map(|violation| stated_violations(&violation))
             .collect(),
         &members_stated_without_their_value(violations),
     )
-}
-
-/// The instance types a REQUEST may name, resolved ONCE per process: the catalog is
-/// reference data rather than anything a request carries, so the walk over it and its
-/// ordering are not work a refusal pays per violation.
-static NAMEABLE_INSTANCE_TYPES: LazyLock<Vec<&'static str>> =
-    LazyLock::new(crate::state::nameable_instance_types);
-
-/// `violation` with the INSTANCE-TYPE value set it reports restated in the order the
-/// service's own catalog publishes it, and every other violation returned unchanged.
-///
-/// A refusal of a value outside an enumerated type names the values that type ADMITS, and
-/// for an instance type those are the ones the request boundary accepts
-/// ([`NAMEABLE_INSTANCE_TYPES`], over `crate::state::nameable_instance_types`): the
-/// service's published catalog narrowed to the `OpenSearchPartitionInstanceType` snapshot
-/// this model carries, which is the set the boundary enforces. The catalog itself is
-/// WIDER — it carries the families the service has published since that snapshot, which
-/// `ListInstanceTypeDetails` and the offering catalog report — so the clause is stated off
-/// the narrowed set rather than off the whole catalog: a clause naming a type the boundary
-/// then refuses would offer a caller something this service cannot accept. What the
-/// catalog decides here is the ORDER and the MEMBERSHIP of that narrowing, so the accepted
-/// list is read off the catalog rather than off the schema the walk happened to report.
-///
-/// Recognised by the value SET rather than by the member path — the same reading
-/// [`::service_common::validation_message::stated_enum_value_set`] applies — so every member
-/// targeting that enum is stated alike, in any operation, in whatever binding carried the
-/// value and at any depth. Nothing else about the violation moves: the member path, the
-/// echoed value and the requirement's wording stay the framework's, and the ORDER the set is
-/// listed in is still [`in_hashed_enum_order`]'s, applied after this.
-///
-/// The set is a CONSTANT of this service (its catalog), so the size of the clause this
-/// states is a constant of this crate rather than anything one request chooses, exactly as
-/// the modelled set it replaces was.
-fn in_published_instance_types(violation: &Violation) -> Violation {
-    let rows = [(
-        crate::ops::types::OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES,
-        NAMEABLE_INSTANCE_TYPES.as_slice(),
-    )];
-    ::service_common::validation_message::in_stated_enum_order(violation, &rows)
 }
 
 /// Every INPUT shape of this service, as the generated schema statics.

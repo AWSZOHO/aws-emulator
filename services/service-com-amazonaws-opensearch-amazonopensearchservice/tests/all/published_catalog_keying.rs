@@ -14,9 +14,10 @@
 //! * a published catalog reports the catalog the SERVICE publishes. The
 //!   `OpenSearchPartitionInstanceType` value set this model carries is an older SNAPSHOT
 //!   of that catalog — it declares neither the families the service has published since
-//!   nor their sizes — so it bounds what a REQUEST may carry and not what a read reports:
-//!   both catalogs therefore carry entries for instance types outside it, and the offering
-//!   catalog spans the whole published catalog times each term times each payment option;
+//!   nor their sizes — so it bounds neither what a read reports nor what a REQUEST may
+//!   carry: both catalogs carry entries for instance types outside it, a request naming one
+//!   of those is served, and the offering catalog spans the whole published catalog times
+//!   each term times each payment option;
 //! * the instance-type listing is KEYED on the `EngineVersion` the request names: a
 //!   release publishes the generations it offers and none of the ones that postdate it, so
 //!   a release predating a hardware generation publishes no type of it while a later one
@@ -182,12 +183,10 @@ async fn a_published_catalog_reports_the_catalog_the_service_publishes() {
         reserved.len()
     );
 
-    // And a type outside the snapshot is published by the SIBLING catalog read too — while
-    // what a REQUEST may name stays the snapshot the boundary enforces, which is the other
-    // half of rule 1: naming such a type on a member that targets the enum is refused
-    // there, and the refusal states the set it does accept rather than the wider catalog
-    // ([`super::published_instance_type_value_set`] owns that clause), so a client is never
-    // offered a value this emulator would then refuse.
+    // And a type outside the snapshot is published by the SIBLING catalog read too — and
+    // what a REQUEST may name is that same catalog rather than the snapshot: a member
+    // targeting the enum is held to the catalog, so a read naming one of those types is
+    // SERVED rather than refused, which is the other half of rule 1.
     for (instance_type, release) in [
         ("m7i.2xlarge.search", "OpenSearch_2.13"),
         ("i7i.4xlarge.search", "OpenSearch_2.19"),
@@ -203,28 +202,45 @@ async fn a_published_catalog_reports_the_catalog_the_service_publishes() {
         );
         let answer = describe_limits(&emulator, release, instance_type, "").await;
         assert_eq!(
-            answer.status, 400,
-            "case {case}: expected the modelled snapshot to bound what a request may name, \
-             got {} {:?}",
+            answer.status, 200,
+            "case {case}: expected a type the catalog publishes to be one a request may \
+             name, got {} {:?}",
             answer.status, answer.body
         );
-        let message = answer.body["message"].as_str().unwrap_or_default().to_owned();
-        let accepted = message
-            .rsplit_once("enum value set: [")
-            .and_then(|(_, tail)| tail.strip_suffix(']'))
-            .unwrap_or_else(|| panic!("case {case}: expected a bracketed value set, got {message:?}"))
-            .split(", ")
-            .collect::<BTreeSet<&str>>();
+    }
+
+    // What the snapshot bounds is nothing: a value the CATALOG publishes no entry for is
+    // what earns the refusal, and the set that refusal states is the published catalog —
+    // it names the types outside the snapshot as accepted beside the ones in it
+    // ([`super::published_instance_type_value_set`] owns that clause), so a client is never
+    // offered a value this emulator would then refuse nor refused one it publishes.
+    let unpublished = "t9.nonexistent.search";
+    let case = format!("{unpublished} on OpenSearch_2.19");
+    let answer = describe_limits(&emulator, "OpenSearch_2.19", unpublished, "").await;
+    assert_eq!(
+        answer.status, 400,
+        "case {case}: expected a value the catalog publishes none of to be refused, got {} \
+         {:?}",
+        answer.status, answer.body
+    );
+    let message = answer.body["message"].as_str().unwrap_or_default().to_owned();
+    let accepted = message
+        .rsplit_once("enum value set: [")
+        .and_then(|(_, tail)| tail.strip_suffix(']'))
+        .unwrap_or_else(|| panic!("case {case}: expected a bracketed value set, got {message:?}"))
+        .split(", ")
+        .collect::<BTreeSet<&str>>();
+    assert!(
+        !accepted.contains(unpublished),
+        "case {case}: expected the accepted set to leave out the value the service \
+         publishes no entry for, got {} values",
+        accepted.len()
+    );
+    for stated in ["m5.large.search", "m7i.2xlarge.search", "r8g.16xlarge.search"] {
         assert!(
-            !accepted.contains(instance_type),
-            "case {case}: expected the accepted set to leave out the type the boundary \
-             refuses, got {} values",
-            accepted.len()
-        );
-        assert!(
-            accepted.contains("m5.large.search"),
-            "case {case}: expected the accepted set to state the types a request may name, \
-             got {} values",
+            accepted.contains(stated),
+            "case {case}: expected the accepted set to state {stated}, a type the catalog \
+             publishes, got {} values",
             accepted.len()
         );
     }

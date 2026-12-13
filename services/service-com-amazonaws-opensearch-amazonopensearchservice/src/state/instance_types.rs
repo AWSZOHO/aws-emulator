@@ -421,22 +421,21 @@ pub(super) fn catalog_rank(entry: &CatalogFamily) -> (u8, &'static str) {
 /// the engine releases that offer a family nor the node roles an instance of it serves,
 /// which is most of what a catalog entry IS.
 ///
-/// What a caller may NAME is the model's own record, and the
-/// `OpenSearchPartitionInstanceType` value set this model carries is an older snapshot of
-/// this same catalog: it declares neither the families the service has published since nor
-/// their sizes. That snapshot therefore bounds what a REQUEST may carry, not what the
-/// service PUBLISHES — a listing narrowed to it would withhold rows the service publishes,
-/// which is what the recorded answers of both catalog reads carry. Every value the snapshot
-/// does declare is a type of this table ([`publishes_every_modelled_instance_type`]), so
-/// nothing a caller may name is missing from the catalog, the limit catalog or the
-/// accepted-value set a refusal enumerates.
+/// This table is ALSO what a caller may NAME. The `OpenSearchPartitionInstanceType` value
+/// set this model carries is an older snapshot of this same catalog — it declares neither
+/// the families the service has published since nor their sizes — and the service admits an
+/// instance type that snapshot does not declare: a create naming a family published after
+/// it is served, so the snapshot bounds neither what a REQUEST may carry nor what the
+/// service PUBLISHES. Every value the snapshot does declare is a type of this table
+/// ([`publishes_every_modelled_instance_type`]), so the one catalog is what a listing
+/// reports, what the limit catalog answers for, what a request may name and what the
+/// accepted-value set a refusal enumerates carries ([`published_instance_types`]).
 ///
 /// The current generations are the ones this service has offered for a hot tier, newest
 /// first: the Graviton4 and seventh-generation Intel families, the Graviton3 and Graviton2
 /// ones, the dense-storage families and the OpenSearch-optimized generations. A family is
 /// in this table because the service offers it, never because a release's listing happened
-/// to show it — and whether a caller may name a size of it is the model's answer, stated
-/// above.
+/// to show it.
 ///
 /// A generation is published WHOLE: where the service offers one as more than one family —
 /// the EBS-backed and the NVMe-backed half of a memory-optimized generation (`r6g` beside
@@ -489,6 +488,21 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
         ],
         roles: ROLES_WITH_COORDINATOR,
         releases: OfferedReleases::SinceOpenSearch(SEVENTH_GENERATION_INTEL_SINCE_OPENSEARCH),
+    },
+    CatalogFamily {
+        family: "m7g",
+        instance_types: &[
+            "m7g.medium.search",
+            "m7g.large.search",
+            "m7g.xlarge.search",
+            "m7g.2xlarge.search",
+            "m7g.4xlarge.search",
+            "m7g.8xlarge.search",
+            "m7g.12xlarge.search",
+            "m7g.16xlarge.search",
+        ],
+        roles: ROLES_WITH_COORDINATOR,
+        releases: OfferedReleases::SinceElasticsearch(GRAVITON_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "m6g",
@@ -1068,12 +1082,13 @@ pub fn offered_instance_types(version: EngineVersion) -> Vec<&'static str> {
 /// catalog is published: family by family in [`catalog_rank`]'s order, each family's
 /// instance types smallest size first.
 ///
-/// The service's own accepted-value list — a value outside it names no instance type at
-/// all ([`publishes_instance_type`]) — so it is what a refusal of an unknown instance
-/// type enumerates, and it carries every value of the older
-/// `OpenSearchPartitionInstanceType` snapshot plus the families and sizes the service has
-/// published since ([`publishes_every_modelled_instance_type`]).
-/// [`offered_instance_types`] is the same catalog narrowed to one release;
+/// The service's own accepted-value list, in both directions: a value outside it names no
+/// instance type at all ([`publishes_instance_type`]), so it is the set a REQUEST may name
+/// a type from and the set a refusal of a value outside it enumerates. It carries every
+/// value of the older `OpenSearchPartitionInstanceType` snapshot plus the families and
+/// sizes the service has published since ([`publishes_every_modelled_instance_type`]), and
+/// the service admits a type that snapshot does not declare, so the snapshot narrows
+/// neither surface. [`offered_instance_types`] is the same catalog narrowed to one release;
 /// this is the set membership itself, which no release decides.
 pub fn published_instance_types() -> Vec<&'static str> {
     let mut families: Vec<&'static CatalogFamily> = INSTANCE_TYPE_CATALOG.iter().collect();
@@ -1095,34 +1110,6 @@ pub fn publishes_every_modelled_instance_type() -> bool {
     OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES
         .iter()
         .all(|instance_type| publishes_instance_type(instance_type))
-}
-
-/// Whether a REQUEST may name `instance_type`: whether `OpenSearchPartitionInstanceType`
-/// declares it.
-///
-/// That value set is an older SNAPSHOT of the catalog
-/// ([`publishes_every_modelled_instance_type`] holds that it loses nothing), and it is the
-/// set the request boundary enforces: a member targeting that enum is refused against it
-/// before any operation runs. So it bounds what a request may CARRY, where
-/// [`published_instance_types`] is what a catalog read REPORTS.
-pub fn nameable_instance_type(instance_type: &str) -> bool {
-    OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES.contains(&instance_type)
-}
-
-/// The instance types a REQUEST may name, in the order the catalog publishes them: the
-/// published catalog narrowed to the snapshot the request boundary enforces
-/// ([`nameable_instance_type`]).
-///
-/// This is what a refusal of an unknown instance type enumerates, because a refusal names
-/// the values the enumerated TYPE admits: a clause that named the whole published catalog
-/// would offer a caller a type the boundary then refuses. The ORDER is the catalog's, so
-/// the set a caller is offered is read off the catalog rather than off the schema the
-/// validation walk happened to report.
-pub fn nameable_instance_types() -> Vec<&'static str> {
-    published_instance_types()
-        .into_iter()
-        .filter(|instance_type| nameable_instance_type(instance_type))
-        .collect()
 }
 
 /// Whether the instance family of `instance_type` offers warm storage at all — what
@@ -2285,19 +2272,132 @@ pub fn resolve_engine_version(
     Ok(version)
 }
 
-/// The `ValidationException` payload for a member that must name an instance type the
-/// service publishes and does not, naming the member the value was carried in.
+/// The refusal for a member that NAMES an instance type and names one the service
+/// publishes no entry for, or `None` for a value the catalog carries.
 ///
-/// For a member whose value a request RESOLVES an instance type by — a limit read's URI
-/// label — a value the catalog carries no entry for names no instance type at all, so
-/// there is nothing to report limits for. A member that merely NARROWS a listing is not
-/// resolved this way: there the value selects entries, and a read asking for zone
-/// information about it is refused as the zones answer it
-/// ([`az_unsupported_instance_type`]).
-pub fn unknown_instance_type(member: &str, value: &str) -> ValidationException {
-    ValidationException {
-        message: Some(format!("{member} is not a known instance type: {value}")),
+/// The set a member naming an instance type is held to is the catalog the service
+/// PUBLISHES ([`published_instance_types`]), which is wider than the
+/// `OpenSearchPartitionInstanceType` snapshot this model carries: that snapshot declares
+/// neither the families the service has published since nor their sizes, and the service
+/// admits one of them, so the members carrying the type are off the request boundary
+/// (`skip_validation` in `src/ops/types/`, which can only hold a member to the modelled
+/// set) and every operation taking one applies this rule instead.
+///
+/// The clause, the member path, the listed set's ORDER and the envelope are the ones this
+/// service states for every member outside an enumerated type
+/// ([`crate::service::validation::published_value_set_report`]), so a caller cannot tell
+/// this refusal from the one the request boundary would have worded for a modelled value
+/// set — only which values earn it differs, which is the point. `path` is the member path
+/// as a clause spells one, which for a member inside a structure is the whole dotted path.
+///
+/// A member that merely NARROWS a listing names no instance type to resolve: there the
+/// value selects entries, and a read asking for zone information about it is refused as
+/// the zones answer it ([`az_unsupported_instance_type`]).
+pub fn unpublished_instance_type_refusal(
+    path: &str,
+    instance_type: &str,
+) -> Option<ValidationException> {
+    if publishes_instance_type(instance_type) {
+        return None;
     }
+    Some(ValidationException {
+        message: Some(crate::service::validation::published_value_set_report(
+            path,
+            instance_type,
+            &published_instance_types(),
+        )),
+    })
+}
+
+/// The member path a cluster configuration names its DATA nodes' instance type at, as a
+/// clause spells one: the member inside the configuration container the request carried
+/// it in.
+fn cluster_member_path(member: &str) -> String {
+    ::aws_smithy_schema_server::constraints::path::join(&[
+        ::aws_smithy_schema_server::constraints::path::member(CLUSTER_CONFIG_MEMBER),
+        ::aws_smithy_schema_server::constraints::path::member(member),
+    ])
+}
+
+/// The container a cluster configuration travels in, as the model spells it
+/// (`CreateDomainRequest$ClusterConfig`, `UpdateDomainConfigRequest$ClusterConfig`).
+const CLUSTER_CONFIG_MEMBER: &str = "ClusterConfig";
+
+/// `ClusterConfig$InstanceType`: "instance type of data nodes in the cluster".
+const INSTANCE_TYPE_MEMBER: &str = "InstanceType";
+
+/// `ClusterConfig$DedicatedMasterType`: the type "of the dedicated master nodes in the
+/// cluster".
+const DEDICATED_MASTER_TYPE_MEMBER: &str = "DedicatedMasterType";
+
+/// `ClusterConfig$NodeOptions`: the "list of node options for the domain".
+const NODE_OPTIONS_MEMBER: &str = "NodeOptions";
+
+/// `NodeOption$NodeConfig`: the "configuration options for defining the setup of any node
+/// type".
+const NODE_CONFIG_MEMBER: &str = "NodeConfig";
+
+/// `NodeConfig$Type`: "the instance type of a particular node within the cluster".
+const NODE_TYPE_MEMBER: &str = "Type";
+
+/// The refusal for the first member of `cluster` naming an instance type the service
+/// publishes no entry for, or `None` when every type it names is one the catalog carries.
+///
+/// Every member of a cluster configuration that names an instance type is held to the same
+/// published set ([`unpublished_instance_type_refusal`]) — the data nodes' type, the
+/// dedicated master type and the type of each node option — whatever the TIER it belongs to
+/// is turned on: this is a constraint on the VALUE the member carries rather than on the
+/// topology it describes, which is why the request boundary is where it would have been
+/// stated. The warm tier's type is not among them: `OpenSearchWarmPartitionInstanceType`
+/// declares the whole warm family the catalog publishes, so the boundary still holds that
+/// member to the model's own set.
+///
+/// One refusal is stated, for the first such member in the order the configuration declares
+/// them, as every other refusal this service words for a configuration does.
+pub fn unpublished_cluster_instance_type_refusal(
+    cluster: Option<&ClusterConfig>,
+) -> Option<ValidationException> {
+    let cluster = cluster?;
+    let mut named: Vec<(String, &str)> = Vec::new();
+    named.extend(
+        cluster
+            .instance_type
+            .as_deref()
+            .map(|value| (cluster_member_path(INSTANCE_TYPE_MEMBER), value)),
+    );
+    named.extend(
+        cluster
+            .dedicated_master_type
+            .as_deref()
+            .map(|value| (cluster_member_path(DEDICATED_MASTER_TYPE_MEMBER), value)),
+    );
+    for (position, option) in cluster.node_options.iter().flatten().enumerate() {
+        let Some(value) = option
+            .node_config
+            .as_ref()
+            .and_then(|config| config.r#type.as_deref())
+        else {
+            continue;
+        };
+        named.push((node_option_type_path(position + 1), value));
+    }
+    named
+        .into_iter()
+        .find_map(|(path, value)| unpublished_instance_type_refusal(&path, value))
+}
+
+/// The member path a node option's instance type sits at, as a clause spells one: the
+/// node-options list, the option's own 1-based position in it, and the type inside that
+/// option's configuration.
+fn node_option_type_path(position: usize) -> String {
+    use ::aws_smithy_schema_server::constraints::path;
+    path::join(&[
+        path::member(CLUSTER_CONFIG_MEMBER),
+        path::member(NODE_OPTIONS_MEMBER),
+        path::element(position),
+        path::member(NODE_CONFIG_MEMBER),
+        path::member(NODE_TYPE_MEMBER),
+    ])
 }
 
 /// The FIXED text of the refusal an instance type gets when the request asked the service
