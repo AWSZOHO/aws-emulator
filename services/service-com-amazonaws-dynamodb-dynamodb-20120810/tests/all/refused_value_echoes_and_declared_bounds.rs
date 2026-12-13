@@ -295,7 +295,7 @@ async fn a_capped_action_list_is_reported_by_the_member_the_bound_and_the_quoted
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
+        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         let stated = refusal(
             &router,
             case,

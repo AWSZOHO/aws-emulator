@@ -1620,12 +1620,17 @@ fn index_build_refusal(
 /// resources are allocated first, and the items the table already held are read from there
 /// ([`crate::state::VectorIndex::allocating`]). AWS states which phase is which in the
 /// refusal itself — "Index creation is in resource allocation phase. Retry deletion during
-/// backfilling phase or when the index is active" — so a delete naming an index whose
-/// resources are still being allocated is answered `ResourceInUseException`, the modelled
-/// error for "you tried to update a resource that was already being updated", and the index
-/// is left exactly where it was: still there, and still `CREATING`. Everything up to
-/// "Table:" is the fixed text of that class; the table and the index are the ones the
-/// request named.
+/// backfilling phase or when the index is active" — and the member a caller READS that phase
+/// off says the same: "You can delete an index that is being created during the Backfilling
+/// phase when IndexStatus is set to CREATING and Backfilling is true. You can't delete the
+/// index that is being created when IndexStatus is set to CREATING and Backfilling is false"
+/// (`VectorIndexDescription$Backfilling`). So the phase this gate consults is the one the
+/// table's own description publishes: a delete naming an index whose resources are still
+/// being allocated is answered `ResourceInUseException`, the modelled error for "you tried to
+/// update a resource that was already being updated", and the index is left exactly where it
+/// was — still there, and still `CREATING` — while a delete naming one the description
+/// already reports as backfilling or `ACTIVE` is served. Everything up to "Table:" is the
+/// fixed text of that class; the table and the index are the ones the request named.
 fn vector_index_allocating_refusal(
     stored: &crate::state::Table,
     name: &str,

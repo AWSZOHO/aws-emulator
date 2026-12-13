@@ -19,6 +19,28 @@ Issue-Commit: fc0f48555d94af2d45572e6ffb96d1533d85829b
 
 # dynamodb: 3 net-new causes — an index-bearing PAY_PER_REQUEST table never settles ACTIVE with its GSI/LSI, the TransactItems 100-cap refusal again dumps the deserialized request, and a vector index that has left resource allocation still refuses its own Delete
 
+> _Resolution. Causes 2 and 3 are FIXED and their four replay keys pass: the refusal of a
+> `TransactItems` list past its cap now states the member and the bound alone, and the
+> admission of a vector index's `Delete` is now decided by the very
+> `IndexStatus`/`Backfilling` pair `DescribeTable` publishes. Cause 1 is DECLINED as not a
+> defect of this emulator, for the third time and now with the model to hand:
+> `LocalSecondaryIndexDescription` declares no `IndexStatus` at all
+> (`smithy_query(query="shape", shape="LocalSecondaryIndexDescription")`), so the report's
+> claim that both index lists carry one is wrong; the converged state the other half of the
+> claim asks for is what this emulator already answers, on the FIRST `DescribeTable` after the
+> create, for every shape of index-bearing table including the one the six checks build — pinned
+> over the wire by `tests/all/secondary_index_first_poll.rs` (which also bounds that first
+> poll's latency), `tests/all/new_table_polling.rs` and
+> `tests/all/index_bearing_table_capacity_arms.rs` (which drives the per-index `INDEXES` arms
+> behind the wait). Two independent signs say the failing waits never read an answer at all:
+> three of the six report their last description as `None`, and the one table in
+> `batch-write-item-capacity-per-table-entries-include-delete-requests` whose wait fails is
+> waited for WITHOUT any index condition ("did not reach ACTIVE before the deadline"), which no
+> index state machine can explain. The attempt recorded on
+> `issues/things-that-now-work/20261205T000000Z-…` logged the complete request stream of two
+> sibling checks and found no `DescribeTable` in it at all. No answer this emulator gives can
+> change a wait that never polls._
+
 > _Note: this issue was identified against the code base at commit `fc0f48555d94af2d45572e6ffb96d1533d85829b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

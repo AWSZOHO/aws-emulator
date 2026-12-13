@@ -1,27 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a `VectorIndexUpdates` `Delete` earns while the index it names is still having its
-//! RESOURCES ALLOCATED, driven over the wire (`POST /` with
-//! `X-Amz-Target: DynamoDB_20120810.<Operation>`).
+//! What a `VectorIndexUpdates` `Delete` earns while the index it names is still being built,
+//! driven over the wire (`POST /` with `X-Amz-Target: DynamoDB_20120810.<Operation>`).
 //!
-//! RULE: an index's build runs through two phases, and a delete of it is served in only the
-//! later one. While a newly requested vector index is still in its resource-allocation phase,
-//! `UpdateTable` naming it in a `Delete` is refused the modelled `ResourceInUseException` (HTTP
-//! 400 — "The operation conflicts with the resource's availability ... You tried to update a
-//! resource that was already being updated",
-//! `smithy_query(query="operation",operation="UpdateTable")`), worded `Attempt to change a
-//! resource which is still in use: Index creation is in resource allocation phase. Retry
-//! deletion during backfilling phase or when the index is active. Table: <table> Index:
-//! <index>` — fixed text up to `Table:`, with the table and the index taken from the request —
-//! and the refusal writes nothing: the index is still there and still `CREATING`. From the
-//! BACKFILLING phase on the same delete is served and cancels the build
-//! (`vector_index_build_phases`, `vector_index_lifecycle_refusals`).
+//! RULE: a delete of an index under construction is admitted exactly when the table's own
+//! description already publishes that index as past the phase its resources are allocated
+//! in — "You can delete an index that is being created during the Backfilling phase when
+//! IndexStatus is set to CREATING and Backfilling is true. You can't delete the index that is
+//! being created when IndexStatus is set to CREATING and Backfilling is false"
+//! (`smithy_query(query="doc",shape="VectorIndexDescription",member="Backfilling")`). So an
+//! index the table gave items to read — one whose description reports `Backfilling` true from
+//! the moment it was asked for — is torn down on request straight away, while one with
+//! nothing to read reports no `Backfilling` at all and is refused until its allocation ends,
+//! with the modelled `ResourceInUseException` (HTTP 400 — "The operation conflicts with the
+//! resource's availability ... You tried to update a resource that was already being
+//! updated", `smithy_query(query="operation",operation="UpdateTable")`) worded `Attempt to
+//! change a resource which is still in use: Index creation is in resource allocation phase.
+//! Retry deletion during backfilling phase or when the index is active. Table: <table> Index:
+//! <index>` — fixed text up to `Table:`, with the table and the index taken from the request.
+//! That refusal writes nothing: the index is still there and still `CREATING`, and the same
+//! delete is served once the phase it named has ended. What the delete does once it IS served
+//! is `vector_index_build_phases`' and `vector_index_lifecycle_refusals`' rule.
 //!
-//! The rows span what the rule generalises over: whether the table already holds items for the
-//! index to read (so whether the build has a backfill ahead of it at all), how many of them,
-//! the index's own name form and distance function, and the name of the table the refusal has
-//! to quote — because the message's variable parts are the request's and its fixed text is the
-//! class's.
+//! The decision is read off the DESCRIPTION rather than off the row, so the gate and the
+//! members a client reads it from cannot disagree: whatever `(IndexStatus, Backfilling)` pair
+//! the call that added the index answered is what each row's expectation is derived from.
+//!
+//! The rows span what the rule generalises over: whether the table already holds items for
+//! the index to read (so whether the description reports a backfill at all), how many of
+//! them, the index's own name form and distance function, and the name of the table the
+//! refusal has to quote — because the message's variable parts are the request's and its
+//! fixed text is the class's.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -141,24 +150,59 @@ fn vector_index_entry(description: &Value, index: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether the description `entry` publishes the index as past its resource-allocation
+/// phase: the pair the documented delete rule is stated over, where an absent `Backfilling`
+/// member is no backfill — which is how a client that gates on the member reads it.
+fn past_allocation(entry: &Value) -> bool {
+    entry["IndexStatus"] == json!("ACTIVE") || entry["Backfilling"].as_bool().unwrap_or(false)
+}
+
 #[tokio::test]
-async fn a_delete_in_the_allocation_phase_is_refused_and_leaves_the_index_creating() {
+async fn a_delete_is_served_exactly_when_the_description_publishes_the_index_as_deletable() {
     let router = emulator();
 
     for row in ROWS {
         on_demand_table(&router, row).await;
         let created = ok(&router, "UpdateTable", add(row.table, row.index, row.distance)).await;
+        let entry = vector_index_entry(&created["TableDescription"], row.index);
         assert_eq!(
-            vector_index_entry(&created["TableDescription"], row.index)["IndexStatus"],
+            entry["IndexStatus"],
             json!("CREATING"),
             "case {:?}: the added index must report CREATING for this row to be about its \
-             allocation phase, got {created}",
+             build, got {created}",
+            row.case
+        );
+        // The rule is read off the description the add answered: an index with items to read
+        // is already published as backfilling, and one with nothing to read is not.
+        assert_eq!(
+            past_allocation(&entry),
+            row.items > 0,
+            "case {:?}: expected the backfill reported to follow what the table held, got \
+             {created}",
             row.case
         );
 
-        // The delete that arrives before the allocation has finished, which is the one AWS
-        // refuses — with the fixed sentence of its class and the names this request carried.
         let (status, body) = call(&router, "UpdateTable", remove(row.table, row.index)).await;
+        if past_allocation(&entry) {
+            // Published as backfilling, so the delete the refusal's own sentence tells a
+            // caller to retry "during backfilling phase" is served here and now.
+            assert_eq!(
+                status, 200,
+                "case {:?}: expected the backfilling index's delete served, got {status} with \
+                 {body}",
+                row.case
+            );
+            assert_eq!(
+                vector_index_entry(&body["TableDescription"], row.index)["IndexStatus"],
+                json!("DELETING"),
+                "case {:?}: the served delete must report the index on its way out, got {body}",
+                row.case
+            );
+            continue;
+        }
+
+        // Not published as past the allocation, which is the one phase AWS refuses — with the
+        // fixed sentence of its class and the names this request carried.
         assert_eq!(
             (status, error_code(&body), message(&body)),
             (
@@ -170,7 +214,6 @@ async fn a_delete_in_the_allocation_phase_is_refused_and_leaves_the_index_creati
              with {body}",
             row.case
         );
-
         // And the refusal wrote nothing: the table still carries that index, still CREATING.
         let described = ok(&router, "DescribeTable", json!({"TableName": row.table})).await;
         let entry = vector_index_entry(&described["Table"], row.index);
@@ -185,7 +228,7 @@ async fn a_delete_in_the_allocation_phase_is_refused_and_leaves_the_index_creati
 }
 
 #[tokio::test]
-async fn the_same_delete_is_served_once_the_index_is_past_that_phase() {
+async fn the_refused_delete_is_served_once_the_index_is_past_that_phase() {
     let router = emulator();
 
     // The complement of the refusal, over the same rows: the allocation ends when the table's

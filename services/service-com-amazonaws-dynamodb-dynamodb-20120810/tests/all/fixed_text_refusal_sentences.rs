@@ -400,10 +400,10 @@ async fn a_collection_outside_its_bound_states_the_clause_its_end_of_the_bound_e
             &router,
             case,
             operation,
-            json!({"TransactItems": Value::Array(elements.clone())}),
+            json!({"TransactItems": Value::Array(elements)}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message(&elements);
+        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"

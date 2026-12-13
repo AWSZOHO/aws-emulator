@@ -17,12 +17,10 @@
 //!    `@length` 1..1024), wherever that clause stands beside other members' clauses — except
 //!    for the ONE value that bound turns down, the name of no characters, which the
 //!    operations that answer an unusable selector themselves report by that bound;
-//! 3. a transactional action list PAST the `@length` maximum the model declares for it
+//! 3. a transactional action list outside the `@length` bound the model declares for it
 //!    (`TransactGetItemList` and `TransactWriteItemList`, both `@length{min:1,max:100}`) is
-//!    refused with the member named by the path the request validator builds and the
-//!    submitted list quoted back in the object form this service renders a refused structure
-//!    value in, while the EMPTY list at the other end of that bound names the member as the
-//!    API spells it with nothing quoted;
+//!    refused with the member named as the API spells it and the bound it broke stated, with
+//!    nothing of the submitted list quoted — at BOTH ends of that bound;
 //! 4. the collection a duplicate-set-member refusal names is rendered by the SURFACE that
 //!    carried the set — the members plain where the set is an attribute of an item a request
 //!    WRITES, and each member quoted where the request only reads or compares with it — over
@@ -346,12 +344,12 @@ async fn two_operations_state_the_same_members_in_their_own_orders() {
     }
 }
 
-/// RULE 3: a transactional action list past its cap is refused with the member path the
-/// request validator builds and the list the request carried quoted back; the EMPTY list at
-/// the other end of the same bound states the member and the bound alone, there being no
-/// element to render.
+/// RULE 3: a transactional action list outside its declared bound is refused with the member
+/// named as the API spells it and the bound it broke stated, and nothing of the list the
+/// request carried quoted — the list PAST its maximum and the EMPTY list at the other end of
+/// the same bound state the one form.
 #[tokio::test]
-async fn a_transactional_action_list_past_its_cap_quotes_the_list_it_carried() {
+async fn a_transactional_action_list_outside_its_cap_states_the_member_and_the_bound() {
     let router = seeded().await;
 
     // (case, operation, how many actions, the element the row builds). One row of the table
@@ -402,13 +400,13 @@ async fn a_transactional_action_list_past_its_cap_quotes_the_list_it_carried() {
             &router,
             case,
             operation,
-            json!({"TransactItems": Value::Array(actions.clone())}),
+            json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
+        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         assert_eq!(
             stated, expected,
-            "case {case:?} ({operation}): expected the list quoted back, got {stated:?}"
+            "case {case:?} ({operation}): expected the member and the bound alone, got {stated:?}"
         );
         // What the emulator COUNTED about the request does not reach the clause: the walk's
         // own summary of the collection above all.
@@ -420,8 +418,8 @@ async fn a_transactional_action_list_past_its_cap_quotes_the_list_it_carried() {
         }
     }
 
-    // The EMPTY list is the other end of the same bound, and names the member as the API
-    // spells it with nothing quoted — there is no element to render.
+    // The EMPTY list is the other end of the same bound, and states that one form too: the
+    // member as the API spells it, with nothing quoted.
     for (case, operation) in [
         ("an empty transactional read", "TransactGetItems"),
         ("an empty transactional write", "TransactWriteItems"),

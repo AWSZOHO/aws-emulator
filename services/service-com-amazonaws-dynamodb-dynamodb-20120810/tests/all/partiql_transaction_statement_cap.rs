@@ -66,7 +66,15 @@ fn coral_value(field: &str, value: &str) -> String {
 /// One element as the quoted list renders it: the statement the request sent, the
 /// parameters it listed and the return-value member it stated, each unset where the
 /// request left it out.
-fn coral_statement(statement: &str, parameters: Option<&[String]>, returns: Option<&str>) -> String {
+///
+/// `pub` so the suite that stands this quoting form beside the value-less one
+/// (`crate::capped_list_refusal_forms`) states it from here rather than keeping a second
+/// copy of it.
+pub fn coral_statement(
+    statement: &str,
+    parameters: Option<&[String]>,
+    returns: Option<&str>,
+) -> String {
     let rendered_parameters = match parameters {
         Some(values) => format!("[{}]", values.join(", ")),
         None => "null".to_string(),
@@ -80,7 +88,9 @@ fn coral_statement(statement: &str, parameters: Option<&[String]>, returns: Opti
 
 /// The whole message a list past its cap earns: the envelope over one clause that quotes
 /// the list, names the member by the validator's path and states the bound.
-fn quoted_cap_message(elements: &[String]) -> String {
+///
+/// `pub` for the reason [`coral_statement`] is.
+pub fn quoted_cap_message(elements: &[String]) -> String {
     format!(
         "1 validation error detected: Value '[{}]' at '{MEMBER_PATH}' failed to satisfy \
          constraint: Member must have length less than or equal to {CAP}",
@@ -88,14 +98,14 @@ fn quoted_cap_message(elements: &[String]) -> String {
     )
 }
 
-/// The statement text element `which` carries.
-fn statement_text(which: usize) -> String {
+/// The statement text element `which` carries. `pub` for the reason [`coral_statement`] is.
+pub fn statement_text(which: usize) -> String {
     format!("INSERT INTO \"Ledger\" VALUE {{'pk': 'k{which}'}}")
 }
 
 /// `count` statements, each a distinct insert, with the members `extra` adds to every one
-/// of them.
-fn statements(count: usize, extra: &Value) -> Value {
+/// of them. `pub` for the reason [`coral_statement`] is.
+pub fn statements(count: usize, extra: &Value) -> Value {
     Value::Array(
         (0..count)
             .map(|which| {

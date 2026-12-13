@@ -61,13 +61,27 @@ impl VectorIndex {
     /// of its build, before it starts reading the items its table already held
     /// ([`IndexBackfill::backfill_starts_at`]).
     ///
-    /// It is the one phase of an index's life a DELETE of it is not served in: AWS states that
-    /// in the refusal itself — "Index creation is in resource allocation phase. Retry deletion
-    /// during backfilling phase or when the index is active" — so an index is torn down on
-    /// request once it is backfilling or `ACTIVE`, and the request that arrives while its
-    /// resources are still being allocated is the one refused `ResourceInUseException`.
+    /// It is the one phase of an index's life a DELETE of it is not served in: "You can delete
+    /// an index that is being created during the `Backfilling` phase when `IndexStatus` is set
+    /// to `CREATING` and `Backfilling` is true. You can't delete the index that is being
+    /// created when `IndexStatus` is set to `CREATING` and `Backfilling` is false"
+    /// (`VectorIndexDescription$Backfilling`), and AWS states the same rule in the refusal
+    /// itself — "Index creation is in resource allocation phase. Retry deletion during
+    /// backfilling phase or when the index is active".
+    ///
+    /// So the phase this answers for is the one the DESCRIPTION publishes, over the very
+    /// members a caller reads it off: an index whose description already reports
+    /// `Backfilling` true is past it, whatever the build still has ahead of it, because that
+    /// is the reading the documented rule admits a delete on. An index with nothing to read
+    /// reports no `Backfilling` at all ([`IndexBackfill::backfilling`]), so for that one the
+    /// phase ends where the allocation does — when the table's own update settles — and from
+    /// there its delete is served too. A delete gate that refused a reading the description
+    /// publishes as deletable would leave the index unremovable at exactly the instant the
+    /// refusal tells the caller to retry.
     pub fn allocating(&self, now: SystemTime) -> bool {
-        !self.being_deleted() && now < self.backfill.backfill_starts_at(self.active_at)
+        !self.being_deleted()
+            && self.backfill.backfilling(now) != Some(true)
+            && now < self.backfill.backfill_starts_at(self.active_at)
     }
 
     /// Every attribute of the TABLE this index consumes: the vector attribute, and each
