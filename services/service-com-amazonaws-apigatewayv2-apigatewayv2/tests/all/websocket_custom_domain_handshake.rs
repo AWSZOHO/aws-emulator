@@ -340,6 +340,21 @@ impl Dialled {
         }
     }
 
+    /// Read the next frame the api WRITES, without sending one of its own — what a client holds
+    /// while it waits for a payload a backend posts to it — or nothing when the api wrote none
+    /// inside [`REPLY_DEADLINE`].
+    async fn received(&mut self, case: &str) -> Option<String> {
+        let answered = match self {
+            Self::Plaintext(socket) => tokio::time::timeout(REPLY_DEADLINE, socket.next()).await,
+            Self::Tls(socket) => tokio::time::timeout(REPLY_DEADLINE, socket.next()).await,
+        };
+        match answered {
+            Ok(Some(Ok(Message::Text(text)))) => Some(text.as_str().to_string()),
+            Err(_elapsed) => None,
+            other => panic!("case {case:?}: expected a text frame from the api, got {other:?}"),
+        }
+    }
+
     /// Close the connection as a peer that is finished does, and consume what the api writes
     /// back, so the close is on the wire before the case looks for its effect.
     async fn closed(mut self) {
@@ -640,17 +655,25 @@ async fn the_connection_opened_through_a_custom_domain_name_is_the_one_connectio
         "case {case:?}: expected {DELIVERED} for a payload posted to a live connection, got \
          {answered:?}"
     );
-    let pushed = socket.exchanged(case, "{\"action\":\"report\"}").await;
-    let read = if pushed == payload {
-        pushed
-    } else {
-        // The route's own reply and the pushed payload are two frames on one socket, in
-        // whichever order they were written; the push is the other one.
-        socket.exchanged(case, "{\"action\":\"report\"}").await
+    // The push is carried by ANOTHER task, so the case READS this socket until the payload
+    // arrives rather than sending a frame of its own and relying on the order the two writes
+    // land in: nothing but what the backend posted is written on it from here, so the frame the
+    // case is waiting for is the condition it waits for and not a count of looks.
+    let deadline = std::time::Instant::now() + ANSWER_DEADLINE;
+    let mut seen: Vec<String> = Vec::new();
+    let read = loop {
+        match socket.received(case).await {
+            Some(frame) if frame == payload => break frame,
+            Some(frame) => seen.push(frame),
+            None => break String::new(),
+        }
+        if std::time::Instant::now() >= deadline {
+            break String::new();
+        }
     };
     assert_eq!(
         read, payload,
-        "case {case:?}: expected the posted payload to arrive over the socket, got {read:?}"
+        "case {case:?}: expected the posted payload to arrive over the socket, got {seen:?}"
     );
 
     // Once the PEER has closed, the connection no longer exists: the same call answers the

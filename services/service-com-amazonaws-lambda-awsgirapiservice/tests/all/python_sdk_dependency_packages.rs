@@ -29,13 +29,17 @@
 //! host it runs on is.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
+use service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
+    HOST_WAIT_CEILING, PERMIT_WAIT,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_role_access::given_role;
-use crate::event_source_mappings::{await_function_active, call, router_on};
+use crate::event_source_mappings::{await_function_active, call, router_on, LOOK_AGAIN};
 
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
@@ -645,43 +649,58 @@ async fn given_function(
     await_function_active(router, case, name).await;
 }
 
-/// How many times a case drives its invocation again while the answer reports a bound of the
+/// How long a case keeps driving its invocation again while the answer reports a bound of the
 /// HOST this test binary runs on rather than what the run came to
 /// ([`crate::invoke_request_id::is_host_bound`]).
 ///
 /// Those bounds belong to no suite: the run slots an invocation waits for and the host time
 /// one run may take are shared by every suite of this binary, so a run of a row's own work
 /// that was given up for the CPU says nothing about the rule and is made again rather than
-/// read.
-const HOST_BOUND_ATTEMPTS: usize = 4;
+/// read. What ends that driving is the CONDITION — an answer that is a run of the handler —
+/// and never a count of attempts, which runs out on a loaded host while the rule still holds.
+/// The budget is taken generously from what the emulator itself allows ONE invocation, the
+/// wait for a run slot ([`PERMIT_WAIT`]) and the span one run may take
+/// ([`HOST_WAIT_CEILING`]), with room for several answers of that kind in a row; it is spent
+/// only while such answers keep coming, so a host that is serving runs never waits here at
+/// all.
+const HOST_BOUND_BUDGET: Duration = PERMIT_WAIT
+    .saturating_add(HOST_WAIT_CEILING)
+    .saturating_mul(4);
 
 /// Invoke `name` with `event`, and answer what the handler returned.
 ///
-/// An answer reporting one of this host's own bounds instead of a run is driven again
-/// ([`HOST_BOUND_ATTEMPTS`]), so a row is read from a run that really happened.
+/// An answer reporting one of this host's own bounds instead of a run is driven again, looking
+/// again every [`LOOK_AGAIN`] until a run answers or [`HOST_BOUND_BUDGET`] is spent, so a row
+/// is read from a run that really happened.
 async fn invoked(router: &MultiServiceRouter, case: &str, name: &str, event: &Value) -> Value {
-    let mut answered = invoked_once(router, name, event).await;
-    for _ in 1..HOST_BOUND_ATTEMPTS {
+    let deadline = Instant::now() + HOST_BOUND_BUDGET;
+    loop {
+        let answered = invoked_once(router, name, event).await;
         if !crate::invoke_request_id::is_host_bound(answered.status, &answered.text()) {
-            break;
+            assert_eq!(
+                answered.status,
+                200,
+                "case {case:?}: expected HTTP 200 from Invoke, got {} {}",
+                answered.status,
+                answered.text()
+            );
+            let failure = answered.header("x-amz-function-error");
+            assert_eq!(
+                failure, None,
+                "case {case:?}: the handler reports each outcome itself, so the invocation \
+                 carries no function error, got {failure:?} with {}",
+                answered.text()
+            );
+            return answered.json();
         }
-        answered = invoked_once(router, name, event).await;
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: every invocation was answered with one of this emulator's own host \
+             bounds rather than a run of the handler: {}",
+            answered.text()
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
     }
-    assert_eq!(
-        answered.status,
-        200,
-        "case {case:?}: expected HTTP 200 from Invoke, got {} {}",
-        answered.status,
-        answered.text()
-    );
-    let failure = answered.header("x-amz-function-error");
-    assert_eq!(
-        failure, None,
-        "case {case:?}: the handler reports each outcome itself, so the invocation carries no \
-         function error, got {failure:?} with {}",
-        answered.text()
-    );
-    answered.json()
 }
 
 /// One `Invoke` request on the function `name` names.
