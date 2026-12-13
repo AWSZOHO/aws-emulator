@@ -19,6 +19,12 @@
 //! [`crate::state::RESERVED_TAG_KEY_PREFIX`] namespace or a map past
 //! [`crate::state::MAX_TAGS`], before any group is minted.
 //!
+//! The `name` is held to the character class the wire admits, which carries `!`, `?`, `@`
+//! and `;` where the published snapshot's class does not: this operation's input is
+//! declared from this crate's overlay model (see `smithy-model/LOCAL-ADDITIONS.md` and
+//! [`super::types`]), so the names this create admits and the expression its refusal
+//! advertises are one declaration and cannot drift apart.
+//!
 //! A group gathers its investigation data AS the role `roleArn` names, so that role is
 //! resolved against this account's own IAM before anything is stored and a role this
 //! service could not assume is refused with the modelled `ValidationException`

@@ -94,10 +94,12 @@ const ARN_PATTERN: &str = "arn:.*";
 const CHAT_ARNS_MIN_LENGTH: i64 = 1;
 const CHAT_ARNS_MAX_LENGTH: i64 = 5;
 
-/// `name`'s modelled `@pattern`
-/// (`smithy_query(query="shape",shape="StringWithPatternAndLengthLimits")`), the one
-/// expression this service reports a wider form of.
-const MODEL_NAME_PATTERN: &str = r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$";
+/// The `@pattern` this crate DECLARES for `name`: the published snapshot's class
+/// (`smithy_query(query="shape",shape="StringWithPatternAndLengthLimits")`:
+/// `^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$`) plus `!`, `?`, `@` and `;` — the class this
+/// service applies AND advertises, declared in this crate's own overlay model
+/// (`smithy-model/LOCAL-ADDITIONS.md`).
+const DECLARED_NAME_PATTERN: &str = r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.:!?@; ]+$";
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {
@@ -340,7 +342,7 @@ async fn the_shared_home_spells_every_requirement_and_constraint_set_this_servic
             "Member must have value greater than or equal to 1".to_string(),
         ),
         (
-            "a character class with no override",
+            "a character class the model writes anchored",
             ViolationKind::Pattern(ARN_PATTERN.to_string()),
             format!("Member must satisfy regular expression pattern: {ARN_PATTERN}"),
         ),
@@ -368,10 +370,11 @@ async fn the_shared_home_spells_every_requirement_and_constraint_set_this_servic
         );
     }
 
-    // The one member whose live class is wider than the model's keeps its restatement:
-    // the sentence is still the shared one, over the expression this service applies.
-    let applied = state::applied_pattern(MODEL_NAME_PATTERN);
-    let stated = state::requirement_text(ViolationKind::Pattern(MODEL_NAME_PATTERN.to_string()));
+    // The member whose class this crate declares itself is worded through the same shared
+    // sentence as every other, over that one declared expression.
+    let applied = state::applied_pattern(DECLARED_NAME_PATTERN);
+    let stated =
+        state::requirement_text(ViolationKind::Pattern(DECLARED_NAME_PATTERN.to_string()));
     let expected = requirement(ViolationKind::Pattern(applied.to_string()));
     assert_eq!(
         stated, expected,
@@ -511,7 +514,7 @@ async fn every_refusal_states_the_clause_the_shared_home_composes() {
     });
 
     // A plain scalar clause, where the requirement stands on its own: present, absent,
-    // and the member whose character class this service reports wider than the model's.
+    // and the member whose character class this crate declares itself.
     cases.push(Case {
         name: "CreateInvestigationGroup with a roleArn below the modelled minimum".to_string(),
         region: CREATE_REGION,
@@ -535,7 +538,7 @@ async fn every_refusal_states_the_clause_the_shared_home_composes() {
         )]),
     });
     cases.push(Case {
-        name: "CreateInvestigationGroup with a name outside the applied class".to_string(),
+        name: "CreateInvestigationGroup with a name outside the declared class".to_string(),
         region: CREATE_REGION,
         method: "POST",
         uri: "/investigationGroups".to_string(),
@@ -543,7 +546,7 @@ async fn every_refusal_states_the_clause_the_shared_home_composes() {
         expected: envelope(&[clause(
             "name",
             &requirement(ViolationKind::Pattern(
-                state::applied_pattern(MODEL_NAME_PATTERN).to_string(),
+                state::applied_pattern(DECLARED_NAME_PATTERN).to_string(),
             )),
         )]),
     });

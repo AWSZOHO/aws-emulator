@@ -1,0 +1,135 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.aiops#StringWithPatternAndLengthLimits": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 512 },
+        "smithy.api#pattern": "^[\\-_A-Za-z0-9\\[\\]\\(\\)\\{\\}\\.:!?@; ]+$"
+      }
+    },
+    "com.amazonaws.aiops#CreateInvestigationGroupInput": {
+      "type": "structure",
+      "members": {
+        "name": {
+          "target": "com.amazonaws.aiops#StringWithPatternAndLengthLimits",
+          "traits": { "smithy.api#required": {} }
+        },
+        "roleArn": {
+          "target": "com.amazonaws.aiops#RoleArn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "encryptionConfiguration": {
+          "target": "com.amazonaws.aiops#EncryptionConfiguration"
+        },
+        "retentionInDays": { "target": "com.amazonaws.aiops#Retention" },
+        "tags": { "target": "com.amazonaws.aiops#Tags" },
+        "tagKeyBoundaries": { "target": "com.amazonaws.aiops#TagKeyBoundaries" },
+        "chatbotNotificationChannel": {
+          "target": "com.amazonaws.aiops#ChatbotNotificationChannel"
+        },
+        "isCloudTrailEventHistoryEnabled": { "target": "smithy.api#Boolean" },
+        "crossAccountConfigurations": {
+          "target": "com.amazonaws.aiops#CrossAccountConfigurations"
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.aiops#RoleArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 20, "max": 2048 },
+        "smithy.api#pattern": "^arn:.*$"
+      }
+    },
+    "com.amazonaws.aiops#EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "type": { "target": "com.amazonaws.aiops#EncryptionConfigurationType" },
+        "kmsKeyId": { "target": "com.amazonaws.aiops#KmsKeyId" }
+      }
+    },
+    "com.amazonaws.aiops#EncryptionConfigurationType": {
+      "type": "enum",
+      "members": {
+        "AWS_OWNED_KEY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_OWNED_KEY" }
+        },
+        "CUSTOMER_MANAGED_KMS_KEY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CUSTOMER_MANAGED_KMS_KEY" }
+        }
+      }
+    },
+    "com.amazonaws.aiops#KmsKeyId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^arn:.*$"
+      }
+    },
+    "com.amazonaws.aiops#Retention": {
+      "type": "long",
+      "traits": { "smithy.api#range": { "min": 7, "max": 90 } }
+    },
+    "com.amazonaws.aiops#Tags": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.aiops#TagKey" },
+      "value": { "target": "com.amazonaws.aiops#TagValue" }
+    },
+    "com.amazonaws.aiops#TagKeyBoundaries": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.aiops#TagKey" }
+    },
+    "com.amazonaws.aiops#TagKey": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]+)$"
+      }
+    },
+    "com.amazonaws.aiops#TagValue": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+      }
+    },
+    "com.amazonaws.aiops#ChatbotNotificationChannel": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.aiops#SNSTopicArn" },
+      "value": { "target": "com.amazonaws.aiops#ChatConfigurationArns" }
+    },
+    "com.amazonaws.aiops#SNSTopicArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 20, "max": 2048 },
+        "smithy.api#pattern": "^arn:.*$"
+      }
+    },
+    "com.amazonaws.aiops#ChatConfigurationArns": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.aiops#ChatConfigurationArn" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 5 } }
+    },
+    "com.amazonaws.aiops#ChatConfigurationArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 20, "max": 2048 },
+        "smithy.api#pattern": "^arn:.*$"
+      }
+    },
+    "com.amazonaws.aiops#CrossAccountConfigurations": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.aiops#CrossAccountConfiguration" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 25 } }
+    },
+    "com.amazonaws.aiops#CrossAccountConfiguration": {
+      "type": "structure",
+      "members": {
+        "sourceRoleArn": { "target": "com.amazonaws.aiops#RoleArn" }
+      }
+    }
+  }
+}

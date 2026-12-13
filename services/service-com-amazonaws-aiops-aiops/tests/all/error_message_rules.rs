@@ -59,13 +59,15 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/AIOpsAssistantRole";
 /// A policy document inside the modelled `InvestigationGroupPolicyDocument` bounds.
 const POLICY: &str = r#"{"Version":"2012-10-17","Statement":[]}"#;
 
-/// The `@pattern` the model declares for the group `name`
-/// (`smithy_query(query="shape",shape="StringWithPatternAndLengthLimits")`).
-const MODEL_NAME_PATTERN: &str = r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$";
+/// The `@pattern` this crate DECLARES for the group `name`: the published snapshot's class
+/// (`smithy_query(query="shape",shape="StringWithPatternAndLengthLimits")`:
+/// `^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$`) plus `!`, `?`, `@` and `;`, declared in this
+/// crate's own overlay model because that is the class the service applies AND advertises
+/// (`smithy-model/LOCAL-ADDITIONS.md`).
+const DECLARED_NAME_PATTERN: &str = r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.:!?@; ]+$";
 
-/// The expression the SERVICE applies to a group name, as its recorded 400
-/// `ValidationException` responses quote it: the modelled class plus `!`, `?`, `@` and
-/// `;`, and no anchors.
+/// The expression the SERVICE quotes for a group name, as its recorded 400
+/// `ValidationException` responses carry it: the declared class without the anchors.
 const SERVICE_NAME_PATTERN: &str = r"[\-_A-Za-z0-9\[\]\(\)\{\}\.:!?@; ]+";
 
 /// The modelled `@pattern` of `RoleArn`, as the service reports it (unanchored).
@@ -492,26 +494,26 @@ async fn a_validation_refusal_names_the_member_and_its_constraint_and_echoes_no_
 }
 
 #[tokio::test]
-async fn the_reported_name_pattern_is_keyed_to_the_expression_the_model_declares() {
-    // The override that reports the service's wider name class is keyed on the model's
-    // own expression, so this is what keeps the two from drifting apart silently.
+async fn the_reported_name_pattern_is_the_expression_the_boundary_applied() {
+    // The class a clause quotes is the class the walk applied, read off the operation's
+    // own input schema, so this is what keeps the two halves from drifting apart.
     assert_eq!(
         modelled_member_pattern(CREATE_INVESTIGATION_GROUP_INPUT_SCHEMA, "name"),
-        Some(MODEL_NAME_PATTERN),
-        "the modelled name pattern changed: re-read the recorded service expression \
-         before trusting the override"
+        Some(DECLARED_NAME_PATTERN),
+        "the class the boundary applies to 'name' changed: re-read the recorded service \
+         expression before trusting the declaration"
     );
 
-    // Rows: the member whose live constraint differs from the model's, and three
-    // expressions that have no override and so are reported as the model writes them,
-    // minus the anchors that make the match total.
-    for (case, modelled, expected) in [
-        ("the name class the service applies", MODEL_NAME_PATTERN, SERVICE_NAME_PATTERN),
-        ("an anchored expression with no override", r"^arn:.*$", ROLE_ARN_PATTERN),
+    // Rows: the member whose class this crate declares itself, and three expressions the
+    // snapshot declares — every one of them reported as it is declared, minus the anchors
+    // that make the match total.
+    for (case, declared, expected) in [
+        ("the name class the service applies", DECLARED_NAME_PATTERN, SERVICE_NAME_PATTERN),
+        ("an anchored expression", r"^arn:.*$", ROLE_ARN_PATTERN),
         ("an already unanchored expression", r"[a-z]{1,4}", r"[a-z]{1,4}"),
         ("an escaped trailing dollar is not an anchor", r"^costs\$", r"costs\$"),
     ] {
-        let actual = state::applied_pattern(modelled);
+        let actual = state::applied_pattern(declared);
         assert_eq!(
             actual, expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"

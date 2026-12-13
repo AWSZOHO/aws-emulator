@@ -8,9 +8,9 @@
 //! expression with those two ends decided INDEPENDENTLY, each end's drop performed by the
 //! one shared rendering in `service_common::validation` rather than by a rule restated in
 //! this crate. The expression a clause quotes is therefore
-//! `unanchored_at_the_close(unanchored_at_the_open(declared))`, except for the one member
-//! whose live class this service publishes wider than the model's, which keeps its
-//! override.
+//! `unanchored_at_the_close(unanchored_at_the_open(declared))`, for every expression this
+//! service declares — the one member whose class this crate declares itself, wider than the
+//! published snapshot's, included.
 //!
 //! No response byte changes: every row below is the text the recordings show, expressed as
 //! the shared home renders it, so a rewording on either side fails here instead of
@@ -76,22 +76,24 @@ const TOPIC_ARN_MAX_LENGTH: i64 = 2048;
 /// The `@pattern` every ARN shape of this model declares, as the model writes it.
 const MODEL_ARN_PATTERN: &str = r"^arn:.*$";
 
-/// `name`'s modelled `@pattern`
-/// (`smithy_query(query="shape",shape="StringWithPatternAndLengthLimits")`), the one
-/// expression this service publishes a WIDER form of rather than the model's own.
-const MODEL_NAME_PATTERN: &str = r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$";
+/// The `@pattern` this crate DECLARES for `name` — the snapshot's class
+/// (`smithy_query(query="shape",shape="StringWithPatternAndLengthLimits")`:
+/// `^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$`) plus `!`, `?`, `@` and `;`, declared in this
+/// crate's own overlay model because that is the class the service applies AND advertises
+/// (`smithy-model/LOCAL-ADDITIONS.md`).
+const DECLARED_NAME_PATTERN: &str = r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.:!?@; ]+$";
 
-/// The class this service's recorded refusals quote for `name`: the modelled class plus
-/// `!`, `?`, `@` and `;`, and without the anchors.
+/// The same class as this service's refusals quote it: the declared expression without the
+/// anchors, which is the text the recordings carry.
 const SERVICE_NAME_PATTERN: &str = r"[\-_A-Za-z0-9\[\]\(\)\{\}\.:!?@; ]+";
 
-/// Every expression this model declares as the MODEL writes it, so a row can assert that
-/// no refusal quotes the anchored text.
+/// Every expression this service declares as the DECLARATION writes it, so a row can
+/// assert that no refusal quotes the anchored text.
 const ANCHORED_MODEL_PATTERNS: &[&str] = &[
     MODEL_ARN_PATTERN,
     MODEL_TAG_KEY_PATTERN,
     MODEL_TAG_VALUE_PATTERN,
-    MODEL_NAME_PATTERN,
+    DECLARED_NAME_PATTERN,
 ];
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
@@ -279,20 +281,20 @@ async fn the_expression_a_clause_quotes_is_the_shared_anchor_drop() {
         );
     }
 
-    // The one member whose live class is wider than the model's keeps its published
-    // override, which the anchor drop never reaches: the override is the expression
-    // itself, anchors and all already decided by what this service publishes.
-    let applied = state::applied_pattern(MODEL_NAME_PATTERN);
+    // The one member whose class this crate declares itself goes through the very same
+    // drop: the class is decided by ONE declaration, so the expression a clause quotes is
+    // that declaration rendered the way every other one is.
+    let applied = state::applied_pattern(DECLARED_NAME_PATTERN);
     assert_eq!(
         applied, SERVICE_NAME_PATTERN,
         "case {:?}: expected {SERVICE_NAME_PATTERN:?}, got {applied:?}",
-        "the published name class"
+        "the declared name class"
     );
-    let dropped = shared_rendering(MODEL_NAME_PATTERN);
-    assert_ne!(
+    let dropped = shared_rendering(DECLARED_NAME_PATTERN);
+    assert_eq!(
         applied, dropped,
-        "case {:?}: the override must win over the anchor drop {dropped:?}, got {applied:?}",
-        "the published name class"
+        "case {:?}: expected the shared rendering {dropped:?}, got {applied:?}",
+        "the declared name class"
     );
 }
 
@@ -374,7 +376,7 @@ async fn every_operation_quoting_an_expression_quotes_it_through_the_shared_drop
             ),
         },
         Case {
-            name: "CreateInvestigationGroup with a name outside the published class",
+            name: "CreateInvestigationGroup with a name outside the declared class",
             method: "POST",
             uri: "/investigationGroups".to_string(),
             body: json!({ "name": "anchor*drop", "roleArn": ROLE_ARN }),

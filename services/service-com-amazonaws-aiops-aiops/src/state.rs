@@ -546,34 +546,17 @@ const CONSTRAINT_SEPARATOR: &str = " failed to satisfy constraint: ";
 /// `@pattern`; the expression follows it.
 const PATTERN_REQUIREMENT: &str = "Member must satisfy regular expression pattern: ";
 
-/// The `@pattern` expressions this service APPLIES, as
-/// `(modelled expression, applied expression)`, for the members whose live constraint
-/// differs from the one the model publishes.
+/// The expression this service reports for the `@pattern` `declared` on the member that
+/// was refused: that expression with the anchors a model spells a whole-value match with
+/// dropped.
 ///
-/// `name` is the one such member: recorded 400 `ValidationException` responses quote
-/// `[\-_A-Za-z0-9\[\]\(\)\{\}\.:!?@; ]+`, which is the modelled class
-/// (`smithy_query(query="shape",shape="StringWithPatternAndLengthLimits")`:
-/// `^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$`) plus `!`, `?`, `@` and `;`, and without the
-/// anchors.
-///
-/// REPORTED, not ENFORCED: the constraint walk at the request boundary applies the
-/// member's own modelled trait, read off the operation's generated input schema, which
-/// no service crate can widen — so for `name` the expression reported here is the
-/// WIDER of the two and the emulator still refuses a name this expression admits and
-/// the model's does not. The reported form is what a caller is told the service
-/// enforces; do not read it as what was checked.
-///
-/// The lookup is keyed on the model's EXACT expression, so a model that changes one
-/// misses here and is reported through its own expression rather than through a stale
-/// override.
-const APPLIED_PATTERNS: &[(&str, &str)] = &[(
-    r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$",
-    r"[\-_A-Za-z0-9\[\]\(\)\{\}\.:!?@; ]+",
-)];
-
-/// The expression this service reports for the modelled `@pattern` `modelled`: its
-/// [`APPLIED_PATTERNS`] entry when it has one, else the modelled expression with the
-/// anchors a model spells a whole-string match with dropped.
+/// REPORTED AND ENFORCED ARE ONE DECLARATION. The expression a clause quotes is the one
+/// the constraint walk at the request boundary applied, read off the operation's own
+/// generated input schema, so a value this sentence says had to satisfy an expression is
+/// a value that expression refused. A member this service holds to a class the published
+/// snapshot does not state carries that class in this crate's own overlay model
+/// (`smithy-model/LOCAL-ADDITIONS.md`), where the walk reads it too — never as a wording
+/// override here, which would state a requirement nothing checked.
 ///
 /// The drop itself is the SHARED module's, called rather than restated here, for the
 /// same reason [`requirement_text`] takes the sentence around it out of the shared
@@ -587,18 +570,10 @@ const APPLIED_PATTERNS: &[(&str, &str)] = &[(
 /// `service_common::validation` exports, so the composition is spelled here and neither
 /// end's rule is. An escaped trailing `\$` is a literal dollar rather than the end
 /// anchor and so stays, which is the shared close's own reading of it.
-pub fn applied_pattern(modelled: &str) -> String {
-    APPLIED_PATTERNS
-        .iter()
-        .find(|(declared, _)| *declared == modelled)
-        .map_or_else(
-            || {
-                ::service_common::validation::unanchored_at_the_close(
-                    &::service_common::validation::unanchored_at_the_open(modelled),
-                )
-            },
-            |(_, applied)| (*applied).to_string(),
-        )
+pub fn applied_pattern(declared: &str) -> String {
+    ::service_common::validation::unanchored_at_the_close(
+        &::service_common::validation::unanchored_at_the_open(declared),
+    )
 }
 
 /// The requirement half of a clause: what the value had to satisfy.
