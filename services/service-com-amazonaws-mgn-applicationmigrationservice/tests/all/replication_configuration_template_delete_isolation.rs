@@ -82,6 +82,19 @@ impl Sibling {
             Sibling::Connector => "ListConnectors",
         }
     }
+
+    /// The record its reader reports for the record `created` answered.
+    ///
+    /// The same members, except that creating an application records no archival status
+    /// while a read of one reports its status: an application nothing has archived is not
+    /// archived.
+    fn as_read(self, created: &Value) -> Value {
+        let mut record = created.clone();
+        if self == Sibling::Application {
+            record["isArchived"] = json!(false);
+        }
+        record
+    }
 }
 
 /// The class these rows span: which other records the account holds when its template is
@@ -183,7 +196,7 @@ async fn a_delete_leaves_every_other_record_of_the_account_untouched() {
             let items = reported(&mgn, case, reader).await;
             assert_eq!(
                 items.as_slice(),
-                [record.clone()].as_slice(),
+                [sibling.as_read(record)].as_slice(),
                 "case {case:?}: {reader} must report the {sibling:?} record unchanged after \
                  the delete, got {items:?}"
             );

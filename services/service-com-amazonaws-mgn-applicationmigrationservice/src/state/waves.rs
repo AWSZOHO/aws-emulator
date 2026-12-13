@@ -133,7 +133,7 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// what the wave is still doing; the applications counted here are the ones that are.
     pub fn active_applications_in_wave(&self, account_id: &str, wave_id: &str) -> usize {
         self.applications_assigned_to_wave(account_id, wave_id)
-            .filter(|app| !app.is_archived)
+            .filter(|app| !app.is_archived())
             .count()
     }
 
@@ -291,7 +291,7 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                 .ok_or_else(|| {
                     WaveMembershipRefusal::NotFound(application_not_found(application_id))
                 })?;
-            if application.is_archived {
+            if application.is_archived() {
                 return Err(WaveMembershipRefusal::Conflict(application_archived(
                     application_id,
                 )));

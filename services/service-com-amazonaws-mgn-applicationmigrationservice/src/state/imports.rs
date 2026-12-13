@@ -767,7 +767,7 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             application_id: application_id.clone(),
             name: name.to_string(),
             description: description.map(str::to_string),
-            is_archived: false,
+            archival_status: None,
             // As `CreateApplication` records it: nothing migrating, nothing unhealthy.
             aggregated_status: AggregatedStatus::fresh(at.to_string()),
             creation_date_time: at.to_string(),

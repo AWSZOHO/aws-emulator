@@ -374,11 +374,13 @@ async fn an_application_is_created_listed_updated_and_deleted_through_state() {
             "case {case:?}: description must be the stored description, got {:?}",
             created["description"]
         );
+        // Creating an application records no archival status, and `isArchived` is a
+        // modelled `Boolean` with no default, so the create's answer carries none.
         assert_eq!(
-            created["isArchived"],
-            json!(false),
-            "case {case:?}: a new application is not archived, got {:?}",
-            created["isArchived"]
+            created.get("isArchived"),
+            None,
+            "case {case:?}: the create answer must carry no isArchived, got {:?}",
+            created.get("isArchived")
         );
         // The `tags` container is always reported, as the empty map when the create
         // named none.
@@ -430,7 +432,8 @@ async fn an_application_is_created_listed_updated_and_deleted_through_state() {
             "case {case:?}: applicationAggregatedStatus.lastUpdateDateTime must be ISO8601, got {status:?}"
         );
 
-        // The listed record is the stored record, not a fresh one.
+        // The listed record is the stored record, not a fresh one: the members the create
+        // answered, plus the archival status a read reports and a create records none of.
         let listed = mgn
             .list(case, &json!({"filters": {"applicationIDs": [id]}}))
             .await;
@@ -439,9 +442,12 @@ async fn an_application_is_created_listed_updated_and_deleted_through_state() {
             Some(1),
             "case {case:?}: exactly the created application must be listed, got {listed:?}"
         );
+        let mut expected_listing = created.clone();
+        expected_listing["isArchived"] = json!(false);
         assert_eq!(
-            listed["items"][0], created,
-            "case {case:?}: the listed application must equal the created one"
+            listed["items"][0], expected_listing,
+            "case {case:?}: the listed application must equal the created one, read as \
+             {expected_listing:?}"
         );
 
         // An update touches only what it names.
@@ -751,7 +757,7 @@ async fn create_application_is_idempotent_and_names_are_unique_per_account() {
         .lock()
         .application_of_mut(EMULATOR_ACCOUNT, &archived)
         .expect("the seeded application")
-        .is_archived = true;
+        .archival_status = Some(true);
     let (status, body) = mgn
         .call(
             "UpdateApplication",

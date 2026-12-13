@@ -192,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is written: an application name identifies an application within its account
         // (see `create_application`), and an archived application is not editable.
         let conflict = match store.application_of(&account, &input.application_id) {
-            Some(application) if application.is_archived => Some(
+            Some(application) if application.is_archived() => Some(
                 crate::state::application_archived(&input.application_id),
             ),
             Some(_) => input

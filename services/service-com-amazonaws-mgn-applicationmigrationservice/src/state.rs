@@ -601,6 +601,10 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// `lastModifiedDateTime` moves, and a record whose status this changed carries `at`
     /// as the instant it was last modified. `None` (nothing written) when the id names no
     /// application of this account.
+    ///
+    /// The aggregated progress of an application follows its archival status (see
+    /// [`AggregatedStatus::archival_recorded`]), so it is recorded here too: a read of the
+    /// application never has to derive the progress a write did not store.
     pub fn set_application_archived(
         &mut self,
         account_id: &str,
@@ -609,9 +613,12 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         at: &str,
     ) -> Option<CreateApplicationOutput> {
         let application = self.application_of_mut(account_id, application_id)?;
-        if application.is_archived != archived {
-            application.is_archived = archived;
+        if application.is_archived() != archived {
+            application.archival_status = Some(archived);
             application.last_modified_date_time = at.to_string();
+            // Archival is what the aggregated progress of an application follows, so the
+            // status moves with it in the same place.
+            application.aggregated_status.archival_recorded(archived, at);
         }
         Some(application.to_shape())
     }
@@ -1289,7 +1296,14 @@ pub struct Application {
     pub arn: String,
     pub name: String,
     pub description: Option<String>,
-    pub is_archived: bool,
+    /// The archival status the service has RECORDED for this application: `Some(true)`
+    /// once an archive recorded one, `Some(false)` once an unarchive did, and `None`
+    /// while nothing has — the state a create leaves it in, because creating an
+    /// application records no archival status.
+    ///
+    /// Read it as a status through [`Application::is_archived`]: an application nothing
+    /// has archived is not archived.
+    pub archival_status: Option<bool>,
     pub aggregated_status: AggregatedStatus,
     pub creation_date_time: String,
     pub last_modified_date_time: String,
@@ -1306,6 +1320,12 @@ pub struct Application {
 }
 
 impl Application {
+    /// Whether this application IS archived: the recorded archival status, and not
+    /// archived while nothing has recorded one.
+    pub fn is_archived(&self) -> bool {
+        self.archival_status.unwrap_or(false)
+    }
+
     /// This application's `ApplicationAggregatedStatus`. `totalSourceServers` is the
     /// size of [`Application::source_server_ids`] rather than a second stored counter,
     /// so the count and the set can never disagree.
@@ -1323,20 +1343,35 @@ impl Application {
         tags_map_shape(&self.tags)
     }
 
-    /// This application as the model's `Application` structure — the output shape
-    /// `CreateApplication` returns and `ListApplications` lists.
+    /// This application as the model's `Application` structure — the shape every READ of
+    /// it reports (`ListApplications`, `UpdateApplication`, `ArchiveApplication`); the
+    /// answer to the create that minted it is [`Application::to_created_shape`].
     pub fn to_shape(&self) -> CreateApplicationOutput {
         CreateApplicationOutput {
             application_id: Some(self.application_id.clone()),
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             description: self.description.clone(),
-            is_archived: Some(self.is_archived),
+            is_archived: Some(self.is_archived()),
             application_aggregated_status: Some(self.aggregated_status_shape()),
             creation_date_time: Some(self.creation_date_time.clone()),
             last_modified_date_time: Some(self.last_modified_date_time.clone()),
             tags: self.tags_shape(),
             wave_id: self.wave_id.clone(),
+        }
+    }
+
+    /// This application as the answer to the call that CREATED it.
+    ///
+    /// The record as the create wrote it, which is [`Application::to_shape`] except for
+    /// `isArchived`: a create records no archival status, and the member is a modelled
+    /// `Boolean` with no default, so the create's answer carries no archival status at
+    /// all rather than reporting one it did not record. Every READ of the application
+    /// reports its status, which is not archived until an archive records otherwise.
+    pub fn to_created_shape(&self) -> CreateApplicationOutput {
+        CreateApplicationOutput {
+            is_archived: self.archival_status,
+            ..self.to_shape()
         }
     }
 }
@@ -1391,6 +1426,24 @@ impl AggregatedStatus {
     pub fn health_status_shape(&self) -> Option<String> {
         Some(self.health_status.clone())
     }
+
+    /// Record, as of `at`, the progress the archival status `archived` implies for the
+    /// resource this status aggregates.
+    ///
+    /// Archiving an application is the end of migrating it, so its aggregated progress is
+    /// complete; bringing it back makes its progress again the one its source servers
+    /// imply, and a source server starts migrating only when something starts it.
+    pub fn archival_recorded(&mut self, archived: bool, at: &str) {
+        self.progress_status = Some(
+            if archived {
+                PROGRESS_COMPLETED
+            } else {
+                PROGRESS_NOT_STARTED
+            }
+            .to_string(),
+        );
+        self.last_update_date_time = at.to_string();
+    }
 }
 
 /// The health of a resource none of whose source servers reports a replication problem.
@@ -1401,6 +1454,10 @@ pub const HEALTH_HEALTHY: &str = "HEALTHY";
 /// The `ApplicationProgressStatus` of an application nothing has started migrating —
 /// the state every application is created in.
 pub const PROGRESS_NOT_STARTED: &str = "NOT_STARTED";
+
+/// The `ApplicationProgressStatus` of an application there is nothing left to migrate
+/// for — the state archiving it leaves it in.
+pub const PROGRESS_COMPLETED: &str = "COMPLETED";
 
 /// Everything a caller supplies about a network migration definition: the members
 /// `CreateNetworkMigrationDefinition` stores and an update replaces.

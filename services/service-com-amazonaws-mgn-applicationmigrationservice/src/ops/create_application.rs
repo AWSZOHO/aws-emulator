@@ -4,6 +4,12 @@
 //! Mints an `applicationID` and an ARN, stores the application in this service's state
 //! and returns the stored record.
 //!
+//! The record as this create WROTE it: a create records no archival status — archiving
+//! (or unarchiving) the application is what records one — and `isArchived` is a modelled
+//! `Boolean` with no default, so this answer carries no archival status at all, while
+//! every later read of the application reports its status (see
+//! [`crate::state::Application::to_created_shape`]).
+//!
 //! An application name identifies an application within its account, and the operation
 //! models no idempotency token, so the name is what decides between the two answers a
 //! repeat can get: a request every member of which matches a stored application is an
@@ -222,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &existing.application_id,
                     "replayed",
                 );
-                return Ok(existing.to_shape());
+                return Ok(existing.to_created_shape());
             }
             let conflict =
                 crate::state::application_name_in_use(&input.name, &existing.application_id);
@@ -260,7 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             application_id,
             name: input.name.clone(),
             description: input.description.clone(),
-            is_archived: false,
+            // A create records no archival status: archiving (or unarchiving) the
+            // application is what records one.
+            archival_status: None,
             // Nothing is migrating yet and no source server reports a problem.
             aggregated_status: crate::state::AggregatedStatus::fresh(now.clone()),
             creation_date_time: now.clone(),
@@ -271,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             source_server_ids: std::collections::BTreeSet::new(),
         };
 
-        let created = application.to_shape();
+        let created = application.to_created_shape();
         let stored = store.insert_application(application);
         debug_assert!(stored, "the store bound is checked above this insert");
         crate::state::audit(

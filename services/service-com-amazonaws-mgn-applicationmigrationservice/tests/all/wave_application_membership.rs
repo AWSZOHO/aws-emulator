@@ -534,7 +534,7 @@ async fn an_archived_resource_conflicts_with_a_membership_change() {
         state
             .application_of_mut(EMULATOR_ACCOUNT, &archived_application)
             .expect("the created application is in the store")
-            .is_archived = true;
+            .archival_status = Some(true);
     }
 
     let rows: Vec<(&str, Value)> = vec![

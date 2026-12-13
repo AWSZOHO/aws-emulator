@@ -244,7 +244,7 @@ fn matches_filters(
         }
     }
     if let Some(is_archived) = filters.is_archived {
-        if is_archived != app.is_archived {
+        if is_archived != app.is_archived() {
             return false;
         }
     }

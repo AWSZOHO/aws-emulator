@@ -6,6 +6,10 @@
 //! `applicationID` that names none — no application of this account, or one that is
 //! archived already — is a `ResourceNotFoundException`.
 //!
+//! Archiving an application is the end of migrating it, so the call that records the
+//! archival status also completes the application's aggregated progress; both move
+//! together in [`crate::state::ComAmazonawsMgnApplicationmigrationserviceState::set_application_archived`].
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -193,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal. Decided before anything is written.
         if store
             .application_of(&account, &input.application_id)
-            .is_none_or(|application| application.is_archived)
+            .is_none_or(|application| application.is_archived())
         {
             crate::state::audit(
                 ctx.parts(),

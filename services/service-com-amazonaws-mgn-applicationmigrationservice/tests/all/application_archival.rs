@@ -192,7 +192,7 @@ fn stored_is_archived(mgn: &Mgn, case: &str, application_id: &str) -> bool {
         .lock()
         .application_of(EMULATOR_ACCOUNT, application_id)
         .unwrap_or_else(|| panic!("case {case:?}: {application_id:?} is in the store"))
-        .is_archived
+        .is_archived()
 }
 
 /// Archiving records the status on the stored record and changes nothing else about it, and
@@ -245,7 +245,8 @@ async fn archiving_records_the_status_on_the_record_every_reader_reports() {
             "case {case:?}: the archived record reports isArchived true, got {archived:?}"
         );
 
-        // Only the archival status and the instant the record was last modified move.
+        // Only the archival status, the aggregated progress that follows it and the
+        // instant the record was last modified move.
         for member in [
             "applicationID",
             "arn",
@@ -254,7 +255,6 @@ async fn archiving_records_the_status_on_the_record_every_reader_reports() {
             "tags",
             "waveID",
             "creationDateTime",
-            "applicationAggregatedStatus",
         ] {
             assert_eq!(
                 archived.get(member),
@@ -262,6 +262,28 @@ async fn archiving_records_the_status_on_the_record_every_reader_reports() {
                 "case {case:?}: archiving must leave {member} as it stood ({:?}), got {:?}",
                 before.get(member),
                 archived.get(member)
+            );
+        }
+        // Archiving an application is the end of migrating it, so the aggregated progress
+        // completes; the health it aggregates and the servers it counts stay as they were.
+        let before_status = &before["applicationAggregatedStatus"];
+        let archived_status = &archived["applicationAggregatedStatus"];
+        assert_eq!(
+            (
+                before_status["progressStatus"].as_str(),
+                archived_status["progressStatus"].as_str(),
+            ),
+            (Some("NOT_STARTED"), Some("COMPLETED")),
+            "case {case:?}: archiving must complete the aggregated progress, got \
+             {before_status:?} then {archived_status:?}"
+        );
+        for member in ["healthStatus", "totalSourceServers"] {
+            assert_eq!(
+                archived_status.get(member),
+                before_status.get(member),
+                "case {case:?}: archiving must leave {member} as it stood ({:?}), got {:?}",
+                before_status.get(member),
+                archived_status.get(member)
             );
         }
         // The model's `ISO8601DatetimeString`: 19..32 characters ending in `Z`. The
@@ -399,7 +421,7 @@ async fn an_id_naming_no_unarchived_application_of_the_account_is_refused() {
             .lock()
             .application_of(OTHER_ACCOUNT, other_account_application)
             .expect("the seeded application is in the store")
-            .is_archived,
+            .is_archived(),
         "case {case:?}: a refused archive must not archive another account's application"
     );
 }
