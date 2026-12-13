@@ -24,9 +24,12 @@
 //!   read of it reports — so a repeat that restates a default, or that carries other tags, is
 //!   the same settings, while a repeat differing in a reported member is the modelled
 //!   `DuplicateTargetGroupNameException`.
-//! * A load balancer holds one listener per port: a create naming a port one of its listeners
-//!   already holds is the modelled `DuplicateListenerException` whatever it carries, and of
-//!   two creates racing on one port exactly one wins the port.
+//! * A load balancer holds one listener per port, and `CreateListener` is idempotent over the
+//!   listener's own CONFIGURATION — what a read of it reports — so a repeat asking for the
+//!   listener that holds the port, or one restating it with other tags, answers with that
+//!   stored listener, while a create asking for a different listener on the taken port is the
+//!   modelled `DuplicateListenerException`; of two creates racing on one port exactly one
+//!   mints a listener.
 //!
 //! The harness is `all/provisioning_loop.rs`'s, reused rather than written twice.
 
@@ -1112,8 +1115,16 @@ async fn tagging_a_target_group_does_not_change_what_a_create_repeat_is_judged_b
 // One listener per port.
 // ---------------------------------------------------------------------------
 
+/// One row of the listener repeat table: the fields the create carries on the held port, and
+/// whether that asks for the listener the port holds.
+struct ListenerRepeatRow {
+    case: &'static str,
+    fields: Vec<(String, String)>,
+    same_settings: bool,
+}
+
 #[tokio::test]
-async fn a_port_a_listener_already_holds_is_the_duplicate_whatever_the_create_carries() {
+async fn a_port_a_listener_holds_takes_only_a_create_asking_for_that_same_listener() {
     let (router, _engine) = emulator();
     let group = target_group(&router, "port-held-tg").await;
     let other = target_group(&router, "port-held-tg-2").await;
@@ -1129,70 +1140,85 @@ async fn a_port_a_listener_already_holds_is_the_duplicate_whatever_the_create_ca
     let listener = first_text(&created.body, "ListenerArn")
         .unwrap_or_else(|| panic!("setup: no ListenerArn in {}", created.body));
 
-    // (case, the fields the repeat carries on the held port)
-    //
-    // The rows differ along what the rule is indifferent to: the same settings as the first
+    // The rows differ along what the rule generalises over: the same settings as the first
     // create, a different protocol, a different action type, a different action
-    // configuration, and a different tag set.
-    let rows: &[(&str, Vec<(String, String)>)] = &[
-        (
-            "the same settings",
-            vec![
+    // configuration, and a different tag set — tags being no part of what a read of the
+    // listener reports, so a repeat carrying one still asks for the same listener.
+    let rows: Vec<ListenerRepeatRow> = vec![
+        ListenerRepeatRow {
+            case: "the same settings",
+            fields: vec![
                 p("Protocol", "HTTP"),
                 p("DefaultActions.member.1.Type", "forward"),
                 p("DefaultActions.member.1.TargetGroupArn", &group),
             ],
-        ),
-        (
-            "another protocol",
-            vec![
+            same_settings: true,
+        },
+        ListenerRepeatRow {
+            case: "another protocol",
+            fields: vec![
                 p("Protocol", "HTTPS"),
                 p("Certificates.member.1.CertificateArn", CERTIFICATE),
                 p("DefaultActions.member.1.Type", "forward"),
                 p("DefaultActions.member.1.TargetGroupArn", &group),
             ],
-        ),
-        (
-            "another target group",
-            vec![
+            same_settings: false,
+        },
+        ListenerRepeatRow {
+            case: "another target group",
+            fields: vec![
                 p("Protocol", "HTTP"),
                 p("DefaultActions.member.1.Type", "forward"),
                 p("DefaultActions.member.1.TargetGroupArn", &other),
             ],
-        ),
-        (
-            "another action type",
-            vec![
+            same_settings: false,
+        },
+        ListenerRepeatRow {
+            case: "another action type",
+            fields: vec![
                 p("Protocol", "HTTP"),
                 p("DefaultActions.member.1.Type", "fixed-response"),
                 p("DefaultActions.member.1.FixedResponseConfig.StatusCode", "503"),
             ],
-        ),
-        (
-            "the same settings with a tag",
-            vec![
+            same_settings: false,
+        },
+        ListenerRepeatRow {
+            case: "the same settings with a tag",
+            fields: vec![
                 p("Protocol", "HTTP"),
                 p("DefaultActions.member.1.Type", "forward"),
                 p("DefaultActions.member.1.TargetGroupArn", &group),
                 p("Tags.member.1.Key", "racer"),
                 p("Tags.member.1.Value", "2"),
             ],
-        ),
+            same_settings: true,
+        },
     ];
 
-    for (case, fields) in rows {
+    for row in &rows {
+        let case = row.case;
         let mut form = action("CreateListener");
         form.push(p("LoadBalancerArn", &lb));
         form.push(p("Port", "80"));
-        form.extend(fields.iter().cloned());
+        form.extend(row.fields.iter().cloned());
         let repeat = call(&router, &form).await;
-        assert_eq!(
-            (repeat.status, repeat.error_code().as_str()),
-            (400, DUPLICATE_LISTENER),
-            "case {case:?}: expected 400 {DUPLICATE_LISTENER}, got {} {}",
-            repeat.status,
-            repeat.body
-        );
+        if row.same_settings {
+            assert_eq!(
+                (repeat.status, first_text(&repeat.body, "ListenerArn")),
+                (200, Some(listener.clone())),
+                "case {case:?}: expected the stored listener, got {} {}",
+                repeat.status,
+                repeat.body
+            );
+        } else {
+            assert_eq!(
+                (repeat.status, repeat.error_code().as_str()),
+                (400, DUPLICATE_LISTENER),
+                "case {case:?}: expected 400 {DUPLICATE_LISTENER}, got {} {}",
+                repeat.status,
+                repeat.body
+            );
+        }
         // And the load balancer still holds exactly the one listener the first create made.
         let mut form = action("DescribeListeners");
         form.push(p("LoadBalancerArn", &lb));

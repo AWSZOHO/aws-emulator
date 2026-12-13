@@ -989,11 +989,13 @@ async fn configuring_mutual_authentication_outside_its_bracket_is_refused() {
     );
 }
 
-/// A load balancer holds one listener per port, so a create on the port a listener already
-/// holds is the modelled duplicate whatever client certificate mode it names — the mode the
-/// first create was left under as much as any other — and the listener stays as it was.
+/// A load balancer holds one listener per port, and `CreateListener` is idempotent over the
+/// listener's settings, so a create on the port a listener already holds answers with that
+/// stored listener when the client certificate mode it names is the one the listener is
+/// under — the mode spelled out as much as the mode left to the service — and is the modelled
+/// duplicate when it names any other; the listener stays as it was either way.
 #[tokio::test]
-async fn a_create_repeat_on_a_held_port_is_refused_whatever_mode_it_names() {
+async fn a_create_repeat_on_a_held_port_answers_by_the_mode_it_names() {
     let (router, _engine) = emulator();
     let target_group = create_http_target_group(&router, "mtls-repeat-tg").await;
     let lb = create_load_balancer(&router, "mtls-repeat-lb").await;
@@ -1017,30 +1019,43 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_mode_it_names() {
     let listener = first_text(&created.body, "ListenerArn")
         .unwrap_or_else(|| panic!("case the first create: no ARN in {}", created.body));
 
-    // The mode the repeat names: none at all, the mode the service defaults — which is what
-    // the first create left the listener under — and each other documented mode.
-    let rows: &[Option<&str>] = &[
-        None,
-        Some(DEFAULT_MODE),
-        Some("passthrough"),
-        Some("verify"),
+    // (the mode the repeat names, whether that is the mode the listener is under): none at
+    // all, the mode the service defaults — which is what the first create left the listener
+    // under, so a repeat spelling it out asks for the same listener — and each other
+    // documented mode.
+    let rows: &[(Option<&str>, bool)] = &[
+        (None, true),
+        (Some(DEFAULT_MODE), true),
+        (Some("passthrough"), false),
+        (Some("verify"), false),
     ];
-    for mode in rows {
+    for (mode, served) in rows {
         let repeat = call(&router, &listener_form(*mode)).await;
-        assert_eq!(
-            (repeat.status, repeat.error_code().as_str()),
-            (400, DUPLICATE_LISTENER),
-            "case a repeat naming the mode {mode:?}: expected 400 {DUPLICATE_LISTENER}, \
-             got {} {}",
-            repeat.status,
-            repeat.body
-        );
+        if *served {
+            assert_eq!(
+                (repeat.status, first_text(&repeat.body, "ListenerArn")),
+                (200, Some(listener.clone())),
+                "case a repeat naming the mode {mode:?}: expected the stored listener, \
+                 got {} {}",
+                repeat.status,
+                repeat.body
+            );
+        } else {
+            assert_eq!(
+                (repeat.status, repeat.error_code().as_str()),
+                (400, DUPLICATE_LISTENER),
+                "case a repeat naming the mode {mode:?}: expected 400 {DUPLICATE_LISTENER}, \
+                 got {} {}",
+                repeat.status,
+                repeat.body
+            );
+        }
         // And the listener that holds the port is the one the first create minted.
         let read = describe_listener(&router, &listener).await;
         assert_eq!(
             (read.status, first_text(&read.body, "ListenerArn")),
             (200, Some(listener.clone())),
-            "case a repeat naming the mode {mode:?}: the refused repeat must have changed \
+            "case a repeat naming the mode {mode:?}: the repeat must have changed \
              nothing, got {} {}",
             read.status,
             read.body

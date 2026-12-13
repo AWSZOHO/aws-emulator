@@ -121,6 +121,41 @@ impl ListenerRecord {
         Some(effective)
     }
 
+    /// The settings `CreateListener` is idempotent over: the listener's own CONFIGURATION,
+    /// as a read of it reports it ([`Self::described_shape`]) with the identity the create
+    /// mints for it left out.
+    ///
+    /// Two things a listener holds are deliberately NOT part of it, because no read of the
+    /// listener answers them:
+    ///
+    /// * its TAGS, which `AddTags` and `RemoveTags` own and `DescribeTags` reports, so a
+    ///   listener tagged after it was created is still the listener an identical create asks
+    ///   for;
+    /// * its CERTIFICATE LIST and its ATTRIBUTES, which `AddListenerCertificates` and
+    ///   `ModifyListenerAttributes` own, for the same reason.
+    pub fn reported_settings(&self) -> Listener {
+        Listener {
+            // The ARN is what the create MINTS rather than what it asks for, and the
+            // candidate of a create that has not been stored yet carries none at all.
+            listener_arn: None,
+            ..self.described_shape()
+        }
+    }
+
+    /// Whether `other` asks for the listener this one already is.
+    ///
+    /// `CreateListener` is documented "idempotent, which means that it completes at most one
+    /// time. If you attempt to create multiple listeners with the same settings, each call
+    /// succeeds" — so what makes two creates "the same settings" is what the listener they
+    /// would leave behind REPORTS ([`Self::reported_settings`]), each member at the value the
+    /// request stated or the one the service carries it at. A repeat that spells a member out
+    /// at the very value the first create left it at therefore asks for the same listener,
+    /// and gets it; the same reading
+    /// [`crate::state::TargetGroupRecord::has_settings_of`] gives the create beside it.
+    pub fn has_settings_of(&self, other: &ListenerRecord) -> bool {
+        self.reported_settings() == other.reported_settings()
+    }
+
     /// Whether this listener carries a mutual authentication configuration at all.
     pub fn handles_client_certificates(&self) -> bool {
         handles_client_certificates(self.protocol.as_deref())

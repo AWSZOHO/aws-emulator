@@ -12,7 +12,7 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#Certificate")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Certificate {
     pub certificate_arn: Option<String>,
     pub is_default: Option<bool>,
@@ -80,7 +80,7 @@ pub struct TrustStoreNotFoundException {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#Action")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Action {
     pub r#type: String,
     pub target_group_arn: Option<String>,
@@ -94,7 +94,7 @@ pub struct Action {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#AuthenticateOidcActionConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthenticateOidcActionConfig {
     pub issuer: String,
     pub authorization_endpoint: String,
@@ -111,7 +111,7 @@ pub struct AuthenticateOidcActionConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#AuthenticateCognitoActionConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthenticateCognitoActionConfig {
     pub user_pool_arn: String,
     pub user_pool_client_id: String,
@@ -124,7 +124,7 @@ pub struct AuthenticateCognitoActionConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#RedirectActionConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RedirectActionConfig {
     pub protocol: Option<String>,
     pub port: Option<String>,
@@ -135,7 +135,7 @@ pub struct RedirectActionConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#FixedResponseActionConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FixedResponseActionConfig {
     pub message_body: Option<String>,
     pub status_code: String,
@@ -143,28 +143,28 @@ pub struct FixedResponseActionConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#ForwardActionConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ForwardActionConfig {
     pub target_groups: Option<Vec<TargetGroupTuple>>,
     pub target_group_stickiness_config: Option<TargetGroupStickinessConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#TargetGroupTuple")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TargetGroupTuple {
     pub target_group_arn: Option<String>,
     pub weight: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#TargetGroupStickinessConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TargetGroupStickinessConfig {
     pub enabled: Option<bool>,
     pub duration_seconds: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#JwtValidationActionConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JwtValidationActionConfig {
     pub jwks_endpoint: String,
     pub issuer: String,
@@ -172,7 +172,7 @@ pub struct JwtValidationActionConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#JwtValidationActionAdditionalClaim")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JwtValidationActionAdditionalClaim {
     pub format: String,
     pub name: String,
@@ -180,7 +180,7 @@ pub struct JwtValidationActionAdditionalClaim {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#MutualAuthenticationAttributes")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MutualAuthenticationAttributes {
     pub mode: Option<String>,
     pub trust_store_arn: Option<String>,
@@ -191,7 +191,7 @@ pub struct MutualAuthenticationAttributes {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#ClientCertificateIdentityFilter")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClientCertificateIdentityFilter {
     pub field: String,
     pub action: String,
@@ -200,7 +200,7 @@ pub struct ClientCertificateIdentityFilter {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#Listener")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Listener {
     pub listener_arn: Option<String>,
     pub load_balancer_arn: Option<String>,

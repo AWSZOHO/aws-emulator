@@ -7,11 +7,15 @@
 //! on every target group its default actions forward to, so that target group's
 //! `LoadBalancerArns` and its targets' health reflect the association.
 //!
-//! A load balancer holds at most ONE listener per port: a create naming a port one of its
-//! listeners already holds is the modelled `DuplicateListenerException` ("A listener with
-//! the specified port already exists"), whatever settings it carries, and the test and the
+//! A load balancer holds at most ONE listener per port, and the operation is documented as
+//! idempotent — "if you attempt to create multiple listeners with the same settings, each
+//! call succeeds" — so a create asking for the listener that already holds the port is
+//! answered with that stored listener and mints nothing, while a create asking for a
+//! DIFFERENT listener on a port already taken is the modelled `DuplicateListenerException`
+//! ("A listener with the specified port already exists"). What makes two creates the same
+//! settings is [`crate::state::ListenerRecord::has_settings_of`], and the test and the
 //! insert happen under one hold of the store's lock — so of two creates racing on one port
-//! exactly one wins it.
+//! exactly one mints the listener.
 //!
 //! `SslPolicy` names one of the predefined security policies this service publishes
 //! (`DescribeSSLPolicies`); a name outside that catalogue is the modelled
@@ -569,17 +573,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // One listener per port on a load balancer ("A listener with the specified port
-        // already exists", `DuplicateListenerException`): a create naming a port one of this
-        // load balancer's listeners already holds is that duplicate, whatever settings it
-        // carries, and nothing is minted for it. The test is made and the insert done under
-        // ONE hold of the store's lock, so two creates racing on one port cannot both pass
-        // it — exactly one of them wins the port and the other is refused.
-        if listener_arns
+        // One listener per port on a load balancer: a create naming a port one of this load
+        // balancer's listeners already holds mints nothing. WHICH answer it gets is the
+        // operation's documented idempotence — "this operation is idempotent, which means
+        // that it completes at most one time. If you attempt to create multiple listeners
+        // with the same settings, each call succeeds" — so a create asking for the listener
+        // that holds the port is answered with that stored listener, and only one asking for
+        // a DIFFERENT listener on a port already taken is the modelled duplicate ("A listener
+        // with the specified port already exists", `DuplicateListenerException`). What makes
+        // two creates "the same settings" is read in one place
+        // ([`crate::state::ListenerRecord::has_settings_of`]), as the creates beside it read
+        // it. The test is made and the insert done under ONE hold of the store's lock, so two
+        // creates racing on one port cannot both mint a listener — exactly one of them mints
+        // it, and the other is answered from what it finds.
+        if let Some(holder) = listener_arns
             .iter()
             .filter_map(|arn| guard.listeners.get(arn))
-            .any(|listener| listener.port == candidate.port)
+            .find(|listener| listener.port == candidate.port)
         {
+            if holder.has_settings_of(&candidate) {
+                // The idempotent repeat the model documents: answer with the stored
+                // listener and mint nothing.
+                return Ok(CreateListenerOutput {
+                    listeners: Some(vec![holder.to_shape()]),
+                });
+            }
             return Err(CreateListenerErrorModeled::DuplicateListenerException(
                 DuplicateListenerException {
                     message: Some(crate::state::duplicate_listener_message(

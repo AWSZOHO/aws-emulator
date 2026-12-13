@@ -9,10 +9,12 @@
 //!   every member `MutualAuthenticationAttributes` declares, not only the mode — so the
 //!   write echoes each of them and a later read reports them all back, with the settings the
 //!   request left out carried at the value the service carries them at.
-//! * A load balancer holds one listener per port, so a create on a port one of its listeners
-//!   already holds is the modelled `DuplicateListenerException` ("A listener with the
-//!   specified port already exists") whatever client certificate handling it asks for, and
-//!   the listener keeps the configuration the first create stored.
+//! * A load balancer holds one listener per port, and `CreateListener` is idempotent over the
+//!   listener's settings, so a create on a port one of its listeners already holds answers
+//!   with that stored listener when it asks for the client certificate handling the listener
+//!   reports and is the modelled `DuplicateListenerException` ("A listener with the specified
+//!   port already exists") when it asks for any other — and the listener keeps the
+//!   configuration the first create stored either way.
 //! * A CLIENT CERTIFICATE IDENTITY FILTER is stored only where the configuration carrying it
 //!   could admit a connection by it — on a listener of the family the member is bracketed to
 //!   ("[Network Load Balancers] The client certificate identity filters"), under the one mode
@@ -432,18 +434,23 @@ async fn every_mutual_authentication_setting_round_trips() {
 }
 
 /// One row of the repeat table: how the repeat's configuration differs from the one the
-/// listener was created with.
+/// listener was created with, and whether that still asks for the listener holding the port.
 struct RepeatRow {
     case: &'static str,
     configuration: Configuration,
+    /// Whether the repeat asks for the stored listener — true only for a configuration that
+    /// admits the same connections the stored one does, which is the one a read of the
+    /// listener reports.
+    served: bool,
 }
 
-/// A load balancer holds one listener per port, so a create on the port a listener already
-/// holds is the modelled duplicate WHATEVER client certificate handling it asks for — the
-/// configuration the listener was created with as much as any other — and the listener keeps
-/// the configuration the first create stored.
+/// A load balancer holds one listener per port, and `CreateListener` is idempotent over the
+/// listener's settings — its client certificate handling among them — so a create on the port
+/// a listener already holds is answered with that stored listener when it asks for the
+/// configuration the listener reports, and is the modelled duplicate when it asks for any
+/// other; either way the listener keeps the configuration the first create stored.
 #[tokio::test]
-async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentication() {
+async fn a_create_repeat_on_a_held_port_answers_by_the_mutual_authentication_it_names() {
     let (router, engine) = emulator();
     let stores = trust_stores(&engine);
     let target_group = create_target_group(
@@ -484,13 +491,16 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
         RepeatRow {
             case: "the same configuration",
             configuration: base(),
+            served: true,
         },
         RepeatRow {
-            case: "the same filters in the other order, which admit the same connections",
+            case: "the same filters in the other order, which the listener reports in the \
+                   order it was given them",
             configuration: Configuration {
                 filters: vec![SAN_DNS, SUBJECT_CN],
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             // The mode the filters cannot be stated under, and so a repeat that states
@@ -502,6 +512,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 filters: Vec::new(),
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "a different trust store",
@@ -509,6 +520,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 trust_store: Some(1),
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "a different expired-certificate handling",
@@ -516,6 +528,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 ignore_client_certificate_expiry: Some(false),
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "no expired-certificate handling at all",
@@ -523,6 +536,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 ignore_client_certificate_expiry: None,
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "a different CA name advertisement",
@@ -530,6 +544,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 advertise_trust_store_ca_names: Some("off"),
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "one filter's field",
@@ -543,6 +558,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 ],
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "one filter's match type",
@@ -556,6 +572,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 ],
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "one filter's value",
@@ -569,6 +586,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 ],
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "one filter fewer",
@@ -576,6 +594,7 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 filters: vec![SUBJECT_CN],
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "one filter more",
@@ -583,10 +602,12 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
                 filters: vec![SUBJECT_CN, SAN_DNS, SAN_URI],
                 ..base()
             },
+            served: false,
         },
         RepeatRow {
             case: "no client certificate handling at all",
             configuration: Configuration::default(),
+            served: false,
         },
     ];
 
@@ -596,14 +617,25 @@ async fn a_create_repeat_on_a_held_port_is_refused_whatever_its_mutual_authentic
             &create_listener_form(&lb, &target_group, port, &row.configuration, &stores),
         )
         .await;
-        assert_eq!(
-            (repeat.status, repeat.error_code().as_str()),
-            (400, DUPLICATE_LISTENER),
-            "case {}: expected 400 {DUPLICATE_LISTENER}, got {} {}",
-            row.case,
-            repeat.status,
-            repeat.body
-        );
+        if row.served {
+            assert_eq!(
+                (repeat.status, first_text(&repeat.body, "ListenerArn")),
+                (200, Some(listener.clone())),
+                "case {}: expected the stored listener, got {} {}",
+                row.case,
+                repeat.status,
+                repeat.body
+            );
+        } else {
+            assert_eq!(
+                (repeat.status, repeat.error_code().as_str()),
+                (400, DUPLICATE_LISTENER),
+                "case {}: expected 400 {DUPLICATE_LISTENER}, got {} {}",
+                row.case,
+                repeat.status,
+                repeat.body
+            );
+        }
         // However it was answered, the repeat left the listener under the configuration the
         // first create stored.
         let read = describe_listener(&router, &listener).await;
