@@ -171,7 +171,7 @@ pub(crate) async fn started(router: &MultiServiceRouter, case: &str, body: &Valu
 }
 
 /// Read one execution back, asserting the read succeeded.
-async fn read(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
+pub(crate) async fn read(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
     let (status, response) = call(
         router,
         "GetAutomationExecution",
@@ -205,6 +205,102 @@ pub(crate) async fn at_rest(router: &MultiServiceRouter, case: &str, execution_i
         ::tokio::task::yield_now().await;
     }
     panic!("case {case:?}: the automation never came to rest, last read {last}")
+}
+
+/// How long a case that leaves the service entirely to ITS OWN clock looks for a terminal
+/// status before failing ([`settled_on_the_clock`]).
+///
+/// Generous on purpose: the loop waits for the STATUS, looked for again until it is terminal,
+/// and this deadline only bounds a run that never settles — so a loaded or slow host still sees
+/// one that does.
+pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
+
+/// How long one look of that loop waits before looking again, so it costs nothing while the
+/// service gets on with the work.
+pub(crate) const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
+/// The `AutomationExecutionStatus` values an execution never leaves again
+/// (`smithy_query(query="shape",shape="AutomationExecutionStatus")`).
+pub(crate) const TERMINAL_STATUSES: &[&str] =
+    &["Success", "TimedOut", "Failed", "Cancelled", "Exited"];
+
+/// Read `execution_id` until it has come to rest on the SERVICE's own clock, and answer what it
+/// came to rest as — or fail the case at [`SETTLE_DEADLINE`].
+///
+/// The clock-based counterpart of [`at_rest`], which spins on the read count: a case whose
+/// runbook declares waits and windows the service's clock has to REACH polls for the condition
+/// here, and nothing in this loop touches the service's state.
+pub(crate) async fn settled_on_the_clock(
+    router: &MultiServiceRouter,
+    case: &str,
+    execution_id: &str,
+) -> Value {
+    let deadline = ::std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let execution = read(router, case, execution_id).await;
+        let status = text(&execution, "AutomationExecutionStatus");
+        if TERMINAL_STATUSES.contains(&status.as_str()) {
+            return execution;
+        }
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "case {case:?}: expected the service to carry this execution to a terminal status \
+             within {SETTLE_DEADLINE:?} with nothing moving its stored instants, and it is \
+             still {status:?}: {execution}"
+        );
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// The rows `DescribeAutomationExecutions` reports for one filter.
+pub(crate) async fn listed_executions(
+    router: &MultiServiceRouter,
+    case: &str,
+    key: &str,
+    value: &str,
+) -> Vec<Value> {
+    let (status, response) = call(
+        router,
+        "DescribeAutomationExecutions",
+        &json!({"Filters": [{"Key": key, "Values": [value]}]}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeAutomationExecutions, got {status} with \
+         {response}"
+    );
+    response["AutomationExecutionMetadataList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The `(StepName, StepStatus)` pairs `DescribeAutomationStepExecutions` reports for one
+/// execution.
+pub(crate) async fn step_report(
+    router: &MultiServiceRouter,
+    case: &str,
+    execution_id: &str,
+) -> Vec<(String, String)> {
+    let (status, response) = call(
+        router,
+        "DescribeAutomationStepExecutions",
+        &json!({"AutomationExecutionId": execution_id}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeAutomationStepExecutions, got {status} \
+         with {response}"
+    );
+    response["StepExecutions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|step| (text(step, "StepName"), text(step, "StepStatus")))
+        .collect()
 }
 
 /// An instant well in the past, which is what the pickup is moved to below.
