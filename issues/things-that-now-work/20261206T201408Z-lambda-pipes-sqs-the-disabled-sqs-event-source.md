@@ -67,3 +67,43 @@ Actual (emulator): the run is terminated at the 60 s harness cap during step 2 �
 7. lambda:UpdateEventSourceMapping(UUID, Enabled=true); poll for State "Enabled".
    Expect: "blocked-1" is now delivered and its report appears on the results queue.
 Re-replay the check id in trace_ids with enough wall clock that the 60 s per-check cut-off is not what ends the run.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as a per-run wall-clock value, and the data plane it names is served,
+exercised end to end and now pinned over the one dimension no suite reached.
+
+The whole of this report's evidence is one duration — `Error: Check timed out after 60.0s`, with
+no assertion graded, which the report itself labels a "Hypothesis" and whose HONEST SCOPE says
+"not one specific wrong field value". No status, error code, message or member of the
+create/warm-up/disable/re-enable sequence differs, and nothing of it is refused.
+
+What has changed since the report was written is WHERE the harness's axe falls. A replay against
+this checkout no longer ends inside the warm-up wait: it ends inside the check's own
+`_drain_json_messages` `receive_message`. As the report describes the check, the drain of the
+results queue is first reached as the ABSENCE window of step 4 — after the warm-up delivery of
+step 2 and the `Disabled` transition of step 3, and after the fixed 45 s poller-drain wait
+between them. The two legs this report calls unreached are therefore reached, and the check's own
+host-side sequence — 45 s of drain plus an absence window of `max(60 s, 3x the measured latency)`
+— spends more than the harness's one-minute budget whatever the emulator costs.
+
+Audited while tracing it and found already correct, so no handler changed: the pass that
+receives, invokes and deletes for a mapping whose `Enabled` setting asks for polling
+(`src/state/sqs_poller.rs`), the poller armed by the calls that create, change and report a
+mapping (`src/state/poller_supervision.rs`), the `Disabling`/`Enabling` window an accepted update
+reports and the settle the clock owes (`src/ops/update_event_source_mapping.rs`), and the role the
+poller reads the queue as (`src/state/event_source_authorization.rs`).
+
+Pinned here rather than left implicit: `tests/all/paused_mapping_backlog_held_in_flight.rs` takes
+the four-leg contract (delivery while enabled, nothing taken while paused, delivery of the backlog
+once enabled again) over a backlog another consumer is still holding IN FLIGHT — the state the
+check's step 5 leaves its marker in when it receives it with a `VisibilityTimeout` of its own, and
+the one state the suites beside it never reach, since they either ask for no hold or delete what
+they took. Its rows differ along where the hold comes from (the receive's own member, the queue's
+attribute), how much of the backlog is in flight beside what is still waiting, and the batch size;
+its passes are the suite's own and the pass past the hold is made AT the instant the queue
+recorded, so nothing waits on the clock.
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__pipes__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in
+`Check timed out after 60.0s`.
