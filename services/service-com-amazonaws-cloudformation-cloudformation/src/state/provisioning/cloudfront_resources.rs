@@ -82,9 +82,10 @@ use super::{
 use crate::state::provisioner::tags_of;
 use crate::state::{scalar_text, StoredResource};
 
-/// The three types a stack declares as ONE configuration CloudFront mints an id for — a
-/// cache policy, a public key and a key group — whose own half of provisioning lives beside
-/// this one ([`policy_and_key_resources`]), reached through the same seam.
+/// The CloudFront resources a stack declares as ONE configuration — a cache policy, an origin
+/// request policy, a response headers policy, a public key, a key group and an origin access
+/// identity — whose own half of provisioning lives beside this one
+/// ([`policy_and_key_resources`]), reached through the same seam.
 mod policy_and_key_resources;
 
 /// What CloudFront reports a stack's resource to BE now, which is the ACTUAL side of the
@@ -123,9 +124,9 @@ pub(crate) enum Kind {
     Distribution,
     /// `AWS::CloudFront::OriginAccessControl`.
     OriginAccessControl,
-    /// One of the types [`policy_and_key_resources`] creates: a cache policy, a public key or
-    /// a key group. Which of them it is travels with the kind, so the type is resolved once
-    /// here as well.
+    /// One of the types [`policy_and_key_resources`] creates: a cache policy, one of the two
+    /// other policy kinds, a public key, a key group or an origin access identity. Which of
+    /// them it is travels with the kind, so the type is resolved once here as well.
     PolicyOrKey(policy_and_key_resources::Kind),
     /// One of the types [`connection_and_store_resources`] creates: a key value store, a
     /// connection function or a connection group.
@@ -537,6 +538,49 @@ const WRAPPED_LISTS: &[(&str, &str, &str, ListShape)] = &[
         ListShape::Unwrapped,
     ),
     ("Fields", "Fields", "Field", ListShape::Unwrapped),
+    // The six containers a RESPONSE HEADERS policy's configuration carries. Each is spelled
+    // `{Items}` by the resource type and `{Quantity, Items}` by the API, so the quantity the
+    // declaration does not state is the length of the list it wrote
+    // ([`supplied_quantity`]); the item element is the `xmlName` the wrapped list's member
+    // carries (`smithy_query(query="shape",shape="AccessControlAllowOriginsList,\
+    // AccessControlAllowHeadersList,AccessControlAllowMethodsList,AccessControlExposeHeadersList,\
+    // ResponseHeadersPolicyCustomHeaderList,ResponseHeadersPolicyRemoveHeaderList")`).
+    (
+        "AccessControlAllowOrigins",
+        "AccessControlAllowOrigins",
+        "Origin",
+        ListShape::QuantityAndItems,
+    ),
+    (
+        "AccessControlAllowHeaders",
+        "AccessControlAllowHeaders",
+        "Header",
+        ListShape::QuantityAndItems,
+    ),
+    (
+        "AccessControlAllowMethods",
+        "AccessControlAllowMethods",
+        "Method",
+        ListShape::QuantityAndItems,
+    ),
+    (
+        "AccessControlExposeHeaders",
+        "AccessControlExposeHeaders",
+        "Header",
+        ListShape::QuantityAndItems,
+    ),
+    (
+        "CustomHeadersConfig",
+        "CustomHeadersConfig",
+        "ResponseHeadersPolicyCustomHeader",
+        ListShape::QuantityAndItems,
+    ),
+    (
+        "RemoveHeadersConfig",
+        "RemoveHeadersConfig",
+        "ResponseHeadersPolicyRemoveHeader",
+        ListShape::QuantityAndItems,
+    ),
 ];
 
 /// Create the resource one of these declarations describes, in Amazon CloudFront itself — so
@@ -582,16 +626,56 @@ pub(super) async fn create(
 
 /// Whether CloudFront reports a created resource ready.
 ///
-/// Nothing is asked, and nothing waits. An origin access control EXISTS from the moment its
-/// create answers. A distribution exists from that moment too — `GetDistribution` resolves
-/// it, an invalidation can be created on it and a tenant can be bound to it — while
+/// Almost nothing is asked, and almost nothing waits. An origin access control EXISTS from the
+/// moment its create answers. A distribution exists from that moment too — `GetDistribution`
+/// resolves it, an invalidation can be created on it and a tenant can be bound to it — while
 /// CloudFront propagates the configuration to its edge locations and reports it
 /// `InProgress`; that is CloudFront's own transition rather than a wait on the creation,
 /// exactly as the DB instance an `AWS::RDS::DBInstance` creates is reported created while
 /// Amazon RDS still has it `creating`. A VPC ORIGIN is in that same position: it exists and is
 /// nameable by an origin's `VpcOriginConfig` while that service still reports it `Deploying`.
-pub(super) fn ready() -> Readiness {
-    Readiness::Ready
+///
+/// A KEY VALUE STORE is the one resource here whose create answers it in a status CloudFront
+/// takes it OUT of — `PROVISIONING`, which the store's own `Status` return value reports — so
+/// that kind is asked about ([`connection_and_store_resources::readiness`]).
+pub(super) async fn readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    physical_resource_id: &str,
+) -> Result<Readiness, Refusal> {
+    match kind {
+        Kind::ConnectionOrStore(kind) => {
+            connection_and_store_resources::readiness(ctx, region, kind, physical_resource_id)
+                .await
+        }
+        _ => Ok(Readiness::Ready),
+    }
+}
+
+/// The attributes CloudFront publishes for a resource it now reports up.
+///
+/// Every value every one of these types publishes is one its own create answered, with the one
+/// exception the readiness above waits for: a key value store's `Status`, which is read again
+/// once that store is provisioned ([`connection_and_store_resources::ready_attributes`]).
+pub(super) async fn ready_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    match kind {
+        Kind::ConnectionOrStore(kind) => {
+            connection_and_store_resources::ready_attributes(
+                ctx,
+                region,
+                kind,
+                physical_resource_id,
+            )
+            .await
+        }
+        _ => Ok(BTreeMap::new()),
+    }
 }
 
 /// Apply a CHANGED declaration to the resource the stack already has, through CloudFront's
@@ -1153,8 +1237,15 @@ fn rendered_member(member: &str, value: &Value, siblings: &Map<String, Value>, o
 ///   the member the API requires is written from that;
 /// * a `GeoRestriction`'s declared `Locations` is the API's `Quantity` and `Items`, written
 ///   into the restriction itself ([`ListShape::IntoTheParent`]).
+///
+/// A container the API spells `{Quantity, Items}` and the TYPE spells with `Items` alone gets
+/// the quantity the declaration does not state ([`supplied_quantity`]), for the same reason:
+/// the member is `@required` on the wire and absent from the template.
 fn rendered_structure(owner: &str, members: &Map<String, Value>) -> String {
     let mut rendered = String::new();
+    if let Some(quantity) = supplied_quantity(owner, members) {
+        rendered.push_str(&xml_leaf("Quantity", &quantity.to_string()));
+    }
     // A custom origin's two PORTS are `@required` on the wire and optional in a template,
     // which documents the default each of them has: the handler states that default for a
     // declaration that named only the protocol policy ([`DEFAULT_CUSTOM_ORIGIN_PORTS`]).
@@ -1179,6 +1270,25 @@ fn rendered_structure(owner: &str, members: &Map<String, Value>) -> String {
         rendered.push_str(&rendered_member(name, value, members, owner));
     }
     rendered
+}
+
+/// The `Quantity` a declared `{Quantity, Items}` container is sent with when the declaration
+/// states none: how many items the list it wrote holds.
+///
+/// CloudFront wraps a list in a container that declares the list's length beside it, and that
+/// member is `@required` on every one of them. A resource type that spells such a container
+/// with `Items` alone — the six a response headers policy's configuration carries — therefore
+/// leaves the handler to state the length, exactly as it leaves it to state a custom origin's
+/// documented ports; a declaration that spells the `Quantity` itself keeps the one it wrote,
+/// and a container the catalogue does not carry gets none invented for it.
+fn supplied_quantity(owner: &str, members: &Map<String, Value>) -> Option<usize> {
+    if members.contains_key("Quantity") {
+        return None;
+    }
+    let items = members.get("Items")?.as_array()?;
+    wrapped_list(owner)
+        .filter(|(_, _, _, shape)| matches!(shape, ListShape::QuantityAndItems))
+        .map(|_| items.len())
 }
 
 /// One declared LIST, wrapped the way the model wraps it ([`WRAPPED_LISTS`]).
@@ -1306,20 +1416,20 @@ fn distribution_attributes(answered: &str) -> BTreeMap<String, String> {
 
 /// One attribute value as the stack REPORTS it, given the attribute it is published under.
 ///
-/// Every value but an INSTANT travels exactly as the owning service wrote it. An instant is
-/// re-rendered to the millisecond precision CloudFormation publishes one in
-/// ([`super::published_instant`]), so a client comparing a stack output against CloudFront's
-/// own read of the resource compares two spellings of one instant rather than two precisions.
-pub(super) fn published_attribute(attribute: &str, value: &str) -> String {
-    if REPORTED_INSTANTS.contains(&attribute) {
-        return super::published_instant(value);
-    }
+/// Every value travels exactly as the owning service wrote it, INSTANTS included: the value a
+/// stack publishes for an attribute is the one CloudFront answered for the resource, so a
+/// client that compares a stack output against that service's own read of the resource reads
+/// ONE value. Re-rendering an instant to a coarser precision here reported a different instant
+/// from the one CloudFront holds — the two no longer compared equal, which is exactly what a
+/// client reading `LastModifiedTime` off the stack does with it.
+///
+/// The seam is kept because every per-type arm reads its attributes through it
+/// ([`policy_and_key_resources`], [`connection_and_store_resources`], [`vpc_origin`],
+/// [`trust_store`]): one place says what a stack does to an answered value, and the answer is
+/// that it does nothing.
+pub(super) fn published_attribute(value: &str) -> String {
     value.to_string()
 }
-
-/// The attributes these types publish that carry an instant: when CloudFront created the
-/// resource, and when it last changed it.
-const REPORTED_INSTANTS: &[&str] = &["CreatedTime", "LastModifiedTime"];
 
 /// The identifier the create's answer reports for the resource it made, or the refusal for
 /// an answer that identifies nothing: a resource whose id nothing reported is not one a stack

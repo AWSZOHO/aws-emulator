@@ -990,7 +990,7 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         CLOUDFRONT_ORIGIN_ACCESS_IDENTITY => &["Id", "S3CanonicalUserId"],
         CLOUDFRONT_CACHE_POLICY => &["Id", "LastModifiedTime"],
         CLOUDFRONT_ORIGIN_REQUEST_POLICY => &["Id", "LastModifiedTime"],
-        CLOUDFRONT_RESPONSE_HEADERS_POLICY => &["Id"],
+        CLOUDFRONT_RESPONSE_HEADERS_POLICY => &["Id", "LastModifiedTime"],
         // A function publishes the ARN a cache behaviour names it by — under the two spellings
         // the type carries it — and the stage it is in.
         CLOUDFRONT_FUNCTION => &["FunctionARN", "FunctionMetadata.FunctionARN", "Stage"],
@@ -1505,8 +1505,10 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // CloudFront call on the resource takes.
         || resource_type == CLOUDFRONT_DISTRIBUTION
         || resource_type == CLOUDFRONT_ORIGIN_ACCESS_CONTROL
-        // A cache policy, a public key and a key group are the same case: `CreateCachePolicy`,
-        // `CreatePublicKey` and `CreateKeyGroup` each take a CONFIGURATION and no identifier,
+        // A cache policy, an origin request policy, a response headers policy, a public key
+        // and a key group are the same case: `CreateCachePolicy`,
+        // `CreateOriginRequestPolicy`, `CreateResponseHeadersPolicy`, `CreatePublicKey` and
+        // `CreateKeyGroup` each take a CONFIGURATION and no identifier,
         // and each answers the id CloudFront minted — the UUID of a policy or a group, the
         // `K`-prefixed id of a key — which is what "Ref returns the cache policy's unique
         // identifier", "Ref returns the public key ID" and "Ref returns the key group ID"
@@ -1514,17 +1516,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `CachePolicyId`, a key group's `Items`, `GetKeyGroup$Id`).
         || resource_type == CLOUDFRONT_CACHE_POLICY
         || resource_type == CLOUDFRONT_ORIGIN_REQUEST_POLICY
+        || resource_type == CLOUDFRONT_RESPONSE_HEADERS_POLICY
         || resource_type == CLOUDFRONT_ORIGIN_ACCESS_IDENTITY
         || resource_type == CLOUDFRONT_PUBLIC_KEY
         || resource_type == CLOUDFRONT_KEY_GROUP
-        // A key value store, a connection function and a connection group are three more:
+        // A connection function and a connection group are two more:
         // each create takes the resource's NAME and no identifier, and each answers an
-        // identity that service minted — the store's UUID and the ARN around it, the
-        // function's id and ARN, the group's id — which is what each type's `Ref` returns and
-        // what every CloudFront call on one of them takes (a function's
-        // `KeyValueStoreAssociation$KeyValueStoreARN`, `PublishConnectionFunction$Id`,
-        // a distribution tenant's `ConnectionGroupId`).
-        || resource_type == CLOUDFRONT_KEY_VALUE_STORE
+        // identity that service minted — the function's id and ARN, the group's id — which is
+        // what each type's `Ref` returns and what every CloudFront call on one of them takes
+        // (`PublishConnectionFunction$Id`, a distribution tenant's `ConnectionGroupId`). A KEY
+        // VALUE STORE is not: its identity is the NAME its declaration states, which is what
+        // every control-plane call on a store binds, so the identity is one the naming rules
+        // compute rather than one that service assigns.
         || resource_type == CLOUDFRONT_FUNCTION
         || resource_type == CLOUDFRONT_CONNECTION_FUNCTION
         || resource_type == CLOUDFRONT_CONNECTION_GROUP

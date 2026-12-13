@@ -277,10 +277,7 @@ fn attributes(answered: &str) -> BTreeMap<String, String> {
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
         {
-            attributes.insert(
-                attribute.to_string(),
-                super::published_attribute(attribute, value),
-            );
+            attributes.insert(attribute.to_string(), super::published_attribute(value));
         }
     }
     attributes

@@ -758,13 +758,12 @@ fn output_cases() -> Vec<OutputCase> {
             ],
         },
         OutputCase {
-            // The same rule on a type whose identity its OWNING service assigns and that
-            // this router leaves declared-only: "Ref returns the response headers policy's
-            // unique identifier", and `Fn::GetAtt: Id` is that same identifier — a UUID
-            // CloudFront mints, so the rule is its documented form and not a literal any
-            // request fixes. (`AWS::RUM::AppMonitor` stood here until it gained a
-            // provisioner: a stack that declares it now calls CloudWatch RUM, so it is
-            // asserted against the service that creates it in
+            // The same rule on a type whose identity its OWNING service assigns: "Ref returns
+            // the response headers policy's unique identifier", and `Fn::GetAtt: Id` is that
+            // same identifier — a UUID CloudFront mints, so the rule is its documented form
+            // and not a literal any request fixes. (`AWS::RUM::AppMonitor` stood here until
+            // it gained a provisioner: a stack that declares it now calls CloudWatch RUM, so
+            // it is asserted against the service that creates it in
             // `core/router/tests/all/cloudformation_provisions_rum_app_monitors.rs`.)
             case: "a cloudfront response headers policy: Ref and !GetAtt Id are the minted id",
             stack_name: "response-headers-policy",
@@ -2119,19 +2118,16 @@ async fn a_substitution_chain_cannot_multiply_the_work_of_its_parts() {
 #[tokio::test]
 async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
     let router = router();
-    // Every type here is one this router leaves DECLARED-ONLY: a type whose owning
-    // service this router does not mount is created nowhere, and the id CloudFormation
-    // publishes for it is what this rule is about. `AWS::Transfer::Server` was one of
-    // them until it gained a provisioner — a stack that declares it now calls AWS
-    // Transfer Family — and so were the other four Transfer Family types, the last of
-    // which (`AWS::Transfer::Workflow`) left this table for
-    // `core/router/tests/all/cloudformation_provisions_transfer_resources.rs`. Their place
-    // here is taken by CloudFront's ORIGIN ACCESS IDENTITY, whose id is likewise one that
-    // service assigns, in a different character class from the UUID pair below.
-    // `AWS::RUM::AppMonitor` left the table the same way, for
-    // `core/router/tests/all/cloudformation_provisions_rum_app_monitors.rs`: the pair of
-    // UUID-identified resources here is now CloudFront's response headers policy, which
-    // no service mounted by this router creates.
+    // Every type here is one whose IDENTITY its owning service assigns, which is what this
+    // rule is about: CloudFront mints the id of an origin access identity and of a response
+    // headers policy, and the stack publishes the one that service answered.
+    // `AWS::Transfer::Server` and the other four Transfer Family types stood here until the
+    // last of them (`AWS::Transfer::Workflow`) left this table for
+    // `core/router/tests/all/cloudformation_provisions_transfer_resources.rs`, and
+    // `AWS::RUM::AppMonitor` left it the same way, for
+    // `core/router/tests/all/cloudformation_provisions_rum_app_monitors.rs`. Their place here
+    // is taken by two CloudFront types in different character classes: the ORIGIN ACCESS
+    // IDENTITY, and the UUID-identified response headers policy below it.
     let template = concat!(
         "Resources:\n",
         "  First:\n",

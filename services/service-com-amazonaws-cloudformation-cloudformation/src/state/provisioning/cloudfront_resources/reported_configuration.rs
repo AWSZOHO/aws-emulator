@@ -27,7 +27,9 @@
 //! API's part company structurally (a sibling member the API nests, a `{Quantity, Items}`
 //! container the template writes as the list alone, an `Enabled` the template states by
 //! declaring the member at all — [`super`] is where that correspondence lives), so reading one
-//! back would report differences nobody made. The same holds for the types whose declaration
+//! back would report differences nobody made. A RESPONSE HEADERS policy is left out for the
+//! same reason — each of the six containers its configuration carries is `{Items}` in the type
+//! and `{Quantity, Items}` on the wire. The same holds for the types whose declaration
 //! is not a configuration document at all — a key value store, a function, a connection
 //! function or group, a monitoring subscription, a VPC origin, a real-time log configuration
 //! and a trust store — which are left as checks this emulator does not make rather than
@@ -62,11 +64,14 @@ pub(super) async fn actual_configuration(
 ) -> Result<Option<Value>, Refusal> {
     match kind {
         super::Kind::PolicyOrKey(kind) => {
-            let (property, path, not_found) =
+            let Some((property, path, not_found)) =
                 super::policy_and_key_resources::reported_configuration_read(
                     kind,
                     &resource.physical_resource_id,
-                );
+                )
+            else {
+                return Err(unread_configuration(&resource.resource_type));
+            };
             read_configuration(ctx, region, &path, property, not_found, resource).await
         }
         super::Kind::OriginAccessControl => {

@@ -440,13 +440,22 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // TRUST STORE by the `ts_`-prefixed one it mints for a trust store.
         | CLOUDFRONT_VPC_ORIGIN
         | CLOUDFRONT_TRUST_STORE => "Id",
-        // A key value store is identified by the ARN its own data plane addresses it by, a
-        // connection function by the ARN CloudFront built around the id it minted, and a
-        // function by the ARN a cache behaviour names it by. A real-time log configuration is
-        // in that same position: the ARN CloudFront minted for it is what a cache behaviour's
-        // `RealtimeLogConfigArn` names one by and what its own `Ref` returns.
-        CLOUDFRONT_KEY_VALUE_STORE | CLOUDFRONT_REALTIME_LOG_CONFIG => "Arn",
-        CLOUDFRONT_CONNECTION_FUNCTION => "ConnectionFunctionArn",
+        // A connection function is identified by the ARN CloudFront built around the id it
+        // minted, and a function by the ARN a cache behaviour names it by. A real-time log
+        // configuration is in that same position: the ARN CloudFront minted for it is what a
+        // cache behaviour's `RealtimeLogConfigArn` names one by and what its own `Ref` returns.
+        //
+        // A KEY VALUE STORE is NOT one of them: every control-plane call on a store takes its
+        // NAME (`DescribeKeyValueStore`, `UpdateKeyValueStore` and `DeleteKeyValueStore` each
+        // bind `{Name}`), so the name the declaration states is the store's identity and the
+        // ARN that service minted is a published attribute beside it — the type falls through
+        // to the name convention below.
+        CLOUDFRONT_REALTIME_LOG_CONFIG => "Arn",
+        // A CONNECTION FUNCTION is identified by the `cf_`-prefixed id CloudFront minted for
+        // it: that is what its own describe, update, publish and delete each take
+        // (`DescribeConnectionFunction$Id` and the calls beside it), and the ARN that service
+        // built around it is a published attribute beside the id.
+        CLOUDFRONT_CONNECTION_FUNCTION => "Id",
         CLOUDFRONT_FUNCTION => "FunctionARN",
         // The API Gateway types, each identified by the id that service assigns. An api and
         // an api mapping publish their ids under the member their own control plane names

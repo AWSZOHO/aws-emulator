@@ -455,8 +455,11 @@ impl Owner {
             // ([`iot_topic_rule::ready`]).
             Self::IotTopicRule => Ok(iot_topic_rule::ready()),
             // A distribution and an origin access control each EXIST from the moment their
-            // create answers ([`cloudfront_resources::ready`]).
-            Self::CloudFrontResource(_) => Ok(cloudfront_resources::ready()),
+            // create answers; a key value store is the one that has a status to come out of
+            // ([`cloudfront_resources::readiness`]).
+            Self::CloudFrontResource(kind) => {
+                cloudfront_resources::readiness(ctx, region, kind, physical_resource_id).await
+            }
             // A task-definition revision is `ACTIVE` the moment `RegisterTaskDefinition`
             // answers.
             Self::EcsTaskDefinition => Ok(ecs_task_definition::ready()),
@@ -714,9 +717,13 @@ impl Owner {
             // there is nothing left to read once either is up.
             Self::IotTopicRule | Self::IotThing => Ok(BTreeMap::new()),
             // A distribution's id and domain name, and an origin access control's id, are the
-            // ones their own creates answered with, so there is nothing left to read once
-            // either resource is up.
-            Self::CloudFrontResource(_) => Ok(BTreeMap::new()),
+            // ones their own creates answered with; a key value store's STATUS is the one it
+            // was created in, so that one value is read again once CloudFront reports the
+            // store provisioned ([`cloudfront_resources::ready_attributes`]).
+            Self::CloudFrontResource(kind) => {
+                cloudfront_resources::ready_attributes(ctx, region, kind, physical_resource_id)
+                    .await
+            }
             // A custom domain's endpoint, zone and ARN are the ones `CreateDomainName`
             // answered with, and a mapping's identifier is the domain it was made on, so
             // there is nothing left to read once either resource is up.

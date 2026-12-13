@@ -18,8 +18,9 @@
 //! identity is an ARN, an id or the distribution the resource hangs off.
 //!
 //! The rows differ along what the rule generalises over: which resource type is declared,
-//! whether the identity the stack publishes is an ARN (a key value store, a function, a
-//! connection function), an id CloudFront minted (a connection group) or the id of the
+//! whether the identity the stack publishes is the NAME its declaration states (a key value
+//! store, whose every control-plane call binds that name), an ARN (a function), an id
+//! CloudFront minted (a connection function, a connection group) or the id of the
 //! resource it hangs off (a monitoring subscription), whether the declaration carries code to
 //! be published and a list the model wraps in a `{Quantity, Items}` container (a function's key
 //! value store associations), whether the template is written in JSON or YAML, and whether the
@@ -397,12 +398,12 @@ fn monitoring_subscription_read(outputs: &BTreeMap<String, String>, _name: &str)
 /// The table: one row per resource type.
 const ROWS: &[Row] = &[
     Row {
-        case: "a key value store, identified by the ARN its data plane takes",
+        case: "a key value store, identified by the name every call on a store binds",
         template: key_value_store_template,
         name: "stack-key-value-store",
         outputs: &["StoreRef", "StoreArn", "StoreId", "StoreStatus"],
         identity_output: "StoreRef",
-        identity_element: Some("ARN"),
+        identity_element: Some("Name"),
         read_path: key_value_store_read,
         reported: &[
             ("Name", "stack-key-value-store"),
@@ -432,7 +433,7 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
-        case: "a connection function, identified by the ARN CloudFront built for it",
+        case: "a connection function, identified by the id CloudFront minted for it",
         template: connection_function_template,
         name: "stack-connection-function",
         outputs: &[
@@ -443,7 +444,7 @@ const ROWS: &[Row] = &[
             "FunctionStatus",
         ],
         identity_output: "FunctionRef",
-        identity_element: Some("ConnectionFunctionArn"),
+        identity_element: Some("Id"),
         read_path: connection_function_read,
         reported: &[
             ("Name", "stack-connection-function"),

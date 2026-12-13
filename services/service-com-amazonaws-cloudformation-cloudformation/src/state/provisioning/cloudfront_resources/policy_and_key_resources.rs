@@ -2,8 +2,9 @@
 
 //! The CloudFront resources a stack declares as ONE configuration and CloudFront identifies
 //! by an id it mints: `AWS::CloudFront::CachePolicy`, `AWS::CloudFront::OriginRequestPolicy`,
-//! `AWS::CloudFront::PublicKey`, `AWS::CloudFront::KeyGroup` and
-//! `AWS::CloudFront::CloudFrontOriginAccessIdentity`, created in Amazon CloudFront itself.
+//! `AWS::CloudFront::ResponseHeadersPolicy`, `AWS::CloudFront::PublicKey`,
+//! `AWS::CloudFront::KeyGroup` and `AWS::CloudFront::CloudFrontOriginAccessIdentity`, created
+//! in Amazon CloudFront itself.
 //!
 //! ## Why they are really created
 //!
@@ -52,6 +53,8 @@ pub(crate) const CLOUDFRONT_PUBLIC_KEY: &str = crate::state::template::CLOUDFRON
 pub(crate) const CLOUDFRONT_KEY_GROUP: &str = crate::state::template::CLOUDFRONT_KEY_GROUP;
 pub(crate) const CLOUDFRONT_ORIGIN_REQUEST_POLICY: &str =
     crate::state::template::CLOUDFRONT_ORIGIN_REQUEST_POLICY;
+pub(crate) const CLOUDFRONT_RESPONSE_HEADERS_POLICY: &str =
+    crate::state::template::CLOUDFRONT_RESPONSE_HEADERS_POLICY;
 pub(crate) const CLOUDFRONT_ORIGIN_ACCESS_IDENTITY: &str =
     crate::state::template::CLOUDFRONT_ORIGIN_ACCESS_IDENTITY;
 
@@ -67,6 +70,8 @@ pub(crate) enum Kind {
     KeyGroup,
     /// `AWS::CloudFront::OriginRequestPolicy`.
     OriginRequestPolicy,
+    /// `AWS::CloudFront::ResponseHeadersPolicy`.
+    ResponseHeadersPolicy,
     /// `AWS::CloudFront::CloudFrontOriginAccessIdentity`.
     OriginAccessIdentity,
 }
@@ -78,6 +83,7 @@ pub(crate) fn kind_of(resource_type: &str) -> Option<Kind> {
         CLOUDFRONT_PUBLIC_KEY => Some(Kind::PublicKey),
         CLOUDFRONT_KEY_GROUP => Some(Kind::KeyGroup),
         CLOUDFRONT_ORIGIN_REQUEST_POLICY => Some(Kind::OriginRequestPolicy),
+        CLOUDFRONT_RESPONSE_HEADERS_POLICY => Some(Kind::ResponseHeadersPolicy),
         CLOUDFRONT_ORIGIN_ACCESS_IDENTITY => Some(Kind::OriginAccessIdentity),
         _ => None,
     }
@@ -127,6 +133,7 @@ fn shape(kind: Kind) -> &'static Shape {
         Kind::PublicKey => &PUBLIC_KEY,
         Kind::KeyGroup => &KEY_GROUP,
         Kind::OriginRequestPolicy => &ORIGIN_REQUEST_POLICY,
+        Kind::ResponseHeadersPolicy => &RESPONSE_HEADERS_POLICY,
         Kind::OriginAccessIdentity => &ORIGIN_ACCESS_IDENTITY,
     }
 }
@@ -189,6 +196,33 @@ const ORIGIN_REQUEST_POLICY: Shape = Shape {
     element: "OriginRequestPolicy",
     create: "CreateOriginRequestPolicy",
     not_found: "NoSuchOriginRequestPolicy",
+    update_on_config_path: false,
+    reported: &["LastModifiedTime"],
+    required_empty: &[],
+};
+
+/// The RESPONSE HEADERS policy, the third of CloudFront's policy kinds: the same one-property
+/// shape, with the members its configuration publishes in the order that shape declares them
+/// (`smithy_query(query="shape",shape="ResponseHeadersPolicyConfig")`), and the instant
+/// CloudFront last changed it beside the id it minted
+/// (`smithy_query(query="shape",shape="ResponseHeadersPolicy")`: `Id`, `LastModifiedTime`).
+const RESPONSE_HEADERS_POLICY: Shape = Shape {
+    config: "ResponseHeadersPolicyConfig",
+    members: &[
+        "Comment",
+        "Name",
+        "CorsConfig",
+        "SecurityHeadersConfig",
+        "ServerTimingHeadersConfig",
+        "CustomHeadersConfig",
+        "RemoveHeadersConfig",
+    ],
+    collection: "response-headers-policy",
+    element: "ResponseHeadersPolicy",
+    create: "CreateResponseHeadersPolicy",
+    not_found: "NoSuchResponseHeadersPolicy",
+    // `UpdateResponseHeadersPolicy` is bound to the policy itself
+    // (`PUT /2020-05-31/response-headers-policy/{Id}`), as the other two policies' updates are.
     update_on_config_path: false,
     reported: &["LastModifiedTime"],
     required_empty: &[],
@@ -261,7 +295,7 @@ fn reported(answered: &str, shape: &Shape) -> BTreeMap<String, String> {
         {
             attributes.insert(
                 (*attribute).to_string(),
-                super::published_attribute(attribute, value),
+                super::published_attribute(value),
             );
         }
     }
@@ -460,17 +494,27 @@ fn config_path(kind: Kind, id: &str) -> String {
 
 /// What a drift check READS for one of these resources: the property the type publishes, the
 /// URI of the configuration read that answers it, and the code CloudFront refuses that read
-/// with for a resource it no longer holds.
+/// with for a resource it no longer holds — or `None` for a kind no read here reports.
 ///
 /// The property a type publishes IS the element its configuration read answers
 /// (`GetCachePolicyConfig` answers `CachePolicyConfig`, which is the one property
 /// `AWS::CloudFront::CachePolicy` publishes), so the read is the resource's declared
 /// configuration as CloudFront holds it now
 /// ([`super::reported_configuration::actual_configuration`]).
+///
+/// A RESPONSE HEADERS policy is the one kind here that is NOT read back, for the reason a
+/// distribution is not: the template's spelling of its configuration and the API's part
+/// company structurally — each of the six containers the configuration carries is `{Items}` in
+/// the type and `{Quantity, Items}` on the wire, with the quantity the handler supplies
+/// ([`super::supplied_quantity`]) — so comparing a read of it against the declaration would
+/// report a difference nobody made.
 pub(super) fn reported_configuration_read(
     kind: Kind,
     id: &str,
-) -> (&'static str, String, &'static str) {
+) -> Option<(&'static str, String, &'static str)> {
+    if kind == Kind::ResponseHeadersPolicy {
+        return None;
+    }
     let shape = shape(kind);
-    (shape.config, config_path(kind, id), shape.not_found)
+    Some((shape.config, config_path(kind, id), shape.not_found))
 }

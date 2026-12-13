@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{Created, Refusal, Removal, StoredResource};
+use super::{Created, Readiness, Refusal, Removal, StoredResource};
 
 /// The resource types this module provisions.
 pub(crate) const CLOUDFRONT_KEY_VALUE_STORE: &str =
@@ -390,11 +390,112 @@ pub(super) fn removal() -> Removal {
     Removal::Gone
 }
 
+/// Whether CloudFront reports a created resource of one of these kinds ready.
+///
+/// A KEY VALUE STORE is the one that is not: `CreateKeyValueStore` answers it `PROVISIONING`
+/// and CloudFront reports it `READY` once it has provisioned the store, so this asks rather
+/// than assumes — a client that reads the stack's `Status` output gets the status the store is
+/// in when the stack reported it created, which is the terminal one. A status outside those two
+/// is one no wait brings the store out of.
+///
+/// Every other kind EXISTS from the moment its create answers: a function and a connection
+/// function are created `UNPUBLISHED` and published by the create itself where the declaration
+/// asks for it, and a connection group is reported in progress exactly as a distribution is
+/// while CloudFront propagates it to the edge locations.
+pub(super) async fn readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    physical_resource_id: &str,
+) -> Result<Readiness, Refusal> {
+    if kind != Kind::KeyValueStore {
+        return Ok(Readiness::Ready);
+    }
+    let Some(status) = key_value_store_status(ctx, region, physical_resource_id).await? else {
+        return Ok(Readiness::Failed(format!(
+            "CloudFront holds no key value store {physical_resource_id}"
+        )));
+    };
+    if status == KEY_VALUE_STORE_READY {
+        return Ok(Readiness::Ready);
+    }
+    if status == KEY_VALUE_STORE_PROVISIONING {
+        return Ok(Readiness::Pending(status));
+    }
+    Ok(Readiness::Failed(format!(
+        "CloudFront reports the key value store {physical_resource_id} in status {status}"
+    )))
+}
+
+/// The attributes CloudFront publishes for a resource of one of these kinds it now reports up.
+///
+/// A key value store's ARN and id are the ones its own create answered; its STATUS is the one
+/// it was created in, so that one value is read again once CloudFront reports the store
+/// provisioned. Nothing is left to read for any other kind.
+pub(super) async fn ready_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut attributes = BTreeMap::new();
+    if kind != Kind::KeyValueStore {
+        return Ok(attributes);
+    }
+    if let Some(status) = key_value_store_status(ctx, region, physical_resource_id).await? {
+        attributes.insert(KEY_VALUE_STORE_STATUS_ATTRIBUTE.to_string(), status);
+    }
+    Ok(attributes)
+}
+
+/// The two states CloudFront reports a key value store in: the one a store it has just taken
+/// the create for is in, and the one it is in once that service has provisioned it
+/// (`KeyValueStore$Status`, "The status of the key value store").
+const KEY_VALUE_STORE_PROVISIONING: &str = "PROVISIONING";
+const KEY_VALUE_STORE_READY: &str = "READY";
+
+/// The attribute `AWS::CloudFront::KeyValueStore` publishes that status under.
+const KEY_VALUE_STORE_STATUS_ATTRIBUTE: &str = "Status";
+
+/// The element one key value store answer reports the store under, as CloudFront's model
+/// names it.
+const KEY_VALUE_STORE_ELEMENT: &str = "KeyValueStore";
+
+/// The `Status` CloudFront reports for the key value store `name`, or `None` where this
+/// account holds no store under that name.
+///
+/// The store is read by the NAME it is held under, which is the identity the stack publishes
+/// for it: `DescribeKeyValueStore` binds `{Name}`, and a store CloudFront no longer holds is
+/// what its own not-found code says ([`ENTITY_NOT_FOUND`]), judged on that code and never on a
+/// message.
+async fn key_value_store_status(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Result<Option<String>, Refusal> {
+    let answered =
+        match super::call_cloudfront(ctx, region, "GET", &key_value_store_path(name), None, None)
+            .await
+        {
+            Ok(answered) => answered,
+            Err(refusal) if refusal.code == ENTITY_NOT_FOUND => return Ok(None),
+            Err(refusal) => return Err(refusal),
+        };
+    Ok(super::xml_scalar_children(&answered, KEY_VALUE_STORE_ELEMENT)
+        .get(KEY_VALUE_STORE_STATUS_ATTRIBUTE)
+        .and_then(Value::as_str)
+        .filter(|status| !status.is_empty())
+        .map(str::to_string))
+}
+
 /// Create the key value store an `AWS::CloudFront::KeyValueStore` declares.
 ///
-/// The store's identity is its ARN: that is what the key value store DATA plane takes as the
-/// `KvsARN` of every one of its routes, and what a function's `KeyValueStoreAssociation`
-/// names, so it is the identifier the stack publishes.
+/// The store's identity is the NAME its declaration states: that is what every control-plane
+/// call on a store binds (`DescribeKeyValueStore`, `UpdateKeyValueStore` and
+/// `DeleteKeyValueStore` each take `{Name}`), so it is the identifier the stack publishes. The
+/// ARN CloudFront minted — what the store's own data plane takes as the `KvsARN` of every one
+/// of its routes, and what a function's `KeyValueStoreAssociation` names — is published as the
+/// attribute the type declares for it, read off what the create answered.
 async fn create_key_value_store(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -423,15 +524,16 @@ async fn create_key_value_store(
     )
     .await?;
     let attributes = key_value_store_attributes(&answered);
-    let arn = attributes
-        .get("Arn")
-        .cloned()
-        .ok_or_else(|| Refusal {
+    if !attributes.contains_key("Arn") {
+        return Err(Refusal {
             code: "UnidentifiedFailure".to_string(),
             message: "CreateKeyValueStore answered no KeyValueStore.ARN".to_string(),
-        })?;
+        });
+    }
     Ok(Created {
-        physical_resource_id: Some(arn),
+        // The store is held under the NAME the create asked for, which is the identity the
+        // stack already computed for it.
+        physical_resource_id: None,
         attributes,
     })
 }
@@ -499,10 +601,11 @@ fn with_published_stage(
 /// Create the connection function an `AWS::CloudFront::ConnectionFunction` declares, and
 /// publish it where the declaration asks for that.
 ///
-/// The function's identity is the ARN CloudFront built around the id it minted, which is what
-/// a distribution's `ConnectionFunctionAssociation` and every tag call on one name; the id
-/// itself travels beside it as the attribute the type publishes, since that is what the
-/// function's own update, publish and delete take.
+/// The function's identity is the `cf_`-prefixed id CloudFront minted for it, which is what
+/// its own describe, update, publish and delete each take (`DescribeConnectionFunction$Id` and
+/// the calls beside it) and what a distribution's `ConnectionFunctionAssociation` names it by;
+/// the ARN that service built around that id travels beside it as the attribute the type
+/// publishes, since that is what a tag call on the function takes.
 async fn create_connection_function(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -530,8 +633,10 @@ async fn create_connection_function(
     )
     .await?;
     let attributes = connection_function_attributes(&answered);
-    let (Some(arn), Some(id)) = (
-        attributes.get("ConnectionFunctionArn").cloned(),
+    // Both halves of the function's identity, or the refusal for an answer that identifies
+    // nothing: the id every call on the function takes, and the ARN the type publishes.
+    let (true, Some(id)) = (
+        attributes.contains_key("ConnectionFunctionArn"),
         attributes.get("Id").cloned(),
     ) else {
         return Err(Refusal {
@@ -549,7 +654,7 @@ async fn create_connection_function(
     )
     .await?;
     Ok(Created {
-        physical_resource_id: Some(arn),
+        physical_resource_id: Some(id),
         attributes: with_published_connection_stage(attributes, published_summary.as_deref()),
     })
 }
@@ -828,7 +933,7 @@ fn reported_attributes(
         {
             attributes.insert(
                 (*attribute).to_string(),
-                super::published_attribute(attribute, value),
+                super::published_attribute(value),
             );
         }
     }

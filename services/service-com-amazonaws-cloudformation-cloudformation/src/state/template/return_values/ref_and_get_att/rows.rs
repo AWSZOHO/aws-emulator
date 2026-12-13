@@ -470,23 +470,17 @@ pub(crate) fn return_values(
             );
             (id, attributes)
         }
-        // The other two policy kinds are identified the same way. An ORIGIN REQUEST policy is
-        // one this emulator creates in CloudFront as well, so it publishes that service's own
-        // `LastModifiedTime` beside its id; a RESPONSE HEADERS policy is created by no service
-        // here, so its own is NOT carried — nothing would ever answer it, and an invented
-        // timestamp would be worse than no value.
-        CLOUDFRONT_ORIGIN_REQUEST_POLICY => {
+        // The other two policy kinds are identified the same way. Each of them is one this
+        // emulator creates in CloudFront as well, so each publishes that service's own
+        // `LastModifiedTime` beside its id — the instant only that service can state, which
+        // the deployment replaces the stand-in with once the create has answered.
+        CLOUDFRONT_ORIGIN_REQUEST_POLICY | CLOUDFRONT_RESPONSE_HEADERS_POLICY => {
             let id = generated_uuid(resource_type, name);
             attributes.insert("Id".to_string(), id.clone());
             attributes.insert(
                 "LastModifiedTime".to_string(),
                 service_assigned_document(name, "LastModifiedTime"),
             );
-            (id, attributes)
-        }
-        CLOUDFRONT_RESPONSE_HEADERS_POLICY => {
-            let id = generated_uuid(resource_type, name);
-            attributes.insert("Id".to_string(), id.clone());
             (id, attributes)
         }
         // "Ref returns the function ARN"; Fn::GetAtt: FunctionARN,
@@ -530,26 +524,32 @@ pub(crate) fn return_values(
             );
             (id, attributes)
         }
-        // "Ref returns the key value store ARN"; Fn::GetAtt: Arn, Id. The identity of a key
-        // value store is that ARN — what the store's own data plane takes as the `KvsARN` of
-        // every one of its routes, and what a function's `KeyValueStoreAssociation` names —
-        // built around the UUID CloudFront mints for the store. `Status` is the state that
-        // service reports the store in, which only it can state.
+        // "Ref returns the key value store NAME"; Fn::GetAtt: Arn, Id, Status. Every
+        // control-plane call on a store takes that name (`DescribeKeyValueStore`,
+        // `UpdateKeyValueStore` and `DeleteKeyValueStore` each bind `{Name}`), so the name the
+        // declaration states IS the store's identity; the ARN — what the store's own data
+        // plane takes as the `KvsARN` of every one of its routes — is built around the UUID
+        // CloudFront mints and is published beside it, as is the `Status` only that service can
+        // state.
         CLOUDFRONT_KEY_VALUE_STORE => {
             let id = generated_uuid(resource_type, name);
-            let arn = cloudfront_arn(&format!("key-value-store/{id}"));
-            attributes.insert("Arn".to_string(), arn.clone());
+            attributes.insert(
+                "Arn".to_string(),
+                cloudfront_arn(&format!("key-value-store/{id}")),
+            );
             attributes.insert("Id".to_string(), id);
             attributes.insert(
                 "Status".to_string(),
                 service_assigned_document(name, "Status"),
             );
-            (arn, attributes)
+            (name.to_string(), attributes)
         }
-        // "Ref returns the connection function ARN"; Fn::GetAtt: ConnectionFunctionArn, Id.
-        // CloudFront mints the id and builds the ARN around it; the ARN is what a
-        // distribution's `ConnectionFunctionAssociation` names, and the id is what the
-        // function's own publish, update and delete take. Its status, its stage and the two
+        // "Ref returns the connection function's ID"; Fn::GetAtt: ConnectionFunctionArn, Id,
+        // Stage, Status, CreatedTime, LastModifiedTime. CloudFront mints the `cf_`-prefixed id
+        // and builds the ARN around it. The id is what the function's own describe, update,
+        // publish and delete each take, and what a distribution's
+        // `ConnectionFunctionAssociation` names it by, so it is the identity; the ARN is what a
+        // tag call on the function takes. Its status, its stage and the two
         // instants are that service's own report of the function, which only it can state.
         CLOUDFRONT_CONNECTION_FUNCTION => {
             let id = cloudfront_namespaced_id(
@@ -557,16 +557,18 @@ pub(crate) fn return_values(
                 CLOUDFRONT_CONNECTION_FUNCTION_ID_LABEL,
                 name,
             );
-            let arn = cloudfront_arn(&format!("connection-function/{id}"));
-            attributes.insert("ConnectionFunctionArn".to_string(), arn.clone());
-            attributes.insert("Id".to_string(), id);
+            attributes.insert(
+                "ConnectionFunctionArn".to_string(),
+                cloudfront_arn(&format!("connection-function/{id}")),
+            );
+            attributes.insert("Id".to_string(), id.clone());
             for attribute in ["CreatedTime", "LastModifiedTime", "Stage", "Status"] {
                 attributes.insert(
                     attribute.to_string(),
                     service_assigned_document(name, attribute),
                 );
             }
-            (arn, attributes)
+            (id, attributes)
         }
         // "Ref returns the ID of the connection group"; Fn::GetAtt: Arn, Id, RoutingEndpoint.
         // The id is the one CloudFront mints, the ARN is built around it, and the routing
