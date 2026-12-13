@@ -314,7 +314,7 @@ async fn an_audio_request_is_heard_and_takes_a_speech_turn() {
             Some("Speech"),
             "case {case:?}: expected the input mode Speech, got {mode:?}"
         );
-        let transcript = reply.lex_header_text("x-amz-lex-input-transcript");
+        let transcript = reply.lex_header_string("x-amz-lex-input-transcript");
         assert_eq!(
             transcript.as_deref(),
             Some(words.as_str()),
@@ -543,7 +543,7 @@ async fn a_perturbed_signal_is_still_heard_as_the_words_it_carries() {
             reply.status,
             String::from_utf8_lossy(&reply.body)
         );
-        let transcript = reply.lex_header_text("x-amz-lex-input-transcript");
+        let transcript = reply.lex_header_string("x-amz-lex-input-transcript");
         assert_eq!(
             transcript.as_deref(),
             Some(said.as_str()),

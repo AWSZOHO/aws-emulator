@@ -18,10 +18,14 @@
 //! member="sessionState")` and the same query for each member named above.
 //!
 //! So one rule covers all of them: the payload of such a header is the member's
-//! own JSON — the structure's, written with the service's own `restJson1` codec
-//! and the model's schemas, or the raw UTF-8 text where the member is text —
-//! compressed with gzip and then base64 encoded. The functions below are that
-//! rule; nothing else in this crate encodes or decodes a header payload.
+//! own JSON — written with the service's own `restJson1` codec and the model's
+//! schemas, whatever kind of shape the member targets, so a STRING member's
+//! payload is a JSON string (quotes included) exactly as a structure's is a JSON
+//! object — compressed with gzip and then base64 encoded. The functions below
+//! are that rule; nothing else in this crate encodes or decodes a header
+//! payload. A client that decodes one of these headers the way the model
+//! documents — base64, gunzip, then parse — therefore reads one JSON document
+//! whichever member the header carries.
 //!
 //! The per-member step is here too, not in the operations: a header payload is
 //! written from a member of an operation's own input or output, so its schema is
@@ -109,14 +113,19 @@ impl HeaderRejected {
     }
 }
 
-/// gzip `payload` and base64 the result: the encoding every structured header
-/// value of this service carries.
+/// gzip `payload` and base64 the result: the TRANSPORT layer of these headers on
+/// its own, carrying a payload whose JSON is already written.
 ///
 /// The gzip header is written with no modification time and no file name
 /// (`flate2`'s default), so the same payload always encodes to the same bytes —
 /// a header value is part of the response a caller compares, not a per-run
 /// value.
-fn encode_bytes(payload: &[u8]) -> Result<String, String> {
+///
+/// The encoders below write a member's JSON through [`encode_json`] and hand it
+/// here; a CLIENT of the request side (which writes the payload itself) reaches
+/// this layer directly, so that no second copy of the encoding is spelled
+/// against this service.
+pub fn encode_payload(payload: &[u8]) -> Result<String, String> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder
         .write_all(payload)
@@ -128,7 +137,7 @@ fn encode_bytes(payload: &[u8]) -> Result<String, String> {
 }
 
 /// Encode one modelled value for a header: serialize it to JSON with the
-/// service's own `restJson1` codec, then [`encode_bytes`].
+/// service's own `restJson1` codec, then [`encode_payload`].
 ///
 /// `write` is handed the serializer so the caller names the model's own schema
 /// for the value (a struct, a list or a map), which is what keeps the JSON keys
@@ -140,18 +149,7 @@ pub fn encode_json(
     // `true`: restJson1 honours `@jsonName`.
     let mut serializer = JsonShapeSerializer::new_with_config(true);
     write(&mut serializer).map_err(|e| format!("serializing a response header: {e}"))?;
-    encode_bytes(&serializer.finish())
-}
-
-/// Encode a TEXT header payload: the member's own characters, with no JSON
-/// quoting around them.
-///
-/// `RecognizeUtteranceResponse$inputTranscript` is modelled as a string whose
-/// value is "the text used to process the request", and the gzip-then-base64
-/// rule applies to it like any other header payload — but there is no structure
-/// to serialize, so what is compressed is the text itself.
-pub fn encode_text(text: &str) -> Result<String, String> {
-    encode_bytes(text.as_bytes())
+    encode_payload(&serializer.finish())
 }
 
 /// Decode one header value to the bytes it carries: base64, then gunzip, with
@@ -302,6 +300,30 @@ pub fn encode_list_member<T: SerializableStruct>(
     .map(Some)
 }
 
+/// Encode the header payload of a STRING member of `schema`, or report that
+/// there is none.
+///
+/// A member targeting a string travels under the same encoding as a structured
+/// one, so what is compressed is the member's own JSON — a JSON string, quotes
+/// included — and not its raw characters: the documented decode ends in a parse,
+/// and raw text is no JSON document.
+///
+/// Every member this service carries this way is an optional `NonEmptyString`,
+/// so an EMPTY value has nothing to report and the header is absent rather than
+/// carrying an encoded empty string — the same rule [`encode_list_member`]
+/// applies to an empty collection.
+pub fn encode_string_member(
+    schema: &Schema,
+    member: &str,
+    value: &str,
+) -> Result<Option<String>, String> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let member_schema = declared_member(schema, member)?;
+    encode_json(|serializer| serializer.write_string(member_schema, value)).map(Some)
+}
+
 /// Encode the header payload of a `map<string, string>` member of `schema`, or
 /// report that there is none — the same absent-when-empty rule
 /// [`encode_list_member`] applies.
@@ -345,38 +367,66 @@ mod tests {
     use crate::ops::types::{DialogAction, SessionState};
     use aws_smithy_schema::serde::ShapeSerializer;
 
-    /// RULE: a header payload round-trips — gzip-then-base64 out, base64-then-
-    /// gunzip back in — for text of every size and character class a session
-    /// can carry.
+    /// RULE: the payload of a STRING member is that member's own JSON — a JSON
+    /// string — under the documented encoding, for text of every size and
+    /// character class a session can carry, and there is no payload at all for
+    /// an empty value.
     #[test]
-    fn a_text_payload_round_trips_through_the_documented_encoding() {
+    fn a_string_payload_carries_the_members_json_under_the_documented_encoding() {
         // (case, text)
-        let rows: [(&str, String); 6] = [
-            ("the empty transcript", String::new()),
+        let rows: [(&str, String); 8] = [
             ("one word", "flowers".to_string()),
-            ("a sentence with spaces", "I would like to order flowers".to_string()),
-            ("non-ASCII text", "Je voudrais des fleurs — s'il vous plaît".to_string()),
+            (
+                "a sentence with spaces",
+                "I would like to order flowers".to_string(),
+            ),
+            (
+                "non-ASCII text",
+                "Je voudrais des fleurs — s'il vous plaît".to_string(),
+            ),
+            // Text that is itself a JSON scalar: it has to read back as the
+            // STRING it is, not as the number or the literal its characters
+            // spell.
+            ("text that spells a JSON number", "42".to_string()),
+            ("text that spells a JSON literal", "null".to_string()),
+            ("text carrying a quote and a backslash", "a \"b\" \\ c".to_string()),
             ("text that compresses well", "ha".repeat(2_000)),
             // 1024 is the longest `Text` the sibling `RecognizeText` accepts,
             // so a transcript of that length is the longest a turn can report.
             ("the longest utterance a turn carries", "x".repeat(1_024)),
         ];
+        let schema = crate::ops::types::RECOGNIZE_UTTERANCE_OUTPUT_SCHEMA;
 
         for (case, text) in rows {
-            let encoded = encode_text(&text).unwrap_or_else(|e| panic!("case {case:?}: {e}"));
+            let encoded = encode_string_member(schema, "inputTranscript", &text)
+                .unwrap_or_else(|e| panic!("case {case:?}: {e}"))
+                .unwrap_or_else(|| panic!("case {case:?}: a non-empty value is reported"));
             let decoded = decode_bytes("inputTranscript", &encoded)
                 .unwrap_or_else(|e| panic!("case {case:?}: {}", e.message()));
-            let actual = String::from_utf8(decoded)
+            let payload = String::from_utf8(decoded)
                 .unwrap_or_else(|e| panic!("case {case:?}: not UTF-8: {e}"));
+            // What the documented decode ends in: a parse. The payload is one
+            // JSON document, and that document is the member's value.
+            let actual: serde_json::Value = serde_json::from_str(&payload).unwrap_or_else(|e| {
+                panic!("case {case:?}: the payload must be JSON ({e}), got {payload:?}")
+            });
             assert_eq!(
-                actual, text,
-                "case {case:?}: expected the payload back, got {actual:?}"
+                actual,
+                serde_json::Value::String(text.clone()),
+                "case {case:?}: expected the member's JSON string, got {actual:?}"
             );
             assert!(
-                text.is_empty() || !encoded.contains(&text),
+                !encoded.contains(&text),
                 "case {case:?}: the header must be encoded, not plain: {encoded}"
             );
         }
+
+        let empty = encode_string_member(schema, "inputTranscript", "")
+            .expect("an empty value encodes");
+        assert!(
+            empty.is_none(),
+            "an empty value is an absent header, not an encoded empty string, got {empty:?}"
+        );
     }
 
     /// RULE: a structured payload round-trips through the same encoding, read
@@ -420,7 +470,7 @@ mod tests {
             (
                 "base64 of a truncated gzip stream",
                 aws_smithy_types::base64::encode(
-                    encode_text("truncated")
+                    encode_payload(b"truncated")
                         .and_then(|encoded| {
                             aws_smithy_types::base64::decode(&encoded)
                                 .map_err(|e| e.to_string())
@@ -432,7 +482,7 @@ mod tests {
             ),
             (
                 "a payload that inflates past the cap",
-                encode_text(&"a".repeat(MAX_HEADER_PAYLOAD_BYTES + 1))
+                encode_payload(&vec![b'a'; MAX_HEADER_PAYLOAD_BYTES + 1])
                     .expect("an over-large payload encodes"),
                 "inflates",
             ),

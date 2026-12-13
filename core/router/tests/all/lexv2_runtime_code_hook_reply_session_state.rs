@@ -262,7 +262,8 @@ fn error_message(body: &Value) -> String {
 /// gzip and then base64 encoded") — written through the runtime's own encoder, so the test
 /// spells no second copy of it.
 fn encoded(attributes: &Value) -> String {
-    runtime::state::headers::encode_text(&attributes.to_string()).expect("the payload encodes")
+    runtime::state::headers::encode_payload(attributes.to_string().as_bytes())
+        .expect("the payload encodes")
 }
 
 /// The `requestAttributes` header as the string map the model declares it to be, read through

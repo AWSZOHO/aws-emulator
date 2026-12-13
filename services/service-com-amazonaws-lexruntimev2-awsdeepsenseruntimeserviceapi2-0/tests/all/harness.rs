@@ -797,11 +797,22 @@ impl Reply {
         )
     }
 
-    /// Decode one `x-amz-lex-*` header to the text it carries, under the same
-    /// encoding ([`un_gzip_base64`]).
+    /// Decode one `x-amz-lex-*` header to the PAYLOAD it carries, under the same
+    /// encoding ([`un_gzip_base64`]) but without parsing it — what a suite whose
+    /// subject is the encoding itself looks at.
     pub(crate) fn lex_header_text(&self, name: &str) -> Option<String> {
         let encoded = self.header(name)?;
         Some(un_gzip_base64(name, &encoded))
+    }
+
+    /// Decode one `x-amz-lex-*` header carrying a STRING member: the payload is
+    /// that member's own JSON, so what the documented decode ends in is a JSON
+    /// string.
+    pub(crate) fn lex_header_string(&self, name: &str) -> Option<String> {
+        match self.lex_header(name)? {
+            Value::String(text) => Some(text),
+            other => panic!("header {name} must carry a JSON string, got {other}"),
+        }
     }
 }
 

@@ -19,9 +19,9 @@
 //! 1. A text input stream advances the session EXACTLY as the same input through
 //!    `RecognizeText` does: same dialog state, interpretations, messages,
 //!    request attributes and session id.
-//! 2. Every structured header payload is the member's JSON (or, for
-//!    `inputTranscript`, its text) gzip-compressed and then base64 encoded — in
-//!    both directions.
+//! 2. Every header payload is the member's own JSON — a JSON string where the
+//!    member targets a string, as `inputTranscript` does — gzip-compressed and
+//!    then base64 encoded, in both directions.
 //! 3. What the turn persisted is what `GetSession` reports afterwards.
 //! 4. Input this emulator cannot process is answered with the modelled error and
 //!    changes nothing: a malformed request, and a spoken answer asked of a
@@ -368,7 +368,7 @@ async fn an_utterance_advances_the_session_exactly_as_the_same_text_does() {
 
         // Rule 2 for the transcript, and the two members only this encoding has.
         assert_eq!(
-            utterance.lex_header_text("x-amz-lex-input-transcript"),
+            utterance.lex_header_string("x-amz-lex-input-transcript"),
             Some(case.text.clone()),
             "case {:?}: the transcript is the text that was processed",
             case.name
@@ -839,7 +839,7 @@ async fn the_response_headers_are_gzipped_before_they_are_base64_encoded() {
          absent rather than carrying what was last sent before it"
     );
     assert_eq!(
-        reply.lex_header_text("x-amz-lex-input-transcript"),
+        reply.lex_header_string("x-amz-lex-input-transcript"),
         Some("a large one".to_string()),
         "the decoded transcript header is the text that was processed"
     );

@@ -169,8 +169,8 @@ use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel, LocaleUnavailable};
 use crate::state::code_hook::CodeHookFailed;
 use crate::state::headers::{
-    decode_string_map, decode_struct, encode_list_member, encode_map_member, encode_struct_member,
-    encode_text, member_schema, HeaderRejected,
+    decode_string_map, decode_struct, encode_list_member, encode_map_member, encode_string_member,
+    encode_struct_member, member_schema, HeaderRejected,
 };
 use crate::state::sentiment::SentimentUnavailable;
 use crate::state::speech::recognition::{request_audio, AudioUnreadable, RequestAudio};
@@ -788,13 +788,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             session_id: Some(turn.session_id),
             // "The text used to process the request" — the text of a text
             // stream, and what was heard in an audio one, carried under the same
-            // gzip-then-base64 encoding as every other payload header. The
+            // gzip-then-base64 encoding as every other payload header, whose
+            // payload is this member's own JSON: a JSON string, which is what
+            // the documented decode (base64, gunzip, then parse) reads. The
             // header is a `NonEmptyString`, so a turn whose audio was heard as
             // nothing reports none rather than an encoded empty string.
-            input_transcript: match transcript.is_empty() {
-                true => None,
-                false => Some(encode_text(&transcript).map_err(internal)?),
-            },
+            input_transcript: encode_string_member(
+                super::types::RECOGNIZE_UTTERANCE_OUTPUT_SCHEMA,
+                "inputTranscript",
+                &transcript,
+            )
+            .map_err(internal)?,
             // `audioStream` is "the prompt or statement to send to the user" as
             // SYNTHESIZED SPEECH: it carries a payload only when
             // `responseContentType` asked for speech ("if the value begins with

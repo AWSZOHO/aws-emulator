@@ -308,7 +308,7 @@ async fn a_listed_text_content_type_takes_the_turn_the_session_then_reports() {
             reply.status,
             String::from_utf8_lossy(&reply.body)
         );
-        let transcript = reply.lex_header_text("x-amz-lex-input-transcript");
+        let transcript = reply.lex_header_string("x-amz-lex-input-transcript");
         assert_eq!(
             transcript.as_deref(),
             Some(utterance),
