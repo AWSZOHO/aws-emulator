@@ -14,10 +14,14 @@
 //!
 //! The decision rests on a resource of the service, so it is reached only by a request the
 //! service can read: a value outside a constraint the model declares is refused for THAT
-//! value first ([`super::validation`], the layer in FRONT of this one), whatever the
-//! account's subscription says. A caller that put a page size past a published ceiling in a
-//! call it may not make at all learns about the page size; only a request whose own
-//! parameters the model admits reaches this decision.
+//! value first ([`super::validation`], the layer in FRONT of this one, and
+//! [`super::validation::breaks_a_modelled_constraint`], the question this gate asks before it
+//! reads the store, for the classes that layer leaves to the framework's own wording),
+//! whatever the account's subscription says. A caller that put a page size past a published
+//! ceiling in a call it may not make at all learns about the page size; only a request whose
+//! own parameters the model admits reaches this decision. The recordings show it: a
+//! `ListExportJobsV2` carrying a page size past its published ceiling is answered with the
+//! constraint refusal and not with the refusal below.
 //!
 //! The refusal is the modelled `AccessDeniedException` at HTTP 403 — "You don't have
 //! permission to perform the action specified in the request" — which is the only refusal of
@@ -165,15 +169,31 @@ pub struct Authorizing<I, Eng> {
     /// The shared engine, for the one thing the decision rests on: whether this account and
     /// Region hold a V2 subscription.
     engine: ::std::sync::Arc<Eng>,
+    /// Whether the request breaks a constraint the operation's own model declares — the one
+    /// check taken BEFORE this decision, read through the same collecting walk the boundary
+    /// refuses with ([`super::validation::breaks_a_modelled_constraint`], instantiated for
+    /// the operation served where it is registered).
+    malformed: Malformed,
 }
 
+/// Whether a request breaks a constraint the served operation's own model declares, asked of
+/// the collecting walk instantiated for that operation.
+pub type Malformed = fn(&dyn Service, &RtRequest) -> bool;
+
 impl<I, Eng> Authorizing<I, Eng> {
-    /// Serve `inner` behind the V2 subscription decision, blaming `action` when it refuses.
-    pub fn new(inner: I, action: &'static str, engine: ::std::sync::Arc<Eng>) -> Self {
+    /// Serve `inner` behind the V2 subscription decision, blaming `action` when it refuses,
+    /// and yielding to the boundary's own refusal of a request `malformed` answers for.
+    pub fn new(
+        inner: I,
+        action: &'static str,
+        engine: ::std::sync::Arc<Eng>,
+        malformed: Malformed,
+    ) -> Self {
         Self {
             inner,
             action,
             engine,
+            malformed,
         }
     }
 }
@@ -219,6 +239,14 @@ impl<I, Eng: Send + Sync + 'static> Authorizing<I, Eng> {
         req: &RtRequest,
         ctx: &OperationContext<'_>,
     ) -> Option<RtResponse> {
+        // The request's own modelled constraints are checked where the request is READ: the
+        // layer in FRONT of this gate words the classes it states, and this is the same
+        // question for the classes it leaves to the framework's own wording, so a request
+        // carrying a value outside one is refused as invalid input whatever the account's
+        // subscription state.
+        if (self.malformed)(svc, req) {
+            return None;
+        }
         let state = crate::state::service_state(&*self.engine)?;
         let key = crate::state::hub_key(ctx);
         if state.lock().hubs_v2.contains_key(&key) {

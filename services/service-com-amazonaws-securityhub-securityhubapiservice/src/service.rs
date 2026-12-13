@@ -24,8 +24,9 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This service TAKES that seam ([`refusal_wording`]): the
+//!   envelope and the clauses stay the framework's, with the two renderings AWS words
+//!   differently from it applied inside a clause.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -62,13 +63,15 @@
 //!
 //! In FRONT of that layer stands the one authorization decision this service takes
 //! ([`authorization`]): whether the caller may use the Security Hub V2 service at all. It
-//! wraps the validation layer rather than sitting behind it, because whether a call may be
-//! made is settled before anything the request carries is looked at — so a V2 call from an
-//! account that never enabled the service is refused the same way whatever its payload says,
-//! and a caller is never told its body is wrong about a call it may not make.
+//! wraps the validation layer, because whether a call may be made is settled before anything
+//! this service's STATE says about it — so a V2 call from an account that never enabled the
+//! service is refused the same way whatever its payload says. One question is asked ahead of
+//! that decision, and only one: whether the request carries a value outside a constraint the
+//! operation's model declares, which is settled where the request is READ, so such a request
+//! is refused as invalid input whatever the account's subscription state.
 
 /// Whether the caller may use the Security Hub V2 service at all — the decision taken in
-/// front of every V2 operation, before its payload is read for anything.
+/// front of every V2 operation, before anything this service's own state says about the call.
 ///
 /// Public so the suite that holds the decision to the model's own V2 surface reads the gated
 /// set from here rather than keeping a second copy of it.
@@ -77,6 +80,10 @@ pub mod authorization;
 /// How this service answers a request refused for a value outside a constraint its model
 /// declares.
 mod validation;
+
+/// How this service WORDS the constraint classes [`validation`] declines, which the
+/// framework's own boundary walk refuses and hands back through [`Service::override_refusal`].
+mod refusal_wording;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
@@ -122,10 +129,18 @@ fn serve<Eng: Send + Sync + 'static, O: Operation + ErasedOperation + 'static>(
     // behind, where it stands behind one ([`authorization::gate_of`]): a request carrying a
     // value outside a constraint the model declares is refused for THAT value whatever the
     // account's subscription says, so the decision about who may use the V2 service is
-    // reached only by a request whose own parameters the model admits.
+    // reached only by a request whose own parameters the model admits. The gate is handed
+    // that same question for the classes the layer in front of it leaves to the framework's
+    // own wording ([`validation::breaks_a_modelled_constraint`], instantiated for this
+    // operation), so those too are refused as invalid input rather than as unauthorized.
     let served: Box<dyn ErasedOperation> = match authorization::gate_of(O::NAME) {
         Some(action) => Box::new(validation::Refusing::<O, _>::in_front_of(
-            authorization::Authorizing::new(operation, action, Arc::clone(engine)),
+            authorization::Authorizing::new(
+                operation,
+                action,
+                Arc::clone(engine),
+                validation::breaks_a_modelled_constraint::<O>,
+            ),
             refusal,
         )),
         None => Box::new(validation::Refusing::new(operation, refusal)),
@@ -330,16 +345,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) — the classes
+        // [`validation`] declines, which this service states in the framework's own
+        // counted envelope with the two renderings AWS words differently from it: a
+        // `@pattern` quoted without its whole-value anchors, and an enumerated type's
+        // value set listed in the order the front door's own table of it is walked
+        // ([`refusal_wording`]). The code travels with the message, as it does there.
+        refusal_wording::refused(refusal)
     }
 
     fn override_routing_error(

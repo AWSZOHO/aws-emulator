@@ -10,13 +10,15 @@
 //! is the one the operation's own documentation says it authorizes against. The decision
 //! rests on a resource of the service, so it is reached only by a request whose own
 //! parameters the model admits: a value outside a constraint the model declares is refused
-//! for THAT value first, whatever the account's subscription says.
+//! for THAT value first (HTTP 400), whatever the account's subscription says.
 //!
 //! The rule is about the V2 SURFACE and about the ORDER, not about one operation or one
 //! member: the rows below span the operations behind that decision, both bindings a
-//! parameter travels in, and the payload classes that decide the order — a value past a
-//! published ceiling, one below a published floor, an unparseable timestamp, an absent
-//! required member, and a payload with nothing wrong with it at all.
+//! parameter travels in, and the payload classes on either side of that order — a value past
+//! a published ceiling, one below a published floor, a list shorter than its published
+//! minimum and an absent required member, which the model's own checks refuse first, and a
+//! payload they admit: a timestamp nothing can parse, which is a reading failure rather than
+//! a value outside a declared constraint, and a payload with nothing wrong with it at all.
 //!
 //! Every case drives the real restJson1 wire path through `MultiServiceRouter`, so a status,
 //! a header or a serialized member that is wrong on the wire fails here.
@@ -63,6 +65,17 @@ impl Answer {
     /// A body member as a string, or the empty string when it is absent.
     fn member(&self, name: &str) -> String {
         self.body[name].as_str().unwrap_or_default().to_string()
+    }
+
+    /// The refusal's message, under either casing: this service's own envelope spells it
+    /// `Message`, the framework's counted constraint envelope spells it `message`.
+    fn message(&self) -> String {
+        let stated = self.member("Message");
+        if stated.is_empty() {
+            self.member("message")
+        } else {
+            stated
+        }
     }
 }
 
@@ -147,7 +160,8 @@ struct Addressed {
     body: Option<Value>,
     /// The sentence the operation's OWN input checks state for this request, where the
     /// payload breaks a constraint the model declares — which is what such a request is
-    /// refused with, subscribed or not, because those checks precede this decision.
+    /// refused with, subscribed or not, because those checks precede this decision. `None`
+    /// for a payload they admit, which is the call the authorization decision answers.
     refused_for_its_payload: Option<&'static str>,
 }
 
@@ -223,7 +237,10 @@ fn addressed() -> Vec<Addressed> {
             method: "POST",
             path: "/findingsTrendsv2",
             body: Some(json!({})),
-            refused_for_its_payload: None,
+            refused_for_its_payload: Some(
+                "1 validation error detected: Value null at 'startTime' failed to satisfy \
+                 constraint: Member must not be null",
+            ),
         },
         Addressed {
             operation: "GetFindingsTrendsV2",
@@ -274,7 +291,8 @@ fn addressed() -> Vec<Addressed> {
             path: "/exportjobsv2?MaxResults=21",
             body: None,
             refused_for_its_payload: Some(
-                "Invalid parameter 'MaxResults'. '21' is greater than maximum value: 20.",
+                "1 validation error detected: Value '21' at 'maxResults' failed to satisfy \
+                 constraint: Member must have value less than or equal to 20",
             ),
         },
         Addressed {
@@ -328,6 +346,29 @@ fn addressed() -> Vec<Addressed> {
                 "Criteria": { "OcsfFindingCriteria": {} },
                 "Actions": [],
             })),
+            refused_for_its_payload: Some(
+                "2 validation errors detected: Value '1001' at 'ruleOrder' failed to satisfy \
+                 constraint: Member must have value less than or equal to 1000; Value at \
+                 'actions' failed to satisfy constraint: Member must have length greater than \
+                 or equal to 1",
+            ),
+        },
+        Addressed {
+            operation: "CreateAutomationRuleV2",
+            action: "CreateAutomationRuleV2",
+            payload: "a rule the model admits",
+            method: "POST",
+            path: "/automationrulesv2/create",
+            body: Some(json!({
+                "RuleName": "probed",
+                "Description": "probed",
+                "RuleOrder": 1,
+                "Criteria": { "OcsfFindingCriteria": {} },
+                "Actions": [{
+                    "Type": "FINDING_FIELDS_UPDATE",
+                    "FindingFieldsUpdate": { "Comment": "triaged" },
+                }],
+            })),
             refused_for_its_payload: None,
         },
         Addressed {
@@ -337,6 +378,26 @@ fn addressed() -> Vec<Addressed> {
             method: "POST",
             path: "/exportjobsv2",
             body: Some(json!({})),
+            refused_for_its_payload: Some(
+                "1 validation error detected: Value null at 'destination' failed to satisfy \
+                 constraint: Member must not be null",
+            ),
+        },
+        Addressed {
+            operation: "StartExportJobV2",
+            action: "StartExportJobV2",
+            payload: "an export the model admits",
+            method: "POST",
+            path: "/exportjobsv2",
+            body: Some(json!({
+                "Destination": {
+                    "S3": {
+                        "BucketArn": "arn:aws:s3:::findings-export",
+                        "KmsKeyArn": "arn:aws:kms:us-east-1:000000000000:key/export",
+                    },
+                },
+                "OutputConfiguration": { "Findings": { "Format": "CSV" } },
+            })),
             refused_for_its_payload: None,
         },
         Addressed {
@@ -393,23 +454,53 @@ fn assert_refused_as_unauthorized(case: &str, answer: &Answer, action: &str) {
     );
 }
 
-/// Every addressed call whose payload breaks no constraint the model's own checks state a
-/// sentence for — the calls whose answer the authorization decision owns.
-fn addressed_without_a_payload_refusal() -> Vec<Addressed> {
+/// Assert one answer is the payload refusal the model's own checks state: HTTP 400 carrying
+/// `expected`.
+fn assert_refused_for_its_payload(case: &str, answer: &Answer, expected: &str) {
+    assert_eq!(
+        answer.status, 400,
+        "case {case:?}: expected the payload refusal at 400, got {} with {}",
+        answer.status, answer.body
+    );
+    let actual = answer.message();
+    assert_eq!(
+        actual, expected,
+        "case {case:?}: expected the parameter refusal {expected:?}, got {actual:?} in {}",
+        answer.body
+    );
+}
+
+/// The calls whose payload the model's own checks refuse before the authorization decision is
+/// reached, and the calls they admit — the two halves of the order every case below rests on.
+fn refused_for_their_payload() -> Vec<Addressed> {
+    addressed()
+        .into_iter()
+        .filter(|call| call.refused_for_its_payload.is_some())
+        .collect()
+}
+
+fn admitted_by_the_boundary() -> Vec<Addressed> {
     addressed()
         .into_iter()
         .filter(|call| call.refused_for_its_payload.is_none())
         .collect()
 }
 
-/// RULE: a V2 call from an account that has not enabled the V2 service is refused with the
-/// modelled access-denied exception naming the principal and the operation's own IAM
-/// action — whatever the payload carries, and whether or not the payload is well formed,
-/// once the request's own parameters are admitted.
+/// RULE: every V2 call whose payload the model's own checks admit, made from an account that
+/// has not enabled the V2 service, is refused with the modelled access-denied exception naming
+/// the principal and the operation's own IAM action — whatever the payload carries.
 #[tokio::test]
 async fn a_v2_call_from_an_account_that_never_enabled_the_service_is_refused_as_unauthorized() {
+    let admitted = admitted_by_the_boundary();
+    assert!(
+        admitted.len() > 3,
+        "case the calls the boundary admits: expected the rows whose payload breaks no \
+         modelled constraint, got {}",
+        admitted.len()
+    );
+
     let harness = Harness::new();
-    for call in addressed_without_a_payload_refusal() {
+    for call in admitted {
         let case = format!("{} with {}", call.operation, call.payload);
         let answer = harness
             .call_in(REGION, call.method, call.path, call.body.clone())
@@ -419,19 +510,16 @@ async fn a_v2_call_from_an_account_that_never_enabled_the_service_is_refused_as_
 }
 
 /// RULE (the ORDER): the request's own parameters decide first — a payload that breaks a
-/// constraint the model declares is refused for THAT, whether or not the account ever
-/// enabled the service, because the authorization decision rests on a resource of the
-/// service and is reached only by a request the model admits.
+/// constraint the model declares is refused for THAT, whether or not the account ever enabled
+/// the service, because the authorization decision rests on a resource of the service and is
+/// reached only by a request the model admits.
 ///
 /// The rows are every call above whose payload breaks such a constraint: it reads the same
 /// parameter refusal unsubscribed and subscribed. Nothing else about the request changes
 /// between the two halves.
 #[tokio::test]
 async fn a_payload_refusal_precedes_the_authorization_decision() {
-    let refusable: Vec<Addressed> = addressed()
-        .into_iter()
-        .filter(|call| call.refused_for_its_payload.is_some())
-        .collect();
+    let refusable = refused_for_their_payload();
     assert!(
         refusable.len() > 3,
         "case the payload-refusable calls: expected the rows whose payload breaks a modelled \
@@ -457,18 +545,7 @@ async fn a_payload_refusal_precedes_the_authorization_decision() {
             let answer = harness
                 .call_in(REGION, call.method, call.path, call.body.clone())
                 .await;
-            assert_eq!(
-                answer.status, 400,
-                "case {case:?}: expected the payload refusal at 400, got {} with {}",
-                answer.status, answer.body
-            );
-            let actual = answer.member("Message");
-            assert_eq!(
-                actual, expected,
-                "case {case:?}: expected the parameter refusal {expected:?}, got {actual:?} \
-                 in {}",
-                answer.body
-            );
+            assert_refused_for_its_payload(&case, &answer, expected);
         }
     }
 }
@@ -505,7 +582,7 @@ async fn enabling_the_service_admits_every_call_behind_the_decision() {
 async fn the_decision_is_taken_per_region() {
     let harness = Harness::new();
     harness.enable_v2_in(REGION).await;
-    for call in addressed_without_a_payload_refusal() {
+    for call in admitted_by_the_boundary() {
         let case = format!(
             "{} with {} signed for {OTHER_REGION}",
             call.operation, call.payload
@@ -561,7 +638,7 @@ async fn an_operation_outside_the_v2_service_is_not_refused_by_the_decision() {
 fn every_gated_operation_is_addressed_by_a_case() {
     for operation in REQUIRING_THE_V2_SUBSCRIPTION {
         assert!(
-            addressed_without_a_payload_refusal()
+            admitted_by_the_boundary()
                 .iter()
                 .any(|call| call.operation == *operation),
             "case {operation}: every operation behind the decision is addressed by a case \

@@ -41,11 +41,21 @@
 //! is quoted by one operation and withheld by the next. So each operation carries the form
 //! it states ([`Submitted`]) and the sentences themselves stay here, stated once.
 //!
+//! A second fact is the operation's too: the EXPORT-JOB plane states no sentence of this
+//! layer's at all. Its refusals are recorded in the framework's own counted constraint
+//! envelope whatever class the request broke — a page size past its ceiling included — so
+//! every refusal of that plane is left WHOLE to the framework
+//! ([`STATING_THE_CONSTRAINT_ENVELOPE`], [`Stated`]).
+//!
 //! Every other constraint class keeps the framework's own wording: nothing records this
 //! service's words for an absent required member, a value outside a `@length` bound, a
 //! value outside a `@pattern` or one outside any other enumerated type's value set, so a
 //! refusal carrying one is declined WHOLE rather than reported half in this service's voice
-//! and half in the framework's.
+//! and half in the framework's. What a declined refusal is then stated with is the
+//! framework's counted envelope with the two RENDERINGS AWS words differently from it — a
+//! `@pattern` quoted without its whole-value anchors, and an enumerated type's value set
+//! listed in the order the front door's own table of it is walked
+//! ([`super::refusal_wording`]).
 //!
 //! # Where it is reached from
 //!
@@ -115,8 +125,21 @@ enum Submitted {
     Withheld,
 }
 
+/// Which words an operation's refusal of a value outside a modelled constraint is stated
+/// in: this service's own sentence, or the framework's counted constraint envelope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stated {
+    /// The sentences this layer writes (`Invalid parameter '…'. …`).
+    ItsOwnSentence,
+    /// The counted constraint envelope the framework renders
+    /// (`N validation error(s) detected: …`), which is what the EXPORT-JOB plane's own
+    /// refusals are recorded in, whatever class the request broke
+    /// ([`STATING_THE_CONSTRAINT_ENVELOPE`]).
+    TheConstraintEnvelope,
+}
+
 /// What one operation's refusal of a value outside a modelled constraint looks like: the
-/// two facts that are the operation's rather than the service's.
+/// three facts that are the operation's rather than the service's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {
     /// The client-input error the operation's own model declares, or `None` for an
@@ -124,6 +147,8 @@ pub struct Refusal {
     named: Option<Named>,
     /// The form the operation's sentence states the refused value in.
     submitted: Submitted,
+    /// Which words the operation's refusal is stated in.
+    stated: Stated,
 }
 
 /// The operations whose model declares `ValidationException`; every other operation of this
@@ -213,6 +238,23 @@ const WITHHOLDING_THE_SUBMITTED_VALUE: &[&str] = &[
     "UpdateConnectorV2",
 ];
 
+/// The EXPORT-JOB plane: the operations of the `ExportJobV2` resource, whose refusals are
+/// recorded in the framework's own counted constraint envelope and not in the sentence the
+/// rest of this service states for a parameter outside its bound — a page size past its
+/// ceiling is reported there as one more constraint clause
+/// (`Value '…' at 'maxResults' failed to satisfy constraint: Member must have value less
+/// than or equal to …`).
+///
+/// Stated as the whole plane rather than as the one member the recordings cover, because the
+/// words belong to the layer that serves these operations and not to a member: every
+/// constraint class of every one of them is reported in that envelope.
+const STATING_THE_CONSTRAINT_ENVELOPE: &[&str] = &[
+    "CancelExportJobV2",
+    "GetExportJobV2",
+    "ListExportJobsV2",
+    "StartExportJobV2",
+];
+
 /// How `operation` refuses a value outside a modelled constraint.
 ///
 /// Read once, where the operation is served, so a request pays no lookup.
@@ -230,7 +272,16 @@ pub fn refusal_of(operation: &str) -> Refusal {
     } else {
         Submitted::Quoted
     };
-    Refusal { named, submitted }
+    let stated = if STATING_THE_CONSTRAINT_ENVELOPE.contains(&operation) {
+        Stated::TheConstraintEnvelope
+    } else {
+        Stated::ItsOwnSentence
+    };
+    Refusal {
+        named,
+        submitted,
+        stated,
+    }
 }
 
 /// One operation of this service, served behind its own refusal of a value outside a
@@ -303,18 +354,57 @@ impl<O: Operation, I> Refusing<O, I> {
     /// which case the operation behind it is served, and a violation the layer declines is
     /// refused by the framework's own walk exactly as it was before.
     fn answer(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
+        // An operation whose refusals are the framework's counted constraint envelope states
+        // nothing here whatever the request carries, so the walk is not run for it at all.
+        if self.refusal.stated == Stated::TheConstraintEnvelope {
+            return None;
+        }
         // The codec the request is SERVED in, resolved the way the framework's own dispatch
-        // resolves it: the author's `override_protocol` when the service replaces the
-        // model-derived one, else the one the definition selects FOR THIS REQUEST. A layer
-        // that read the request with a different codec from the operation behind it would
-        // find a different violation set — or none at all.
-        let protocol = svc
-            .override_protocol()
-            .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-        let refused =
-            ::service_common::validation::refusing_violations_with_echoes::<O>(protocol, req);
+        // resolves it. A layer that read the request with a different codec from the
+        // operation behind it would find a different violation set — or none at all.
+        let protocol = served_protocol(svc, req);
+        let refused = violations_of::<O>(protocol, req);
         answered(&refused, protocol, self.refusal)
     }
+}
+
+/// The codec the request is SERVED in: the author's `override_protocol` when the service
+/// replaces the model-derived one, else the one the definition selects FOR THIS REQUEST.
+///
+/// The ONE resolution every layer of this service reads a request through, so two of them
+/// cannot read one request with two codecs.
+fn served_protocol<'s>(svc: &'s dyn Service, req: &RtRequest) -> &'s dyn ServerHttpProtocol {
+    svc.override_protocol()
+        .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol())
+}
+
+/// Every violation that refuses `req` before `O`'s handler runs, each with the value a clause
+/// can state it by.
+///
+/// The ONE call into the shared collecting walk, so every reader of this layer — the words
+/// below and the question [`breaks_a_modelled_constraint`] answers — asks the same walk, with
+/// one instantiation of it compiled per operation rather than one per reader.
+fn violations_of<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<(Violation, SubmittedEcho)> {
+    ::service_common::validation::refusing_violations_with_echoes::<O>(protocol, req)
+}
+
+/// Whether `req` carries a value outside a constraint `O`'s own input declares.
+///
+/// The question the BOUNDARY answers before anything this service's state says: the modelled
+/// constraints of a request are checked where the request is read, so a request carrying a
+/// value outside one is refused as invalid input whatever the service's state would have said
+/// about the call ([`super::authorization`] asks this before it reads the store).
+///
+/// Read through [`violations_of`], the same call the words below are built from, so a request
+/// this answers `true` for is exactly a request the boundary refuses, whichever layer words
+/// it — and so the walk is compiled once per operation rather than once per reader.
+#[must_use]
+pub fn breaks_a_modelled_constraint<O: Operation>(svc: &dyn Service, req: &RtRequest) -> bool {
+    let protocol = served_protocol(svc, req);
+    !violations_of::<O>(protocol, req).is_empty()
 }
 
 /// This service's answer to `refused`, serialized through `protocol`: the operation's own
@@ -327,6 +417,12 @@ fn answered(
     protocol: &dyn ServerHttpProtocol,
     refusal: Refusal,
 ) -> Option<RtResponse> {
+    // An operation whose refusals are recorded in the framework's counted constraint
+    // envelope states no sentence of this layer's, whatever class the request broke: the
+    // refusal is left WHOLE to the framework, which words it.
+    if refusal.stated == Stated::TheConstraintEnvelope {
+        return None;
+    }
     let named = refusal.named?;
     let message = stated(refused, refusal.submitted)?;
     // A shape the codec could not write at all leaves the request to the layers behind this
