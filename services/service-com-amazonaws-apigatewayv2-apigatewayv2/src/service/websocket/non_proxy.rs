@@ -109,6 +109,9 @@ pub async fn perform(
         &target,
         body.into_bytes(),
         super::integration::deadline(integration),
+        // As the gateway itself: a connection arriving on this api's own socket reaches no
+        // engine handle to mint a role session with.
+        None,
     )
     .await
     .map_err(|unreached| Unserved::Undelivered(unreached.reason()))?;

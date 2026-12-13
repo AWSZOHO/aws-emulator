@@ -42,13 +42,17 @@
 //! the caller is told which of the two happened ([`Unreached::TimedOut`]).
 //!
 //! What never travels is the CALLER'S own credential: the invocation is signed with the
-//! credentials the in-process callback hands this handler, and neither they nor any
-//! `Authorization` header the client presented are reported or logged.
+//! credentials the in-process callback hands this handler, or with the session of the role the
+//! api's record names for it ([`super::service_action::credentials`]), and neither they nor
+//! any `Authorization` header the client presented are reported or logged.
 //!
-//! WHO the invocation is made as is therefore not the caller either: an api invokes a route's
-//! function as API Gateway's own service principal, so what admits the invocation is the
+//! WHO the invocation is made as is therefore not the caller either. An api invokes a route's
+//! function as API Gateway's own service principal, so what admits that invocation is the
 //! FUNCTION's resource-based policy ([`invocation_admitted`]) — read from Lambda itself, so a
-//! permission added or removed there takes effect on the next request.
+//! permission added or removed there takes effect on the next request. An invocation the api's
+//! record names a ROLE for is made as a session of that role instead, so AWS Lambda judges it
+//! on the policies in force on the role exactly as it judges any other signed invocation —
+//! which is why this module takes the credential to sign with rather than deciding it.
 //!
 //! The hop is made over the CALLBACK HANDLE rather than over the whole request context
 //! (`OperationContext::callback`), because the two data planes reach a function from
@@ -60,6 +64,8 @@ use std::time::Duration;
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use smithy_server_runtime::EmbeddedEmulator;
+
+use super::service_action::credentials::{SigningIdentity, ROLE_SESSION_PROVIDER};
 
 /// The service principal an API Gateway api invokes a route's function as, as a resource
 /// policy names one: "for Amazon Web Services services, the principal is a domain-style
@@ -170,6 +176,9 @@ impl Unreached {
 
 /// Run `target` with `payload` as its event, giving the gateway `timeout` to be answered in.
 ///
+/// `identity` is WHO the invocation is made as: the session of the role the api's record names
+/// for it, and `None` for an invocation made as the gateway itself (see the module docs).
+///
 /// The invocation is synchronous — "RequestResponse (default) – Invoke the function
 /// synchronously. Keep the connection open until the function returns a response or times
 /// out" — because the route's answer IS the function's answer, so there is nothing to serve
@@ -199,8 +208,9 @@ pub async fn invoke_function(
     target: &FunctionTarget,
     payload: Vec<u8>,
     timeout: Duration,
+    identity: Option<&SigningIdentity>,
 ) -> Result<Ran, Unreached> {
-    let call = client(callback, &target.region)
+    let call = client(callback, &target.region, identity)
         .invoke()
         .function_name(&target.arn)
         .payload(::aws_smithy_types::Blob::new(payload))
@@ -275,7 +285,7 @@ pub async fn invocation_admitted(
     target: &FunctionTarget,
     source_arn: &str,
 ) -> bool {
-    let client = client(callback, &target.region);
+    let client = client(callback, &target.region, None);
     // The RESOURCE a grant is taken on is the function's own ARN as Lambda reports it, so it
     // is resolved there rather than assumed to be what the integration carried (a version or
     // alias qualifier included). A function Lambda answers nothing about is one this judges
@@ -356,15 +366,18 @@ fn reports_no_policy(
 /// The Lambda client one hop is made with.
 ///
 /// The transport is the emulator's own, in process, so the invocation is served by the
-/// Lambda this emulator mounts and no connection is opened; the credentials are the ones
-/// the callback hands over, which sign this call and are never reported or logged. The
-/// Region only selects the endpoint the client is configured for — the transport serves it
-/// in process whatever that label says.
-fn client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_lambda::Client {
+/// Lambda this emulator mounts and no connection is opened; the credentials are the session
+/// of the role the api's record named, and otherwise the ones the callback hands over, which
+/// sign this call and are never reported or logged. The Region only selects the endpoint the
+/// client is configured for — the transport serves it in process whatever that label says.
+fn client(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    identity: Option<&SigningIdentity>,
+) -> ::aws_sdk_lambda::Client {
     let config = ::aws_sdk_lambda::Config::builder()
         .behavior_version(::aws_sdk_lambda::config::BehaviorVersion::latest())
         .http_client(callback.http_client())
-        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_lambda::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://lambda.{region}.amazonaws.com"))
         // The transport is in-process: there is nothing to retry, time out or watch for a
@@ -376,9 +389,18 @@ fn client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_lambda::Client
         .identity_cache(::aws_sdk_lambda::config::IdentityCache::no_cache())
         .stalled_stream_protection(
             ::aws_sdk_lambda::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    ::aws_sdk_lambda::Client::from_conf(config)
+        );
+    let config = match identity {
+        Some(identity) => config.credentials_provider(::aws_sdk_lambda::config::Credentials::new(
+            identity.access_key_id.clone(),
+            identity.secret_access_key.clone(),
+            identity.session_token.clone(),
+            None,
+            ROLE_SESSION_PROVIDER,
+        )),
+        None => config.credentials_provider(callback.aws_credentials_provider()),
+    };
+    ::aws_sdk_lambda::Client::from_conf(config.build())
 }
 
 #[cfg(test)]

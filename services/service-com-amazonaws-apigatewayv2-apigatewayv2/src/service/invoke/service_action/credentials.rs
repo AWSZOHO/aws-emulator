@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The CREDENTIAL a first-class service-action integration's call is made with: a SESSION
-//! of the role its `CredentialsArn` names.
+//! The CREDENTIAL a call API Gateway makes FOR AN API is made with: a SESSION of the role
+//! that api's record names for it.
 //!
-//! "Specifies the credentials required for the integration, if any. For AWS integrations,
-//! three options are available. To specify an IAM Role for API Gateway to assume, use the
-//! role's Amazon Resource Name (ARN)" (`Integration$CredentialsArn`). So the call an
-//! `AWS_PROXY` subtype integration issues is a call made BY THAT ROLE, and the service
-//! serving it judges it against the policies in force on the role and against its own
-//! resource policy, exactly as it judges any other signed request. That is the whole point
-//! of the member: two routes whose integrations name roles carrying different grants are
-//! refused different things, and an integration whose role does not hold the action's
+//! Two members name such a role, and they name the same thing: "specifies the credentials
+//! required for the integration, if any. For AWS integrations, three options are available.
+//! To specify an IAM Role for API Gateway to assume, use the role's Amazon Resource Name
+//! (ARN)" (`Integration$CredentialsArn`), and "specifies the required credentials as an IAM
+//! role for API Gateway to invoke the authorizer" (`Authorizer$AuthorizerCredentialsArn`).
+//! So the call the api's record asks for — the action an `AWS_PROXY` subtype integration
+//! issues, the invocation of a `REQUEST` authorizer's own function — is a call made BY THAT
+//! ROLE, and the service serving it judges it against the policies in force on the role and
+//! against its own resource policy, exactly as it judges any other signed request. That is
+//! the whole point of either member: two routes whose records name roles carrying different
+//! grants are refused different things, and a role that does not hold the called action's
 //! permission performs nothing.
 //!
 //! Where that credential comes from:
@@ -33,7 +36,7 @@
 //!   store, so a request presenting it no longer verifies, and in the token service's
 //!   registry, so it names no identity either.
 //!
-//! Where nothing can be SHOWN about the role — the integration names none, this emulator
+//! Where nothing can be SHOWN about the role — the record names none, this emulator
 //! holds no IAM record of the one it names (a role fronting an api is routinely provisioned
 //! outside the client that creates the integration), or there is no token service to mint a
 //! session with — no session is minted and the call is signed with the credential the
@@ -76,16 +79,25 @@ use ::emulator_server::CredentialStore;
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 
-/// The service principal API Gateway assumes an integration's `CredentialsArn` role as, which
-/// is therefore the principal that role's trust policy has to admit for the gateway to make
-/// the call under it (`apigateway.amazonaws.com`, the API Gateway service principal).
+/// The service principal API Gateway assumes such a role as, which is therefore the principal
+/// that role's trust policy has to admit for the gateway to make the call under it
+/// (`apigateway.amazonaws.com`, the API Gateway service principal).
 ///
 /// The same value this service's other integration-role reading holds for the invocation of a
 /// function ([`crate::service::invoke::lambda`]) and the REST plane's own `AWS` integrations
 /// name, because it is one gateway assuming one role.
 pub const GATEWAY_SERVICE_PRINCIPAL: &str = "apigateway.amazonaws.com";
 
-/// Why no call can be made for an integration at all: the role its `CredentialsArn` names is
+/// The name the SDK labels a role-session credential with: the label of the provider the
+/// credential came from, which travels on no request and is read by nothing but the client
+/// that was configured with it.
+///
+/// ONE value for every call this gateway makes under a role — an integration's action and the
+/// invocation of an authorizer's function — so neither is configured differently from the
+/// other.
+pub const ROLE_SESSION_PROVIDER: &str = "ApiGatewayRoleCredentials";
+
+/// Why no call can be made for an api's record at all: the role it names is
 /// one this emulator's IAM holds and API Gateway may not assume, so there is no session to
 /// sign the call with and the ambient credential is not a stand-in for one.
 ///
@@ -155,16 +167,16 @@ impl ::std::fmt::Debug for SigningIdentity {
     }
 }
 
-/// The sessions this emulator holds for the roles its integrations name, keyed by the role
+/// The sessions this emulator holds for the roles an api's records name, keyed by the role
 /// each was opened for.
 ///
 /// Engine-scoped rather than a field of this service's own store, so minting one takes the
 /// token service's lock and this small one and never this service's state guard. LOCK ORDER:
 /// this store first, then the token service's registry and the credential store, and last
-/// the IAM store the mint records the session in — the order [`integration_identity`] takes
+/// the IAM store the mint records the session in — the order [`assumed_role_identity`] takes
 /// them in, and the only order anything may.
 #[derive(Debug, Default)]
-pub struct IntegrationRoleSessions {
+pub struct AssumedRoleSessions {
     /// One held session per role ARN.
     held: BTreeMap<String, Held>,
 }
@@ -180,19 +192,19 @@ struct Held {
 /// The sessions store in the SAME shared engine, or `None` where the engine carries none.
 fn sessions_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
-) -> Option<::engine::ServiceState<IntegrationRoleSessions>> {
+) -> Option<::engine::ServiceState<AssumedRoleSessions>> {
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
-        .map(::engine::InMemoryEngine::state::<IntegrationRoleSessions>)
+        .map(::engine::InMemoryEngine::state::<AssumedRoleSessions>)
 }
 
-/// The credential the action of an integration whose `CredentialsArn` is `credentials_arn` is
-/// called with.
+/// The credential a call API Gateway makes under the role `credentials_arn` names is made
+/// with.
 ///
 /// `Ok(None)` when the call is to be signed with the credential the callback hands this
 /// handler — every case the module docs name — and `Err` for a role this emulator's IAM holds
 /// that API Gateway may not assume, where no call is made at all.
-pub fn integration_identity<Eng: Send + Sync + 'static>(
+pub fn assumed_role_identity<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     credentials_arn: Option<&str>,
@@ -205,7 +217,7 @@ pub fn integration_identity<Eng: Send + Sync + 'static>(
     };
     if withholds_assumption(role.trust_policy.as_deref()) {
         return Err(Unassumable(format!(
-            "the integration's role {credentials_arn} does not let \
+            "the role {credentials_arn} this api names does not let \
              {GATEWAY_SERVICE_PRINCIPAL} assume it, so no session of it can be minted and no \
              call can be made under it"
         )));
@@ -278,7 +290,7 @@ fn role_session<Eng: Send + Sync + 'static>(
     Some(identity)
 }
 
-/// What the IAM store holds about one integration role, as a session of it is minted from.
+/// What the IAM store holds about one such role, as a session of it is minted from.
 struct ResolvedRole {
     /// The role's ARN, exactly as IAM holds it — the spelling a policy names the role by.
     arn: String,

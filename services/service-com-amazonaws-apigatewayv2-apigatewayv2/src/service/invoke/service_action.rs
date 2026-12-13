@@ -27,7 +27,7 @@
 //!    REQUIRES whose mapping expression THIS REQUEST carries no value for is the request's
 //!    own fault rather than the gateway's, so it is refused as a bad request and no action is
 //!    performed for it.
-//! 3. **as whom** — [`credentials::integration_identity`], a session of the integration's
+//! 3. **as whom** — [`credentials::assumed_role_identity`], a session of the integration's
 //!    role, which exists only where that role's own trust policy lets API Gateway assume it:
 //!    a role this emulator's IAM holds and the gateway may not assume performs nothing at
 //!    all, which is the "produced no response" class rather than a call made with some other
@@ -92,10 +92,6 @@ use super::super::data_plane::UNPLACEABLE_STATUS;
 use super::dispatch::Dispatch;
 use crate::state::Integration;
 
-/// The provider name the credential of an integration's role is reported under by the SDK's
-/// own configuration. It names where the credential came from and carries no secret.
-const INTEGRATION_ROLE_PROVIDER: &str = "ApiGatewayIntegrationCredentials";
-
 /// The media types the action's answer is carried to the caller as — one per wire form an
 /// api this emulator performs an action over states an answer in: the document an AWS JSON
 /// protocol answers with, and the envelope a QUERY interface answers with — and the status a
@@ -142,7 +138,7 @@ macro_rules! action_client {
                 identity.secret_access_key.clone(),
                 identity.session_token.clone(),
                 None,
-                $crate::service::invoke::service_action::INTEGRATION_ROLE_PROVIDER,
+                $crate::service::invoke::service_action::credentials::ROLE_SESSION_PROVIDER,
             )),
             None => configured.credentials_provider($callback.aws_credentials_provider()),
         };
@@ -384,7 +380,7 @@ pub async fn perform<Eng: Send + Sync + 'static>(
     // and is not called with the ambient credential either: the gateway could not have made
     // this call at all, which is the "produced no response" class and not a refusal the
     // backend stated ([`credentials`]).
-    let identity = match credentials::integration_identity(
+    let identity = match credentials::assumed_role_identity(
         engine,
         ctx,
         integration.credentials_arn.as_deref(),

@@ -17,6 +17,16 @@
 //!   response without calling the Lambda function" (`Authorizer$IdentitySource`) — the
 //!   precondition `super::invoke` applies before this module is reached — and, past it,
 //!   whether a decision for this identity is already cached.
+//! * WHO the function is invoked AS. "Specifies the required credentials as an IAM role for
+//!   API Gateway to invoke the authorizer" (`Authorizer$AuthorizerCredentialsArn`): an
+//!   authorizer naming such a role is invoked under a SESSION of that role
+//!   ([`super::service_action::credentials`], the one place this gateway mints one), so AWS
+//!   Lambda judges the invocation on the policies in force on the role. A role this
+//!   emulator's IAM holds that API Gateway may NOT assume has no session to invoke under, so
+//!   no invocation is made at all and no decision exists — the gateway's own `500`, exactly
+//!   like an authorizer that could not be run for any other reason — while an authorizer
+//!   naming no role, or one nothing can be shown about, is invoked as the gateway itself
+//!   ([`InvokedAs`]).
 //! * HOW the answer is read. "Specifies whether a Lambda authorizer returns a response in a
 //!   simple format. By default, a Lambda authorizer must return an IAM policy. If enabled,
 //!   the Lambda authorizer can return a boolean value instead of an IAM policy"
@@ -56,6 +66,7 @@ use super::super::data_plane::{
 };
 use super::lambda;
 use super::proxy_event::{self, Invocation, ProxyRequest, PAYLOAD_FORMAT_1_0, PAYLOAD_FORMAT_2_0};
+use super::service_action::credentials::{self, SigningIdentity};
 use crate::state::authorizer_cache::{result_ttl, CachedDecision};
 use crate::state::Authorizer;
 
@@ -130,6 +141,26 @@ pub enum Refused {
     Unplaceable,
 }
 
+/// WHO the invocation of an authorizer's own function is made AS.
+///
+/// "Specifies the required credentials as an IAM role for API Gateway to invoke the
+/// authorizer" (`Authorizer$AuthorizerCredentialsArn`), so an authorizer naming such a role
+/// is invoked under a session of it and one naming none is invoked by the gateway itself.
+/// Resolved by the CALLER, because minting a session reaches this emulator's IAM and token
+/// service ([`credentials::assumed_role_identity`]) and this module takes no engine.
+pub enum InvokedAs<'a> {
+    /// The gateway itself: the authorizer names no credentials role, or nothing can be shown
+    /// about the one it names.
+    Gateway,
+    /// A session of the role the authorizer named.
+    Role(&'a SigningIdentity),
+    /// The role the authorizer names is one this emulator's IAM holds and API Gateway may
+    /// NOT assume: there is no session to invoke under, and the ambient credential is not a
+    /// stand-in for one, so the function is not invoked at all. The sentence is for this
+    /// emulator's own log.
+    Unassumable(String),
+}
+
 /// Which decision one call asks for: the authorizer that decides it, where it is cached,
 /// and the resource the policy document is evaluated against.
 ///
@@ -150,6 +181,8 @@ pub struct About<'a> {
     pub route_arn: &'a str,
     /// Which member of the function's answer states its decision ([`Reading`]).
     pub reading: Reading,
+    /// WHO the authorizer's function is invoked as ([`InvokedAs`]).
+    pub invoked_as: InvokedAs<'a>,
 }
 
 /// The decision `about` for the call `event` states, obtained from the authorizer's own
@@ -204,8 +237,25 @@ pub async fn decided(
             "the authorizer's AuthorizerUri names no Lambda function to invoke",
         ));
     };
+    // WHO the invocation is made as, decided before it is made: a credentials role this
+    // emulator's IAM holds that API Gateway may not assume leaves the gateway with no
+    // credential to invoke the authorizer under, so no invocation happens and no decision
+    // exists for this call.
+    let identity = match &about.invoked_as {
+        InvokedAs::Gateway => None,
+        InvokedAs::Role(identity) => Some(*identity),
+        InvokedAs::Unassumable(reason) => return Err(unplaceable(authorizer, reason)),
+    };
     let payload = serde_json::to_vec(event).unwrap_or_default();
-    let ran = match lambda::invoke_function(callback, &target, payload, AUTHORIZER_TIMEOUT).await {
+    let ran = match lambda::invoke_function(
+        callback,
+        &target,
+        payload,
+        AUTHORIZER_TIMEOUT,
+        identity,
+    )
+    .await
+    {
         Ok(ran) => ran,
         Err(unreached) => return Err(unplaceable(authorizer, &unreached.reason())),
     };
@@ -277,6 +327,20 @@ pub async fn decide<Eng: Send + Sync + 'static>(
         identity,
         &route_arn,
     );
+    // The session of the authorizer's own credentials role is resolved BEFORE the decision and
+    // with no store of this service locked, because minting one takes the token service's and
+    // IAM's locks. A role this emulator's IAM holds that API Gateway may not assume is an
+    // authorizer the gateway cannot invoke at all ([`InvokedAs::Unassumable`]).
+    let credentials = credentials::assumed_role_identity(
+        engine,
+        ctx,
+        authorizer.authorizer_credentials_arn.as_deref(),
+    );
+    let invoked_as = match &credentials {
+        Ok(Some(session)) => InvokedAs::Role(session),
+        Ok(None) => InvokedAs::Gateway,
+        Err(credentials::Unassumable(reason)) => InvokedAs::Unassumable(reason.clone()),
+    };
     let about = About {
         authorizer,
         api_id: &request.api_id,
@@ -285,6 +349,7 @@ pub async fn decide<Eng: Send + Sync + 'static>(
         route_arn: &route_arn,
         // An HTTP api's authorizer: its own configuration declares the format.
         reading: Reading::AsConfigured,
+        invoked_as,
     };
     match decided(
         crate::state::service_state(engine).as_ref(),

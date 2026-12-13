@@ -298,9 +298,17 @@ async fn lambda_proxy(
     }
     // An invocation the backend never answered is the integration's own failure: it was not
     // delivered, it was refused before anything ran, or it overran the integration's deadline.
-    let ran = lambda::invoke_function(callback, &target, payload, deadline(integration))
-        .await
-        .map_err(|unreached| Unserved::Undelivered(unreached.reason()))?;
+    let ran = lambda::invoke_function(
+        callback,
+        &target,
+        payload,
+        deadline(integration),
+        // As the gateway itself: what admitted this invocation is the function's own resource
+        // policy, asked above.
+        None,
+    )
+    .await
+    .map_err(|unreached| Unserved::Undelivered(unreached.reason()))?;
     // A LAMBDA integration's own integration responses are selected on the ERROR MESSAGE the
     // function's answer names — the value the integration-response selection expression AWS
     // documents for such an integration yields — so an answer carrying one is read through the

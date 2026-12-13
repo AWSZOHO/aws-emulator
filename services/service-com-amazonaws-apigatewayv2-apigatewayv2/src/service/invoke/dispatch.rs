@@ -766,8 +766,16 @@ async fn lambda_proxy(
     // a reply the backend gave — while a function the invocation never reached, and one that
     // had not answered when the integration's deadline elapsed, have none.
     let relayed = ::std::time::Instant::now();
-    let ran = match lambda::invoke_function(ctx.callback(), &target, payload, deadline(integration))
-        .await
+    let ran = match lambda::invoke_function(
+        ctx.callback(),
+        &target,
+        payload,
+        deadline(integration),
+        // As the gateway itself: what admitted this invocation is the function's own
+        // resource policy, asked above.
+        None,
+    )
+    .await
     {
         Ok(ran) => {
             reported.integration_latency = Some(relayed.elapsed());

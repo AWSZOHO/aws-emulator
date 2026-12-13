@@ -81,6 +81,11 @@ pub async fn decided(
         // declare a format, so the answer itself states which it is; see
         // [`request_authorizer::Reading`].
         reading: Reading::AsAnswered,
+        // As the gateway itself: a connection request is decided on a socket the core owns,
+        // which holds no engine handle and no request context — the same reason it caches
+        // nothing (see the module docs) — so no session of an `AuthorizerCredentialsArn` role
+        // can be minted for it here.
+        invoked_as: request_authorizer::InvokedAs::Gateway,
     };
     // No cache: see the module docs for why a connection request is decided by its own
     // invocation.
