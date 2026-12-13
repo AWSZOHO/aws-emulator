@@ -8,14 +8,17 @@
 //! (`GetCommit`) reports, and reports an id it cannot answer for — one that is not a
 //! git object name, or one the named repository holds no commit for — as its own
 //! entry in `errors` carrying that id, the code of the error the single read raises
-//! for the same cause and that cause's sentence. Only the LIST or the repository
-//! fails the whole call: a list carrying no id, a list past the published limit, a
-//! repository the account does not hold. The tables below span what the rule
-//! generalises over — how many ids a request carries, their order, repeated ids,
-//! ids that are held, absent or malformed in each of the ways a value can fail to be
-//! a full object name, the empty list, and the published limit — rather than one
-//! recorded request. Nothing here is a write: every call must leave the store as it
-//! found it.
+//! for the same cause, and the SERVED batch's own wording for it: the operation
+//! completed, the cause, the id the entry asked for, and the remediation — never the
+//! single read's refusal sentence for that same cause. Only the LIST or the
+//! repository fails the whole call: a list carrying no id, a list past the published
+//! limit, a repository the account does not hold — and such a refusal says the
+//! operation cannot be completed, why, and what to do about it. The tables below
+//! span what the rule generalises over — how many ids a request carries, their
+//! order, repeated ids, ids that are held, absent or malformed in each of the ways a
+//! value can fail to be a full object name, the empty list, and the published limit —
+//! rather than one recorded request. Nothing here is a write: every call must leave
+//! the store as it found it.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -28,26 +31,46 @@ use crate::repository_lifecycle::{base64, call, emulator, error, ok, string_at};
 /// (`smithy_query(query="shape",shape="CommitIdsLimitExceededException")`).
 const MAX_COMMIT_IDS: usize = 100;
 
-/// `CommitIdsListRequiredException`'s sentence, the one the model states for that
-/// shape (`smithy_query(query="shape",shape="CommitIdsListRequiredException")`).
+/// `CommitIdsListRequiredException`'s whole text for this refusal of the call: the
+/// condition, the rule, and the remediation, naming nothing from the request.
 /// Asserted as a literal rather than read from the crate, so a change to the crate's
 /// constant cannot change what this suite expects.
 const COMMIT_IDS_LIST_REQUIRED: &str =
-    "A list of commit IDs is required, but was either not specified or the list was empty.";
+    "The operation cannot be completed. A list containing one or more commit IDs is required, \
+     but the list was either empty or contained null values. Modify your request and then try \
+     again.";
 
-/// The per-entry `errorMessage` for a listed id that is not a git object name — the
-/// sentence this service words `InvalidCommitIdException` with, naming the value it
-/// rejected.
-fn invalid_commit_id_message(commit_id: &str) -> String {
-    format!("The specified commit ID is not a valid Git object ID: {commit_id}")
+/// `CommitIdsLimitExceededException`'s whole text for a list past the limit: the
+/// condition, the bound and the operation it bounds, and the remediation. Asserted as
+/// a literal for the same reason.
+fn commit_ids_limit_exceeded(limit: usize) -> String {
+    format!(
+        "The operation cannot be completed because the number of requested commits exceeds the \
+         maximum allowed. The maximum number of commit IDs for BatchGetCommits is {limit}. \
+         Modify your request, and then try again."
+    )
 }
 
-/// The per-entry `errorMessage` for a well-formed id the named repository holds no
-/// commit for — the sentence this service words `CommitIdDoesNotExistException` with
-/// for such a lookup: the fixed words `Could not retrieve ` and the id the entry
-/// asked for, and nothing else of the request.
-fn commit_not_retrieved_message(commit_id: &str) -> String {
-    format!("Could not retrieve {commit_id}")
+/// The SERVED batch's per-entry `errorMessage` for a listed id that is not a git
+/// object name: the operation completed, the cause, the id the entry asked for, and
+/// the remediation.
+fn batch_invalid_commit_id_message(commit_id: &str) -> String {
+    format!(
+        "The operation completed, but an error occurred. A specified commit ID is not a valid \
+         Git object ID. The specified ID was: {commit_id}. Make sure that your request includes \
+         only valid commit IDs, and then try again."
+    )
+}
+
+/// The SERVED batch's per-entry `errorMessage` for a well-formed id the named
+/// repository holds no commit for, worded the same way round: the operation
+/// completed, the cause, the id the entry asked for, and the remediation.
+fn batch_commit_id_does_not_exist_message(commit_id: &str) -> String {
+    format!(
+        "The operation completed, but an error occurred. The specified commit ID does not \
+         exist, and so no information could be returned about it. The specified ID was: \
+         {commit_id}. Review the ID and make sure that it exists, and then try again."
+    )
 }
 
 /// A well-formed object id nothing was ever written under: 40 hex characters, the
@@ -312,9 +335,9 @@ async fn the_batch_reports_each_commit_the_single_read_reports() {
         );
         for (entry, (id, code)) in errors.iter().zip(&case.errors) {
             let want_message = if *code == "InvalidCommitIdException" {
-                invalid_commit_id_message(id)
+                batch_invalid_commit_id_message(id)
             } else {
-                commit_not_retrieved_message(id)
+                batch_commit_id_does_not_exist_message(id)
             };
             assert_eq!(
                 string_at(entry, "/errorMessage"),
@@ -355,7 +378,7 @@ async fn the_batch_reports_each_commit_the_single_read_reports() {
 }
 
 #[tokio::test]
-async fn an_entry_carries_the_same_refusal_the_single_read_carries() {
+async fn an_entry_carries_the_served_batch_s_own_wording() {
     let router = emulator();
     let repository = "entry.wording";
     ok(
@@ -375,15 +398,19 @@ async fn an_entry_carries_the_same_refusal_the_single_read_carries() {
     )
     .await;
 
-    // One lookup, one code, one wording: whatever the single-commit read answers for
-    // an id it cannot report, the batch reports for that same id in its own entry.
-    // The rows span both causes an entry carries — an id that is not a git object
-    // name, and a well-formed one the repository holds no commit for.
-    let rows: Vec<(&str, String, &str)> = vec![
+    // One lookup, one code \u2014 and two wordings: the single-commit read REFUSES the
+    // call, and the batch SERVES it and reports the same cause in its own entry,
+    // which says the operation completed, names the id it was asked for and says
+    // what to do about it. The rows span both causes an entry carries \u2014 an id that
+    // is not a git object name, and a well-formed one the repository holds no commit
+    // for \u2014 and each row carries the per-entry template expected for its cause.
+    type Expected = fn(&str) -> String;
+    let rows: Vec<(&str, String, &str, Expected)> = vec![
         (
             "a well-formed id the repository holds no commit for",
             absent_object_id(7),
             "CommitIdDoesNotExistException",
+            batch_commit_id_does_not_exist_message,
         ),
         (
             "a well-formed id built by flipping the tip's last character",
@@ -393,20 +420,23 @@ async fn an_entry_carries_the_same_refusal_the_single_read_carries() {
                 if tip.ends_with('0') { "1" } else { "0" }
             ),
             "CommitIdDoesNotExistException",
+            batch_commit_id_does_not_exist_message,
         ),
         (
             "a shortened SHA id",
             tip[..7].to_string(),
             "InvalidCommitIdException",
+            batch_invalid_commit_id_message,
         ),
         (
             "a reference name where an object id belongs",
             "main".to_string(),
             "InvalidCommitIdException",
+            batch_invalid_commit_id_message,
         ),
     ];
 
-    for (label, commit_id, expected_code) in &rows {
+    for (label, commit_id, expected_code, expected_message) in &rows {
         let (single_code, single_message) = crate::harness::error_with_message(
             &router,
             "GetCommit",
@@ -439,10 +469,18 @@ async fn an_entry_carries_the_same_refusal_the_single_read_carries() {
             single_code,
             "case {label:?}: the entry's code must be the single read's, got {entry}"
         );
+        let want_message = expected_message(commit_id);
         assert_eq!(
             string_at(&entry, "/errorMessage"),
+            want_message,
+            "case {label:?}: expected the served batch's per-entry sentence \
+             {want_message:?}, got {entry}"
+        );
+        assert_ne!(
+            string_at(&entry, "/errorMessage"),
             single_message,
-            "case {label:?}: the entry's message must be the single read's, got {entry}"
+            "case {label:?}: the served batch must not report the single read's \
+             refusal sentence {single_message:?}, got {entry}"
         );
         assert!(
             list_at(&payload, "commits").is_empty(),
@@ -586,8 +624,8 @@ async fn only_the_list_or_the_repository_fails_the_whole_call() {
         );
     }
 
-    // The two forms of "no id at all" answer ONE sentence, the one the model states
-    // for that shape.
+    // The two forms of "no id at all" answer ONE sentence: the refusal of the call,
+    // which states the condition, the rule and the remediation.
     for (label, input) in [
         (
             "the empty list",
@@ -606,7 +644,7 @@ async fn only_the_list_or_the_repository_fails_the_whole_call() {
         );
         assert_eq!(
             message, COMMIT_IDS_LIST_REQUIRED,
-            "case {label:?}: expected the modeled sentence, got {message:?}"
+            "case {label:?}: expected the refusal's whole sentence, got {message:?}"
         );
     }
 
@@ -692,9 +730,19 @@ async fn the_number_of_commit_ids_is_bounded_by_the_published_limit() {
             code, "CommitIdsLimitExceededException",
             "case {count} ids: past the limit the call must be refused"
         );
+        let want = commit_ids_limit_exceeded(MAX_COMMIT_IDS);
+        assert_eq!(
+            message, want,
+            "case {count} ids: expected the refusal {want:?}, got {message:?}"
+        );
         assert!(
             message.contains(&MAX_COMMIT_IDS.to_string()),
             "case {count} ids: the refusal must state the limit, got {message:?}"
+        );
+        assert!(
+            !message.contains(&count.to_string()),
+            "case {count} ids: the refusal names the service's bound, not the \
+             request's own count, got {message:?}"
         );
     }
 

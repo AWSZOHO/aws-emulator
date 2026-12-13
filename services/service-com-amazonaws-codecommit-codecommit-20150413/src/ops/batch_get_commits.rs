@@ -104,14 +104,18 @@ use super::types::*;
 /// boundary serves any length and the service answers its own error past this one.
 const MAX_COMMIT_IDS: usize = 100;
 
-/// What `CommitIdsLimitExceededException` says: the sentence pair the model states
-/// for that shape — the limit, then what to do about it — with the limit itself read
-/// off [`MAX_COMMIT_IDS`] so the text and the bound it states cannot drift apart.
-fn commit_ids_limit_exceeded_message() -> String {
+/// What `CommitIdsLimitExceededException` says: a refusal of the whole call, so it
+/// states that the operation cannot be completed, why, and what to do about it.
+///
+/// Both slots are the SERVICE's own constants rather than anything from the request:
+/// the bound is read off [`MAX_COMMIT_IDS`] so the text and the bound it states
+/// cannot drift apart, and `operation` is the name of the operation whose bound was
+/// exceeded, taken from that operation's own `NAME`.
+fn commit_ids_limit_exceeded_message(operation: &str) -> String {
     format!(
-        "The maximum number of allowed commit IDs in a batch request is {MAX_COMMIT_IDS}. Verify \
-         that your batch requests contains no more than {MAX_COMMIT_IDS} commit IDs, and then try \
-         again."
+        "The operation cannot be completed because the number of requested commits exceeds the \
+         maximum allowed. The maximum number of commit IDs for {operation} is {MAX_COMMIT_IDS}. \
+         Modify your request, and then try again."
     )
 }
 
@@ -229,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.commit_ids.len() > MAX_COMMIT_IDS {
             return Err(BatchGetCommitsErrorModeled::CommitIdsLimitExceededException(
                 CommitIdsLimitExceededException {
-                    message: Some(commit_ids_limit_exceeded_message()),
+                    message: Some(commit_ids_limit_exceeded_message(Self::NAME)),
                 },
             )
             .into());
@@ -290,10 +294,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 errors.push(BatchGetCommitsError2 {
                     commit_id: Some(commit_id.clone()),
                     error_code: Some(ERROR_CODE_INVALID_COMMIT_ID.to_string()),
-                    // A per-entry failure is reported only through its own message, so
-                    // it carries the sentence this crate words that cause with, worded
-                    // in one place for the single-commit read and for this one alike.
-                    error_message: Some(crate::state::invalid_commit_id_message(commit_id)),
+                    // A per-entry failure is reported only through its own message,
+                    // and this call was SERVED: the entry says the operation
+                    // completed, states the cause and names the id it was asked for
+                    // (`crate::state::batch_invalid_commit_id_message`) — not the
+                    // single-commit read's wording for the same cause, which is a
+                    // refusal of the whole call.
+                    error_message: Some(crate::state::batch_invalid_commit_id_message(commit_id)),
                 });
                 continue;
             }
@@ -302,7 +309,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => errors.push(BatchGetCommitsError2 {
                     commit_id: Some(commit_id.clone()),
                     error_code: Some(ERROR_CODE_COMMIT_ID_DOES_NOT_EXIST.to_string()),
-                    error_message: Some(crate::state::commit_id_does_not_exist_message(
+                    // The served batch's own per-entry wording for this cause, for
+                    // the reason above: the single-commit read refuses the call and
+                    // words it differently.
+                    error_message: Some(crate::state::batch_commit_id_does_not_exist_message(
                         commit_id,
                     )),
                 }),

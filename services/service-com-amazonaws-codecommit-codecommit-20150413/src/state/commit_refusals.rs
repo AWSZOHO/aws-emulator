@@ -106,22 +106,64 @@ pub fn commit_object_missing_message(commit_id: &str) -> String {
 /// `Could not retrieve ` and then the id. Nothing else of the request reaches the
 /// text — in particular NOT the repository the id was looked for in, so a caller
 /// learns no repository name from the refusal. The ONE place this crate words that
-/// code for such a lookup, so the single-commit read (`crate::ops::get_commit`) and
-/// the batch read (`crate::ops::batch_get_commits`), which reports it per entry
-/// rather than as the call's own refusal, cannot word it differently.
+/// code for a call that FAILS on it, so every single-commit read
+/// (`crate::ops::get_commit`) words it alike. A batch read ANSWERS and reports the
+/// same cause per entry, which is a different wording
+/// ([`batch_commit_id_does_not_exist_message`]).
 pub fn commit_id_does_not_exist_message(commit_id: &str) -> String {
     format!("Could not retrieve {commit_id}")
 }
 
-/// `CommitIdsListRequiredException`'s message: the sentence the model states for
-/// that error shape, naming nothing from the request.
+/// The per-entry `errorMessage` the BATCH commit read reports for a full commit
+/// object id the named repository holds no commit for.
 ///
-/// It words BOTH causes the shape is raised for — a `commitIds` member the request
-/// left out altogether, which the request boundary (`crate::service`) sees, and one
-/// that is present and carries no id, which the handler sees — so one code carries
-/// one sentence however the list came to name no commit.
+/// A batch read SERVES the request — it answers what it can and reports an id it
+/// could not answer for only through that id's own entry — so the entry's text says
+/// the operation COMPLETED, states the cause, names the id the entry asked for (the
+/// template's one slot, as the request spelled it) and closes with what to do about
+/// it. Nothing else of the request reaches the text, in particular not the
+/// repository. A call that fails outright on the same cause is refused instead, and
+/// says so with [`commit_id_does_not_exist_message`]: one code, two templates,
+/// picked by whether the call was served or refused.
+pub fn batch_commit_id_does_not_exist_message(commit_id: &str) -> String {
+    format!(
+        "The operation completed, but an error occurred. The specified commit ID does not \
+         exist, and so no information could be returned about it. The specified ID was: \
+         {commit_id}. Review the ID and make sure that it exists, and then try again."
+    )
+}
+
+/// The per-entry `errorMessage` the BATCH commit read reports for a listed id that is
+/// not a git object name at all — the shortened SHA id the operation's own
+/// documentation names, a reference name, or anything else outside the form of an
+/// `ObjectId`.
+///
+/// Worded as the served batch's other entry is
+/// ([`batch_commit_id_does_not_exist_message`]): the operation completed, the cause,
+/// the id the entry asked for, and the remediation. A call that fails outright on an
+/// id of that form is refused with [`super::invalid_commit_id_message`] instead.
+pub fn batch_invalid_commit_id_message(commit_id: &str) -> String {
+    format!(
+        "The operation completed, but an error occurred. A specified commit ID is not a valid \
+         Git object ID. The specified ID was: {commit_id}. Make sure that your request includes \
+         only valid commit IDs, and then try again."
+    )
+}
+
+/// `CommitIdsListRequiredException`'s message: entirely fixed text, naming nothing
+/// from the request and nothing from the service's state.
+///
+/// A refusal of the whole call states that the operation cannot be completed, why,
+/// and what to do about it — so this text, and NOT the shape's documentation, which
+/// states the refusal for a reader of the model. It words BOTH
+/// causes the shape is raised for — a `commitIds` member the request left out
+/// altogether, which the request boundary (`crate::service`) sees, and one that is
+/// present and carries no id, which the handler sees — so one code carries one
+/// sentence however the list came to name no commit.
 pub const COMMIT_IDS_LIST_REQUIRED_MESSAGE: &str =
-    "A list of commit IDs is required, but was either not specified or the list was empty.";
+    "The operation cannot be completed. A list containing one or more commit IDs is required, \
+     but the list was either empty or contained null values. Modify your request and then try \
+     again.";
 
 /// `InvalidCommitException`'s message for a commit specifier the request SENT and
 /// that carries no character to resolve: entirely fixed text, naming neither the
