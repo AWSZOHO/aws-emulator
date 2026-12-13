@@ -637,12 +637,14 @@ fn escaped(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// One instant as the page states it: the `date-time` of RFC 3339, the form every timestamp
-/// this service reports on the wire carries.
+/// One instant as the page states it: the `date-time` of RFC 3339, in the one width every
+/// timestamp this service reports on the wire carries — three fractional-second digits.
 fn instant(at: SystemTime) -> String {
-    crate::state::to_timestamp(at)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_default()
+    ::service_common::date_time_json::date_time_text_with(
+        &crate::state::to_timestamp(at),
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    )
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

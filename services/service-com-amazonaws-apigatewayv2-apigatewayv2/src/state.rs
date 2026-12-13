@@ -4315,10 +4315,12 @@ fn checked_enum(
 
 /// Render a stored instant as the modelled `__timestampIso8601` member.
 ///
-/// Sub-second precision is kept: `__timestampIso8601` carries
-/// `@timestampFormat("date-time")`, whose RFC 3339 rendering states fractional seconds
-/// when the instant has them, so truncating here would drop ordering a client uses to
-/// tell two revisions of one resource apart.
+/// The stored instant is handed over whole: `__timestampIso8601` carries
+/// `@timestampFormat("date-time")`, and the WIDTH of the fractional second that form states
+/// is applied where the member is written
+/// (`crate::ops::types::date_time_wire`), which states every instant of this service to the
+/// millisecond — so narrowing it here would narrow it for every other reader of the record
+/// too, including the comparisons that tell two writes of one resource apart.
 pub fn to_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from(at)
 }

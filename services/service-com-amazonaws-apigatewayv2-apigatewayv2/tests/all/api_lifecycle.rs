@@ -623,6 +623,37 @@ pub(crate) async fn past_the_whole_second_of(case: &str, seconds: f64) {
     }
 }
 
+/// Wait until this test's clock reads a LATER whole MILLISECOND than `seconds`.
+///
+/// The condition a case needs when it asserts that a stored instant DID move: this service
+/// states a timestamp to the millisecond (`tests/all/iso8601_timestamp_members.rs`), so a
+/// rewrite that lands in the same millisecond as the previous one is reported as the same
+/// value however fine the host clock is. The wait is for that reading, not for a fixed
+/// time, and gives up at [`CONDITION_DEADLINE`].
+///
+/// `seconds` is a reading taken off a reported member, which states a whole number of
+/// milliseconds, so rounding it to one is exact.
+pub(crate) async fn past_the_whole_millisecond_of(case: &str, seconds: f64) {
+    let reported = (seconds * 1_000.0).round() as i128;
+    let deadline = std::time::Instant::now() + CONDITION_DEADLINE;
+    while now_epoch_millis() <= reported {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the clock never reached a millisecond later than {seconds}"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// This test's clock reading, in whole epoch milliseconds — the resolution a reported
+/// instant states, so two readings compare the way two reported instants do.
+pub(crate) fn now_epoch_millis() -> i128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| i128::try_from(since.as_millis()).unwrap_or(i128::MAX))
+        .unwrap_or_default()
+}
+
 /// This test's clock reading, in epoch seconds.
 pub(crate) fn now_epoch_seconds() -> f64 {
     SystemTime::now()

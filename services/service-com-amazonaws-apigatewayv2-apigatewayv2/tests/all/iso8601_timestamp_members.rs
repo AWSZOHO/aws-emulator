@@ -4,8 +4,14 @@
 //!
 //! RULE: a structure member whose target carries `@timestampFormat("date-time")` travels
 //! on the restJson1 wire as an RFC 3339 / ISO-8601 date-time STRING — never as the epoch
-//! NUMBER the protocol's default timestamp encoding would produce — and the string names
-//! exactly the instant the service holds for it, sub-second digits included.
+//! NUMBER the protocol's default timestamp encoding would produce — and the string names the
+//! instant the service holds for it to the MILLISECOND: a fractional-second component of
+//! exactly three digits, on every instant, closed by the `Z` offset.
+//!
+//! RFC 3339 makes that component optional and leaves its width to the writer, so the format
+//! alone does not settle a member's text; this service states every one of them at one width,
+//! which is what makes two reads of one record, and a value captured from the real service,
+//! comparable as text.
 //!
 //! Every timestamp member of this service targets `__timestampIso8601`
 //! (`smithy_query(query="shape", shape="__timestampIso8601")` reports
@@ -24,7 +30,9 @@
 //! * on the WIRE, over a table spanning the resource families and every path that
 //!   reports an instant for them — create, read, update, list and (for an api) import and
 //!   reimport — including the round trip back to the instant the create reported (so a
-//!   well-formed string naming the wrong moment fails too);
+//!   well-formed string naming the wrong moment fails too), and the width of every one of
+//!   them, which a separate table pins digit for digit by rendering chosen instants through
+//!   the codec the protocol serializes a response with;
 //! * on the SCHEMA, because the member schema's `timestamp_format()` is the single thing
 //!   the JSON codec consults (`vendor/smithy-schema-server/src/json.rs::write_timestamp`),
 //!   read against the shipped Smithy model itself rather than against a copied list — so
@@ -37,21 +45,24 @@
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aws_smithy_schema::codec::Codec;
+use aws_smithy_schema::serde::{SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::traits::TimestampFormat;
 use aws_smithy_schema::Schema;
+use aws_smithy_schema_server::json::JsonCodec;
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::ops::types::{
     Api, CreateApiOutput, CreateDeploymentOutput, CreatePortalOutput, CreatePortalProductOutput,
     CreateProductPageOutput, CreateProductRestEndpointPageOutput, CreateStageOutput,
-    CreateVpcLinkOutput, Deployment, GetApiOutput, GetDeploymentOutput, GetPortalOutput,
-    GetPortalProductOutput, GetProductPageOutput, GetProductRestEndpointPageOutput,
-    GetStageOutput, GetVpcLinkOutput, ImportApiOutput, PortalProductSummary, PortalSummary,
-    PortalTheme, ProductPageSummaryNoBody, ProductRestEndpointPageSummaryNoBody,
-    ReimportApiOutput, Stage, UpdateApiOutput, UpdateDeploymentOutput, UpdatePortalOutput,
-    UpdatePortalProductOutput, UpdateProductPageOutput, UpdateProductRestEndpointPageOutput,
-    UpdateStageOutput, UpdateVpcLinkOutput, VpcLink,
+    CreateVpcLinkOutput, Deployment, GetApiOutput, GetApisOutput, GetDeploymentOutput,
+    GetPortalOutput, GetPortalProductOutput, GetProductPageOutput,
+    GetProductRestEndpointPageOutput, GetStageOutput, GetVpcLinkOutput, ImportApiOutput,
+    PortalContent, PortalProductSummary, PortalSummary, PortalTheme, ProductPageSummaryNoBody,
+    ProductRestEndpointPageSummaryNoBody, ReimportApiOutput, Stage, UpdateApiOutput,
+    UpdateDeploymentOutput, UpdatePortalOutput, UpdatePortalProductOutput, UpdateProductPageOutput,
+    UpdateProductRestEndpointPageOutput, UpdateStageOutput, UpdateVpcLinkOutput, VpcLink,
 };
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{to_timestamp, PORTAL_BUILD};
 use smithy_server_runtime::MultiServiceRouter;
@@ -85,6 +96,32 @@ fn at_path<'doc>(document: &'doc Value, path: &str) -> Option<&'doc Value> {
     Some(cursor)
 }
 
+/// One instant as this service states it: the date-time of RFC 3339 carrying exactly three
+/// fractional-second digits — the tree's one millisecond-wide rendering, which is what the
+/// member writer under test renders through.
+fn millisecond_text(value: &DateTime) -> Option<String> {
+    ::service_common::date_time_json::date_time_text_with(
+        value,
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    )
+}
+
+/// Assert one date-time string's fractional-second component is exactly three digits, read
+/// off the text itself rather than through the renderer, so a renderer that stated another
+/// width fails here.
+fn assert_millisecond_wide(case: &str, path: &str, text: &str) {
+    let time_of_day = text.split_once('T').map(|(_, after)| after).unwrap_or(text);
+    let fraction = time_of_day.split_once('.').map(|(_, fraction)| fraction);
+    let digits = fraction
+        .and_then(|fraction| fraction.strip_suffix('Z'))
+        .unwrap_or_default();
+    assert!(
+        digits.len() == 3 && digits.bytes().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: {path} must state the instant to the millisecond — exactly three \
+         fractional-second digits before the Z offset — got {text:?}"
+    );
+}
+
 /// Assert `path` of `document` is the RFC 3339 date-time string the rule requires, and
 /// answer the instant it names in epoch milliseconds.
 ///
@@ -108,15 +145,18 @@ fn date_time_millis(case: &str, document: &Value, path: &str) -> i64 {
         text.contains('T') && text.ends_with('Z'),
         "case {case:?}: {path} must carry the T separator and the Z offset, got {text:?}"
     );
-    // The string is the canonical rendering of the instant it names: re-rendering the
-    // parsed value reproduces it, so no digit of the stored instant was dropped on the way
-    // out.
-    let rerendered = parsed
-        .fmt(Format::DateTime)
-        .unwrap_or_else(|error| panic!("case {case:?}: {path} = {text:?} is unrenderable: {error}"));
+    // The width: the fractional-second component is exactly three digits on every instant,
+    // so a client reading this member gets one form whatever the host clock's resolution is.
+    assert_millisecond_wide(case, path, text);
+    // And the string is that rendering OF THE INSTANT IT NAMES: re-rendering the parsed value
+    // at the same width reproduces it, so no digit of the instant was dropped or invented on
+    // the way out.
+    let rerendered = millisecond_text(&parsed);
     assert_eq!(
-        rerendered, text,
-        "case {case:?}: {path} must be the canonical RFC 3339 rendering of the instant it names"
+        rerendered.as_deref(),
+        Some(text),
+        "case {case:?}: {path} must be the millisecond-wide RFC 3339 rendering of the instant \
+         it names"
     );
     parsed
         .to_millis()
@@ -709,46 +749,153 @@ async fn every_date_time_member_is_an_rfc_3339_string_naming_the_stored_instant(
     }
 }
 
-/// RULE on the precision the wire form states: the projection every reader renders its
-/// instants through keeps the stored instant's sub-second digits, so the RFC 3339 string
-/// states a fraction exactly when the instant has one.
+/// One shape as the restJson1 codec renders it — the codec the protocol hands every modelled
+/// response (`vendor/smithy-schema-server/src/json.rs`), so what this returns is what goes
+/// on the wire for that shape.
+fn rendered(case: &str, schema: &Schema, value: &dyn SerializableStruct) -> Value {
+    let mut serializer = JsonCodec::rest_json().create_serializer();
+    serializer
+        .write_struct(schema, value)
+        .unwrap_or_else(|error| panic!("case {case:?}: the shape must serialize: {error}"));
+    serde_json::from_str(&serializer.into_string())
+        .unwrap_or_else(|error| panic!("case {case:?}: the rendering must be JSON: {error}"))
+}
+
+/// RULE on the width the wire form states: a `date-time` member names its instant to the
+/// MILLISECOND — exactly three fractional-second digits, whatever sub-second part the
+/// instant holds — so an instant on the second closes `.000Z` and a finer one is truncated
+/// to its milliseconds.
 ///
-/// The rows span the fraction's resolution — none, milli, micro — its extremes and a
-/// fraction whose trailing digits are zero, at one fixed second so the expectation is the
-/// stored value rather than the clock. They are microsecond-granular because the shared
-/// `aws_smithy_types` date-time writer states the fraction to microsecond resolution.
+/// Rendered through the codec a response is serialized by, so this is the text a client
+/// reads. The columns span the shapes the rule reaches: the `Api` summary inside a `GetApis`
+/// page (a list element), a stage's two instants (two members of one shape) and a portal's
+/// `logoLastUploaded` (a member of a NESTED structure). The rows span what the rendering
+/// generalises over: no fraction at all, one whose trailing digits are zero, a millisecond
+/// fraction, a sub-millisecond remainder that is dropped, the largest fraction a clock can
+/// hold, the smallest, the epoch itself and an instant before it.
 #[test]
-fn the_projection_keeps_the_stored_instant_sub_second_digits() {
-    // The second is arbitrary and fixed; what each row varies is the fraction.
+fn every_date_time_member_states_the_instant_to_the_millisecond() {
+    // One fixed second, so what a row varies is the fraction and not the clock. 2026-01-01
+    // UTC: the expectations below state it in full.
     const SECONDS: u64 = 1_767_225_600;
 
-    for (case, nanos) in [
-        ("no fraction at all", 0_u32),
-        ("a millisecond fraction", 684_000_000),
-        ("a microsecond fraction", 684_875_000),
-        ("a fraction whose trailing digits are zero", 500_000_000),
-        ("the smallest fraction the writer states", 1_000),
-        ("the largest fraction the writer states", 999_999_000),
-    ] {
-        let stored = UNIX_EPOCH + Duration::new(SECONDS, nanos);
-        let rendered = to_timestamp(stored)
-            .fmt(Format::DateTime)
-            .unwrap_or_else(|error| panic!("case {case:?}: the instant must render: {error}"));
-        assert_eq!(
-            rendered.contains('.'),
-            nanos != 0,
-            "case {case:?}: the date-time string must state a fraction exactly when the \
-             stored instant has one, got {rendered:?}"
-        );
-        let parsed = DateTime::from_str(&rendered, Format::DateTime)
-            .unwrap_or_else(|error| panic!("case {case:?}: {rendered:?} must parse: {error}"));
-        assert_eq!(
-            (parsed.secs(), parsed.subsec_nanos()),
-            (SECONDS as i64, nanos),
-            "case {case:?}: the rendered string must name the stored instant to the \
-             microsecond, got {rendered:?}"
-        );
+    let rows: [(&str, DateTime, &str); 8] = [
+        (
+            "no fraction at all",
+            at(SECONDS, 0),
+            "2026-01-01T00:00:00.000Z",
+        ),
+        (
+            "a fraction whose trailing digits are zero",
+            at(SECONDS, 500_000_000),
+            "2026-01-01T00:00:00.500Z",
+        ),
+        (
+            "a millisecond fraction",
+            at(SECONDS, 684_000_000),
+            "2026-01-01T00:00:00.684Z",
+        ),
+        (
+            "a sub-millisecond remainder the wire does not state",
+            at(SECONDS, 684_937_125),
+            "2026-01-01T00:00:00.684Z",
+        ),
+        (
+            "the largest fraction an instant can hold",
+            at(SECONDS, 999_999_999),
+            "2026-01-01T00:00:00.999Z",
+        ),
+        (
+            "the smallest fraction an instant can hold",
+            at(SECONDS, 1),
+            "2026-01-01T00:00:00.000Z",
+        ),
+        ("the epoch itself", at(0, 0), "1970-01-01T00:00:00.000Z"),
+        (
+            "an instant before the epoch",
+            DateTime::from_secs(-1),
+            "1969-12-31T23:59:59.000Z",
+        ),
+    ];
+
+    for (case, instant, expected) in rows {
+        // A `GetApis` page: the member path the list reports its api summaries' instants at.
+        let page = GetApisOutput {
+            items: Some(vec![Api {
+                api_id: Some("a1b2c3".to_string()),
+                created_date: Some(instant),
+                name: "the-listed-api".to_string(),
+                protocol_type: "HTTP".to_string(),
+                route_selection_expression: "$request.method $request.path".to_string(),
+                ..Api::default()
+            }]),
+            next_token: None,
+        };
+        let listed = rendered(case, &GetApisOutput::SCHEMA, &page)
+            .get("items")
+            .and_then(|items| items.get(0))
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the page must report its items"));
+
+        // A stage: two date-time members of one shape.
+        let stage = GetStageOutput {
+            created_date: Some(instant),
+            last_updated_date: Some(instant),
+            stage_name: Some("live".to_string()),
+            ..GetStageOutput::default()
+        };
+
+        // A portal's content: the instant sits on a NESTED structure.
+        let content = PortalContent {
+            display_name: "The portal".to_string(),
+            theme: PortalTheme {
+                logo_last_uploaded: Some(instant),
+                ..PortalTheme::default()
+            },
+            ..PortalContent::default()
+        };
+
+        for (shape, document, members) in [
+            (
+                "GetApis items[]",
+                listed,
+                &["createdDate"][..],
+            ),
+            (
+                "GetStage",
+                rendered(case, &GetStageOutput::SCHEMA, &stage),
+                &["createdDate", "lastUpdatedDate"][..],
+            ),
+            (
+                "PortalContent",
+                rendered(case, &PortalContent::SCHEMA, &content),
+                &["theme.logoLastUploaded"][..],
+            ),
+        ] {
+            for member in members {
+                let reported = at_path(&document, member)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: {shape} must report {member} as a date-time string, \
+                             got {document}"
+                        )
+                    });
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: {shape} {member} must state the instant to the \
+                     millisecond, expected {expected:?}, got {reported:?}"
+                );
+            }
+        }
     }
+}
+
+/// The instant `seconds` after the epoch plus `nanos`, read the way the service reads a
+/// stored one ([`to_timestamp`]), so the rows above exercise that projection too.
+fn at(seconds: u64, nanos: u32) -> DateTime {
+    to_timestamp(UNIX_EPOCH + Duration::new(seconds, nanos))
 }
 
 /// The member schemas of one shape, keyed by the shape's local name in the model.

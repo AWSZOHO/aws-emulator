@@ -29,7 +29,9 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call, emulator, error_code, instant};
+use crate::api_lifecycle::{
+    as_str, call, emulator, error_code, instant, past_the_whole_millisecond_of,
+};
 
 /// The upper bound of `StringWithLengthBetween1And128`, the shape
 /// `CreateStage$StageName` targets.
@@ -277,8 +279,9 @@ fn without(record: &Value, members: &[&str]) -> Value {
 /// A delete that removed an entry REWROTE the stage, so its `LastUpdatedDate` — "the
 /// timestamp when the stage was last updated" (`Stage$LastUpdatedDate`) — is a strictly
 /// later instant than the one the stage reported before the call, and still no earlier
-/// than `CreatedDate`, which a rewrite does not move. `__timestampIso8601` carries
-/// sub-second precision, so two instants of one test are distinguishable.
+/// than `CreatedDate`, which a rewrite does not move. The member is reported to the
+/// millisecond, so the case waits for the clock to leave the millisecond the stage was
+/// created in before deleting (see the call site).
 fn assert_last_updated_advanced(case: &str, before: &Value, after: &Value) {
     let previous = instant(case, before, "lastUpdatedDate");
     let current = instant(case, after, "lastUpdatedDate");
@@ -324,6 +327,13 @@ async fn deleting_route_settings_removes_exactly_the_addressed_entry() {
             "case {:?}: the stage must carry the settings it was created with, got {before}",
             row.case
         );
+
+        // The stage reports its instants to the millisecond, so a delete landing in the
+        // same millisecond as the create would report the instant the create did, whatever
+        // the host clock's own resolution is. The wait is for that clock reading, not for a
+        // span.
+        past_the_whole_millisecond_of(row.case, instant(row.case, &before, "lastUpdatedDate"))
+            .await;
 
         delete_route_settings(&emulator, row.case, &api_id, &stage_name, row.delete).await;
 

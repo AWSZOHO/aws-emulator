@@ -21,6 +21,16 @@
 //! such member went onto the wire as a bare epoch number — a type no generated SDK client
 //! can deserialize into the modelled `date-time`.
 //!
+//! WHICH WIDTH THE FRACTIONAL SECOND CARRIES. RFC 3339 makes the fractional-second
+//! component OPTIONAL and leaves its width to the writer, so `@timestampFormat("date-time")`
+//! does not settle a member's TEXT: the codec's own rendering states as many digits as the
+//! instant happens to hold (and none for an instant on the second), which is the host clock's
+//! resolution rather than the service's. This service states every instant to the MILLISECOND
+//! — three digits, an instant on the second closing `.000Z` — so the `date_time` arm of
+//! [`apigwv2_write_member`] writes the member as that text, through the tree's one
+//! millisecond-wide renderer (`service_common::date_time_json`). Reading is untouched: a
+//! `date-time` is parsed at whatever precision it arrived with.
+//!
 //! `vendor/` is read-only from inside the emulator, so the fix lives here: the macros
 //! below emit, for one structure, exactly what `#[smithy_macros::smithy(shape = ...)]`
 //! emits — one `M_<MEMBER>` member schema per member (index = that member's position in
@@ -55,9 +65,12 @@
 //! types/shared_types.rs` carry near-identical helpers. Once `vendor/smithy-macros` emits
 //! `with_timestamp_format`, delete these macros and the `apigwv2_schema_and_codec!` blocks
 //! and put `#[smithy_macros::smithy(shape = ...)]` back on the structures that carry one —
-//! and delete those sibling copies in the same change.
+//! and delete those sibling copies in the same change — carrying the WIDTH over as the
+//! service's own, through the shared protocol wrapper
+//! (`service_common::date_time_json::DateTimeRestJson::milliseconds`), because the codegen
+//! supplies the format and not the width.
 //! `tests/all/iso8601_timestamp_members.rs` pins the wire form, so it fails if the format
-//! does not reach the wire.
+//! or the width does not reach the wire.
 //!
 //! The structures that need them are spread across this service's per-operation `types/`
 //! modules, where each shape is declared exactly once, so `types/mod.rs` pulls this module
@@ -131,11 +144,24 @@ macro_rules! apigwv2_member_schema {
     };
 }
 
-/// Write one member, as the vendored codegen's `codegen::emit_write` does for that kind.
+/// Write one member, as the vendored codegen's `codegen::emit_write` does for that kind —
+/// except a `date_time` member, whose fractional-second WIDTH is this service's own (see
+/// the module note) and is therefore rendered rather than left to the codec.
 macro_rules! apigwv2_write_member {
     ($s:ident, $m:expr, $v:expr, string) => { $s.write_string($m, $v.as_str())?; };
     ($s:ident, $m:expr, $v:expr, boolean) => { $s.write_boolean($m, *$v)?; };
-    ($s:ident, $m:expr, $v:expr, date_time) => { $s.write_timestamp($m, $v)?; };
+    // The date-time text of the instant, carrying three fractional-second digits — the tree's
+    // one millisecond-wide rendering of a `date-time`. An instant that renderer cannot express
+    // keeps the codec's own rendering, so a member is never dropped for being unrenderable.
+    ($s:ident, $m:expr, $v:expr, date_time) => {
+        match ::service_common::date_time_json::date_time_text_with(
+            $v,
+            ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+        ) {
+            ::std::option::Option::Some(__text) => $s.write_string($m, &__text)?,
+            ::std::option::Option::None => $s.write_timestamp($m, $v)?,
+        }
+    };
     ($s:ident, $m:expr, $v:expr, list_of_string) => {
         $s.write_list($m, &|__sl| {
             for __it in $v.iter() {
