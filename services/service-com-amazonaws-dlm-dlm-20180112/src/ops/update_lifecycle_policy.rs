@@ -392,6 +392,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused update leaves the stored policy exactly as it was.
         let configuration = crate::state::WrittenConfiguration {
             default_policy_resource_type: policy.default_policy_type.as_deref(),
+            // And the other kind of policy that holds its target rather than
+            // stating it: the class the addressed policy carries, which an update
+            // cannot change, fixes the target of a MultiAvailabilityZone policy
+            // at `VOLUME`.
+            multi_availability_zone: crate::state::multi_availability_zone_policy(
+                policy.policy_class.as_deref(),
+            ),
             body_exclusions: input.exclusions.as_ref(),
             details: input.policy_details.as_ref(),
             // A request stating no replacement configuration asks for no change

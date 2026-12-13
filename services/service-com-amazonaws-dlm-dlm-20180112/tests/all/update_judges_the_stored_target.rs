@@ -18,11 +18,13 @@
 //! member the target admits nowhere is therefore refused by the update exactly
 //! as it is by the create, with `InvalidRequestException` (HTTP 400, `Code`
 //! `InvalidParameter`), before anything is changed; one the target admits is
-//! applied and reported by a later read. A policy that states no target has none
-//! for a member to be judged against, so every member of the table is applied to
-//! one — which is the state of a policy of the MultiAvailabilityZone class, whose
-//! create states its parameters in the request body and names no target there
-//! (`policy_class_states_its_parameters_in_the_request_body.rs`).
+//! applied and reported by a later read. The policy's target is the one its kind
+//! HOLDS where its kind holds one — a default policy the kind of default policy
+//! it is, a policy of the MultiAvailabilityZone class the `VOLUME` its class
+//! fixes ("[MultiAvailabilityZone policies only] For MultiAvailabilityZone
+//! policies, this value is always `VOLUME`",
+//! `multi_availability_zone_target_admission.rs`) — else the one its
+//! configuration's `ResourceTypes` names.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the
@@ -186,8 +188,8 @@ fn at(value: &Value, pointer: &str) -> Value {
 /// kind of default policy it is, which the create requires — so it is the kind
 /// the target table is judged on. The other kind that states `Exclusions`, a
 /// policy of the MultiAvailabilityZone class, states its parameters in the
-/// request body and names no target among them, so it holds none; the test below
-/// asserts what follows for it.
+/// request body and names no target among them: it holds the `VOLUME` its class
+/// fixes instead, which is what the test below asserts for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Default,
@@ -204,8 +206,8 @@ impl Kind {
 
     /// The configuration a create of this kind of policy, targeting `target`,
     /// states — carrying no `Exclusions`, which each case patches on. A policy
-    /// of the class targets nothing it could state, so `target` says nothing
-    /// about one.
+    /// of the class names no target among its parameters, holding the one its
+    /// class fixes, so `target` says nothing about one.
     fn create_configuration(self, target: &str) -> Value {
         match self {
             Kind::Default => json!({"DefaultPolicy": target}),
@@ -492,20 +494,26 @@ async fn an_update_refuses_every_exclusion_the_stored_target_does_not_admit() {
     }
 }
 
-/// RULE, the other side of the same sentence — a policy that states no target has
-/// none for a member to be judged against, so every member of the table is
-/// applied to one and read back, on the create and on the update alike.
+/// RULE, the other side of the same sentence — a policy whose kind HOLDS its
+/// target is judged against that target, so a policy of the MultiAvailabilityZone
+/// class, which holds the `VOLUME` its class fixes ("[MultiAvailabilityZone
+/// policies only] For MultiAvailabilityZone policies, this value is always
+/// `VOLUME`"), admits every member of the table documented for volumes, on the
+/// create and on the update alike, and each is read back.
 ///
-/// A policy of the MultiAvailabilityZone class is such a policy: it states the
-/// parameters of its create in the request body, and no member of that set names
-/// a target.
-///
-/// The rows span every member of the table and both write paths.
+/// The rows span every member of the table such a policy states — both of them
+/// "[Default and MultiAvailabilityZone policies for EBS snapshots only]", so both
+/// for the target it holds — and both write paths. The members that target admits
+/// NOWHERE are refused for such a policy
+/// (`multi_availability_zone_target_admission.rs`).
 #[tokio::test]
-async fn a_policy_that_states_no_target_admits_every_member_of_the_table() {
+async fn a_policy_of_the_class_admits_every_member_its_held_target_takes() {
     let kind = Kind::MultiAvailabilityZone;
     for (member, value) in target_restricted_exclusions() {
-        let case = format!("{member} on {}, which states no target", kind.label());
+        let case = format!(
+            "{member} on {}, which holds the target its class fixes",
+            kind.label()
+        );
         let case = case.as_str();
         let router = emulator();
         let pointer = format!("/PolicyDetails/Exclusions/{member}");

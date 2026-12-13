@@ -20,11 +20,16 @@
 //! WHICH member states the target is decided by the kind of policy, exactly as
 //! it is for the `resourceTypes` filter
 //! ([`super::LifecyclePolicyRecord::target_resource_types`]):
-//! a CUSTOM policy states it as `PolicyDetails$ResourceTypes`, and a DEFAULT
-//! policy as the kind of default policy it is — `CreateLifecyclePolicyRequest$
-//! DefaultPolicy` or `PolicyDetails$ResourceType`, "To create a default policy
-//! for EBS snapshots ... specify `VOLUME` ... To create a default policy for
-//! EBS-backed AMIs ... specify `INSTANCE`". `DefaultPolicyTypeValues` and
+//! a CUSTOM policy of no class states it as `PolicyDetails$ResourceTypes`, and a
+//! policy of a kind that HOLDS a `PolicyDetails$ResourceType`
+//! ([`super::resource_type_held`], the one derivation of that member) holds it
+//! there: a DEFAULT policy holds the kind of default policy it is —
+//! `CreateLifecyclePolicyRequest$DefaultPolicy` or `PolicyDetails$ResourceType`,
+//! "To create a default policy for EBS snapshots ... specify `VOLUME` ... To
+//! create a default policy for EBS-backed AMIs ... specify `INSTANCE`" — and a
+//! policy of the MultiAvailabilityZone class holds the one value its class fixes,
+//! "[MultiAvailabilityZone policies only] For MultiAvailabilityZone policies,
+//! this value is always `VOLUME`". `DefaultPolicyTypeValues` and
 //! `ResourceTypeValues` are two enums spelling the same two resource types
 //! (`VOLUME`, `INSTANCE`), so one list of restricted members is judged against
 //! whichever member the policy's kind states its target in.
@@ -87,7 +92,9 @@
 //!
 //! A configuration that states no target has none to judge a member against —
 //! an event-based policy configures an `EventSource` and `Actions` instead — so
-//! nothing is refused for one.
+//! nothing is refused for one. A policy of a kind that holds its target states
+//! one wherever its configuration states nothing, so there is always a target to
+//! judge for one.
 
 use super::configuration_members::*;
 use super::*;
@@ -96,11 +103,13 @@ use super::*;
 /// volumes" (`smithy_query(query="shape", shape="ResourceTypeValues")`, whose
 /// members are `VOLUME` and `INSTANCE`).
 ///
-/// A CUSTOM policy states it as `PolicyDetails$ResourceTypes` and a DEFAULT
-/// policy as the kind of default policy it is
+/// A CUSTOM policy of no class states it as `PolicyDetails$ResourceTypes`, a
+/// DEFAULT policy as the kind of default policy it is
 /// ([`VOLUME_DEFAULT_POLICY_TYPE`]), which is the default policy "for EBS
-/// snapshots": `DefaultPolicyTypeValues` spells the same resource type with the
-/// same token, so this is the one constant both are compared against.
+/// snapshots", and a MultiAvailabilityZone policy holds it as the value its class
+/// fixes ([`MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE`]):
+/// `DefaultPolicyTypeValues` spells the same resource type with the same token,
+/// so this is the one constant all of them are compared against.
 const VOLUME_TARGET: &str = "VOLUME";
 
 /// The resource type a policy targets to "create multi-volume snapshots from the
@@ -117,9 +126,10 @@ const INSTANCES_ONLY: &[&str] = &[INSTANCE_TARGET];
 const VOLUMES_ONLY: &[&str] = &[VOLUME_TARGET];
 
 /// The member of the policy's configuration this dimension is judged on, as the
-/// refusal names it: `PolicyDetails$ResourceTypes` for a custom policy and the
-/// identically spelled kind of default policy for a default one, which are two
-/// spellings of the resource type the policy targets.
+/// refusal names it: `PolicyDetails$ResourceTypes` for a custom policy of no
+/// class and the identically spelled `PolicyDetails$ResourceType` for a kind of
+/// policy that holds one, which are two spellings of the resource type the policy
+/// targets.
 const DECIDING_MEMBER: &str = "Resource Type";
 
 /// Every configuration member documented for one target resource type only, in
@@ -203,10 +213,13 @@ impl WrittenConfiguration<'_> {
             .then(|| parameters_invalid_for(DECIDING_MEMBER, &targets, &refused))
     }
 
-    /// Every resource type the policy this request writes targets: the one kind
-    /// of default policy it is, else the types its configuration's
-    /// `ResourceTypes` names. The two are ALTERNATIVES, by the kind of policy —
-    /// the same reading a stored policy's target is reported by
+    /// Every resource type the policy this request writes targets: the one its
+    /// kind of policy HOLDS as `PolicyDetails$ResourceType`
+    /// ([`WrittenConfiguration::held_resource_type`]) — the kind of default
+    /// policy it is, or the `VOLUME` the MultiAvailabilityZone class fixes — else
+    /// the types its configuration's `ResourceTypes` names. The two members are
+    /// ALTERNATIVES, by the kind of policy — the same reading a stored policy's
+    /// target is reported by
     /// ([`super::LifecyclePolicyRecord::target_resource_types`]).
     ///
     /// The configuration read is the one the facts are the policy's own in
@@ -215,7 +228,7 @@ impl WrittenConfiguration<'_> {
     /// that states no replacement is judged against the target the policy keeps
     /// rather than against no target at all.
     fn targets(&self) -> Vec<&str> {
-        if let Some(resource_type) = self.default_policy_resource_type {
+        if let Some(resource_type) = self.held_resource_type() {
             return vec![resource_type];
         }
         self.judged_details()

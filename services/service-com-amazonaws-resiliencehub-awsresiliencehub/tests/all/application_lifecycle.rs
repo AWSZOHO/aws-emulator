@@ -2761,3 +2761,118 @@ async fn an_application_this_service_holds_none_of_has_no_grouping_recommendatio
     );
 }
 
+/// `ListResourceGroupingRecommendations` over EVERY application, as the operation's
+/// `appArn` being optional allows, and the paging the listing hands out: a listing that
+/// names no application reports every application's recommendations, one page at a time
+/// walks that one order with no repeat and no loss, and a `nextToken` the operation did
+/// not issue is refused with the modelled `ValidationException`.
+#[tokio::test]
+async fn a_grouping_recommendation_listing_pages_one_order_and_refuses_a_foreign_token() {
+    let (router, engine) = emulator_and_engine();
+
+    // Two applications of two sources each, so the account holds four recommendations
+    // and a page of one is smaller than any single application's own listing.
+    let mut expected: BTreeSet<String> = BTreeSet::new();
+    for (index, stacks) in [(0_usize, ["alpha", "beta"]), (1, ["gamma", "delta"])] {
+        let app_arn = create_an_app(&router, &format!("grouping-recs-page-{index}")).await;
+        for stack in stacks {
+            for half in ["One", "Two"] {
+                map_a_resource(
+                    &router,
+                    &app_arn,
+                    &format!("{stack}{half}"),
+                    &[("logicalStackName", stack)],
+                    &["appcommon"],
+                )
+                .await;
+            }
+        }
+        let started = start_grouping_task(&router, &app_arn).await;
+        started.ok("starting the analysis");
+        finish_the_grouping_task(&engine, &app_arn, &member(&started, "groupingId"));
+        for recommendation in reported_recommendations(
+            &list_grouping_recommendations(&router, &app_arn).await,
+            "one application's own listing",
+        ) {
+            expected.insert(recommendation_handle(&recommendation));
+        }
+    }
+    assert_eq!(
+        expected.len(),
+        4,
+        "case \"the whole account\": two applications of two sources each, got {expected:?}"
+    );
+
+    let everything = get(&router, "/list-resource-grouping-recommendations").await;
+    let listed = reported_recommendations(&everything, "a listing that names no application");
+    assert_eq!(
+        listed.len(),
+        expected.len(),
+        "case \"a listing that names no application\": every application's recommendations, \
+         got {listed:?}"
+    );
+
+    // One page at a time, which walks that same order: every handle once, and the page
+    // that carries no token is the last one. The loop is bounded well past the number
+    // of recommendations, so a listing that never ends fails instead of running on.
+    let mut walked: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for page in 0..(expected.len() * 4) {
+        let target = match token.as_deref() {
+            None => "/list-resource-grouping-recommendations?maxResults=1".to_string(),
+            Some(token) => format!(
+                "/list-resource-grouping-recommendations?maxResults=1&nextToken={token}"
+            ),
+        };
+        let reply = get(&router, &target).await;
+        let case = format!("page {page}");
+        let page_items = reported_recommendations(&reply, &case);
+        assert!(
+            page_items.len() <= 1,
+            "case {case:?}: maxResults=1 bounds the page, got {page_items:?}"
+        );
+        walked.extend(page_items.iter().map(recommendation_handle));
+        token = reply
+            .body
+            .get("nextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        walked.iter().cloned().collect::<BTreeSet<String>>(),
+        expected,
+        "case \"the paged walk\": every recommendation exactly once, got {walked:?}"
+    );
+    assert_eq!(
+        walked.len(),
+        expected.len(),
+        "case \"the paged walk\": no recommendation twice, got {walked:?}"
+    );
+
+    let refused = get(
+        &router,
+        "/list-resource-grouping-recommendations?nextToken=not-a-token",
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_str()),
+        (400, "ValidationException"),
+        "case \"a token this operation did not issue\": expected HTTP 400 \
+         ValidationException, got {} {:?} {:?}",
+        refused.status,
+        refused.error_code,
+        refused.body
+    );
+}
+
+/// The `groupingRecommendationId` one reported recommendation is addressed by.
+fn recommendation_handle(recommendation: &Value) -> String {
+    recommendation["groupingRecommendationId"]
+        .as_str()
+        .expect("groupingRecommendationId is @required")
+        .to_string()
+}
+

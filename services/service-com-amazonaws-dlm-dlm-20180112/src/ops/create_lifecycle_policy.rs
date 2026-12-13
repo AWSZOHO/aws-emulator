@@ -522,6 +522,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read to report.
         let configuration = crate::state::WrittenConfiguration {
             default_policy_resource_type: default_policy_kind.as_deref(),
+            // And the other kind of policy that holds its target rather than
+            // stating it: the class this request states fixes the target of a
+            // MultiAvailabilityZone policy at `VOLUME`.
+            multi_availability_zone,
             body_exclusions: input.exclusions.as_ref(),
             details: input.policy_details.as_ref(),
             // A create writes a policy that holds no configuration yet, so the

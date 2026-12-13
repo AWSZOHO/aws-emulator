@@ -55,6 +55,19 @@ pub struct WrittenConfiguration<'request> {
     /// `None` for a request writing a CUSTOM policy, whose `PolicyDetails`
     /// states those facts itself.
     pub default_policy_resource_type: Option<&'request str>,
+    /// Whether the policy this request writes carries the MultiAvailabilityZone
+    /// class, which is the OTHER kind of policy that holds a
+    /// `PolicyDetails$ResourceType` of its own — "[MultiAvailabilityZone
+    /// policies only] For MultiAvailabilityZone policies, this value is always
+    /// `VOLUME`" — rather than stating what it targets as `ResourceTypes`
+    /// ([`Self::held_resource_type`]). The class says what such a policy TARGETS
+    /// and nothing about the type it manages, so only that dimension reads it.
+    ///
+    /// The write path states it, because only it knows the class: a create reads
+    /// it off the request's `PolicyClass` and an update off the policy it
+    /// addresses, whose class it cannot change (`UpdateLifecyclePolicyRequest`
+    /// declares no `PolicyClass` member).
+    pub multi_availability_zone: bool,
     /// `Exclusions` as the request BODY states it.
     pub body_exclusions: Option<&'request Exclusions>,
     /// The configuration structure the request states, if any.
@@ -126,6 +139,29 @@ impl WrittenConfiguration<'_> {
     /// request's own statement ([`Self::details`]).
     pub(super) fn judged_details(&self) -> Option<&PolicyDetails> {
         self.details.or(self.stored_details)
+    }
+
+    /// The `PolicyDetails$ResourceType` the policy this request writes HOLDS, or
+    /// `None` for a kind of policy that holds none and states what it targets as
+    /// `ResourceTypes` instead.
+    ///
+    /// Read through the crate's one derivation of the member
+    /// ([`super::resource_type_held`]), from the two facts about the kind of
+    /// policy this request writes that decide it — the kind of DEFAULT policy it
+    /// is ([`Self::default_policy_resource_type`]) and whether it carries the
+    /// MultiAvailabilityZone class ([`Self::multi_availability_zone`]) — so a
+    /// dimension judged against what a policy targets reads that member exactly
+    /// as the stored policy's own reads report it
+    /// ([`super::LifecyclePolicyRecord::resource_type`]). A request writing a
+    /// DEFAULT policy is exactly one that resolved WHICH kind of default policy
+    /// it writes, so that member says both whether the policy is a default one
+    /// and what it then holds.
+    pub(super) fn held_resource_type(&self) -> Option<&str> {
+        super::resource_type_held(
+            self.default_policy_resource_type.is_some(),
+            self.default_policy_resource_type,
+            self.multi_availability_zone,
+        )
     }
 
     /// The members of `table` this request states that a policy whose deciding

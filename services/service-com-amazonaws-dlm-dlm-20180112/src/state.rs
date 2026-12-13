@@ -261,6 +261,38 @@ pub fn policy_language_for(default_policy: bool, multi_availability_zone: bool) 
     }
 }
 
+/// The `PolicyDetails$ResourceType` a policy that is (or is not) a DEFAULT policy
+/// and does (or does not) carry the MultiAvailabilityZone class HOLDS, or `None`
+/// for a kind of policy that holds none — the ONE derivation of the member, read
+/// by every read that reports it and by every rule judged against what a policy
+/// targets.
+///
+/// The member's own documentation names the kinds of policy that hold one and
+/// what each of them holds (`smithy_query(query="doc", shape="PolicyDetails",
+/// member="ResourceType")`): "[Default policies only] Specify the type of default
+/// policy to create", so a DEFAULT policy holds the kind of default policy it is;
+/// and "[MultiAvailabilityZone policies only] For MultiAvailabilityZone policies,
+/// this value is always `VOLUME`", so a policy of that class holds the value its
+/// class fixes ([`MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE`]) with nothing stored
+/// for it. A CUSTOM policy of no class is named by neither sentence: it states
+/// what it targets as `PolicyDetails$ResourceTypes` instead and holds no resource
+/// type at all.
+///
+/// Both facts come from the policy itself — whether it is a default policy, and
+/// whether its class is the one that creates a MultiAvailabilityZone policy
+/// ([`multi_availability_zone_policy`]) — neither of which an update can change,
+/// so a write judges a request against this reading as a read reports it.
+pub fn resource_type_held(
+    default_policy: bool,
+    default_policy_type: Option<&str>,
+    multi_availability_zone: bool,
+) -> Option<&str> {
+    if default_policy {
+        return default_policy_type;
+    }
+    multi_availability_zone.then_some(MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE)
+}
+
 /// The policy type of an event-based policy: `PolicyDetails$PolicyType`
 /// documents `EVENT_BASED_POLICY` as the type that "performs specific actions
 /// when a defined event occurs". A policy of this type has no schedules and no
@@ -1363,16 +1395,17 @@ impl LifecyclePolicyRecord {
     /// it targets as `PolicyDetails$ResourceTypes` instead and holds no resource
     /// type at all.
     ///
-    /// This is the ONE derivation of the member: the projection that reports it,
-    /// the rule that refuses an update changing it and the `resourceTypes` filter
-    /// all read it from here, so no two of them can disagree about the resource
-    /// type a policy holds.
+    /// This is the ONE derivation of the member ([`resource_type_held`], which
+    /// every rule judged against what a policy targets reads too): the projection
+    /// that reports it, the rule that refuses an update changing it, the
+    /// `resourceTypes` filter and the admission tables all read it from there, so
+    /// no two of them can disagree about the resource type a policy holds.
     pub fn resource_type(&self) -> Option<&str> {
-        if self.default_policy {
-            return self.default_policy_type.as_deref();
-        }
-        self.multi_availability_zone()
-            .then_some(MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE)
+        resource_type_held(
+            self.default_policy,
+            self.default_policy_type.as_deref(),
+            self.multi_availability_zone(),
+        )
     }
 
     /// Whether the kind of policy this record is holds a
