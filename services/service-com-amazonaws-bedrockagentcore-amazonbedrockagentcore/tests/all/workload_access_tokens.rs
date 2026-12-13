@@ -252,6 +252,9 @@ async fn a_minted_token_names_the_workload_and_user_the_request_asked_for() {
         // The identity a token is obtained for is created through the CONTROL plane, which
         // owns workload identities: a name this account does not hold is not the caller's.
         super::harness::create_workload_identity(&engine, region, &workload);
+        // The mint happens between these two instants, so the issuance's window ends
+        // somewhere in `before + TTL ..= after + TTL`, whatever the host took over the
+        // call: every check below is anchored to one of them, never to a fixed margin.
         let before = SystemTime::now();
         let (status, body) = get_token(
             &router,
@@ -259,6 +262,7 @@ async fn a_minted_token_names_the_workload_and_user_the_request_asked_for() {
             json!({"workloadName": workload, "userId": user}),
         )
         .await;
+        let after = SystemTime::now();
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from GetWorkloadAccessTokenForUserId, got \
@@ -345,10 +349,12 @@ async fn a_minted_token_names_the_workload_and_user_the_request_asked_for() {
             again, at_issue,
             "case {case:?}: expected resolving a token twice to answer alike, got {again:?}"
         );
+        // The LATEST instant the window can end at: the token was minted at or before
+        // `after`, so its expiry has passed by here however slow the host was.
         let past_expiry = issuance(
             &engine,
             &token,
-            before + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL + Duration::from_secs(1),
+            after + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
         );
         assert_eq!(
             past_expiry, None,
@@ -571,9 +577,13 @@ async fn a_token_minted_for_the_workload_itself_names_no_user() {
     let mut minted: BTreeSet<String> = BTreeSet::new();
     for (case, region, workload) in cases {
         super::harness::create_workload_identity(&engine, region, &workload);
+        // The mint happens between these two instants, so the issuance's window ends
+        // somewhere in `before + TTL ..= after + TTL`, whatever the host took over the
+        // call: every check below is anchored to one of them, never to a fixed margin.
         let before = SystemTime::now();
         let (status, body) =
             get_workload_token(&router, region, json!({"workloadName": workload})).await;
+        let after = SystemTime::now();
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from GetWorkloadAccessToken, got {status} with \
@@ -660,10 +670,12 @@ async fn a_token_minted_for_the_workload_itself_names_no_user() {
             again, at_issue,
             "case {case:?}: expected resolving a token twice to answer alike, got {again:?}"
         );
+        // The LATEST instant the window can end at: the token was minted at or before
+        // `after`, so its expiry has passed by here however slow the host was.
         let past_expiry = issuance(
             &engine,
             &token,
-            before + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL + Duration::from_secs(1),
+            after + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
         );
         assert_eq!(
             past_expiry, None,

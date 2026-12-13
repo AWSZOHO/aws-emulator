@@ -143,8 +143,7 @@ fn issuance_count(engine: &engine::InMemoryEngine) -> usize {
 #[tokio::test]
 async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
     let (router, engine) = emulator();
-    let now = SystemTime::now();
-    let seconds = numeric_date(now);
+    let seconds = numeric_date(SystemTime::now());
 
     let cases: Vec<(&str, String, &str, Value)> = vec![
         (
@@ -193,11 +192,16 @@ async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
         // The identity a token is obtained for is created through the CONTROL plane, which
         // owns workload identities: a name this account does not hold is not the caller's.
         super::harness::create_workload_identity(&engine, REGION, &workload);
+        // The mint happens between these two instants, so the issuance's own window is
+        // inside `before + TTL ..= after + TTL` however long the host took over the call:
+        // every check below is anchored to one of them, never to a fixed margin.
+        let before = SystemTime::now();
         let (status, body) = get_token(
             &router,
             json!({ "workloadName": workload, "userToken": presented(&claims) }),
         )
         .await;
+        let after = SystemTime::now();
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from GetWorkloadAccessTokenForJWT, got {status} \
@@ -240,17 +244,32 @@ async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
 
         // The issuance was recorded against that same user, and resolves until its own
         // expiry and no longer.
-        let held = issuance(&engine, &token, now);
+        let held = issuance(&engine, &token, before);
         assert_eq!(
             held,
             Some((workload.clone(), Some(subject.to_string()))),
             "case {case:?}: expected the recorded issuance to name the workload and the \
              presented token's subject, got {held:?}"
         );
+        // One second short of the EARLIEST instant the window can end at: the issuance is
+        // inside it whatever the host did, so this resolves.
+        let inside_window = issuance(
+            &engine,
+            &token,
+            before + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL - Duration::from_secs(1),
+        );
+        assert_eq!(
+            inside_window,
+            Some((workload.clone(), Some(subject.to_string()))),
+            "case {case:?}: expected the issuance to still resolve inside its window, got \
+             {inside_window:?}"
+        );
+        // The LATEST instant the window can end at: the token was minted at or before
+        // `after`, so its expiry has passed by here however slow the host was.
         let past_expiry = issuance(
             &engine,
             &token,
-            now + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL + Duration::from_secs(1),
+            after + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
         );
         assert_eq!(
             past_expiry, None,
@@ -258,6 +277,82 @@ async fn a_token_minted_for_a_presented_jwt_acts_for_that_jwt_s_subject() {
              out, got {past_expiry:?}"
         );
     }
+}
+
+/// An issuance resolves at every instant STRICTLY BEFORE its own expiry and at none at or
+/// after it — the boundary the window checks above are anchored to, pinned here on instants
+/// this test names rather than on the host's clock, so the answer does not depend on how
+/// fast the machine ran.
+///
+/// Rows differ along the instant a caller asks about, from the issuance instant itself to
+/// well past the expiry, including both sides of the boundary and the boundary itself.
+#[test]
+fn an_issuance_resolves_at_every_instant_before_its_expiry_and_none_after() {
+    let issued_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let ttl = agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL;
+    let expires_at = issued_at + ttl;
+    let token = "minted.workload.token";
+
+    let mut store = agentcore::state::IssuedWorkloadAccessTokens::default();
+    store.record(
+        token.to_string(),
+        agentcore::state::IssuedWorkloadAccessToken {
+            workload_name: "demo.agent".to_string(),
+            user_id: Some("user-1".to_string()),
+            issued_at,
+            expires_at,
+        },
+        issued_at,
+    );
+
+    let cases: Vec<(&str, SystemTime, bool)> = vec![
+        ("the issuance instant itself", issued_at, true),
+        ("a nanosecond in", issued_at + Duration::from_nanos(1), true),
+        ("halfway through the window", issued_at + ttl / 2, true),
+        (
+            "a nanosecond short of the expiry",
+            expires_at - Duration::from_nanos(1),
+            true,
+        ),
+        ("the expiry itself", expires_at, false),
+        (
+            "a nanosecond past the expiry",
+            expires_at + Duration::from_nanos(1),
+            false,
+        ),
+        ("a whole window past the expiry", expires_at + ttl, false),
+    ];
+
+    for (case, asked_at, resolves) in cases {
+        let held = store.issued(token, asked_at);
+        assert_eq!(
+            held.is_some(),
+            resolves,
+            "case {case:?}: expected resolving to be {resolves}, got {held:?}"
+        );
+        if resolves {
+            let held = held.expect("the issuance resolves at this instant");
+            assert_eq!(
+                (held.workload_name.as_str(), held.user_id.as_deref()),
+                ("demo.agent", Some("user-1")),
+                "case {case:?}: expected the workload and user the issuance names, got \
+                 {held:?}"
+            );
+        }
+        // Resolving is a READ: asking again answers alike, so a window check never depends
+        // on the order the instants were asked about in.
+        let again = store.issued(token, asked_at);
+        assert_eq!(
+            again.is_some(),
+            resolves,
+            "case {case:?}: expected asking twice to answer alike, got {again:?}"
+        );
+    }
+    assert_eq!(
+        store.len(),
+        1,
+        "expected the one recorded issuance to still be held after reads only"
+    );
 }
 
 /// A presented token this plane cannot accept is refused `UnauthorizedException` (401) with
