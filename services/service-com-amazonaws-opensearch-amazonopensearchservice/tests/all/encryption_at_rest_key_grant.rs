@@ -139,7 +139,11 @@ async fn managed_key_arn(emulator: &Emulator, case: &str) -> String {
 
 /// Every grant KMS holds for `key`, read through its own `ListGrants` and paged to the end
 /// the way a client reads them.
-async fn grants_on(emulator: &Emulator, key: &str, case: &str) -> Vec<Value> {
+///
+/// `pub(crate)` because a sibling suite that correlates a domain's working cluster with the
+/// permission its storage holds on its key reads the grants HERE rather than growing a second
+/// copy of the paging.
+pub(crate) async fn grants_on(emulator: &Emulator, key: &str, case: &str) -> Vec<Value> {
     let mut listed: Vec<Value> = Vec::new();
     let mut marker: Option<String> = None;
     loop {
@@ -172,7 +176,10 @@ async fn grants_on(emulator: &Emulator, key: &str, case: &str) -> Vec<Value> {
 /// The grants among `listed` that are constrained to the domain `domain_arn` — the only
 /// observable binding of that domain's storage to the key, which is what a client looking
 /// for its domain's dependency on a key filters by.
-fn for_domain(listed: &[Value], domain_arn: &str) -> Vec<Value> {
+///
+/// `pub(crate)` for the same reason as [`grants_on`]: the one reading of which grants belong
+/// to one domain.
+pub(crate) fn for_domain(listed: &[Value], domain_arn: &str) -> Vec<Value> {
     listed
         .iter()
         .filter(|grant| {
