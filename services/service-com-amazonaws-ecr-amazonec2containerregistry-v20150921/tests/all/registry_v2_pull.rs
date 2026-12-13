@@ -642,8 +642,8 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
     let held = given_image(&router, "seed", "refusal-probe", "v1").await;
     let absent_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-    // (case, method, path, status, code, message)
-    let rows: Vec<(&str, &str, String, u16, &str, &str)> = vec![
+    // (case, method, path, status, code, message, allow)
+    let rows: Vec<(&str, &str, String, u16, &str, &str, &str)> = vec![
         (
             "a repository this registry does not hold",
             "GET",
@@ -651,6 +651,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             404,
             "NAME_UNKNOWN",
             "repository name not known to registry",
+            "",
         ),
         (
             "a tag the repository does not carry",
@@ -659,6 +660,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             404,
             "MANIFEST_UNKNOWN",
             "manifest unknown",
+            "",
         ),
         (
             "a digest the repository holds no manifest for",
@@ -667,6 +669,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             404,
             "MANIFEST_UNKNOWN",
             "manifest unknown",
+            "",
         ),
         (
             "a digest the repository holds no blob for",
@@ -675,6 +678,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             404,
             "BLOB_UNKNOWN",
             "blob unknown to registry",
+            "",
         ),
         (
             "a value that is not a digest at all",
@@ -683,6 +687,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             404,
             "BLOB_UNKNOWN",
             "blob unknown to registry",
+            "",
         ),
         (
             "a blob of a repository this registry does not hold",
@@ -691,6 +696,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             404,
             "NAME_UNKNOWN",
             "repository name not known to registry",
+            "",
         ),
         (
             "an endpoint this registry does not serve",
@@ -699,14 +705,18 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             405,
             "UNSUPPORTED",
             "the operation is unsupported",
+            "GET, HEAD",
         ),
         (
-            "an upload session this registry does not serve",
+            // An upload session is appended to and closed, never read: the refusal states
+            // the methods the session itself serves.
+            "a method an upload session does not serve",
             "GET",
             "/v2/refusal-probe/blobs/uploads/abcdef".to_string(),
             405,
             "UNSUPPORTED",
             "the operation is unsupported",
+            "PATCH, PUT",
         ),
         (
             "a method this plane does not serve",
@@ -715,10 +725,11 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             405,
             "UNSUPPORTED",
             "the operation is unsupported",
+            "GET, HEAD",
         ),
     ];
 
-    for (case, method, path, status, code, message) in &rows {
+    for (case, method, path, status, code, message, allow) in &rows {
         let fetched = fetch(&router, method, path, Some(&credential), None).await;
         assert_eq!(
             fetched.status, *status,
@@ -744,7 +755,7 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
         );
         if *status == 405 {
             assert_eq!(
-                fetched.allow, "GET, HEAD",
+                fetched.allow, *allow,
                 "case {case:?}: a 405 must state the methods served, got {:?}",
                 fetched.allow
             );

@@ -46,6 +46,13 @@
 //! image, so it records neither. A blob fetch is part of the pull the manifest already
 //! counted, so it records nothing of its own.
 //!
+//! # What a push changes
+//!
+//! The same endpoint is what a `docker push` sends a layer to, through the blob upload
+//! session the API defines beneath `/v2/<name>/blobs/uploads/` (`registry_v2/blob_push.rs`).
+//! That push is served from the SAME layer state as the control plane's own layer upload
+//! sequence, so a blob pushed either way is one blob of one repository.
+//!
 //! # Its envelope
 //!
 //! A registry client is not an AWS SDK client: a refusal is the registry API's own error
@@ -54,6 +61,11 @@
 //! carries the API version header a client reads to discover that this endpoint speaks V2.
 
 use super::*;
+
+/// The PUSH half of this plane, in `service/registry_v2/blob_push.rs`: the blob upload
+/// session a `docker push` opens, appends chunks to and closes, served from the same layer
+/// state as the control plane's own layer upload sequence.
+mod blob_push;
 
 /// The path space the Docker Registry v2 API is served under — the `/v2/` prefix that API
 /// defines its whole surface beneath.
@@ -111,6 +123,26 @@ const MAX_MEDIA_TYPE_LENGTH: usize = 255;
 /// it without the bytes.
 const REGISTRY_READ_METHODS: &str = "GET, HEAD";
 
+/// How an `Allow` header separates the methods it states, which is also how this plane reads
+/// its own lists of them back.
+const METHOD_SEPARATOR: &str = ", ";
+
+/// The methods the endpoint `target` addresses serves, as an `Allow` header states them.
+///
+/// An endpoint of this API this registry does not serve has no methods of its own: the
+/// refusal states the ones this plane serves at all, since there is nothing else to point a
+/// client at.
+fn served_methods(target: &RegistryV2Target) -> &'static str {
+    match target {
+        RegistryV2Target::Version
+        | RegistryV2Target::Manifest { .. }
+        | RegistryV2Target::Blob { .. }
+        | RegistryV2Target::Unserved => REGISTRY_READ_METHODS,
+        RegistryV2Target::BlobUploads { .. } => blob_push::UPLOADS_METHODS,
+        RegistryV2Target::BlobUploadSession { .. } => blob_push::SESSION_METHODS,
+    }
+}
+
 /// What a request to the registry's `/v2` path space addresses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RegistryV2Target {
@@ -132,11 +164,25 @@ pub(super) enum RegistryV2Target {
         /// The digest addressing it.
         digest: String,
     },
+    /// `/v2/<name>/blobs/uploads/`: the endpoint a push opens a blob upload session at.
+    BlobUploads {
+        /// The repository the blob is pushed into.
+        repository_name: String,
+    },
+    /// `/v2/<name>/blobs/uploads/<session>`: one open blob upload session, which a push
+    /// appends the blob's bytes to and then closes.
+    BlobUploadSession {
+        /// The repository the session was opened against.
+        repository_name: String,
+        /// The id the session is addressed by, which is the upload id this registry minted
+        /// for it.
+        upload_id: String,
+    },
     /// An endpoint the registry API DEFINES beneath a repository name that this registry
-    /// does not serve — a tag listing, a referrers query, the upload session a push opens —
-    /// or one of the two it does serve, addressed by a path carrying no repository name or
-    /// no reference. It is this registry's to refuse as an unsupported registry operation
-    /// rather than to leave to service discovery.
+    /// does not serve — a tag listing, a referrers query — or one of the endpoints it does
+    /// serve, addressed by a path carrying no repository name or no reference. It is this
+    /// registry's to refuse as an unsupported registry operation rather than to leave to
+    /// service discovery.
     Unserved,
 }
 
@@ -228,43 +274,68 @@ fn presents_a_registry_client_credential(parts: &::http::request::Parts) -> bool
 /// What a request path addresses in the registry API, or `None` when the path addresses no
 /// endpoint of that API.
 ///
-/// The repository name is everything between the prefix and the endpoint's own two
-/// segments, because a repository name "can be specified with namespace levels" — it
-/// carries `/` separators of its own — so the endpoint is read from the END of the path.
-/// Every segment is percent-decoded, the way the layer download plane reads one
+/// The repository name is everything before the segment naming the endpoint, because a
+/// repository name "can be specified with namespace levels" — it carries `/` separators of
+/// its own — so the endpoint is read from the END of the path. Every segment is
+/// percent-decoded, the way the layer download plane reads one
 /// (`crate::state::parse_layer_download_path`).
 ///
 /// The endpoint names are the Docker Registry HTTP API V2's own: `manifests` and `blobs`,
-/// which this registry serves, plus `tags`, `referrers` and the `uploads` of a push, which
-/// it does not. A path naming none of them is no registry endpoint at all, whatever it is.
+/// which this registry serves — the `blobs/uploads` a push goes through among them — plus
+/// `tags` and `referrers`, which it does not. A path naming none of them is no registry
+/// endpoint at all, whatever it is.
 pub(super) fn registry_v2_target(path: &str) -> Option<RegistryV2Target> {
     let rest = path.strip_prefix(REGISTRY_V2_PATH_PREFIX)?;
     if rest.is_empty() || rest == "/" {
         return Some(RegistryV2Target::Version);
     }
     let rest = rest.strip_prefix('/')?;
-    let mut segments: Vec<&str> = rest.split('/').collect();
-    // The endpoint is the last two segments: `<kind>/<reference>`.
-    let (Some(reference), Some(kind)) = (segments.pop(), segments.pop()) else {
-        return None;
+    let segments: Vec<&str> = rest.split('/').collect();
+    let names_an_endpoint = |segment: &&str| {
+        matches!(
+            *segment,
+            "manifests" | "blobs" | "tags" | "referrers" | "uploads"
+        )
     };
-    let repository_name = segments.join("/");
-    let addressed = !repository_name.is_empty() && !reference.is_empty();
+    let last_named = segments.iter().rposition(names_an_endpoint)?;
+    // `uploads` is an endpoint BENEATH `blobs`, so a path naming it there is read from the
+    // `blobs` segment that carries it: the repository name ends before THAT one.
+    let kind_at = match (
+        segments.get(last_named),
+        last_named.checked_sub(1).and_then(|at| segments.get(at)),
+    ) {
+        (Some(&"uploads"), Some(&"blobs")) => last_named.saturating_sub(1),
+        _ => last_named,
+    };
+    let repository_name = segments.get(..kind_at)?.join("/");
+    let tail = segments.get(kind_at + 1..)?;
+    let addressed = !repository_name.is_empty();
     let decoded = || ::smithy_server_runtime::percent_decode(&repository_name);
-    Some(match kind {
-        "manifests" if addressed => RegistryV2Target::Manifest {
+    Some(match (*segments.get(kind_at)?, tail) {
+        ("manifests", [reference]) if addressed && !reference.is_empty() => {
+            RegistryV2Target::Manifest {
+                repository_name: decoded(),
+                reference: ::smithy_server_runtime::percent_decode(reference),
+            }
+        }
+        // The uploads endpoint itself, which a client addresses with or without the
+        // trailing slash the API spells it with.
+        ("blobs", ["uploads"] | ["uploads", ""]) if addressed => RegistryV2Target::BlobUploads {
             repository_name: decoded(),
-            reference: ::smithy_server_runtime::percent_decode(reference),
         },
-        "blobs" if addressed => RegistryV2Target::Blob {
+        ("blobs", ["uploads", session]) if addressed && !session.is_empty() => {
+            RegistryV2Target::BlobUploadSession {
+                repository_name: decoded(),
+                upload_id: ::smithy_server_runtime::percent_decode(session),
+            }
+        }
+        ("blobs", [digest]) if addressed && !digest.is_empty() => RegistryV2Target::Blob {
             repository_name: decoded(),
-            digest: ::smithy_server_runtime::percent_decode(reference),
+            digest: ::smithy_server_runtime::percent_decode(digest),
         },
         // An endpoint of this API this registry does not serve, and a served one addressed
         // by a path that names no repository or no reference.
-        "manifests" | "blobs" | "tags" | "referrers" | "uploads" => RegistryV2Target::Unserved,
-        // No endpoint of the registry API: not this registry's path.
-        _ => return None,
+        _ => RegistryV2Target::Unserved,
     })
 }
 
@@ -303,10 +374,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         req: &RtRequest,
         target: &RegistryV2Target,
     ) -> RtResponse {
-        if !matches!(req.method(), "GET" | "HEAD") {
-            // The registry API names an operation by method and path together, so a method
-            // this plane does not serve is a registry operation it does not support.
-            return registry_unsupported();
+        // The registry API names an operation by METHOD AND PATH together, so what a
+        // method means is decided per endpoint: the reads carry `GET` and `HEAD`, a session
+        // is opened by `POST` and appended to and closed by `PATCH` and `PUT`. A method the
+        // addressed endpoint does not serve is a registry operation this registry does not
+        // support, and the refusal states the methods that endpoint does serve.
+        let served_methods = served_methods(target);
+        if !served_methods
+            .split(METHOD_SEPARATOR)
+            .any(|served| served == req.method())
+        {
+            return registry_unsupported(served_methods);
         }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return registry_error(500, "UNKNOWN", "the ecr repository store is unavailable");
@@ -375,7 +453,34 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     digest,
                 )
             }
-            RegistryV2Target::Unserved => registry_unsupported(),
+            RegistryV2Target::BlobUploads { repository_name } => {
+                let (region, name) = addressed_repository(region, repository_name);
+                blob_push::open_upload_session(
+                    &state,
+                    req,
+                    &AddressedRepository {
+                        region: &region,
+                        name: &name,
+                    },
+                    repository_name,
+                )
+            }
+            RegistryV2Target::BlobUploadSession {
+                repository_name,
+                upload_id,
+            } => {
+                let (region, name) = addressed_repository(region, repository_name);
+                let repository = AddressedRepository {
+                    region: &region,
+                    name: &name,
+                };
+                if req.method() == "PATCH" {
+                    blob_push::append_chunk(&state, req, &repository, repository_name, upload_id)
+                } else {
+                    blob_push::finish_upload(&state, req, &repository, repository_name, upload_id)
+                }
+            }
+            RegistryV2Target::Unserved => registry_unsupported(REGISTRY_READ_METHODS),
         }
     }
 
@@ -702,12 +807,13 @@ fn unauthorized(req: &RtRequest) -> RtResponse {
 
 /// The refusal a registry operation this registry does not serve is answered with. RFC 9110
 /// requires a `405` to state which methods the target does support, so the refusal names
-/// them in `Allow` as well.
-fn registry_unsupported() -> RtResponse {
+/// them in `Allow` as well — the methods of the endpoint that was addressed
+/// ([`served_methods`]).
+fn registry_unsupported(allowed_methods: &'static str) -> RtResponse {
     let mut response = registry_error(405, "UNSUPPORTED", UNSUPPORTED_MESSAGE);
     response
         .headers_mut()
-        .insert(::http::header::ALLOW.as_str(), REGISTRY_READ_METHODS);
+        .insert(::http::header::ALLOW.as_str(), allowed_methods);
     response
 }
 

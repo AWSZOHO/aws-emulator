@@ -331,68 +331,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Past the registry's own ceiling on how many blobs one repository holds a
-        // record of, the completion is refused rather than registering another.
-        // See [`crate::state::MAX_LAYERS_PER_REPOSITORY`].
-        let repo = store
-            .repository_mut(&region, &input.repository_name)
+        // The blob joins the repository, addressed by the digest the registry computed —
+        // the one registration this registry makes whichever plane the push arrives on
+        // (`crate::state::register_layer_blob`) — and the upload it came from is closed:
+        // its id resolves to nothing afterwards.
+        let registration = store
+            .register_layer_blob(&region, &input.repository_name, &digest, assembled)
             .map_err(|fault| refusal("no such repository", &caller_akid, fault_error(fault)))?;
-        if !repo.layer_blobs.contains_key(&digest)
-            && repo.layer_blobs.len() >= crate::state::MAX_LAYERS_PER_REPOSITORY
-        {
-            return Err(refusal(
-                "repository layer ceiling reached",
-                &caller_akid,
-                CompleteLayerUploadErrorModeled::ServerException(ServerException {
-                    message: Some(format!(
-                        "the repository with name '{repository_name}' already holds the \
-                         maximum of {} layers",
-                        crate::state::MAX_LAYERS_PER_REPOSITORY
-                    )),
-                }),
-            )
-            .into());
-        }
-        // The repository already holds this blob, so there is nothing to register: the
-        // upload is closed either way, because its bytes have been accounted for. The
-        // refusal names the upload by the id the REQUEST addressed it by — see
-        // `crate::state::layer_already_exists_message`.
-        if repo.layer_blobs.contains_key(&digest) {
-            store.uploads.remove(&input.upload_id);
-            return Err(refusal(
-                "layer already in the repository",
-                &caller_akid,
-                CompleteLayerUploadErrorModeled::LayerAlreadyExistsException(
-                    LayerAlreadyExistsException {
-                        message: Some(crate::state::layer_already_exists_message(
-                            &input.upload_id,
-                            &repository_name,
+        match registration {
+            // Past the registry's own ceiling on how many blobs one repository holds a
+            // record of, the completion is refused rather than registering another.
+            // See [`crate::state::MAX_LAYERS_PER_REPOSITORY`].
+            crate::state::BlobRegistration::RepositoryFull => {
+                return Err(refusal(
+                    "repository layer ceiling reached",
+                    &caller_akid,
+                    CompleteLayerUploadErrorModeled::ServerException(ServerException {
+                        message: Some(format!(
+                            "the repository with name '{repository_name}' already holds the \
+                             maximum of {} layers",
+                            crate::state::MAX_LAYERS_PER_REPOSITORY
                         )),
-                    },
-                ),
-            )
-            .into());
+                    }),
+                )
+                .into());
+            }
+            // The repository already holds this blob, so there was nothing to register:
+            // the upload is closed either way, because its bytes have been accounted for.
+            // The refusal names the upload by the id the REQUEST addressed it by — see
+            // `crate::state::layer_already_exists_message`.
+            crate::state::BlobRegistration::AlreadyHeld => {
+                store.uploads.remove(&input.upload_id);
+                return Err(refusal(
+                    "layer already in the repository",
+                    &caller_akid,
+                    CompleteLayerUploadErrorModeled::LayerAlreadyExistsException(
+                        LayerAlreadyExistsException {
+                            message: Some(crate::state::layer_already_exists_message(
+                                &input.upload_id,
+                                &repository_name,
+                            )),
+                        },
+                    ),
+                )
+                .into());
+            }
+            crate::state::BlobRegistration::Registered => {}
         }
-
-        // The blob joins the repository, addressed by the digest the registry computed,
-        // and the upload it came from is closed: its id resolves to nothing afterwards.
-        // The media type stays unset — a blob's media type is what a manifest
-        // referencing it declares, which this call carries nothing of. The assembled
-        // BYTES are what the repository now holds the layer as, so a later
-        // `GetDownloadUrlForLayer` serves exactly them; what they are a filesystem OF is
-        // read here, once, while they are in hand, so a later basic image scan does not
-        // walk the archive again.
-        let filesystem = crate::state::scan_layer_filesystem(&assembled);
-        repo.layer_blobs.insert(
-            digest.clone(),
-            crate::state::LayerBlob {
-                digest: digest.clone(),
-                size: Some(layer_size),
-                media_type: None,
-                filesystem,
-                content: assembled,
-            },
-        );
         store.uploads.remove(&input.upload_id);
 
         // Audit record for a state-changing operation: who asked, what changed, how it

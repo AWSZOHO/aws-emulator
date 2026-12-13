@@ -4820,6 +4820,12 @@ pub use registry_socket::*;
 /// The `docker login` credentials this registry has issued, and the pull bookkeeping a
 /// registry pull leaves behind, in `state/registry_v2.rs`.
 mod registry_v2;
+/// Opening a layer upload session and registering the layer it assembled — the two steps a
+/// push takes whichever plane it arrives on — in `state/layer_upload_session.rs`. Declared
+/// and re-exported here, so a handler reaches it as `crate::state::…` like every other part
+/// of this store.
+mod layer_upload_session;
+pub use layer_upload_session::*;
 mod pull_through_cache_credentials;
 pub use pull_through_cache_credentials::*;
 pub use registry_v2::*;
