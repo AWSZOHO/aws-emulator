@@ -215,6 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // looking the cluster up a second time.
         let session_id = store.mint_session_id();
         let arn = crate::state::session_arn(&region, &input.cluster_id, &session_id);
+        // The Spark Connect server a client of this session connects to: the one place this
+        // emulator reaches the session at, which the endpoint read answers with too.
+        // `Session$ServerUrl` reports it for the whole of the session's life.
+        let server_url = crate::state::session_server_url(
+            ctx.endpoint().as_str(),
+            &input.cluster_id,
+            &session_id,
+        );
 
         // Starting a session changes the cluster's state, so every transition the clock
         // already made due is materialised before this one is recorded; `cluster_mut` does
@@ -273,7 +281,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let answer = session_answer(&cluster.start_session(session_id, arn, input, now).session);
+        let answer = session_answer(
+            &cluster
+                .start_session(session_id, arn, server_url, input, now)
+                .session,
+        );
         drop(store);
 
         Ok(answer)

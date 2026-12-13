@@ -382,10 +382,16 @@ async fn a_session_enabled_cluster_starts_sessions_and_reports_them() {
             session["CreatedAt"].as_f64().is_some(),
             "case {label:?}: a session reports when it was created, got {session}"
         );
-        // No Spark Connect server is served for a session, so no URL is reported for one.
+        // "The Spark Connect server URL for the session" (`Session$ServerUrl` doc): the
+        // address of the server a client of this session connects to, reported by every read
+        // of the session.
+        // `tests/all/session_server_url_and_end_reason.rs` pins the whole of that rule.
         assert!(
-            session.get("ServerUrl").is_none_or(Value::is_null),
-            "case {label:?}: no session reports a Spark Connect URL, got {session}"
+            session["ServerUrl"]
+                .as_str()
+                .is_some_and(|url| url.ends_with(&format!("/sessions/{id}"))),
+            "case {label:?}: a session reports the address of the server a client of it \
+             connects to, got {session}"
         );
     }
 

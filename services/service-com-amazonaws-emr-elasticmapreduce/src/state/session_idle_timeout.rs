@@ -94,8 +94,7 @@ impl SessionRecord {
         if now < due {
             return false;
         }
-        self.terminate_at(due);
-        self.session.state_change_reason = Some(SESSION_IDLE_TIMEOUT_REASON.to_string());
+        self.terminate_at(due, SESSION_IDLE_TIMEOUT_REASON);
         true
     }
 }

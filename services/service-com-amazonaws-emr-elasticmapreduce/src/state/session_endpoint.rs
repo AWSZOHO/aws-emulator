@@ -19,12 +19,14 @@
 //!   span ([`mint_session_auth_token`], [`SESSION_AUTH_TOKEN_VALIDITY`]), which is what
 //!   "call this operation again when the token expires" asks of a client.
 //!
-//! What this module does NOT hold is the session's data plane: no Spark Connect server is
-//! run for a session (see the session surface's own module docs), so the credentials
-//! `Credentials` carries — "used to authenticate with the Spark Connect server when
-//! connecting directly over VPC peering", the pair that goes with a session's
-//! `Session$ServerUrl` — belong to a connection no session here offers and are reported by
-//! none.
+//! What this module does NOT hold is the session's data plane: no Spark Connect server of
+//! this emulator speaks the Spark Connect protocol behind the address it reports, so the
+//! credentials `Credentials` carries — "used to authenticate with the Spark Connect server
+//! when connecting directly over VPC peering", the pair that goes with a session's
+//! `Session$ServerUrl` — authenticate to no such server here and are reported by none. The
+//! ADDRESS a session is reached at is this emulator's own, and it is ONE address: the value
+//! every read of a session reports ([`session_server_url`]) is the endpoint this operation
+//! answers with, because this process is the one place a client of that session arrives at.
 
 use super::*;
 
@@ -117,6 +119,28 @@ pub fn session_endpoint_url(served_base: &str, cluster_id: &str, session_id: &st
     base.to_string()
 }
 
+/// The Spark Connect server URL of one session, which `Session$ServerUrl` reports — "the
+/// Spark Connect server URL for the session. Use this URL with the `Credentials` returned by
+/// `GetSessionEndpoint` to connect directly to the session over VPC peering" (its doc).
+///
+/// The member is the address of THAT session's server, so it names the session the way the
+/// endpoint read does ([`session_endpoint_url`]): AWS reports a direct address beside the
+/// endpoint a caller is handed with a token, and this emulator has one place a session is
+/// reached at, so the two members report it and differ in what goes with it — the endpoint
+/// read mints the token, this value is the address alone.
+///
+/// Which address that is is settled by that one function, so neither member can name a
+/// session the other does not, and neither can be derived from a host AWS publishes its own
+/// endpoints at: `served_base` is
+/// [`::smithy_server_runtime::OperationContext::endpoint`], "the base URL a later request
+/// addresses", so a client that connects arrives at THIS process rather than nowhere near it
+/// or, worse, at genuine AWS infrastructure, carrying the credentials it is holding. Both
+/// members declare the same bound (`XmlString`, len 0..10280), so the value stays inside this
+/// one's as well.
+pub fn session_server_url(served_base: &str, cluster_id: &str, session_id: &str) -> String {
+    session_endpoint_url(served_base, cluster_id, session_id)
+}
+
 /// A fresh authentication token for connecting a client to one session's endpoint, or
 /// `None` when the store minted no secret.
 ///
@@ -132,6 +156,53 @@ pub fn mint_session_auth_token(store: &::emulator_server::CredentialStore) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the server URL every read of a session reports is the one place this emulator
+    /// reaches that session at — the address the endpoint read answers with — under the base
+    /// this emulator is served at, whatever form that base takes.
+    ///
+    /// The rows differ along the form of the base: the served base, one with a trailing
+    /// slash, one with no port, and one at the member's bound.
+    #[test]
+    fn the_server_url_is_the_one_place_this_emulator_reaches_a_session_at() {
+        // A base at the member's bound leaves room for no path at all; the endpoint read
+        // answers the base itself there, and so does this.
+        let long_base = format!(
+            "https://{}",
+            "a".repeat(SESSION_ENDPOINT_MAX_CHARS - "https://".len())
+        );
+        let rows: [(&str, &str); 4] = [
+            ("the served base", "https://127.0.0.1:9297"),
+            ("a base with a trailing slash", "https://127.0.0.1:9297/"),
+            ("a base naming no port", "https://emulator.invalid"),
+            ("a base that leaves no room for a path", long_base.as_str()),
+        ];
+        for (case, base) in rows {
+            let url = session_server_url(base, "j-1", "is-1");
+            assert_eq!(
+                url,
+                session_endpoint_url(base, "j-1", "is-1"),
+                "case {case:?}: expected the address the endpoint read answers with, \
+                 got {url:?}"
+            );
+            assert!(
+                url.chars().count() <= SESSION_ENDPOINT_MAX_CHARS,
+                "case {case:?}: expected at most {SESSION_ENDPOINT_MAX_CHARS} characters, \
+                 got {} characters",
+                url.chars().count()
+            );
+            if case == "a base that leaves no room for a path" {
+                continue;
+            }
+            // Two sessions of one emulator are two places.
+            let other = session_server_url(base, "j-1", "is-2");
+            assert_ne!(
+                url, other,
+                "case {case:?}: expected an address of its own per session, got {url:?} \
+                 for both"
+            );
+        }
+    }
 
     /// RULE: the endpoint leads back to the base this emulator is served at, names the
     /// cluster and the session under it, and stays inside the member's modelled length

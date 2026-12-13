@@ -22,11 +22,23 @@
 //! `ListSessions` pages over them. The names here are re-exported by the state root, so
 //! every caller keeps reaching them through `crate::state`.
 //!
-//! What this service does NOT hold is the session's data plane: no Spark Connect server is
-//! run for a session, so `Session$ServerUrl` — "the Spark Connect server URL for the
-//! session. Use this URL with the `Credentials` returned by `GetSessionEndpoint` to connect
-//! directly to the session" — is reported by no session this emulator records, rather than
-//! being given an address nothing answers on.
+//! Two members of that record are not request input but consequences of the session's own
+//! life, and this module is where each is stamped:
+//!
+//! * `Session$ServerUrl` — "the Spark Connect server URL for the session" — is the address
+//!   of the server a client of this session connects to. It is reported by every read of a
+//!   session, for the whole of that session's life, the end included: it is minted with the
+//!   record ([`ClusterRecord::start_session`]) rather than being a state the session reaches.
+//!   The address is this emulator's own ([`super::session_server_url`]) — the one place a
+//!   client of this session arrives at, which the endpoint read answers with too — rather
+//!   than a host AWS publishes its endpoints at.
+//! * `Session$StateChangeReason` — "a human-readable message describing the most recent
+//!   state change" — explains the END of a session, which is the one change of a session's
+//!   state that has a cause outside the walk above: a caller asked for it
+//!   ([`SESSION_USER_TERMINATION_REASON`]), the session's own idle timeout fired
+//!   ([`SESSION_IDLE_TIMEOUT_REASON`]), or the cluster hosting it went away
+//!   ([`SESSION_CLUSTER_TERMINATED_REASON`]). The states of coming up need no explaining,
+//!   and carry none.
 
 use super::*;
 
@@ -59,6 +71,24 @@ pub mod session_state {
     /// The session ended because it failed; the other end `Session$EndedAt` reports.
     pub const FAILED: &str = "FAILED";
 }
+
+/// `Session$StateChangeReason` for the end a session takes because a caller ASKED for it.
+///
+/// Recorded behavior for the text: fixed, with no variable part — the request names nothing
+/// the sentence reports. It is what tells a caller-initiated end apart from the session's
+/// own idle timeout ([`SESSION_IDLE_TIMEOUT_REASON`]) and from the end its cluster takes it
+/// down with ([`SESSION_CLUSTER_TERMINATED_REASON`]), which is the signal
+/// session-supervision logic branches on.
+pub const SESSION_USER_TERMINATION_REASON: &str = "User requested termination";
+
+/// `Session$StateChangeReason` for the end a session takes because the CLUSTER hosting it
+/// terminated.
+///
+/// CHOSEN, not recorded: nobody asked this session to end and its idle timer did not fire —
+/// the cluster it was started on went away under it ([`SessionRecord::end_with_cluster`]) —
+/// so the message names that cause, worded the way this service's other involuntary ends
+/// are and interpolating nothing of the session or of the cluster.
+pub const SESSION_CLUSTER_TERMINATED_REASON: &str = "Terminated because the cluster terminated";
 
 /// Whether a session in `state` is READY — up, and able to accept a client.
 ///
@@ -313,9 +343,19 @@ impl SessionRecord {
     /// sees it terminating rather than already gone. A session the clock still owed a
     /// start to is terminating from here on instead: the request to end it replaces what
     /// was owed.
-    pub fn terminate_at(&mut self, now: SystemTime) {
+    ///
+    /// `reason` is WHY this session is ending, which every end of a session states: the
+    /// caller's own request ([`SESSION_USER_TERMINATION_REASON`]) and the session's idle
+    /// timeout ([`SESSION_IDLE_TIMEOUT_REASON`]) take the same path through here, and are
+    /// told apart by nothing but this message.
+    pub fn terminate_at(&mut self, now: SystemTime, reason: &str) {
         self.session.state = session_state::TERMINATING.to_string();
         self.session.updated_at = Some(timestamp(now));
+        // "A human-readable message describing the most recent state change"
+        // (`Session$StateChangeReason` doc, Smithy model): the cause is stamped on the one
+        // path every end of a session runs through, so no session can report an end without
+        // the reason it took it.
+        self.session.state_change_reason = Some(reason.to_string());
         self.pending_state = Some(PendingSessionState {
             due: now + SESSION_PHASE_SPAN,
             state: session_state::TERMINATED.to_string(),
@@ -335,6 +375,9 @@ impl SessionRecord {
         }
         self.pending_state = None;
         self.session.state = session_state::TERMINATED.to_string();
+        // This end was asked for by nobody and owed by no timer of the session's own, so the
+        // message names the cause that did bring it about.
+        self.session.state_change_reason = Some(SESSION_CLUSTER_TERMINATED_REASON.to_string());
         self.session.updated_at = Some(timestamp(due));
         self.session.ended_at = Some(timestamp(due));
     }
@@ -396,7 +439,7 @@ impl ClusterRecord {
         let ending = record.session.state == session_state::TERMINATING
             || is_terminal_session_state(&record.session.state);
         if !ending {
-            record.terminate_at(now);
+            record.terminate_at(now, SESSION_USER_TERMINATION_REASON);
         }
         Some(record)
     }
@@ -426,10 +469,16 @@ impl ClusterRecord {
     /// configuration overrides, its monitoring configuration, its idle timeout and its tags
     /// — and what belongs to the CLUSTER is read off this record, so a session reports the
     /// release its cluster runs rather than one its request named.
+    ///
+    /// `server_url` is the address of the server a client of this session connects to
+    /// ([`super::session_server_url`]), minted by the operation that is being served because
+    /// it names the address this emulator is reached at. It is held on the record from here
+    /// on and reported by every read of the session.
     pub fn start_session(
         &mut self,
         session_id: String,
         arn: String,
+        server_url: String,
         input: StartSessionInput,
         now: SystemTime,
     ) -> &SessionRecord {
@@ -455,9 +504,10 @@ impl ClusterRecord {
                 engine_configurations: input.engine_configurations,
                 monitoring_configuration: input.monitoring_configuration,
                 session_idle_timeout_in_minutes: input.session_idle_timeout_in_minutes,
-                // No Spark Connect server is run for this session (see the module docs), so
-                // the URL a connect client would dial is reported by nothing here.
-                server_url: None,
+                // "The Spark Connect server URL for the session" (`Session$ServerUrl` doc):
+                // the address of the server a client of this session connects to, reported
+                // for as long as the record lives.
+                server_url: Some(server_url),
                 // Reported only when the session actually carries tags, the way a studio's
                 // are ([`TagSetMut::Optional`]).
                 tags: input.tags.filter(|tags| !tags.is_empty()),
