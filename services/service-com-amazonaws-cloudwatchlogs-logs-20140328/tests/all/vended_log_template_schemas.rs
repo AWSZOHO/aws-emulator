@@ -299,8 +299,8 @@ const ROWS: &[Row] = &[
             ("level", true),
         ],
     },
-    // An AgentCore record: the vended-log envelope the resource attributes it with, the request
-    // it answered, then the OpenTelemetry log record it envelopes.
+    // An AgentCore record: the vended-log envelope the resource attributes it with, the call it
+    // served, then the OpenTelemetry log record it envelopes.
     Row {
         service: "bedrock-agentcore",
         resource_type: "workload-identity",
@@ -310,17 +310,15 @@ const ROWS: &[Row] = &[
             ("resource_arn", true),
             ("resource_id", false),
             ("event_timestamp", true),
-            ("request_id", false),
-            ("operation_name", false),
-            ("operation_type", false),
-            ("start_time", false),
-            ("end_time", false),
-            ("duration_ms", false),
             ("account_id", false),
-            ("request", false),
-            ("response", false),
-            ("trace_id", false),
+            ("request_id", false),
+            ("session_id", false),
             ("span_id", false),
+            ("trace_id", false),
+            ("service_name", false),
+            ("operation", false),
+            ("request_payload", false),
+            ("response_payload", false),
             ("resource", false),
             ("attributes", false),
             ("timeUnixNano", false),

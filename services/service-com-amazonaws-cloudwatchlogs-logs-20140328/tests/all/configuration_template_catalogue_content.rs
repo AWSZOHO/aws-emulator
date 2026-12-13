@@ -203,24 +203,22 @@ const AUTOLOOP_FIELDS: [(&str, bool); 9] = [
 ];
 
 /// The record of an AgentCore resource's logs: the vended-log envelope the resource attributes
-/// its records with, the dimensions of the call it answered, and the OpenTelemetry log record it
+/// its records with, the dimensions of the call it served, and the OpenTelemetry log record it
 /// emitted.
-const AGENTCORE_FIELDS: [(&str, bool); 23] = [
+const AGENTCORE_FIELDS: [(&str, bool); 21] = [
     ("timestamp", false),
     ("resource_arn", true),
     ("resource_id", false),
     ("event_timestamp", true),
-    ("request_id", false),
-    ("operation_name", false),
-    ("operation_type", false),
-    ("start_time", false),
-    ("end_time", false),
-    ("duration_ms", false),
     ("account_id", false),
-    ("request", false),
-    ("response", false),
-    ("trace_id", false),
+    ("request_id", false),
+    ("session_id", false),
     ("span_id", false),
+    ("trace_id", false),
+    ("service_name", false),
+    ("operation", false),
+    ("request_payload", false),
+    ("response_payload", false),
     ("resource", false),
     ("attributes", false),
     ("timeUnixNano", false),

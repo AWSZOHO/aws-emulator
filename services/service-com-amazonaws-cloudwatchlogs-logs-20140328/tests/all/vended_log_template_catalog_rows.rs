@@ -426,8 +426,8 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
                 "level",
             ],
         ),
-        // An AgentCore record: the vended-log envelope the resource attributes it with, the
-        // request it answered, then the OpenTelemetry log record it envelopes. The record's own
+        // An AgentCore record: the vended-log envelope the resource attributes it with, the call
+        // it served, then the OpenTelemetry log record it envelopes. The record's own
         // `timestamp` and the bare `resource_id` are allowed without being delivered by default.
         (
             "bedrock-agentcore",
@@ -436,17 +436,15 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
             &[
                 "resource_arn",
                 "event_timestamp",
-                "request_id",
-                "operation_name",
-                "operation_type",
-                "start_time",
-                "end_time",
-                "duration_ms",
                 "account_id",
-                "request",
-                "response",
-                "trace_id",
+                "request_id",
+                "session_id",
                 "span_id",
+                "trace_id",
+                "service_name",
+                "operation",
+                "request_payload",
+                "response_payload",
                 "resource",
                 "attributes",
                 "timeUnixNano",

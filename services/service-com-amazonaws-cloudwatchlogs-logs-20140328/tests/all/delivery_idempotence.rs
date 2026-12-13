@@ -169,7 +169,7 @@ async fn repeating_a_create_of_one_pair_answers_the_stored_delivery() {
                 // The fields the governing template publishes as allowed ("the allowed fields
                 // that a caller can use in the recordFields parameter"), in the published
                 // order: a selection may name no others.
-                "recordFields": ["eventTimestamp", "queryId", "queryString"],
+                "recordFields": ["event_timestamp", "query_id", "query_text"],
                 // `FieldDelimiter` is `len 0..5`: the maximum.
                 "fieldDelimiter": "|||||",
                 "s3DeliveryConfiguration": {
@@ -179,7 +179,7 @@ async fn repeating_a_create_of_one_pair_answers_the_stored_delivery() {
                 "tags": {"env": "prod", "team": "logs"},
             }),
             json!({
-                "recordFields": ["eventTimestamp", "queryId", "queryString"],
+                "recordFields": ["event_timestamp", "query_id", "query_text"],
                 "fieldDelimiter": "|||||",
                 "s3DeliveryConfiguration": {
                     "suffixPath": "AWSLogs/{account-id}/{source-type}",
@@ -208,7 +208,7 @@ async fn repeating_a_create_of_one_pair_answers_the_stored_delivery() {
             &cwl_destination,
             json!({}),
             json!({
-                "recordFields": ["queryString"],
+                "recordFields": ["query_text"],
                 "fieldDelimiter": "\t",
                 "tags": {"team": "platform"},
             }),
@@ -301,7 +301,7 @@ async fn the_answer_to_a_repeat_is_the_delivery_as_stored() {
         UPDATE,
         &json!({
             "id": id,
-            "recordFields": ["eventTimestamp", "queryString", "status"],
+            "recordFields": ["event_timestamp", "query_text", "status"],
             "fieldDelimiter": ",",
         }),
     )
@@ -309,7 +309,7 @@ async fn the_answer_to_a_repeat_is_the_delivery_as_stored() {
     let updated = delivery(&logs.ok(GET, &json!({"id": id})).await, case);
     assert_eq!(
         updated["recordFields"],
-        json!(["eventTimestamp", "queryString", "status"]),
+        json!(["event_timestamp", "query_text", "status"]),
         "case {case}: the update is reflected by GetDelivery, got {updated:?}"
     );
 
@@ -323,7 +323,7 @@ async fn the_answer_to_a_repeat_is_the_delivery_as_stored() {
         (
             "a repeat naming a configuration of its own",
             json!({
-                "recordFields": ["queryString"],
+                "recordFields": ["query_text"],
                 "fieldDelimiter": "|",
                 "s3DeliveryConfiguration": {"enableHiveCompatiblePath": false},
             }),

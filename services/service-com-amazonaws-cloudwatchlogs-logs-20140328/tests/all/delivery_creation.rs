@@ -131,7 +131,7 @@ async fn a_created_delivery_is_the_one_both_readers_report() {
                 // allowed ("the allowed fields that a caller can use in the recordFields
                 // parameter"), in the published order — here the Insights query logs every
                 // source of this suite is created over: a selection may name no others.
-                "recordFields": ["eventTimestamp", "queryId", "queryString", "status"],
+                "recordFields": ["event_timestamp", "query_id", "query_text", "status"],
                 // `FieldDelimiter` is `len 0..5`: the maximum.
                 "fieldDelimiter": "|||||",
                 "s3DeliveryConfiguration": {

@@ -79,20 +79,32 @@ const MAX_RECORD_FIELDS: usize = 128;
 /// fields that a caller can use in the recordFields parameter" of the template that governs
 /// them, in the published order. Source: `DescribeConfigurationTemplates` for service `logs`,
 /// logType `INSIGHTS_QUERY_LOGS`, resourceType `log-group`. A selection may name no others.
-const PUBLISHED_RECORD_FIELDS: [&str; 13] = [
-    "eventTimestamp",
-    "accountId",
-    "queryId",
-    "queryLanguage",
-    "queryString",
+const PUBLISHED_RECORD_FIELDS: [&str; 25] = [
+    "timestamp",
+    "resource_arn",
+    "resource_id",
+    "event_timestamp",
+    "create_time",
+    "log_type",
+    "query_id",
+    "account_id",
+    "principal_arn",
     "status",
-    "logGroups",
-    "startTime",
-    "endTime",
-    "recordsScanned",
-    "recordsMatched",
-    "bytesScanned",
-    "executionDurationMillis",
+    "bytes_scanned",
+    "records_scanned",
+    "records_matched",
+    "estimated_bytes_skipped",
+    "estimated_records_skipped",
+    "query_duration_ms",
+    "start_time",
+    "end_time",
+    "log_group_names",
+    "log_group_count",
+    "query_text",
+    "error_message",
+    "client_info",
+    "query_source",
+    "query_language",
 ];
 
 /// A delivery source over one log group of this account, as `PutDeliverySource` creates one.
@@ -175,7 +187,7 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
     // tag set, so a case that names one member can show the other two — and the tags — are
     // still what the create left.
     let created_configuration = json!({
-        "recordFields": ["eventTimestamp", "queryId", "queryString"],
+        "recordFields": ["event_timestamp", "query_id", "query_text"],
         "fieldDelimiter": ",",
         "s3DeliveryConfiguration": {
             "suffixPath": "AWSLogs/{account-id}/{service}/{region}",
@@ -199,7 +211,7 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
         ),
         (
             "record fields only",
-            json!({"recordFields": ["eventTimestamp", "queryId", "queryString", "status"]}),
+            json!({"recordFields": ["event_timestamp", "query_id", "query_text", "status"]}),
         ),
         (
             // `RecordFields` is `@length(min: 0)`: the empty list is a list the caller named,
@@ -234,7 +246,7 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
         (
             "all three configuration members at once",
             json!({
-                "recordFields": ["queryString"],
+                "recordFields": ["query_text"],
                 "fieldDelimiter": "\t",
                 "s3DeliveryConfiguration": {
                     "suffixPath": "AWSLogs/{account-id}",
@@ -353,7 +365,7 @@ async fn an_update_naming_a_delivery_this_account_does_not_hold_is_refused() {
         &logs,
         "waf_logs",
         &destination,
-        &json!({"recordFields": ["eventTimestamp", "queryId"], "fieldDelimiter": ","}),
+        &json!({"recordFields": ["event_timestamp", "query_id"], "fieldDelimiter": ","}),
     )
     .await;
     let untouched = fetched(&logs, &id, "the delivery the refusals must not touch").await;

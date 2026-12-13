@@ -47,6 +47,9 @@ const PUT_DESTINATION: &str = "PutDeliveryDestination";
 /// (`smithy_query(query="shape",shape="DeliveryDestinationType")`).
 const OBJECT_DESTINATION_TYPE: &str = "S3";
 const LOG_GROUP_DESTINATION_TYPE: &str = "CWL";
+/// The `DeliveryDestinationType` of a destination that FORWARDS each delivered record, as the
+/// model's enum spells it.
+const STREAM_DESTINATION_TYPE: &str = "FH";
 
 /// The suffix path a sender that partitions its delivered objects by TIME ALONE publishes as its
 /// default: the Region the delivery is made in, then the hour the object covers. Written out here
@@ -235,6 +238,8 @@ async fn provision_destination(logs: &Logs, name: &str, destination_type: &str) 
             .await;
         let (_arn, group_arn) = logs.group_arns(&group).await;
         group_arn
+    } else if destination_type == STREAM_DESTINATION_TYPE {
+        format!("arn:aws:firehose:{REGION}:123456789012:deliverystream/vended-{name}")
     } else {
         format!("arn:aws:s3:::vended-logs-{name}")
     };
@@ -549,5 +554,296 @@ async fn no_published_default_suffix_path_names_the_generic_resource_variable() 
         offering_the_variable > 0,
         "the catalogue goes on offering {GENERIC_RESOURCE_VARIABLE:?} among the suffix path \
          fields a caller may use, got none out of {with_a_default_partition} object layouts"
+    );
+}
+
+/// The record an Amazon Bedrock AgentCore resource's logs and traces are vended as, field by
+/// field in the published order: the envelope that attributes the record to the resource and the
+/// moment it came from, then the call that was served — the account, the request, the session,
+/// span and trace, the service and operation, and the payloads exchanged — then the resource and
+/// attribute documents, and last the OpenTelemetry log record the resource emits.
+///
+/// This is the vocabulary the catalogue publishes for this sender's log types (recorded AWS
+/// behaviour: the model enumerates no template's contents). The record's own ingestion timestamp
+/// and the bare resource id are allowed around it without being delivered by default, so they are
+/// not here.
+const AGENTCORE_VENDED_RECORD: [&str; 19] = [
+    "resource_arn",
+    "event_timestamp",
+    "account_id",
+    "request_id",
+    "session_id",
+    "span_id",
+    "trace_id",
+    "service_name",
+    "operation",
+    "request_payload",
+    "response_payload",
+    "resource",
+    "attributes",
+    "timeUnixNano",
+    "severityNumber",
+    "severityText",
+    "body",
+    "traceId",
+    "spanId",
+];
+
+/// The record a log group's Insights query-execution logs are vended as, field by field in the
+/// published order: the envelope, then the execution itself — when it was created, what kind of
+/// log it is, which query ran and who ran it, how it ended, what it scanned, matched and skipped,
+/// how long it took and over which window, the log groups it read, the query text and the error
+/// it reported, and the client, source and language it came from.
+///
+/// Published for this log type by the sending service (recorded AWS behaviour), like every other
+/// vended record's vocabulary.
+const INSIGHTS_QUERY_VENDED_RECORD: [&str; 23] = [
+    "resource_arn",
+    "event_timestamp",
+    "create_time",
+    "log_type",
+    "query_id",
+    "account_id",
+    "principal_arn",
+    "status",
+    "bytes_scanned",
+    "records_scanned",
+    "records_matched",
+    "estimated_bytes_skipped",
+    "estimated_records_skipped",
+    "query_duration_ms",
+    "start_time",
+    "end_time",
+    "log_group_names",
+    "log_group_count",
+    "query_text",
+    "error_message",
+    "client_info",
+    "query_source",
+    "query_language",
+];
+
+/// The record a VPC route server peer's event logs are vended as: the envelope, then the event —
+/// its kind, its status and the line it reported.
+const ROUTE_SERVER_EVENT_VENDED_RECORD: [&str; 5] = [
+    "resource_arn",
+    "event_timestamp",
+    "type",
+    "status",
+    "message",
+];
+
+/// The member names this service's OWN query reads name a query execution by — `QueryInfo`,
+/// `QueryStatistics` and `GetQueryResults` members — which name the execution for a caller
+/// READING a query rather than naming a field a vended record carries. No published record
+/// vocabulary is derived from them.
+const QUERY_READER_MEMBERS: [&str; 12] = [
+    "queryId",
+    "queryString",
+    "queryLanguage",
+    "logGroups",
+    "logGroupName",
+    "status",
+    "startTime",
+    "endTime",
+    "recordsScanned",
+    "recordsMatched",
+    "bytesScanned",
+    "executionDurationMillis",
+];
+
+/// One row of the published-default table: a sender, the kind of destination its delivery is
+/// pointed at, and the record list the catalogue publishes as that delivery's default.
+struct PublishedDefault {
+    sender: Sender,
+    destination: &'static str,
+    destination_type: &'static str,
+    record_fields: &'static [&'static str],
+}
+
+/// Four rows of one rule, differing in sending service, log type, kind of sending resource, kind
+/// of destination, and the length and vocabulary of the published record: a resource whose logs
+/// are vended as traces to a log group, the same sender's application logs of another kind of
+/// resource written as objects, a log group's query-execution logs written as objects, and a short
+/// event record forwarded to a stream.
+fn published_defaults() -> Vec<PublishedDefault> {
+    vec![
+        PublishedDefault {
+            sender: Sender {
+                label: "an AgentCore runtime's traces to a log group",
+                source: "agentcore-runtime-traces",
+                resource_arn: format!(
+                    "arn:aws:bedrock-agentcore:{REGION}:123456789012:runtime/abcd1234"
+                ),
+                log_type: "TRACES",
+                service: "bedrock-agentcore",
+                resource_type: "runtime",
+            },
+            destination: "agentcore-traces-group",
+            destination_type: LOG_GROUP_DESTINATION_TYPE,
+            record_fields: &AGENTCORE_VENDED_RECORD,
+        },
+        PublishedDefault {
+            sender: Sender {
+                label: "an AgentCore gateway's application logs to a bucket",
+                source: "agentcore-gateway-logs",
+                resource_arn: format!(
+                    "arn:aws:bedrock-agentcore:{REGION}:123456789012:gateway/gw-abc123"
+                ),
+                log_type: "APPLICATION_LOGS",
+                service: "bedrock-agentcore",
+                resource_type: "gateway",
+            },
+            destination: "agentcore-logs-bucket",
+            destination_type: OBJECT_DESTINATION_TYPE,
+            record_fields: &AGENTCORE_VENDED_RECORD,
+        },
+        PublishedDefault {
+            sender: Sender {
+                label: "a log group's Insights query logs to a bucket",
+                source: "insights-query-defaults",
+                resource_arn: format!("arn:aws:logs:{REGION}:123456789012:log-group:*"),
+                log_type: "INSIGHTS_QUERY_LOGS",
+                service: "logs",
+                resource_type: "log-group",
+            },
+            destination: "insights-query-bucket",
+            destination_type: OBJECT_DESTINATION_TYPE,
+            record_fields: &INSIGHTS_QUERY_VENDED_RECORD,
+        },
+        PublishedDefault {
+            sender: Sender {
+                label: "a VPC route server peer's event logs to a stream",
+                source: "route-server-peer-defaults",
+                resource_arn: format!(
+                    "arn:aws:ec2:{REGION}:123456789012:route-server-peer/rsp-abc123"
+                ),
+                log_type: "EVENT_LOGS",
+                service: "ec2",
+                resource_type: "route-server-peer",
+            },
+            destination: "route-server-stream",
+            destination_type: STREAM_DESTINATION_TYPE,
+            record_fields: &ROUTE_SERVER_EVENT_VENDED_RECORD,
+        },
+    ]
+}
+
+/// A delivery created without `recordFields` carries the record its SENDER publishes for these
+/// logs — element for element and in the published order — which is the list the governing
+/// template reports as `defaultDeliveryConfigValues.recordFields`, and the one both readers of
+/// the delivery report.
+#[tokio::test]
+async fn a_delivery_created_without_record_fields_carries_the_published_record() {
+    let logs = Logs::new();
+
+    for row in published_defaults() {
+        let case = row.sender.label;
+        let published: Vec<String> = row
+            .record_fields
+            .iter()
+            .map(|field| (*field).to_string())
+            .collect();
+
+        provision_source(&logs, &row.sender).await;
+        let destination_arn =
+            provision_destination(&logs, row.destination, row.destination_type).await;
+        let created = create_unconfigured(&logs, case, row.sender.source, &destination_arn).await;
+
+        let reported = record_fields(case, &created);
+        assert_eq!(
+            reported, published,
+            "case {case}: expected the published record {published:?}, got {reported:?}"
+        );
+
+        // The same list is what the governing template publishes as the default, so the delivery's
+        // defaults and the catalogue can never disagree.
+        let governing = template(&logs, &row.sender, row.destination_type).await;
+        let template_default = governing
+            .get("defaultDeliveryConfigValues")
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            strings(case, &template_default, "recordFields"),
+            published,
+            "case {case}: the catalogue publishes this record as the default, got \
+             {template_default}"
+        );
+
+        // Every one of them is a field the same template allows a caller to restate: a default a
+        // caller cannot restate is no default.
+        let allowed: Vec<String> = governing
+            .get("allowedFields")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| {
+                panic!("case {case}: a template carries allowedFields, got {governing}")
+            })
+            .iter()
+            .map(|field| field["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        for field in &published {
+            assert!(
+                allowed.contains(field),
+                "case {case}: the default field {field:?} is one the template allows, got \
+                 {allowed:?}"
+            );
+        }
+
+        // The round trip: the read reports the delivery the create reported.
+        let id = created["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: a created delivery carries an id, got {created}"))
+            .to_string();
+        let read = delivery(case, GET, &logs.ok(GET, &json!({"id": id})).await);
+        assert_eq!(
+            record_fields(case, &read),
+            published,
+            "case {case}: {GET} must report the list the create reported, got {read}"
+        );
+        assert_eq!(
+            read, created,
+            "case {case}: {GET} must report the delivery the create reported, got {read}"
+        );
+    }
+}
+
+/// The record a log group's query-execution logs are vended as is the SENDER's published
+/// vocabulary, not the member names this service's own query reads use: a consumer that keys the
+/// delivered layout off `recordFields` reads the published names.
+#[tokio::test]
+async fn the_vended_query_record_is_not_the_query_reader_vocabulary() {
+    let logs = Logs::new();
+    let rows = published_defaults();
+    let row = rows
+        .into_iter()
+        .find(|row| row.sender.service == "logs")
+        .expect("the table carries the query-log sender");
+    let case = row.sender.label;
+
+    provision_source(&logs, &row.sender).await;
+    let destination_arn = provision_destination(&logs, row.destination, row.destination_type).await;
+    let created = create_unconfigured(&logs, case, row.sender.source, &destination_arn).await;
+    let reported = record_fields(case, &created);
+
+    for member in QUERY_READER_MEMBERS {
+        // `status` is a name BOTH vocabularies use, so it says nothing about which one the
+        // delivery carries; every other reader member names no field of the vended record.
+        if member == "status" {
+            continue;
+        }
+        assert!(
+            !reported.iter().any(|field| field == member),
+            "case {case}: {member:?} is a member of this service's own query reads, not a field \
+             a vended record carries, got {reported:?}"
+        );
+    }
+    // The published record is what it carries instead.
+    let published: Vec<String> = INSIGHTS_QUERY_VENDED_RECORD
+        .iter()
+        .map(|field| (*field).to_string())
+        .collect();
+    assert_eq!(
+        reported, published,
+        "case {case}: expected the published record {published:?}, got {reported:?}"
     );
 }

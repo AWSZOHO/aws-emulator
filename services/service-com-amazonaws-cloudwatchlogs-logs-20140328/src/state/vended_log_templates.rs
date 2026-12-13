@@ -426,12 +426,15 @@ const BEDROCK_EVENT_FIELDS: &[TemplateField] = &[
 /// the id of the resource that sent it and the instant of the event, with the ARN and the
 /// instant MANDATORY because this sender attributes every record it sends with them
 /// ([`VENDED_LOG_ENVELOPE_FIELDS`]) — widened with the
-/// dimensions an agent call is identified by:
-/// the request it answered — its id, the operation's name and kind, when it started and ended
-/// and how long it took — the account it ran in, the payloads it exchanged, the trace and span
-/// it belongs to, and the resource and attribute documents the call carried. The record closes
-/// with the OpenTelemetry log record the resource emits, because an AgentCore record carries
-/// both the envelope and the telemetry item it envelopes.
+/// dimensions an agent call is identified by: the account it ran in, the request it answered,
+/// the session, span and trace it belongs to, the service and operation that served it, the
+/// payloads it exchanged, and the resource and attribute documents the call carried. The record
+/// closes with the OpenTelemetry log record the resource emits, because an AgentCore record
+/// carries both the envelope and the telemetry item it envelopes.
+///
+/// The names and their order are this sender's own published data (recorded AWS behaviour: the
+/// model enumerates no template's contents), like every other row's field family here — they are
+/// never derived from the members of this service's own shapes.
 ///
 /// Only the ARN of the sending resource and the instant of the event are mandatory: every other
 /// field is one a particular call has to report, so a delivery that names a subset of them is
@@ -441,17 +444,15 @@ const AGENTCORE_FIELDS: &[TemplateField] = &[
     ("resource_arn", true),
     ("resource_id", false),
     ("event_timestamp", true),
-    ("request_id", false),
-    ("operation_name", false),
-    ("operation_type", false),
-    ("start_time", false),
-    ("end_time", false),
-    ("duration_ms", false),
     ("account_id", false),
-    ("request", false),
-    ("response", false),
-    ("trace_id", false),
+    ("request_id", false),
+    ("session_id", false),
     ("span_id", false),
+    ("trace_id", false),
+    ("service_name", false),
+    ("operation", false),
+    ("request_payload", false),
+    ("response_payload", false),
     ("resource", false),
     ("attributes", false),
     ("timeUnixNano", false),
@@ -778,22 +779,46 @@ const WAF_FIELDS: &[TemplateField] = &[
     ("labels", false),
 ];
 
-/// The record schema of a CloudWatch Logs Insights query-execution log: the query that ran,
-/// its instant and its identity mandatory, its statistics optional.
+/// The record schema of a CloudWatch Logs Insights query-execution log, as the sender publishes
+/// it FOR A VENDED-LOG DELIVERY: the vended-log envelope the log group's records are attributed
+/// by — the record's own ingestion timestamp, the ARN and the bare id of the log group whose
+/// queries were run, and the instant of the event, with the ARN and the instant MANDATORY
+/// ([`VENDED_LOG_ENVELOPE_FIELDS`]) — then the query execution itself: when it was created, what
+/// kind of log it is, which query it was and who ran it, how it ended, what it scanned, matched
+/// and skipped, how long it took and over which window, the log groups it read, the query text
+/// and the error it reported, and the client, source and language it came from.
+///
+/// This vocabulary is the SENDER's published one, in snake case like every other vended record's
+/// (recorded AWS behaviour: the model enumerates no template's contents) — it is NOT the member
+/// vocabulary of this service's own `QueryInfo`, `QueryStatistics` or `GetQueryResults` shapes,
+/// which name the same execution for a query READER rather than naming a field a delivery
+/// carries.
 const INSIGHTS_QUERY_FIELDS: &[TemplateField] = &[
-    ("eventTimestamp", true),
-    ("accountId", false),
-    ("queryId", true),
-    ("queryLanguage", false),
-    ("queryString", true),
+    ("timestamp", false),
+    ("resource_arn", true),
+    ("resource_id", false),
+    ("event_timestamp", true),
+    ("create_time", false),
+    ("log_type", false),
+    ("query_id", false),
+    ("account_id", false),
+    ("principal_arn", false),
     ("status", false),
-    ("logGroups", false),
-    ("startTime", false),
-    ("endTime", false),
-    ("recordsScanned", false),
-    ("recordsMatched", false),
-    ("bytesScanned", false),
-    ("executionDurationMillis", false),
+    ("bytes_scanned", false),
+    ("records_scanned", false),
+    ("records_matched", false),
+    ("estimated_bytes_skipped", false),
+    ("estimated_records_skipped", false),
+    ("query_duration_ms", false),
+    ("start_time", false),
+    ("end_time", false),
+    ("log_group_names", false),
+    ("log_group_count", false),
+    ("query_text", false),
+    ("error_message", false),
+    ("client_info", false),
+    ("query_source", false),
+    ("query_language", false),
 ];
 
 /// The record schema of an S3 bucket's server access logs, as the sender publishes it FOR A

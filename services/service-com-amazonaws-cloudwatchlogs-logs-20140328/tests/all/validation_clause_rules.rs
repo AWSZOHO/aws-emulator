@@ -664,7 +664,7 @@ async fn a_repeated_record_field_is_refused_by_the_create_and_the_update() {
             &json!({
                 "deliverySourceName": "clause-source",
                 "deliveryDestinationArn": &destination_arn,
-                "recordFields": ["eventTimestamp", "queryString"],
+                "recordFields": ["event_timestamp", "query_text"],
             }),
         )
         .await;
@@ -678,7 +678,7 @@ async fn a_repeated_record_field_is_refused_by_the_create_and_the_update() {
     let (code, message) = logs
         .refusal(
             "UpdateDeliveryConfiguration",
-            &json!({"id": &id, "recordFields": ["queryString", "queryString"]}),
+            &json!({"id": &id, "recordFields": ["query_text", "query_text"]}),
         )
         .await;
     assert_eq!(
