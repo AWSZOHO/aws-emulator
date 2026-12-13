@@ -166,7 +166,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeTrialOutput {
             trial_name: Some(trial.name.clone()),
             trial_arn: Some(trial.arn.clone()),
-            display_name: trial.display_name.clone(),
+            // The display name as stored: the create resolved an absent one to the
+            // trial's own name, which is what the service displays.
+            display_name: Some(trial.display_name.clone()),
             experiment_name: Some(trial.experiment_name.clone()),
             // `TrialSource` names the job a trial was created from; a trial created
             // through `CreateTrial` has none, which is what the real service reports.

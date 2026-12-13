@@ -215,7 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Trial {
                 name: input.trial_name.clone(),
                 arn: arn.clone(),
-                display_name: input.display_name,
+                display_name: input
+                    .display_name
+                    // "If DisplayName isn't specified, TrialName is displayed": the
+                    // displayed name is resolved HERE, so every later reader reports one
+                    // whether or not this request carried it.
+                    .unwrap_or_else(|| input.trial_name.clone()),
                 // The experiment this trial belongs to, spelled as the experiment record
                 // holds it rather than as this request wrote it.
                 experiment_name,

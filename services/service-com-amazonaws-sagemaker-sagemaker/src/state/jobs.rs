@@ -1134,7 +1134,11 @@ impl HyperParameterTuningJob {
 pub struct Trial {
     pub name: String,
     pub arn: String,
-    pub display_name: Option<String>,
+    /// Never `None`: `DisplayName`'s model doc says "If DisplayName isn't specified,
+    /// TrialName is displayed", so a create without one stores the name — the same way
+    /// [`Experiment`] and [`TrialComponent`] resolve theirs, so every reader of a trial
+    /// reports a display name whether or not the create carried one.
+    pub display_name: String,
     pub experiment_name: String,
     pub metadata_properties: Option<MetadataProperties>,
     pub tags: Vec<Tag>,

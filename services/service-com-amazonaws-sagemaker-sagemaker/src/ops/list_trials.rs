@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTrials
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTrials`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTrials::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the account's trials out of `crate::state` — the records
+//! `CreateTrial` stored — filtered, sorted and paginated as the model documents, and
+//! writes nothing. An `ExperimentName` or `TrialComponentName` filter naming no stored
+//! record is refused with the modelled `ResourceNotFound` rather than answered with an
+//! empty page. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -141,6 +137,18 @@ impl<Eng> ListTrials<Eng> {
     }
 }
 
+/// `MaxResults`' documented default for this operation ("The maximum number of trials to
+/// return in the response. The default value is 10."), applied when the caller sends none.
+/// An explicit `MaxResults` is still capped by [`crate::state::MAX_PAGE_SIZE`].
+///
+/// `SortBy`'s and `SortOrder`'s documented defaults are [`crate::state::DEFAULT_SORT_BY`]
+/// and [`crate::state::DEFAULT_SORT_ORDER`] ("The property used to sort results. The
+/// default value is CreationTime." / "The sort order. The default value is Descending."),
+/// shared with the service's other listings; the accepted value sets are the generated
+/// `*_VALUES` slices in `super::types`, so a refusal stays in step with the model rather
+/// than with a transcription of it.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListTrials<Eng>
 {
@@ -158,18 +166,193 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTrials` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTrialsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTrials"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !SORT_TRIALS_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                SORT_TRIALS_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        let after = input.created_after.map(crate::state::timestamp_key);
+        let before = input.created_before.map(crate::state::timestamp_key);
+
+        let store = state.lock();
+        // A filter that NAMES a resource of this service is resolved before anything is
+        // reported: `ExperimentName` and `TrialComponentName` each name one record of this
+        // account, so a name no record answers to is a request about a resource that does
+        // not exist, refused with the modelled `ResourceNotFound` and the sentence every
+        // other reader of that resource states — never answered with an empty page, which
+        // is the answer for a resource that exists and holds no trial. Neither member rules
+        // the other out (unlike `ListTrialComponents`', whose docs say so), so a request
+        // carrying both selects the trials both admit.
+        let region = crate::state::request_region(ctx);
+        if let Some(experiment) = input.experiment_name.as_deref() {
+            if store.experiment(experiment).is_none() {
+                return Err(ListTrialsErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::experiment_does_not_exist(&region, experiment)),
+                })
+                .into());
+            }
+        }
+        if let Some(component) = input.trial_component_name.as_deref() {
+            if !store
+                .trial_components
+                .contains_key(&crate::state::entity_key(component))
+            {
+                return Err(ListTrialsErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::trial_component_does_not_exist(
+                        &region, component,
+                    )),
+                })
+                .into());
+            }
+        }
+        // The store keys each filter admits, intersected: a request carrying both filters
+        // reports the trials that satisfy both, and one carrying neither leaves every trial
+        // in the account a candidate. A filter naming a stored experiment with no trials, or
+        // a stored component attached to none, admits nothing — the resource it names was
+        // resolved above, so an empty page here reports a resource that exists and holds
+        // nothing.
+        let admitted: Option<::std::collections::BTreeSet<String>> = match (
+            // "only trials that are part of the specified experiment": a trial names the
+            // experiment it belongs to.
+            input
+                .experiment_name
+                .as_deref()
+                .map(|experiment| store.trial_keys_in_experiment(experiment)),
+            // "only trials that are associated with the specified trial component": the
+            // attachments `AssociateTrialComponent` records, read from the component's side.
+            input.trial_component_name.as_deref().map(|component| {
+                store.trial_keys_holding_trial_component(&crate::state::entity_key(component))
+            }),
+        ) {
+            (Some(of_experiment), Some(holding_component)) => Some(
+                of_experiment
+                    .intersection(&holding_component)
+                    .cloned()
+                    .collect(),
+            ),
+            (Some(only), None) | (None, Some(only)) => Some(only),
+            (None, None) => None,
+        };
+
+        // "Lists the trials in your ACCOUNT": the store is keyed by the account-unique
+        // `TrialName`, so the listing reports the account's trials whatever Region each was
+        // created in, exactly as `DescribeTrial` resolves one of them from any Region.
+        let mut matching: Vec<((i64, u32), &crate::state::Trial)> = store
+            .trials
+            .iter()
+            .filter(|(key, _)| {
+                admitted
+                    .as_ref()
+                    .is_none_or(|admitted| admitted.contains(*key))
+            })
+            // The creation instant as the comparable key both the bounds and the sort read,
+            // computed once per trial rather than once per comparison.
+            .map(|(_, trial)| {
+                (
+                    crate::state::timestamp_key(crate::state::timestamp(trial.creation_time)),
+                    trial,
+                )
+            })
+            .filter(|(created, _)| {
+                // "created after" / "created before" are applied inclusively, the way this
+                // service's other listings apply their creation bounds, so a bound naming a
+                // stored instant exactly still selects the trial carrying it.
+                after.is_none_or(|bound| *created >= bound)
+                    && before.is_none_or(|bound| *created <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `TrialName` ascending
+        // in both directions — the name is unique in the account, so it orders two trials
+        // created in the same instant the same way whichever way the page is sorted, and a
+        // `NextToken` resolved against a freshly computed result set lands on the same
+        // boundary.
+        matching.sort_by(|(left_created, left), (right_created, right)| {
+            let by_key = match sort_by {
+                "Name" => left.name.cmp(&right.name),
+                _ => left_created.cmp(right_created),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|(_, trial)| trial.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // An absent `MaxResults` takes this operation's documented default of 10; an
+        // explicit one is capped by the service's own ceiling, so no single call can
+        // serialise the whole store. The token below is emitted whenever anything is left,
+        // so a paginating client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_MAX_RESULTS, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some((_, last)) if end < matching.len() => {
+                Some(crate::state::encode_page_token(&last.name))
+            }
+            _ => None,
+        };
+
+        Ok(ListTrialsOutput {
+            // The member is always present, the empty list included: a listing that selects
+            // nothing answers an empty list rather than omitting the member.
+            trial_summaries: Some(
+                page.iter()
+                    .map(|(_, trial)| TrialSummary {
+                        trial_name: Some(trial.name.clone()),
+                        trial_arn: Some(trial.arn.clone()),
+                        // The display name as stored: the create resolved an absent one to
+                        // the trial's own name, so a summary and `DescribeTrial` report the
+                        // same value for one trial.
+                        display_name: Some(trial.display_name.clone()),
+                        // `TrialSource` names the job a trial was created FROM; a trial
+                        // created through `CreateTrial` has none, which is what
+                        // `DescribeTrial` reports for the same trial.
+                        trial_source: None,
+                        creation_time: Some(crate::state::timestamp(trial.creation_time)),
+                        last_modified_time: Some(crate::state::timestamp(
+                            trial.last_modified_time,
+                        )),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

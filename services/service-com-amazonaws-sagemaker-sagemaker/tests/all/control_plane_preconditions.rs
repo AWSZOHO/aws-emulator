@@ -505,9 +505,14 @@ async fn a_created_trial_reads_back_through_describe_trial() {
             Some(expected_arn.as_str()),
             "case {trial}: DescribeTrial must replay the ARN, got {described}"
         );
+        // `DisplayName`'s doc: "If DisplayName isn't specified, TrialName is displayed", so
+        // a create without one reads back displaying the trial's own name.
         assert_eq!(
-            described.get("DisplayName"),
-            extra.get("DisplayName"),
+            described.get("DisplayName").and_then(Value::as_str),
+            extra
+                .get("DisplayName")
+                .and_then(Value::as_str)
+                .or(Some(*trial)),
             "case {trial}: DescribeTrial must replay DisplayName, got {described}"
         );
         assert_eq!(

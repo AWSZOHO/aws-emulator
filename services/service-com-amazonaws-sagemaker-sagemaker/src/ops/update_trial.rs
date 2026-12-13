@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only the member the request CARRIES is applied: an absent `DisplayName` leaves
         // the stored one exactly as it was.
         if let Some(display_name) = input.display_name {
-            trial.display_name = Some(display_name);
+            trial.display_name = display_name;
         }
         // This call is a mutation, so `LastModifiedTime` moves to now and `LastModifiedBy`
         // becomes the identity behind this call, even when the request carried no member

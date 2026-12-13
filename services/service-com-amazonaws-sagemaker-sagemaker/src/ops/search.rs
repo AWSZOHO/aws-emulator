@@ -1083,13 +1083,9 @@ fn trial_entity(
     Trial {
         trial_name: Some(trial.name.clone()),
         trial_arn: Some(trial.arn.clone()),
-        // "If DisplayName isn't specified, TrialName is displayed."
-        display_name: Some(
-            trial
-                .display_name
-                .clone()
-                .unwrap_or_else(|| trial.name.clone()),
-        ),
+        // "If DisplayName isn't specified, TrialName is displayed." — resolved by the
+        // create, so the stored value is what every reader reports.
+        display_name: Some(trial.display_name.clone()),
         experiment_name: Some(trial.experiment_name.clone()),
         creation_time: Some(crate::state::timestamp(trial.creation_time)),
         created_by: Some(trial.created_by.clone()),

@@ -327,10 +327,12 @@ async fn update_trial_applies_the_display_name_and_leaves_the_rest() {
             Some("Initial".to_string()),
         ),
         (
+            // With no `DisplayName` at create the trial's own name is displayed, and the
+            // update carried nothing to change it.
             "an-update-carrying-nothing-on-a-trial-that-has-no-display-name",
             json!({}),
             json!({}),
-            None,
+            Some("an-update-carrying-nothing-on-a-trial-that-has-no-display-name".to_string()),
         ),
     ];
 
