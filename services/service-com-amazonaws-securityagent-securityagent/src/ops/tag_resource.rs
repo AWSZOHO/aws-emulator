@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds the request's tags to the resource `resourceArn` names: a MERGE into the tag map
+//! stored ON that resource's own record (`crate::state::tags`), so a key the resource
+//! already carries takes the new value and every key the request does not name is left as
+//! it was.
 //!
 //! ## Shape of an operation
 //!
@@ -56,6 +52,24 @@
 //! * `resourceArn` (ResourceArn) **required** — The Amazon Resource Name (ARN) of the
 //!   resource to tag.
 //! * `tags` (TagMap) **required** — The tags to add to the resource.
+//!
+//! ## Refusals
+//!
+//! `TagResource` declares no errors of its own
+//! (`smithy_query(query="operation",operation="TagResource")`), and the two refusals this
+//! surface answers for a `resourceArn` are not errors of this model at all: the three
+//! `/tags/{resourceArn}` operations are served by the resource-tagging layer in front of
+//! this service, which refuses a `resourceArn` it cannot read as an ARN and an ARN that
+//! names no resource in its OWN error classes (`crate::scaffolded::Scaffolded::Tagging`,
+//! over the shared `::service_common::tagging_refusal`). Either way nothing is stored, so
+//! a tag can never be written to a resource that does not exist.
+//!
+//! A merge that would leave the resource carrying more tags than one may hold
+//! (`crate::state::MAX_RESOURCE_TAGS`) is the service's own refusal, the modelled
+//! `ValidationException` (HTTP 400) naming the member, and is also answered before
+//! anything is written. `TagMap` carries no `@length` in the model and the corpus records
+//! no such refusal, so the SENTENCE is this emulator's own — the template every other
+//! client-input refusal of this crate states — and a later recording may correct it.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -68,12 +82,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `TagResourceError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#TagResource")]
+// here — hence the `TagResourceError` alias below.
+//
+// `TagResource` lists no errors of its own, so the two service-wide shapes this handler
+// needs are widened in with `extra_errors`: `ValidationException` (HTTP 400, carrying the
+// `fieldList` a real client reads) and `InternalServerException` (HTTP 500). The two
+// refusals of the tagging layer itself are no shapes of this model and travel in the error
+// channel below instead.
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#TagResource",
+    extra_errors = ["InternalServerException", "ValidationException"]
+)]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
+    InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -127,18 +150,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            TagResourceErrorModeled::InternalServerException(InternalServerException {
+                message: "the agent space store is unavailable".to_string(),
+            })
+        })?;
+
+        // A `resourceArn` that is not an ARN at all is a value the caller has to correct,
+        // and the layer that fronts this tagging surface states so in its own fixed
+        // sentence — before any resource is looked up, and so before anything is written.
+        if ::service_common::arn::parse(&input.resource_arn).is_none() {
+            return Err(crate::scaffolded::Scaffolded::malformed_resource_arn());
+        }
+
+        let mut state = state.lock();
+        let Some(tags) = state.resource_tags_mut(&input.resource_arn) else {
+            // The tagging layer's own refusal of an ARN it resolved to no resource. The
+            // store is untouched: a refused call writes no tag, and no resource comes into
+            // being because one was tagged.
+            return Err(crate::scaffolded::Scaffolded::tagged_resource_not_found());
+        };
+
+        // A MERGE into the resource's own tag map, never a replacement of it: a key the
+        // request names is written — taking the new value when the resource already
+        // carried that key — and a key it does not name keeps the value it had. So
+        // tagging one key is not an untagging of the others, and replaying the same
+        // request leaves the resource in the same state.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // How many tags the merge would leave on the resource is decided BEFORE any of
+        // them is written, so a request past the bound stores none of its tags rather than
+        // half of them.
+        let fresh = input
+            .tags
+            .keys()
+            .filter(|key| !tags.contains_key(*key))
+            .count();
+        if tags.len() + fresh > crate::state::MAX_RESOURCE_TAGS {
+            let limit = crate::state::MAX_RESOURCE_TAGS;
+            return Err(invalid(
+                "tags",
+                &format!("resource must have at most {limit} tags"),
+            ));
+        }
+        for (key, value) in input.tags {
+            tags.insert(key, value);
+        }
+
+        // "Adds tags to a resource": the operation's output models no member at all
+        // (HTTP 204), so the write above is the whole answer and the tags it left are read
+        // back through `ListTagsForResource`.
+        Ok(TagResourceOutput {})
     }
+}
+
+/// The modelled `ValidationException` (HTTP 400) for a request member this service
+/// refuses, naming the member in the `fieldList` a real client reads and in the message
+/// this service's own client-input refusals carry.
+fn invalid(path: &str, violation: &str) -> TagResourceError {
+    TagResourceErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "1 validation error detected: value for '{path}' failed to satisfy \
+             constraint: {violation}"
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: violation.to_string(),
+        }]),
+    })
+    .into()
 }

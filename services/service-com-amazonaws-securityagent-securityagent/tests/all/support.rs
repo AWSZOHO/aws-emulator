@@ -3,12 +3,14 @@
 //! Not a suite of its own: the wire harness every suite in this crate shares, reached
 //! as `crate::support`.
 //!
-//! Every call goes through the real `MultiServiceRouter` the emulator boots, as a
-//! `restJson1` `POST /<OperationName>` with a JSON body signed for the `securityagent`
-//! signing name (sources: this crate's `OPERATIONS.md` "Wire protocol" section and the
-//! per-operation `Route` lines). So nothing driven through here can pass against a
-//! handler that answers a canned body: a value must come back out of the shared store
-//! through a read before a case counts.
+//! Every call goes through the real `MultiServiceRouter` the emulator boots, signed for
+//! the `securityagent` signing name: as the `restJson1` `POST /<OperationName>` with a
+//! JSON body most of this service's operations are bound to, or — through
+//! [`call_route`] — as the method and URI the model binds an operation that is not
+//! (sources: this crate's `OPERATIONS.md` "Wire protocol" section and the per-operation
+//! `Route` lines). So nothing driven through here can pass against a handler that
+//! answers a canned body: a value must come back out of the shared store through a read
+//! before a case counts.
 
 use std::sync::Arc;
 
@@ -54,10 +56,53 @@ pub async fn call_in(
     operation: &str,
     body: &Value,
 ) -> Answer {
+    request_in(router, region, "POST", &format!("/{operation}"), Some(body)).await
+}
+
+/// The same, for an operation this service's model binds to a method and a URI of its
+/// own rather than to `POST /<OperationName>`: the tagging operations are
+/// `GET|POST|DELETE /tags/{resourceArn}` (source: this crate's `OPERATIONS.md` "Route"
+/// lines), so a case that drives one sends the request its model routes.
+///
+/// `target` is the path, with any query string, as the client sends it — every segment
+/// already encoded ([`encoded_uri_component`]).
+pub async fn call_route(
+    router: &MultiServiceRouter,
+    method: &str,
+    target: &str,
+    body: Option<&Value>,
+) -> Answer {
+    request_in(router, "us-east-1", method, target, body).await
+}
+
+/// `value` as ONE encoded URI component: every byte outside the RFC 3986 unreserved set
+/// (`A-Z a-z 0-9 - . _ ~`) percent-encoded, which is how an AWS SDK renders a non-greedy
+/// `@httpLabel` or an `@httpQuery` value — so the `:` and `/` of an ARN travel inside a
+/// single path segment instead of splitting it.
+pub fn encoded_uri_component(value: &str) -> String {
+    percent_encoding::utf8_percent_encode(value, COMPONENT).to_string()
+}
+
+/// Everything but RFC 3986's unreserved characters, which is what an SDK leaves literal in
+/// one URI component.
+const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// One signed request to `target`, the one path every call above goes through.
+async fn request_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    method: &str,
+    target: &str,
+    body: Option<&Value>,
+) -> Answer {
     let request = http::Request::builder()
-        .method("POST")
+        .method(method)
         .uri(format!(
-            "https://securityagent.{region}.amazonaws.com/{operation}"
+            "https://securityagent.{region}.amazonaws.com{target}"
         ))
         .header("host", format!("securityagent.{region}.amazonaws.com"))
         .header("content-type", "application/json")
@@ -69,9 +114,10 @@ pub async fn call_in(
                  SignedHeaders=host, Signature=0000"
             ),
         )
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
+        .body(bytes::Bytes::from(match body {
+            Some(body) => serde_json::to_vec(body).expect("the request body serializes"),
+            None => Vec::new(),
+        }))
         .expect("a well-formed request");
 
     let response = router.dispatch(request).await;
@@ -88,7 +134,7 @@ pub async fn call_in(
     } else {
         serde_json::from_slice(&raw).unwrap_or_else(|e| {
             panic!(
-                "{operation} answered a body that is not JSON ({e}): {}",
+                "{method} {target} answered a body that is not JSON ({e}): {}",
                 String::from_utf8_lossy(&raw)
             )
         })

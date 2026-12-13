@@ -43,6 +43,9 @@ emulator-core-build-support = { workspace = true }
 # One integration-test target rooted at `tests/all/main.rs`: `automod::dir!` declares
 # one module per `tests/all/<name>.rs`, so a new suite is a new file and nothing else.
 automod = { workspace = true }
+# Percent-encodes the ARN a suite addresses through an `@httpLabel` path segment, the way
+# an SDK sends one.
+percent-encoding = "2.3"
 # `time` for the suites that wait out a span the service's own clock owes — a target
 # domain's ownership check settles that long after the call that starts it.
 tokio = { workspace = true, features = ["time"] }

@@ -16,6 +16,12 @@
 //! and `BatchGetAgentSpaces` — and every agent space operation implemented after them —
 //! read ONE copy of each agent space.
 //!
+//! The tags of a resource live ON that resource's record (its `tags` map), never in a
+//! store of their own, so `TagResource`, `UntagResource` and `ListTagsForResource` read
+//! and write the same tags the resource's create persisted and a resource's tags go away
+//! with it; `mod tags` below is only how a `resourceArn` names the record that holds
+//! them.
+//!
 //! The artifacts uploaded into an agent space live here too, keyed by their own id and
 //! carrying the id of the space that holds them, so `AddArtifact` writes one record and
 //! `GetArtifact` — and every artifact operation implemented after it — reads back THAT
@@ -94,6 +100,13 @@ pub use code_review_jobs::*;
 mod pentests;
 
 pub use pentests::*;
+
+/// How a `resourceArn` names the resource whose tags the tagging API reads and writes.
+/// Re-exported, so a handler reaches it through this one module like every other
+/// resource of this service.
+mod tags;
+
+pub use tags::*;
 
 use crate::ops::types::{
     AWSResources, AgentSpace, ApplicationSummary, Artifact, ArtifactMetadataItem, ArtifactSummary,
@@ -697,8 +710,10 @@ pub struct Application {
     pub role_arn: Option<String>,
     pub default_kms_key_id: Option<String>,
     pub idc_configuration: Option<IdcConfig>,
-    /// The tags supplied at create time, persisted so the tagging operations have
-    /// state to read once they are implemented.
+    /// The tags supplied at create time. The tagging API resolves a resource by the ARN
+    /// this service minted for it and this record carries none, so nothing has reached
+    /// these since the create (see
+    /// [`ComAmazonawsSecurityagentSecurityagentState::resource_tags`]).
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
 }
@@ -736,9 +751,11 @@ pub struct AgentSpaceRecord {
     pub target_domain_ids: Option<Vec<String>>,
     pub code_review_settings: Option<CodeReviewSettings>,
     pub kms_key_id: Option<String>,
-    /// The tags supplied at create time, persisted so the tagging operations have
-    /// state to read once they are implemented. `tags` is not a member of any agent
-    /// space response shape, so it is never projected below.
+    /// The tags of this agent space: the ones supplied at create time, as
+    /// `TagResource` and `UntagResource` have left them since. `tags` is not a member of
+    /// any agent space response shape, so it is never projected below — the one operation
+    /// that reports it is `ListTagsForResource`, which reaches this map through
+    /// [`ComAmazonawsSecurityagentSecurityagentState::resource_tags`].
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -1007,8 +1024,10 @@ pub struct SecurityRequirementPack {
     /// while no import has been started for it.
     pub import_status: Option<String>,
     pub kms_key_id: Option<String>,
-    /// The tags supplied at create time, persisted so the tagging operations have
-    /// state to read once they are implemented.
+    /// The tags supplied at create time. The tagging API resolves a resource by the ARN
+    /// this service minted for it and this record carries none, so nothing has reached
+    /// these since the create (see
+    /// [`ComAmazonawsSecurityagentSecurityagentState::resource_tags`]).
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -1430,8 +1449,10 @@ pub struct TargetDomainRecord {
     /// Stored, not recomputed per read, so every projection of the record carries the
     /// same token.
     pub verification_token: String,
-    /// The tags supplied at create time, persisted so the tagging operations have
-    /// state to read once they are implemented.
+    /// The tags supplied at create time. The tagging API resolves a resource by the ARN
+    /// this service minted for it and this record carries none, so nothing has reached
+    /// these since the create (see
+    /// [`ComAmazonawsSecurityagentSecurityagentState::resource_tags`]).
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     /// When this record last changed. At registration it is the creation instant; a
