@@ -162,14 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Stored as the caller gave it, except for the engine version: that member is
         // documented read-only on this operation, so it is resolved here rather than
-        // echoed, and every later read reports this one resolution. A request that carried
-        // no configuration AT ALL does not create a workgroup with nothing configured: it
-        // gets Athena's own default configuration
-        // (`crate::state::default_work_group_configuration`), which is then this
-        // workgroup's configuration like any other.
-        let mut configuration = input
-            .configuration
-            .unwrap_or_else(crate::state::default_work_group_configuration);
+        // echoed, and every later read reports this one resolution. Nor is the switch that
+        // decides whose result configuration a submission runs under left undecided: the
+        // workgroup is created with Athena's own value for it whenever the request did not
+        // name one (`crate::state::created_work_group_configuration`), and a request that
+        // carried no configuration at all is created with Athena's own configuration \u2014 which
+        // is from then on this workgroup's configuration like any other.
+        let mut configuration =
+            crate::state::created_work_group_configuration(input.configuration);
         configuration.engine_version = Some(crate::state::resolved_engine_version(
             configuration.engine_version.as_ref(),
         ));

@@ -73,8 +73,10 @@ fn assert_reported_tables(case: &str, read: &Value, enabled: bool) {
 }
 
 /// One row of the create table: the `Configuration` the create carries (null for a create
-/// that carries none at all), and the two settings Athena defaults for a create that
-/// configured nothing.
+/// that carries none at all), and the two settings a create decides without being told:
+/// whether the workgroup's settings override the client's, which Athena decides for every
+/// create that did not name it, and whether query metrics are published, which Athena decides
+/// only for a create that configured nothing at all.
 struct CreateCase {
     case: &'static str,
     configuration: Value,
@@ -100,7 +102,7 @@ fn create_cases() -> Vec<CreateCase> {
             configuration: json!({
                 "ResultConfiguration": { "OutputLocation": "s3://athena-results/effective/" },
             }),
-            enforce: false,
+            enforce: true,
             publish_metrics: false,
         },
         CreateCase {
@@ -116,7 +118,7 @@ fn create_cases() -> Vec<CreateCase> {
                 "ExecutionRole": "arn:aws:iam::000000000000:role/AthenaSparkExecution",
                 "AdditionalConfiguration": "{\"spark.sql.shuffle.partitions\":\"8\"}",
             }),
-            enforce: false,
+            enforce: true,
             publish_metrics: false,
         },
         CreateCase {
@@ -155,8 +157,9 @@ async fn a_read_reports_the_system_tables_and_the_scheduling_type_of_every_work_
         // Nothing enables a system table, so every workgroup created through this API
         // reports its system tables disabled.
         assert_reported_tables(case.case, &read, false);
-        // The settings the create did not carry: Athena's own defaults where it carried no
-        // configuration at all, off where it carried one that left them unset.
+        // The settings the create did not carry: the overriding switch is Athena's own
+        // decision for every create that did not name it, and the metric publishing is its
+        // own only where the create carried no configuration at all.
         assert_eq!(
             read["EnforceWorkGroupConfiguration"],
             json!(case.enforce),

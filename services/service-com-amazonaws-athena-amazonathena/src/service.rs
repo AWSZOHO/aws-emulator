@@ -95,9 +95,9 @@ pub(crate) mod published_address;
 /// this service publishes. Test-only: the module declares no behaviour of its own.
 mod route_bytes;
 
-/// Serves the connection endpoint `GetSessionEndpoint` hands a session's caller the signed
-/// address of. See the module docs of that file: the endpoint is the address an API member
-/// points at rather than an API call, so no modelled route can serve it.
+/// Serves the connection endpoint `GetSessionEndpoint` hands a session's caller the address of.
+/// See the module docs of that file: the endpoint is the address an API member points at rather
+/// than an API call, so no modelled route can serve it.
 pub(crate) mod session_connection;
 
 /// The SECOND wire form this service answers — the awsJson RPC form an AWS SDK and the AWS
@@ -142,7 +142,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// notebook. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`notebook_editor`]).
     notebook_editor: notebook_editor::NotebookEditorRoute<Eng>,
-    /// Serves the signed address `GetSessionEndpoint` hands out for a session's connection
+    /// Serves the address `GetSessionEndpoint` hands out for a session's connection
     /// endpoint. Claimed through [`Service::override_operation`], which hands it the requests
     /// it claims (see [`session_connection`]).
     session_connection: session_connection::SessionConnectionRoute<Eng>,
@@ -216,9 +216,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
 
         // The open of a session's CONNECTION ENDPOINT, which the generated table cannot serve
-        // for the same reason: the model binds no operation to that path, because the endpoint
-        // is what a `GetSessionEndpointResponse` member points at rather than an API call (see
-        // [`session_connection`]).
+        // for the same reason: the model binds no operation to that address, because the
+        // endpoint is what a `GetSessionEndpointResponse` member points at rather than an API
+        // call (see [`session_connection`]).
         if self.session_connection.claims(req).is_some() {
             return Some(&self.session_connection as &dyn ErasedOperation);
         }

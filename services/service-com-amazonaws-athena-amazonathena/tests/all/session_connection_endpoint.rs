@@ -7,14 +7,16 @@
 //! THE RULE UNDER TEST: a session of the engine line that serves a connection
 //! (`tests/all/session_endpoint_engine_line.rs` measures which line that is) and whose
 //! resources are UP has an engine behind it to connect to, so the call is SERVED for it — with
-//! the presigned address of the connection endpoint that session serves, an authentication
-//! token of the connection grant's own kind naming that session, and the instant that token
-//! expires — and it is served on every attempt rather than on some of them, each issue minting
-//! a token of its own. The request's own input is judged first, so each other condition keeps
-//! its own words: a session id this account holds no session under is refused as a reference
-//! this service will not act on, and a session whose resources are not up — one still being
-//! started, one shutting down, one whose resources are gone — is refused for the STATE it is
-//! in, in the sentence Athena words for that class.
+//! the BARE address of the connection endpoint that session serves (scheme and host, nothing
+//! beyond `/`, no query and no signature), an authentication token of the connection grant's own
+//! kind naming that session, and the instant that token expires — and it is served on every
+//! attempt rather than on some of them, each issue minting a token of its own. The two parts
+//! stay apart, as the response models them: what a client opens is the endpoint, and WHICH
+//! session it reaches is decided by the token it presents. The request's own input is judged
+//! first, so each other condition keeps its own words: a session id this account holds no
+//! session under is refused as a reference this service will not act on, and a session whose
+//! resources are not up — one still being started, one shutting down, one whose resources are
+//! gone — is refused for the STATE it is in, in the sentence Athena words for that class.
 //!
 //! The rows differ along what the rule generalises over: how many times the endpoint is asked
 //! for, which notebook the session was started in (one, or none at all), which session of
@@ -33,13 +35,13 @@ use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     self, session_endpoint_unavailable, SessionRecord, APACHE_SPARK_ENGINE_VERSION,
     ERROR_CODE_INVALID_REQUEST, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG,
-    AUTH_TOKEN_QUERY_FIELD, SESSION_CONNECTION_GRANT_VALIDITY, SESSION_CONNECTION_PATH,
+    AUTH_TOKEN_QUERY_FIELD, SESSION_CONNECTION_GRANT_VALIDITY,
     SESSION_NOT_FOUND, SESSION_STATE_CREATING, SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
     SESSION_STATE_TERMINATING,
 };
 use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
 
-use crate::harness::{assert_refusal, call, engine_and_router, fetch};
+use crate::harness::{assert_refusal, call, engine_and_router, open_endpoint};
 
 /// The Spark enabled workgroup every session below runs in.
 const WORK_GROUP: &str = "spark-session-endpoint";
@@ -132,10 +134,10 @@ async fn endpoint_of(router: &MultiServiceRouter, session_id: &str) -> (u16, Val
     .await
 }
 
-/// RULE: the address the grant hands out is SERVED by this emulator — it answers the session
-/// the connection is for, read out of the same store the API reports from — while an address
-/// carrying a token this store minted for no connection to that session is not served, and
-/// neither is the address of a session whose resources have gone.
+/// RULE: the endpoint the grant hands out is SERVED by this emulator — opened with the grant's
+/// own token it answers the session the connection is for, read out of the same store the API
+/// reports from — while an open presenting a token this store minted for no connection is not
+/// served, and neither is the token of a session whose resources have gone.
 #[tokio::test]
 async fn the_address_the_grant_hands_out_serves_that_sessions_connection() {
     let (_engine, router) = engine_and_router();
@@ -161,14 +163,15 @@ async fn the_address_the_grant_hands_out_serves_that_sessions_connection() {
             .as_str()
             .unwrap_or_default()
             .to_string();
+        let auth_token = served["AuthToken"].as_str().unwrap_or_default().to_string();
 
-        // Followed as handed out, the address answers THIS session, in the state the API
-        // reports it in.
-        let opened = fetch(&router, &endpoint_url).await;
+        // Opened as handed out — the endpoint, presenting the token reported beside it — it
+        // answers THIS session, in the state the API reports it in.
+        let opened = open_endpoint(&router, &endpoint_url, AUTH_TOKEN_QUERY_FIELD, &auth_token).await;
         let body = String::from_utf8_lossy(&opened.body).to_string();
         assert_eq!(
             opened.status, 200,
-            "case {case:?}: the address handed out must be served, got {} with {body}",
+            "case {case:?}: the endpoint handed out must be served, got {} with {body}",
             opened.status
         );
         assert_eq!(
@@ -200,16 +203,36 @@ async fn the_address_the_grant_hands_out_serves_that_sessions_connection() {
              {connection:?} beside {read:?}"
         );
 
-        // An address carrying a token this store minted for no connection to that session is
-        // not served, and says nothing about the session either.
-        let altered = with_altered_token(&endpoint_url);
-        let refused = fetch(&router, &altered).await;
-        let refused_body = String::from_utf8_lossy(&refused.body).to_string();
-        assert!(
-            refused.status != 200 && !refused_body.contains(session_id.as_str()),
-            "case {case:?}: an altered grant must not be served, got {} with {refused_body}",
-            refused.status
-        );
+        // An open presenting a token this store minted for no connection is not served, and
+        // says nothing about the session either — and neither is one dressed up with the query
+        // fields a signed URL carries: what decides is the GRANT, never the shape of the
+        // address.
+        let altered = with_altered_token(&auth_token);
+        for (refusal_case, token, address) in [
+            ("an altered grant", altered.clone(), endpoint_url.clone()),
+            (
+                "no grant at all",
+                String::new(),
+                endpoint_url.clone(),
+            ),
+            (
+                "an altered grant beside the query fields a signed URL carries",
+                altered.clone(),
+                format!(
+                    "{endpoint_url}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=&\
+                     X-Amz-Signature="
+                ),
+            ),
+        ] {
+            let refused = open_endpoint(&router, &address, AUTH_TOKEN_QUERY_FIELD, &token).await;
+            let refused_body = String::from_utf8_lossy(&refused.body).to_string();
+            assert!(
+                refused.status != 200 && !refused_body.contains(session_id.as_str()),
+                "case {case:?}, {refusal_case:?}: nothing must be served, got {} with \
+                 {refused_body}",
+                refused.status
+            );
+        }
 
         // Once the session's resources are gone there is nothing to connect to, so the address
         // it was handed stops serving one — waited on by POLLING for the state.
@@ -224,30 +247,21 @@ async fn the_address_the_grant_hands_out_serves_that_sessions_connection() {
             "case {case:?}: the terminate must be accepted, got {status} with {terminated:?}"
         );
         settled_in(&router, &session_id, SESSION_STATE_TERMINATED).await;
-        let gone = fetch(&router, &endpoint_url).await;
+        let gone = open_endpoint(&router, &endpoint_url, AUTH_TOKEN_QUERY_FIELD, &auth_token).await;
         let gone_body = String::from_utf8_lossy(&gone.body).to_string();
         assert!(
             gone.status != 200 && !gone_body.contains(session_id.as_str()),
-            "case {case:?}: the address of a session whose resources are gone must serve no \
+            "case {case:?}: the grant of a session whose resources are gone must serve no \
              connection, got {} with {gone_body}",
             gone.status
         );
     }
 }
 
-/// The same address with the authentication token it carries ALTERED: one character of the
-/// token's own value changed, which leaves a value of a token's shape that this store minted
-/// for nothing.
-fn with_altered_token(url: &str) -> String {
-    let field = format!("{AUTH_TOKEN_QUERY_FIELD}=");
-    let (head, rest) = url
-        .split_once(&field)
-        .unwrap_or_else(|| panic!("the address carries its authentication token, got {url}"));
-    let (token, tail) = match rest.split_once('&') {
-        Some((token, tail)) => (token, format!("&{tail}")),
-        None => (rest, String::new()),
-    };
-    let altered: String = token
+/// The same token with one character of its own value CHANGED, which leaves a value of a
+/// token's shape that this store minted for nothing.
+fn with_altered_token(token: &str) -> String {
+    token
         .chars()
         .enumerate()
         .map(|(at, ch)| {
@@ -259,8 +273,7 @@ fn with_altered_token(url: &str) -> String {
                 ch
             }
         })
-        .collect();
-    format!("{head}{field}{altered}{tail}")
+        .collect()
 }
 
 /// Poll until the session `session_id` reports `wanted`.
@@ -286,9 +299,9 @@ async fn settled_in(router: &MultiServiceRouter, session_id: &str, wanted: &str)
 }
 
 /// RULE: a session whose resources are UP is SERVED the connection — on every attempt, each
-/// issue minting a token of its own — and the grant is the address of that session's
-/// connection endpoint, presigned against this emulator, beside a token of the connection
-/// grant's own kind naming that session and the instant it expires.
+/// issue minting a token of its own — and the grant is the BARE address of this emulator's
+/// connection endpoint, beside a token of the connection grant's own kind naming that session
+/// and the instant it expires.
 #[tokio::test]
 async fn a_running_session_is_served_the_connection_on_every_attempt() {
     let (engine, router) = engine_and_router();
@@ -323,16 +336,11 @@ async fn a_running_session_is_served_the_connection_on_every_attempt() {
                  got {status} with {served:?}"
             );
 
-            // The address: this session's connection endpoint, presigned against this
-            // emulator so a caller that follows it reaches the emulator that answered.
+            // The address: the bare connection endpoint of this emulator, so a caller that
+            // opens it reaches the emulator that answered and one that builds a target from
+            // its scheme and host, or appends parameters of its own, builds a well-formed one.
             let endpoint_url = served["EndpointUrl"].as_str().unwrap_or_default();
-            assert_presigned_against_this_emulator(&case, endpoint_url);
-            let opened = endpoint_url.split('?').next().unwrap_or(endpoint_url);
-            assert!(
-                opened.contains(&session_id) && opened.ends_with(&format!("/{SESSION_CONNECTION_PATH}/")),
-                "case {case:?}: expected the connection endpoint of the session {session_id}, \
-                 got {endpoint_url}"
-            );
+            assert_bare_endpoint_of_this_emulator(&case, endpoint_url);
 
             // The token: of the connection grant's own kind, naming the session it was issued
             // for, and of no other grant's kind.
@@ -397,70 +405,42 @@ fn epoch_seconds(at: SystemTime) -> f64 {
         .as_secs_f64()
 }
 
-/// The query fields a URL carries, `name` to `value`, each as the URL spells it.
-fn query_fields(case: &str, url: &str) -> BTreeMap<String, String> {
-    let query = url
-        .split_once('?')
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected a presigned URL carrying a query, got {url}")
-        })
-        .1;
+/// The query fields a URL carries, `name` to `value`, each as the URL spells it — empty for a
+/// URL that carries no query at all.
+fn query_fields(url: &str) -> BTreeMap<String, String> {
+    let Some((_, query)) = url.split_once('?') else {
+        return BTreeMap::new();
+    };
     query
         .split('&')
-        .map(|field| {
-            let (name, value) = field.split_once('=').unwrap_or_else(|| {
-                panic!("case {case:?}: expected name=value query fields, got {query:?} in {url}")
-            });
-            (name.to_string(), value.to_string())
+        .map(|field| match field.split_once('=') {
+            Some((name, value)) => (name.to_string(), value.to_string()),
+            None => (field.to_string(), String::new()),
         })
         .collect()
 }
 
-/// The fields a SigV4 query-signed URL carries: what makes it verifiable, and what bounds how
-/// long it verifies for.
-const SIGNATURE_FIELDS: [&str; 5] = [
-    "X-Amz-Algorithm",
-    "X-Amz-Credential",
-    "X-Amz-Date",
-    "X-Amz-SignedHeaders",
-    "X-Amz-Signature",
-];
-
-/// THE RULE's presigning half, asserted on one address: an address this emulator hands a
-/// caller to open later leads BACK to this emulator rather than to the vendor's own domain, is
-/// signed for this service, and declares the bounded validity this service gives the grant, so
-/// it stops working instead of opening a connection for ever.
-fn assert_presigned_against_this_emulator(case: &str, url: &str) {
-    assert!(
-        url.starts_with(UNSERVED_URL_BASE),
-        "case {case:?}: a presigned address leads back to this emulator ({UNSERVED_URL_BASE}), \
-         got {url}"
-    );
-    let fields = query_fields(case, url);
-    for field in SIGNATURE_FIELDS {
-        assert!(
-            fields.get(field).is_some_and(|value| !value.is_empty()),
-            "case {case:?}: a presigned address carries {field}, got {url}"
-        );
-    }
-    assert!(
-        fields
-            .get("X-Amz-Credential")
-            .is_some_and(|scope| scope.contains("athena")),
-        "case {case:?}: the address is signed for this service, got {url}"
-    );
-    let expires = fields
-        .get("X-Amz-Expires")
-        .unwrap_or_else(|| panic!("case {case:?}: a presigned address carries X-Amz-Expires, got {url}"))
-        .parse::<u64>()
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: X-Amz-Expires counts seconds, got {error} in {url}")
-        });
+/// THE RULE's address half, asserted on one endpoint: the address this emulator hands a caller
+/// to open later leads BACK to this emulator rather than to the vendor's own domain, and it is
+/// an ENDPOINT — scheme, host and port, nothing beyond `/`, and no query parameter at all, so
+/// it carries no credential material and a client may build a target from it or append
+/// parameters of its own to it.
+fn assert_bare_endpoint_of_this_emulator(case: &str, url: &str) {
     assert_eq!(
-        expires,
-        SESSION_CONNECTION_GRANT_VALIDITY.as_secs(),
-        "case {case:?}: the address declares the validity this service gives a connection \
-         grant, got {url}"
+        url, UNSERVED_URL_BASE,
+        "case {case:?}: the endpoint is this emulator's own bare address \
+         ({UNSERVED_URL_BASE}), got {url}"
+    );
+    let fields = query_fields(url);
+    assert!(
+        fields.is_empty(),
+        "case {case:?}: an endpoint carries no query parameter, got {fields:?} in {url}"
+    );
+    let path = url.strip_prefix(UNSERVED_URL_BASE).unwrap_or(url);
+    assert!(
+        path == "/" || path.is_empty(),
+        "case {case:?}: an endpoint carries no path beyond {:?}, got {path:?} in {url}",
+        "/"
     );
 }
 
@@ -621,7 +601,7 @@ async fn a_session_whose_resources_are_not_up_is_refused_for_its_state() {
                 "case {case:?}: expected the connection to be served, got {status} with \
                  {answered:?}"
             );
-            assert_presigned_against_this_emulator(case, answered["EndpointUrl"].as_str().unwrap_or_default());
+            assert_bare_endpoint_of_this_emulator(case, answered["EndpointUrl"].as_str().unwrap_or_default());
             assert_eq!(
                 store
                     .lock()

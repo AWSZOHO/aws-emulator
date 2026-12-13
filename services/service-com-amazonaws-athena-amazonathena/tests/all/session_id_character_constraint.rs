@@ -338,11 +338,20 @@ async fn the_session_a_start_issued_is_admitted_and_not_refused_as_malformed() {
         "case \"the session a start issued\": the connection must be served for a session whose \
          resources are up, got {status} with {answered:?}"
     );
+    // The connection endpoint is this emulator's bare address: it names the endpoint rather
+    // than the session, and the grant's token beside it is what names the session
+    // (`tests/all/session_connection_endpoint.rs`).
+    assert_eq!(
+        answered["EndpointUrl"].as_str(),
+        Some(::smithy_server_runtime::UNSERVED_URL_BASE),
+        "case \"the session a start issued\": the grant must carry this emulator's bare \
+         connection endpoint, got {answered:?}"
+    );
     assert!(
-        answered["EndpointUrl"]
+        answered["AuthToken"]
             .as_str()
-            .is_some_and(|url| url.contains(&session_id)),
-        "case \"the session a start issued\": the address must name that session, got \
-         {answered:?}"
+            .is_some_and(|token| !token.is_empty()),
+        "case \"the session a start issued\": the grant must carry the token that names that \
+         session, got {answered:?}"
     );
 }

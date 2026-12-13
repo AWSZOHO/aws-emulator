@@ -14,12 +14,11 @@
 //! The model binds no operation to those paths — a notebook file is the artifact an API
 //! member points at rather than an API call — so the route is claimed through
 //! [`smithy_server_runtime::Service::override_operation`] rather than through the generated
-//! routing table. It is claimed only for a PRE-SIGNED request
-//! ([`super::published_address::is_presigned`]), whose signature and expiry window the
-//! framework verifies before the route runs; WHICH notebook
-//! an address may reach is then decided by the store that minted the address, against the
-//! authentication token the address carries. So a notebook has exactly one address per
-//! session: the one a grant handed out.
+//! routing table. WHICH notebook an open reaches is decided by the store that minted the
+//! address, against the authentication token the address carries ([`AUTH_TOKEN_QUERY_FIELD`]),
+//! so a notebook has exactly one address per session: the one a grant handed out, for as long as
+//! that grant lasts. The request itself is authenticated before this route runs, as every
+//! request this emulator serves is.
 //!
 //! How the address's path and query are read, and how one fetch of it is answered, are the
 //! readings every published address of this service shares ([`super::published_address`]).
@@ -30,7 +29,7 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 use super::published_address::{
-    answer, decoded_segments, is_presigned, query_field, FETCH_METHOD, PLAIN_MEDIA_TYPE,
+    answer, decoded_segments, query_field, FETCH_METHOD, PLAIN_MEDIA_TYPE,
 };
 use crate::state::{
     notebook_at_address, session_in_notebook_path, AUTH_TOKEN_QUERY_FIELD, NOTEBOOK_MEDIA_TYPE,
@@ -61,12 +60,12 @@ impl<Eng: Send + Sync + 'static> NotebookEditorRoute<Eng> {
     /// serves.
     ///
     /// Two things make it one: the path, read the way the signer wrote it — its segments
-    /// percent-decoded — and the SigV4 query authentication of a PRE-SIGNED request
-    /// ([`is_presigned`]). Whether the token is one this emulator MINTED is decided where the
-    /// store is: it travels with the session for the store to check, so a request carrying
-    /// none is answered exactly as one naming a session that does not exist.
+    /// percent-decoded — and the grant token the address carries. Whether the token is one
+    /// this emulator MINTED is decided where the store is: it travels with the session for the
+    /// store to check, so a request carrying none is answered exactly as one naming a session
+    /// that does not exist.
     pub fn claims(&self, req: &RtRequest) -> Option<(String, Option<String>, String)> {
-        if req.method() != FETCH_METHOD || !is_presigned(req.uri()) {
+        if req.method() != FETCH_METHOD {
             return None;
         }
         let (session_id, notebook_name) = session_in_notebook_path(&decoded_segments(req.uri()))?;
@@ -82,11 +81,11 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for NotebookEditorRoute<Eng> {
         req: &'r RtRequest,
         _ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        // The context is not consulted, because a PRE-SIGNED open carries no caller identity
-        // for it to hold: what the framework verified before this route ran is a signature
-        // over this method, this path and this query, not who sent it. WHICH notebook an
-        // address may reach is therefore decided by the store that minted the address,
-        // against the authentication token the address carries.
+        // The context is not consulted, because the open of a published address carries no
+        // caller identity for it to hold: what the framework verified before this route ran is
+        // the request's own authentication, not who may open which notebook. WHICH notebook an
+        // address may reach is therefore decided by the store that minted the address, against
+        // the authentication token the address carries.
         let answered = match self.claims(req) {
             Some((session_id, notebook_name, token)) => {
                 let opened = notebook_at_address(
@@ -114,8 +113,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for NotebookEditorRoute<Eng> {
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` keeps the framework's own decision for this service: the address this route
-        // serves is SigV4 query-signed, and nothing here may weaken that.
+        // `None` keeps the framework's own decision for this service: a request that opens this
+        // address is authenticated like every other request this emulator serves, and nothing
+        // here may weaken that.
         None
     }
 }

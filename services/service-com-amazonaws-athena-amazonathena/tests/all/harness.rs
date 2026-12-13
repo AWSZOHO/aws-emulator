@@ -1030,6 +1030,40 @@ pub async fn fetch(router: &MultiServiceRouter, url: &str) -> Fetched {
         .uri(url)
         .body(bytes::Bytes::new())
         .expect("a test fetch builds");
+    dispatch_fetch(router, request).await
+}
+
+/// Open an ABSOLUTE endpoint URL this service handed out, presenting the grant token `token`
+/// through the channel's own parameter — the request a client makes of a bare endpoint whose
+/// authentication travels beside the address rather than in it.
+///
+/// Signed the way every call of this harness is ([`athena_request`]): the emulator
+/// authenticates every request it serves, and the credential scope is what names the service
+/// the request addresses.
+pub async fn open_endpoint(
+    router: &MultiServiceRouter,
+    url: &str,
+    token_field: &str,
+    token: &str,
+) -> Fetched {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(format!("{url}{separator}{token_field}={token}"))
+        .header(
+            "authorization",
+            authorization_for(ACCOUNT_ACCESS_KEY_ID, SIGNING_REGION, "athena"),
+        )
+        .body(bytes::Bytes::new())
+        .expect("a test open builds");
+    dispatch_fetch(router, request).await
+}
+
+/// Dispatch one such request through the router and read its answer.
+async fn dispatch_fetch(
+    router: &MultiServiceRouter,
+    request: http::Request<bytes::Bytes>,
+) -> Fetched {
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let content_type = response

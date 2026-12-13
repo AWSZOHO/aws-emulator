@@ -44,10 +44,15 @@ pub const NOTEBOOK_TYPE_IPYNB: &str = "IPYNB";
 /// of that format, which is what an export of a notebook nothing has written to answers
 /// with. An ipynb file is a JSON document of the nbformat schema, whose required top-level
 /// fields are `cells`, `metadata`, `nbformat` and `nbformat_minor`; an empty notebook holds
-/// no cells and no metadata of its own, at nbformat 4 — the format version of the notebooks
-/// Jupyter writes today.
-pub const EMPTY_IPYNB: &str =
-    "{\n \"cells\": [],\n \"metadata\": {},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}";
+/// no cells and no metadata of its own, at nbformat 4.
+///
+/// RECORDED BEHAVIOUR, down to the byte: the document Athena seeds a created notebook with is
+/// this COMPACT JSON — no newline and no indentation between its members — and declares the
+/// nbformat revision `4.1`. A notebook's content is an exact byte string a client round-trips
+/// (export then import, a checksum, a diff against a stored copy), so what the service seeds
+/// is written once, here, and handed back unchanged rather than re-serialised through a
+/// printer of this emulator's own.
+pub const EMPTY_IPYNB: &str = r#"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":1}"#;
 
 /// The largest ipynb file an import may carry.
 ///

@@ -5,17 +5,18 @@
 //! Two different questions, answered in two different places, and the difference is what
 //! makes an update that names one switch leave the others where they were:
 //!
-//! * [`default_work_group_configuration`] is the configuration a workgroup is CREATED with
-//!   when the create carried none at all. It is written once, by the create, and from then
-//!   on it is the workgroup's own configuration like any other.
+//! * [`created_work_group_configuration`] is the configuration a workgroup is CREATED with:
+//!   what the request carried, with Athena's own value filled in where the write left the
+//!   client-settings override undecided, and Athena's own configuration outright for a create
+//!   that carried none at all ([`default_work_group_configuration`]). It is written once, by
+//!   the create, and from then on it is the workgroup's own configuration like any other.
 //! * [`effective_work_group_configuration`] is how a read REPORTS the configuration a
 //!   workgroup holds: every switch the shape carries with the value it has in effect, and
 //!   the per-system-table statuses and the query scheduling type AWS serves beside them. It
 //!   derives, and writes nothing.
 //!
-//! So a create that named no configuration and a create that named one which happens to be
-//! empty are two different workgroups — the first holds Athena's defaults, the second holds
-//! what it was given — and both read back as what they hold.
+//! So an update that names one switch leaves the others where the create put them, and a read
+//! reports what the workgroup holds rather than a default of its own.
 
 use crate::ops::types::{UpgradeAgentConfiguration, WorkGroupConfiguration};
 
@@ -79,19 +80,51 @@ pub fn reported_upgrade_agent_configuration() -> UpgradeAgentConfiguration {
     }
 }
 
+/// The configuration a CREATE stores, given the one its request carried.
+///
+/// RECORDED BEHAVIOUR, in two parts:
+///
+/// * A create that carried NO configuration at all does not create a workgroup with nothing
+///   configured: it is given Athena's own ([`default_work_group_configuration`]), which is from
+///   then on this workgroup's configuration like any other.
+/// * Whether the workgroup's settings OVERRIDE the client's is Athena's decision whenever the
+///   write did not make it: a create that named a configuration of its own but left
+///   `EnforceWorkGroupConfiguration` out stores it ON
+///   ([`DEFAULT_WORK_GROUP_SETTINGS_OVERRIDE`]) — the member is filled per MEMBER, not only for
+///   a request that said nothing about the configuration as a whole. It is the switch that
+///   decides whose result configuration a submission runs under, so a created workgroup never
+///   holds it undecided.
+///
+/// Every other member is stored exactly as the request sent it, and a switch Athena decides
+/// nothing for keeps the reading its own documentation gives it ([`WORK_GROUP_SWITCH_UNSET`]).
+///
+/// This is the create path's decision, taken ONCE and stored, which is what makes an update
+/// that names one switch leave the others where they were: from here on the filled value is
+/// this workgroup's own configuration, and an update decides only what it names.
+#[must_use]
+pub fn created_work_group_configuration(
+    requested: Option<WorkGroupConfiguration>,
+) -> WorkGroupConfiguration {
+    let mut configuration = requested.unwrap_or_else(default_work_group_configuration);
+    configuration.enforce_work_group_configuration = Some(
+        configuration
+            .enforce_work_group_configuration
+            .unwrap_or(DEFAULT_WORK_GROUP_SETTINGS_OVERRIDE),
+    );
+    configuration
+}
+
 /// The configuration a workgroup is created with when the create carried NONE at all.
 ///
-/// RECORDED BEHAVIOUR: `CreateWorkGroup$Configuration` is optional and the model states no
-/// default for it, but AWS does not create a workgroup with nothing configured — a workgroup
-/// created from the name alone comes up with Athena's own settings, in which the workgroup's
-/// settings override the client's (`EnforceWorkGroupConfiguration`) and query metrics are
-/// published to CloudWatch (`PublishCloudWatchMetricsEnabled`). The switches those settings
-/// do not name keep the reading their own documentation gives them
-/// ([`WORK_GROUP_SWITCH_UNSET`]).
+/// RECORDED BEHAVIOUR: a workgroup created from the name alone comes up with Athena's own
+/// settings, in which the workgroup's settings override the client's
+/// ([`DEFAULT_WORK_GROUP_SETTINGS_OVERRIDE`]) and query metrics are published to CloudWatch
+/// ([`DEFAULT_WORK_GROUP_METRICS_PUBLISHED`]). The switches those settings do not name keep the
+/// reading their own documentation gives them ([`WORK_GROUP_SWITCH_UNSET`]).
 ///
-/// This is the create path's decision, taken once and stored, which is why a create that
-/// carried a configuration of its own does NOT get these defaults mixed into it: that
-/// request said what the workgroup's configuration is.
+/// A create that DID carry a configuration said what the workgroup's settings are, so it is not
+/// given these: it is given the one switch Athena decides for it either way (see
+/// [`created_work_group_configuration`]).
 #[must_use]
 pub fn default_work_group_configuration() -> WorkGroupConfiguration {
     WorkGroupConfiguration {
@@ -101,8 +134,8 @@ pub fn default_work_group_configuration() -> WorkGroupConfiguration {
     }
 }
 
-/// Whether a workgroup Athena configured itself overrides client-side settings. See
-/// [`default_work_group_configuration`].
+/// Whether a workgroup whose create did not decide it overrides client-side settings. See
+/// [`created_work_group_configuration`].
 pub const DEFAULT_WORK_GROUP_SETTINGS_OVERRIDE: bool = true;
 
 /// Whether a workgroup Athena configured itself publishes its query metrics to CloudWatch.
@@ -170,6 +203,106 @@ pub fn effective_work_group_configuration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a create stores each switch the request named with the value it named; the
+    /// client-settings override a request did not name is stored ON whether or not the request
+    /// carried a configuration of its own, and a switch Athena decides nothing for stays
+    /// undecided and reads off.
+    #[test]
+    fn a_create_decides_the_client_settings_override_the_request_left_out() {
+        // (case, the configuration the create carried, the four switches the stored
+        // configuration must hold, in the order the shape declares them: enforce, publish,
+        // requester pays, minimum encryption)
+        let cases: Vec<(&str, Option<WorkGroupConfiguration>, [bool; 4])> = vec![
+            ("a create that carried no configuration", None, [true, true, false, false]),
+            (
+                "a configuration that names no switch",
+                Some(WorkGroupConfiguration::default()),
+                [true, false, false, false],
+            ),
+            (
+                "a configuration that names another member only",
+                Some(WorkGroupConfiguration {
+                    additional_configuration: Some("spark".to_string()),
+                    ..WorkGroupConfiguration::default()
+                }),
+                [true, false, false, false],
+            ),
+            (
+                "a configuration that turns the override off",
+                Some(WorkGroupConfiguration {
+                    enforce_work_group_configuration: Some(false),
+                    ..WorkGroupConfiguration::default()
+                }),
+                [false, false, false, false],
+            ),
+            (
+                "a configuration that names only switches Athena decides nothing for",
+                Some(WorkGroupConfiguration {
+                    publish_cloud_watch_metrics_enabled: Some(true),
+                    requester_pays_enabled: Some(true),
+                    ..WorkGroupConfiguration::default()
+                }),
+                [true, true, true, false],
+            ),
+            (
+                "every switch named at once",
+                Some(WorkGroupConfiguration {
+                    enforce_work_group_configuration: Some(false),
+                    publish_cloud_watch_metrics_enabled: Some(true),
+                    requester_pays_enabled: Some(false),
+                    enable_minimum_encryption_configuration: Some(true),
+                    ..WorkGroupConfiguration::default()
+                }),
+                [false, true, false, true],
+            ),
+        ];
+
+        for (case, requested, expected) in cases {
+            let stored = created_work_group_configuration(requested);
+            // What a read reports for the stored configuration, which is where a switch
+            // nothing decided is reported with the value it has in effect.
+            let reported = effective_work_group_configuration(&stored, false);
+            let actual = [
+                reported.enforce_work_group_configuration,
+                reported.publish_cloud_watch_metrics_enabled,
+                reported.requester_pays_enabled,
+                reported.enable_minimum_encryption_configuration,
+            ];
+            assert_eq!(
+                actual,
+                expected.map(Some),
+                "case {case:?}: expected the switches {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the filling is the CREATE's and reaches one switch, so a member the request
+    /// carried about anything else is stored exactly as it was sent.
+    #[test]
+    fn a_create_stores_every_other_member_as_it_was_sent() {
+        let requested = WorkGroupConfiguration {
+            additional_configuration: Some("spark-properties".to_string()),
+            bytes_scanned_cutoff_per_query: Some(10_000_000),
+            execution_role: Some("arn:aws:iam::000000000000:role/AthenaSparkExecution".to_string()),
+            ..WorkGroupConfiguration::default()
+        };
+        let stored = created_work_group_configuration(Some(requested.clone()));
+        assert_eq!(
+            (
+                stored.additional_configuration.as_deref(),
+                stored.bytes_scanned_cutoff_per_query,
+                stored.execution_role.as_deref(),
+            ),
+            (
+                requested.additional_configuration.as_deref(),
+                requested.bytes_scanned_cutoff_per_query,
+                requested.execution_role.as_deref(),
+            ),
+            "case {:?}: expected the sent members unchanged, got {stored:?}",
+            "a configuration naming members Athena defaults nothing for"
+        );
+    }
 
     /// RULE: a read reports every boolean switch of the configuration with the value it has
     /// in effect — the value the stored configuration carries, and off for one it does not —

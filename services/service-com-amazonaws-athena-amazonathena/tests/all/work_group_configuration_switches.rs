@@ -2,8 +2,8 @@
 
 //! End-to-end tests for the boolean switches a workgroup's configuration carries:
 //! `GetWorkGroup` reports each one with the value it has in effect — the value a create
-//! or an update set, Athena's own default for a create that carried no configuration at
-//! all, and off for one no write ever set — rather than leaving the member out. Driven
+//! or an update set, Athena's own value for one the create did not decide, and off for one no
+//! write ever set — rather than leaving the member out. Driven
 //! over the wire (awsJson1_1, `x-amz-target: AmazonAthena.<Operation>`)
 //! through the same router the emulator boots, so every assertion is about what an SDK
 //! client observes.
@@ -24,13 +24,19 @@ use crate::harness::{call, router as build_router};
 /// (`smithy_query(query="shape",shape="com.amazonaws.athena#WorkGroupConfiguration")`:
 /// the four members targeting `BoxedBoolean`). A read reports each of them, so this is
 /// the set every row below is checked over — including
-/// `EnforceWorkGroupConfiguration`, which no row of the create table names.
+/// `EnforceWorkGroupConfiguration`, which most rows of the create table do not name.
 const CONFIGURATION_SWITCHES: [&str; 4] = [
     "EnforceWorkGroupConfiguration",
     "PublishCloudWatchMetricsEnabled",
     "RequesterPaysEnabled",
     "EnableMinimumEncryptionConfiguration",
 ];
+
+/// The switch Athena DECIDES for a create that did not name it: whether the workgroup's
+/// settings override the client's, which a created workgroup never holds undecided. Spelled out
+/// here rather than taken from the service, so the expectation does not move with the code
+/// under test.
+const DECIDED_SWITCH: (&str, bool) = ("EnforceWorkGroupConfiguration", true);
 
 /// The switches a workgroup Athena configured ITSELF comes up with — a create that carried
 /// no `Configuration` at all: the workgroup's settings override the client's and query
@@ -52,13 +58,15 @@ async fn configuration(router: &MultiServiceRouter, name: &str) -> Value {
 }
 
 /// The value every switch must read as, given the ones `named` were set to: each named
-/// switch keeps its value and every other is off — `false` spelled out here rather than
-/// taken from the service, so the expectation does not move with the code under test.
+/// switch keeps its value, the switch Athena decides reads as the value it decided when no
+/// write named it, and every other is off — each spelled out here rather than taken from the
+/// service, so the expectation does not move with the code under test.
 fn expected_switches(named: &[(&'static str, bool)]) -> BTreeMap<&'static str, bool> {
     let mut expected: BTreeMap<&'static str, bool> = CONFIGURATION_SWITCHES
         .iter()
         .map(|switch| (*switch, false))
         .collect();
+    expected.insert(DECIDED_SWITCH.0, DECIDED_SWITCH.1);
     for (switch, value) in named {
         expected.insert(switch, *value);
     }
@@ -164,8 +172,8 @@ async fn get_work_group_reports_every_configuration_switch_a_create_left_unset()
 
         let read = configuration(&router, &name).await;
         // A create that carried no `Configuration` at all is given Athena's own default
-        // configuration; one that carried a configuration is stored as it was sent, so
-        // every switch it left unset is off.
+        // configuration; one that carried a configuration is stored as it was sent, except
+        // for the switch Athena decides when the request did not name it.
         let expected = if case.configuration.is_null() {
             expected_default_switches()
         } else {

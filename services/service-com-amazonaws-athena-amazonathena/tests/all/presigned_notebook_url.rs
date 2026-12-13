@@ -459,14 +459,20 @@ async fn the_grant_is_refused_for_an_unknown_and_for_a_closed_session() {
 
     // An address whose token this emulator did not mint opens nothing, however exactly it
     // has a minted one's shape: the token is CHECKED where the store is, not merely carried.
+    // Nor does the SHAPE of the address stand in for the grant — the same unminted token
+    // beside blanked-out signature fields opens nothing either.
     let token = granted["AuthToken"].as_str().unwrap_or_default().to_string();
     let forged = address.replace(&token, &"00".repeat(token.len() / 2));
-    let refused = fetch(&router, &forged).await;
-    assert_eq!(
-        refused.status, 404,
-        "an address carrying a token this emulator did not mint must open nothing, got HTTP {}",
-        refused.status
-    );
+    let blanked = blanked_signature_fields(&forged);
+    for (case, opened) in [("a forged token", &forged), ("blanked signature fields", &blanked)] {
+        let refused = fetch(&router, opened).await;
+        assert_eq!(
+            refused.status, 404,
+            "case {case:?}: an address carrying a token this emulator did not mint must open \
+             nothing, got HTTP {}",
+            refused.status
+        );
+    }
 
     // Once it has been asked to shut down there is no notebook server left to address, from
     // the instant the shutdown is asked for through the state it settles in.
@@ -513,4 +519,21 @@ async fn the_grant_is_refused_for_an_unknown_and_for_a_closed_session() {
         SESSION_NOT_FOUND, NOTEBOOK_SESSION_NOT_OPEN,
         "the unknown-session and the closed-session refusals must not read alike"
     );
+}
+
+/// The same address with the VALUE of each SigV4 query field emptied, leaving a URL that still
+/// carries their names: what a caller could assemble by hand, and what the store's grant check
+/// must not take for an authorization.
+fn blanked_signature_fields(url: &str) -> String {
+    let Some((path, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let blanked: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((name, _)) if name.starts_with("X-Amz-") => format!("{name}="),
+            _ => pair.to_string(),
+        })
+        .collect();
+    format!("{path}?{}", blanked.join("&"))
 }

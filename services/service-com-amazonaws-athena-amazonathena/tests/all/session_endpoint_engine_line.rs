@@ -28,14 +28,15 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    APACHE_SPARK_ENGINE_VERSION, CALCULATION_STATE_RUNNING, DEFAULT_EFFECTIVE_ENGINE_VERSION,
-    ENGINE_VERSION_AUTO, ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG,
-    PYSPARK_ENGINE_VERSION, SELECTABLE_ENGINE_VERSIONS, SESSION_NOT_FOUND, SESSION_STATE_IDLE,
+    APACHE_SPARK_ENGINE_VERSION, AUTH_TOKEN_QUERY_FIELD, CALCULATION_STATE_RUNNING,
+    DEFAULT_EFFECTIVE_ENGINE_VERSION, ENGINE_VERSION_AUTO, ERROR_CODE_INVALID_INPUT,
+    ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG, PYSPARK_ENGINE_VERSION,
+    SELECTABLE_ENGINE_VERSIONS, SESSION_NOT_FOUND, SESSION_STATE_IDLE,
     WORK_GROUP_ENGINE_VERSION_NOT_SPARK,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{assert_refusal, call, engine_and_router, fetch};
+use crate::harness::{assert_refusal, call, engine_and_router, open_endpoint};
 
 /// How long a poll for the transition a start owes keeps looking, and how long it waits between
 /// looks. The deadline is far above the span a session's resources are due after, so the
@@ -233,9 +234,10 @@ async fn the_line_that_serves_a_connection_is_granted_one() {
             "case {case:?}: expected an expiry in the future, got {expires_at}"
         );
 
-        // Followed as handed out, the address answers THIS session — the same session the API
-        // reports, so the two readings cannot disagree.
-        let opened = fetch(&router, &endpoint_url).await;
+        // Opened as handed out — the endpoint, presenting the token reported beside it — the
+        // address answers THIS session, the same session the API reports, so the two readings
+        // cannot disagree.
+        let opened = open_endpoint(&router, &endpoint_url, AUTH_TOKEN_QUERY_FIELD, auth_token).await;
         let body = String::from_utf8_lossy(&opened.body).to_string();
         assert_eq!(
             opened.status, 200,

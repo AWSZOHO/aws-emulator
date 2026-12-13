@@ -153,6 +153,11 @@ fn epoch_seconds(at: SystemTime) -> f64 {
 
 /// Assert the whole grant one served call answers with: the address, the token and the instant
 /// that token expires, which are the three members the model makes required.
+///
+/// The ADDRESS is the connection endpoint and nothing else — it names no session and carries no
+/// credential, which is why the response models the token apart from it. Which session the token
+/// beside it names is measured where the store is
+/// (`tests/all/session_connection_endpoint.rs`).
 fn assert_granted(case: &str, granted: &Value, session_id: &str, asked_at: SystemTime) {
     let endpoint_url = granted["EndpointUrl"].as_str().unwrap_or_default();
     assert!(
@@ -160,9 +165,9 @@ fn assert_granted(case: &str, granted: &Value, session_id: &str, asked_at: Syste
         "case {case:?}: expected an address to connect to, got {granted:?}"
     );
     assert!(
-        endpoint_url.contains(session_id),
-        "case {case:?}: expected the address to name the session {session_id:?}, got \
-         {endpoint_url:?}"
+        !endpoint_url.contains(session_id) && !endpoint_url.contains('?'),
+        "case {case:?}: expected a bare endpoint naming neither the session {session_id:?} nor \
+         any parameter, got {endpoint_url:?}"
     );
     let auth_token = granted["AuthToken"].as_str().unwrap_or_default();
     assert!(

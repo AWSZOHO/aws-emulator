@@ -6,20 +6,22 @@
 //!
 //! Two addresses are served this way — the notebook a session opens
 //! ([`super::notebook_editor`]) and the connection endpoint of a session
-//! ([`super::session_connection`]) — and both are reached the same way: a client follows a URL
-//! this service minted, so the request names no modelled operation and carries its
-//! authentication in the query the signer wrote. What it is answered with is therefore not an
-//! API error envelope but a status with the document the address serves, or a line of text.
+//! ([`super::session_connection`]) — and both are reached the same way: a client opens a URL
+//! this service published, so the request names no modelled operation and presents the grant it
+//! was handed through the query. WHICH resource it may open is decided against that grant where
+//! the store that minted it is, never by the shape of the address: a query field named like a
+//! signature's is not an authorization, and the request's own authentication is the framework's,
+//! performed before any route here runs. What such a request is answered with is therefore not
+//! an API error envelope but a status with the document the address serves, or a line of text.
 //!
-//! ONE copy of those readings, so a change to any of them (how a segment is decoded, which
-//! query fields make a request a pre-signed one) reaches every address this service publishes
-//! rather than one of them.
+//! ONE copy of those readings, so a change to any of them (how a segment is decoded, how a query
+//! field is read) reaches every address this service publishes rather than one of them.
 
 use aws_smithy_runtime_api::http::{Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::http;
 
-/// The method such an address is opened on, which is the method it is signed for.
+/// The method such an address is opened on.
 pub const FETCH_METHOD: &str = "GET";
 
 /// The media type an answer that is not the document the address serves carries: the address
@@ -44,25 +46,6 @@ pub fn answer(status: u16, media_type: &str, body: Vec<u8>) -> RtResponse {
 /// conversion cannot fail.
 fn answered_status(code: u16) -> StatusCode {
     StatusCode::try_from(code).expect("a published address answers constant statuses")
-}
-
-/// Whether `uri` carries the SigV4 query authentication of a pre-signed request: the credential
-/// scope and the signature [`smithy_server_runtime::UrlSigner`] puts on a URL it signs.
-///
-/// Presence is all this reads, and all it has to: the framework's own request authentication is
-/// what VERIFIES such a request before any route runs — the signature over the method, the path
-/// and the query, and the `X-Amz-Expires` window the signer wrote, a URL past which is refused.
-/// What this test adds is that nothing which is not a pre-signed request is served from these
-/// paths at all.
-pub fn is_presigned(uri: &str) -> bool {
-    const PRESIGNED_FIELDS: [&str; 2] = ["X-Amz-Credential", "X-Amz-Signature"];
-    let query = uri.split_once('?').map(|(_, query)| query).unwrap_or("");
-    PRESIGNED_FIELDS.iter().all(|field| {
-        query.split('&').any(|pair| {
-            pair.split_once('=')
-                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(field))
-        })
-    })
 }
 
 /// The path segments of `uri`, percent-decoded — the same view of a path the signer built the

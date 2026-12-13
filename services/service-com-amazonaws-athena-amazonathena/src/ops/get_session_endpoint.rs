@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSessionEndpoint
-//! IMPLEMENTED: reports the connection grant of the session the request names — the presigned
-//! address of the connection endpoint that session serves, an authentication token of that
-//! grant's own kind and the instant the token expires (`crate::state::session_connection_url`)
+//! IMPLEMENTED: reports the connection grant of the session the request names — the bare
+//! address of the connection endpoint that session serves
+//! (`crate::state::session_connection_url`), an authentication token of that grant's own kind
+//! and the instant the token expires
 //! — after judging the request's own input: a `SessionId` outside the character constraint the
 //! service applies is stated as that constraint, a session id this account holds none under is
 //! refused as a reference this service will not act on, a session whose resources are not
@@ -204,30 +205,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The grant itself, for a session whose resources ARE up: "Gets a connection endpoint
-        // and authentication token for a given session Id". Both parts are composed from this
-        // session's own record (`crate::state::session_endpoint`) — the address presigned
-        // against this emulator, so a caller that follows it reaches the emulator that
-        // answered, and the token one of the connection grant's own kind, naming the session
-        // it was issued for. Nothing is written for either: the token carries everything
-        // needed to resolve it, so a caller after this one finds the session exactly as it was.
+        // and authentication token for a given session Id". The two parts stay apart, as the
+        // response models them: the ADDRESS is the bare endpoint of this emulator
+        // (`crate::state::session_connection_url`), so a caller that opens it reaches the
+        // emulator that answered and one that builds a target from its scheme and host builds a
+        // well-formed one, and the TOKEN is one of the connection grant's own kind, naming the
+        // session it was issued for — which is what decides, at the endpoint, which session an
+        // open reaches. Nothing is written for either: the token carries everything needed to
+        // resolve it, so a caller after this one finds the session exactly as it was.
         let auth_token = store.session_connection_auth_token(&session.id);
-        let Some(endpoint_url) = crate::state::session_connection_url(ctx, &session.id, &auth_token)
-        else {
-            return Err(GetSessionEndpointErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: Some("The session connection URL could not be signed".to_string()),
-                },
-            )
-            .into());
-        };
 
         Ok(GetSessionEndpointOutput {
             // Required: "The endpoint for connecting to the session."
-            endpoint_url,
+            endpoint_url: crate::state::session_connection_url(ctx),
             // Required: "Authentication token for the connection".
             auth_token,
-            // Required: "Expiration time of the auth token" — the instant this issue stops
-            // working, which is the instant its address stops verifying.
+            // Required: "Expiration time of the auth token" — the instant this grant stops
+            // working, which is the instant its token stops opening a connection.
             auth_token_expiration_time: crate::state::session_connection_token_expiry(now),
         })
     }
