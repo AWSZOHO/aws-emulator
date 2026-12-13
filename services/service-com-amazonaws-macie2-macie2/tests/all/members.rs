@@ -33,7 +33,12 @@
 //!   where it is, and states its postcondition, the region holding no
 //!   association for that account, whether or not a record was there to drop;
 //! * associating an account that is already a member states that one
-//!   association again rather than doubling it.
+//!   association again rather than doubling it;
+//! * sending a membership invitation (`CreateInvitations`) moves the
+//!   associations it was sent for and delivers the invitation the region's
+//!   endpoint receives, which `GetInvitationsCount` sizes; an account the
+//!   current account holds no association for is reported rather than invited,
+//!   and the send needs a Macie session in the region while the count does not.
 
 use std::collections::BTreeMap;
 
@@ -1109,5 +1114,464 @@ async fn a_delete_reports_the_region_holding_no_association_whatever_was_there()
         Some(CREATED_RELATIONSHIP_STATUS),
         "case \"associate again after the delete\": a fresh association starts in the \
          status the service assigns it, got {record:?}"
+    );
+}
+
+// --- The invitation half of the member plane -------------------------------
+//
+// `CreateInvitations` sends the membership invitation an association is
+// established by, and `GetInvitationsCount` sizes the invitations the region's
+// endpoint received. They live in this suite because what a send acts on is the
+// associations above: the cases below create them through `CreateMember` and
+// read them back through `GetMember`.
+
+/// The send's URI, from `CreateInvitations`'s `@http` binding.
+const INVITATIONS_URI: &str = "/invitations";
+
+/// The count's URI, from `GetInvitationsCount`'s `@http` binding.
+const INVITATIONS_COUNT_URI: &str = "/invitations/count";
+
+/// The `RelationshipStatus` an association carries once an invitation has been
+/// sent for it. An entry of the modelled `RelationshipStatus` enum
+/// (`smithy_query(query="shape",shape="RelationshipStatus")`).
+const INVITED_RELATIONSHIP_STATUS: &str = "Invited";
+
+/// The `ErrorCode` a per-account report names a failure of the caller's own
+/// making under. An entry of the modelled `ErrorCode` enum.
+const CLIENT_ERROR_CODE: &str = "ClientError";
+
+/// How the service refuses a call made in a region where Macie is not enabled.
+/// Fixed text, spelled out here rather than read from the crate so this
+/// expectation can fail.
+const MACIE_NOT_ENABLED_MESSAGE: &str = "Macie is not enabled.";
+
+/// Send a membership invitation to `accounts`, in `region`.
+async fn invite(
+    router: &MultiServiceRouter,
+    region: &str,
+    accounts: &[&str],
+) -> (u16, serde_json::Value) {
+    let body = serde_json::json!({ "accountIds": accounts });
+    call_in(router, region, "POST", INVITATIONS_URI, &body.to_string()).await
+}
+
+/// The account ids `unprocessedAccounts` reports, in the order the response
+/// carries them — each one required to carry the per-account error class and
+/// the sentence the service states for an account it holds no association for.
+fn unprocessed(reply: &serde_json::Value, case: &str) -> Vec<String> {
+    let reported = reply["unprocessedAccounts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: the send reports an array, got {reply:?}"));
+    reported
+        .iter()
+        .map(|entry| {
+            assert_eq!(
+                entry["errorCode"].as_str().unwrap_or_default(),
+                CLIENT_ERROR_CODE,
+                "case {case:?}: the per-account error class must be {CLIENT_ERROR_CODE:?}, \
+                 got {entry:?}"
+            );
+            assert_eq!(
+                entry["errorMessage"].as_str().unwrap_or_default(),
+                NOT_AN_ASSOCIATED_MEMBER_MESSAGE,
+                "case {case:?}: the per-account explanation must be the service's sentence, \
+                 got {entry:?}"
+            );
+            entry["accountId"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a reported account names an id, got {entry:?}")
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+/// The invitations `region` reports as received, which every case requires to
+/// be a number.
+async fn invitations_count(router: &MultiServiceRouter, region: &str, case: &str) -> i64 {
+    let (status, reply) = call_in(router, region, "GET", INVITATIONS_COUNT_URI, "").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetInvitationsCount must answer 200 in {region:?}, got {status} \
+         with {reply:?}"
+    );
+    reply["invitationsCount"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("case {case:?}: the count is a number, got {reply:?}"))
+}
+
+/// Associate `account` in `region`, requiring the documented 200 — the
+/// precondition a send acts on.
+async fn associate(router: &MultiServiceRouter, region: &str, account: &str, case: &str) {
+    let (status, reply) = create(
+        router,
+        region,
+        account,
+        &format!("{account}@example.com"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateMember must answer 200 for {account:?}, got {status} \
+         with {reply:?}"
+    );
+}
+
+/// The count reports the invitations one region's endpoint received, and a send
+/// explains every account it could not invite.
+///
+/// The rows differ along how many accounts are associated, how many of them the
+/// send names, whether it names one twice, and whether it names an account with
+/// no association at all.
+#[tokio::test]
+async fn the_invitations_count_reports_what_the_region_received() {
+    struct Row {
+        case: &'static str,
+        associated: &'static [&'static str],
+        invited: &'static [&'static str],
+        expected: i64,
+        unprocessed: &'static [&'static str],
+    }
+    let rows = [
+        Row {
+            case: "no association and no send",
+            associated: &[],
+            invited: &[],
+            expected: 0,
+            unprocessed: &[],
+        },
+        Row {
+            case: "an association no invitation was sent for",
+            associated: &["111111111111"],
+            invited: &[],
+            expected: 0,
+            unprocessed: &[],
+        },
+        Row {
+            case: "one associated account invited",
+            associated: &["111111111111"],
+            invited: &["111111111111"],
+            expected: 1,
+            unprocessed: &[],
+        },
+        Row {
+            case: "two associated accounts invited by one call",
+            associated: &["111111111111", "222222222222"],
+            invited: &["111111111111", "222222222222"],
+            expected: 1,
+            unprocessed: &[],
+        },
+        Row {
+            case: "the same account named twice by one call",
+            associated: &["111111111111"],
+            invited: &["111111111111", "111111111111"],
+            expected: 1,
+            unprocessed: &[],
+        },
+        Row {
+            case: "an account with no association",
+            associated: &[],
+            invited: &["111111111111"],
+            expected: 0,
+            unprocessed: &["111111111111"],
+        },
+        Row {
+            case: "one associated account beside one with no association",
+            associated: &["111111111111"],
+            invited: &["111111111111", "999999999999"],
+            expected: 1,
+            unprocessed: &["999999999999"],
+        },
+    ];
+
+    for row in rows {
+        let router = emulator();
+        enable_in(&router, REGION, "{}").await;
+        enable_in(&router, OTHER_REGION, "{}").await;
+        for account in row.associated {
+            associate(&router, REGION, account, row.case).await;
+        }
+        if !row.invited.is_empty() {
+            let (status, reply) = invite(&router, REGION, row.invited).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: CreateInvitations must answer 200, got {status} with {reply:?}",
+                row.case
+            );
+            let reported = unprocessed(&reply, row.case);
+            assert_eq!(
+                reported, row.unprocessed,
+                "case {:?}: expected {:?} reported unprocessed, got {reported:?}",
+                row.case, row.unprocessed
+            );
+        }
+        let actual = invitations_count(&router, REGION, row.case).await;
+        assert_eq!(
+            actual, row.expected,
+            "case {:?}: expected the region to report {} invitation(s), got {actual}",
+            row.case, row.expected
+        );
+        // The send addressed one region's endpoint, so no other region's inbox
+        // holds anything.
+        let elsewhere = invitations_count(&router, OTHER_REGION, row.case).await;
+        assert_eq!(
+            elsewhere, 0,
+            "case {:?}: another region's inbox must report 0, got {elsewhere}",
+            row.case
+        );
+    }
+}
+
+/// A second send through the same endpoint re-sends the invitation that is
+/// outstanding rather than adding another: one account sends it, so one
+/// invitation of that account is outstanding at a time.
+///
+/// The rows are the ways a second send is made: the same account again, and a
+/// further associated account.
+#[tokio::test]
+async fn a_second_send_re_sends_the_outstanding_invitation() {
+    for (case, second) in [
+        ("the same account again", "111111111111"),
+        ("a second associated account", "222222222222"),
+    ] {
+        let router = emulator();
+        enable_in(&router, REGION, "{}").await;
+        associate(&router, REGION, "111111111111", case).await;
+        associate(&router, REGION, second, case).await;
+
+        let (status, reply) = invite(&router, REGION, &["111111111111"]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first send must answer 200, got {status} with {reply:?}"
+        );
+        assert_eq!(
+            invitations_count(&router, REGION, case).await,
+            1,
+            "case {case:?}: the region reports the invitation it received"
+        );
+
+        let (status, reply) = invite(&router, REGION, &[second]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the second send must answer 200, got {status} with {reply:?}"
+        );
+        assert_eq!(
+            unprocessed(&reply, case),
+            Vec::<String>::new(),
+            "case {case:?}: an associated account is processed, got {reply:?}"
+        );
+        let actual = invitations_count(&router, REGION, case).await;
+        assert_eq!(
+            actual, 1,
+            "case {case:?}: one invitation of the sending account is outstanding, got {actual}"
+        );
+        // The second send reached the association it named: a send stamps every
+        // account it invites.
+        let (status, record) = read(&router, REGION, second).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetMember must answer 200, got {status} with {record:?}"
+        );
+        assert_eq!(
+            record["relationshipStatus"].as_str(),
+            Some(INVITED_RELATIONSHIP_STATUS),
+            "case {case:?}: the invitation is outstanding for that account, got {record:?}"
+        );
+    }
+}
+
+/// The caller's OWN account is one of the accounts no invitation can be sent
+/// to: an account is never its own member, so it is reported rather than
+/// invited, and the region's inbox stays empty.
+#[tokio::test]
+async fn the_calling_account_cannot_be_invited() {
+    let case = "the calling account";
+    let router = emulator();
+    enable_in(&router, REGION, "{}").await;
+    let own = own_account();
+    let (status, reply) = invite(&router, REGION, &[own.as_str()]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateInvitations must answer 200, got {status} with {reply:?}"
+    );
+    let reported = unprocessed(&reply, case);
+    assert_eq!(
+        reported,
+        vec![own.clone()],
+        "case {case:?}: the calling account must be reported, got {reported:?}"
+    );
+    let actual = invitations_count(&router, REGION, case).await;
+    assert_eq!(
+        actual, 0,
+        "case {case:?}: nothing was sent, so the count must be 0, got {actual}"
+    );
+}
+
+/// The count is answered whatever session the addressed region carries, and the
+/// invitations it received outlive one: an invitation was sent TO this account,
+/// so it is none of what enabling Macie in a region creates or disabling it
+/// deletes.
+///
+/// The rows are the ways a region comes to have no session: Macie was never
+/// enabled there, and the session it had was disabled after an invitation had
+/// been received through its endpoint.
+#[tokio::test]
+async fn the_invitations_count_is_answered_without_a_macie_session() {
+    for (case, received_first, expected) in [
+        ("a region Macie was never enabled in", false, 0_i64),
+        ("a region whose session was disabled", true, 1),
+    ] {
+        let router = emulator();
+        enable_in(&router, REGION, "{}").await;
+        if received_first {
+            enable_in(&router, OTHER_REGION, "{}").await;
+            associate(&router, OTHER_REGION, "111111111111", case).await;
+            let (status, reply) = invite(&router, OTHER_REGION, &["111111111111"]).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateInvitations must answer 200, got {status} with {reply:?}"
+            );
+            assert_eq!(
+                invitations_count(&router, OTHER_REGION, case).await,
+                1,
+                "case {case:?}: the region must report the invitation it received"
+            );
+            let (status, reply) = call_in(&router, OTHER_REGION, "DELETE", "/macie", "").await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: DisableMacie must answer 200, got {status} with {reply:?}"
+            );
+        }
+
+        let actual = invitations_count(&router, OTHER_REGION, case).await;
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the region to report {expected} invitation(s) with no \
+             session, got {actual}"
+        );
+        let untouched = invitations_count(&router, REGION, case).await;
+        assert_eq!(
+            untouched, 0,
+            "case {case:?}: the other region reports its own inbox, got {untouched}"
+        );
+    }
+}
+
+/// A send acts on the sending account's own associations, which exist only
+/// where Macie is enabled, so it is refused in a region with no session and
+/// leaves that region's inbox as it was.
+///
+/// The rows are the same two ways a region comes to have no session.
+#[tokio::test]
+async fn a_send_needs_a_macie_session_in_the_region() {
+    for (case, received_first, expected) in [
+        ("a region Macie was never enabled in", false, 0_i64),
+        ("a region whose session was disabled", true, 1),
+    ] {
+        let router = emulator();
+        enable_in(&router, REGION, "{}").await;
+        if received_first {
+            enable_in(&router, OTHER_REGION, "{}").await;
+            associate(&router, OTHER_REGION, "111111111111", case).await;
+            let (status, reply) = invite(&router, OTHER_REGION, &["111111111111"]).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateInvitations must answer 200, got {status} with {reply:?}"
+            );
+            let (status, reply) = call_in(&router, OTHER_REGION, "DELETE", "/macie", "").await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: DisableMacie must answer 200, got {status} with {reply:?}"
+            );
+        }
+
+        let (status, reply) = invite(&router, OTHER_REGION, &["111111111111"]).await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: CreateInvitations must answer 403 with no session, got {status} \
+             with {reply:?}"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "AccessDeniedException",
+            "case {case:?}: the refusal must name the access-denied class, got {reply:?}"
+        );
+        assert_eq!(
+            error_message(&reply),
+            MACIE_NOT_ENABLED_MESSAGE,
+            "case {case:?}: the refusal must state the service's sentence, got {reply:?}"
+        );
+        let actual = invitations_count(&router, OTHER_REGION, case).await;
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: the refused send must leave the inbox at {expected}, got {actual}"
+        );
+    }
+}
+
+/// The send moves the association it was sent for, which that account's own
+/// read reports: the status of an outstanding invitation and the instant the
+/// invitation was sent at, where before the send there was neither.
+#[tokio::test]
+async fn a_send_moves_the_association_it_was_sent_for() {
+    let case = "an associated account, invited";
+    let router = emulator();
+    enable_in(&router, REGION, "{}").await;
+    let account = "111111111111";
+    associate(&router, REGION, account, case).await;
+
+    let (status, before) = read(&router, REGION, account).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetMember must answer 200, got {status} with {before:?}"
+    );
+    assert_eq!(
+        before["relationshipStatus"].as_str(),
+        Some(CREATED_RELATIONSHIP_STATUS),
+        "case {case:?}: an association starts in the created status, got {before:?}"
+    );
+    assert!(
+        before["invitedAt"].is_null(),
+        "case {case:?}: no invitation has been sent yet, got {before:?}"
+    );
+
+    let (status, reply) = invite(&router, REGION, &[account]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateInvitations must answer 200, got {status} with {reply:?}"
+    );
+    assert_eq!(
+        unprocessed(&reply, case),
+        Vec::<String>::new(),
+        "case {case:?}: an associated account is processed, got {reply:?}"
+    );
+
+    let (status, after) = read(&router, REGION, account).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetMember must answer 200, got {status} with {after:?}"
+    );
+    assert_eq!(
+        after["relationshipStatus"].as_str(),
+        Some(INVITED_RELATIONSHIP_STATUS),
+        "case {case:?}: the invitation is outstanding, got {after:?}"
+    );
+    let invited_at = after["invitedAt"].as_str().unwrap_or_default();
+    assert!(
+        !invited_at.is_empty(),
+        "case {case:?}: the association carries the instant the invitation was sent at, \
+         got {after:?}"
+    );
+    assert_eq!(
+        after["accountId"].as_str(),
+        Some(account),
+        "case {case:?}: the read reports the account the send named, got {after:?}"
+    );
+    assert_eq!(
+        invitations_count(&router, REGION, case).await,
+        1,
+        "case {case:?}: the region reports the invitation it received"
     );
 }

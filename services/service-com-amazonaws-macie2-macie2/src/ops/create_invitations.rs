@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateInvitations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateInvitations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateInvitations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Sends the membership invitation that moves an associated account's
+//! relationship on from the status `CreateMember` left it in: every account id
+//! this call names that the current account holds an association for in the
+//! region the request was signed for is stamped with the instant the invitation
+//! was sent and carries the status of an outstanding invitation, and an account
+//! it holds no association for is REPORTED in `unprocessedAccounts` rather than
+//! refusing the whole call.
+//!
+//! Sending an invitation writes BOTH sides of the relationship: beside the
+//! member records above, the invitation is delivered to the inbox the region's
+//! endpoint serves ([`crate::state::invitations`]), because an invitation that
+//! was sent is the invited account's to accept or decline. That inbox is what
+//! `GetInvitationsCount` sizes, and the end-to-end cases of this operation are
+//! driven there, beside the count they move.
+//!
+//! The send acts on the sending account's own associations, which exist only
+//! where Macie is enabled, so a region carrying no Macie session refuses it —
+//! unlike a count of the invitations an account RECEIVED, which were sent to it
+//! rather than created by it.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +173,133 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateInvitations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateInvitationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateInvitationsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the Macie member store is unavailable on this engine".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        // An association, and so an invitation sent for it, belongs to one
+        // region: the region the request was signed for.
+        let region = crate::state::request_region(ctx);
+        // The caller is the account the invitation is sent BY, which is what an
+        // invitation records as the account that sent it.
+        let administrator = ::engine::emulator_account_id();
+        // ONE instant for the whole call, so every account it invites carries
+        // the same instant and the invitation delivered for them agrees with it.
+        let now = ::std::time::SystemTime::now();
+
+        let mut state = store.lock();
+
+        // Macie has to be enabled in the region before any of its resources can
+        // be read or written, as every other operation of this service requires.
+        if state.session(&region).is_none() {
+            return Err(CreateInvitationsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::MACIE_NOT_ENABLED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let mut unprocessed: Vec<UnprocessedAccount> = Vec::new();
+        let mut to_invite: Vec<String> = Vec::new();
+        let mut named = ::std::collections::BTreeSet::new();
+        // Which of the named accounts this account can send to, and which it
+        // must explain, decided BEFORE anything is written: the bound below
+        // refuses the whole send, so a refused one leaves the store as it was.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateInvitations"))
+        // An `accountIds` the request leaves EMPTY names no account to send to.
+        // The model constrains the list's length in no way
+        // (`smithy_query(query="operation",operation="CreateInvitations")`), so
+        // such a request reaches here and states a send to nobody: nothing is
+        // sent, nobody is unprocessed, and the empty list answered below is that
+        // statement rather than a send that was dropped.
+        for account_id in &input.account_ids {
+            // `accountIds` lists the accounts to send the invitation to, one per
+            // account: an id the request repeats is one account, so it is
+            // invited once and cannot be reported twice either.
+            if !named.insert(account_id.as_str()) {
+                continue;
+            }
+            if state.member(&region, account_id).is_some() {
+                to_invite.push(account_id.clone());
+            } else {
+                // An invitation is sent to an account this administrator has
+                // associated — the recipient's email address is the one the
+                // association was created with — so an account it holds no
+                // association for is reported rather than refusing the call,
+                // and nothing is persisted for it. The caller's own account is
+                // one of these: an account is never its own member.
+                unprocessed.push(UnprocessedAccount {
+                    account_id: Some(account_id.clone()),
+                    error_code: Some(crate::state::UNPROCESSED_CLIENT_ERROR_CODE.to_string()),
+                    error_message: Some(
+                        crate::state::NOT_AN_ASSOCIATED_MEMBER_MESSAGE.to_string(),
+                    ),
+                });
+            }
+        }
+
+        // The EMULATOR's own bound on the invitations it holds, reported
+        // through the quota error this operation models: a send delivers an
+        // invitation to the inbox of the region it addressed, and the region
+        // comes off the wire, so without this bound a caller could grow one
+        // process's heap without limit.
+        if !to_invite.is_empty()
+            && state.received_invitation_inbox_is_full(&region, administrator)
+        {
+            return Err(
+                CreateInvitationsErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(crate::state::inbox_quota_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        for account_id in &to_invite {
+            let Some(member) = state.member_mut(&region, account_id) else {
+                // Unreachable: the association was resolved above and the lock
+                // has not been released since.
+                continue;
+            };
+            // What the send leaves the association in: the invitation is
+            // outstanding until the invited account answers it, and `invitedAt`
+            // is "when an Amazon Macie membership invitation was LAST sent to
+            // the account", so a re-send stamps it again.
+            member.relationship_status =
+                crate::state::INVITATION_SENT_RELATIONSHIP_STATUS.to_string();
+            member.invited_at = Some(now);
+            member.updated_at = now;
+        }
+
+        // The other side of the send: an invitation that was sent is the invited
+        // account's to accept or decline, so it is delivered to the inbox the
+        // region's endpoint serves, which is what a count of received
+        // invitations reports. A call that invited nobody sent nothing, so it
+        // delivers nothing.
+        if !to_invite.is_empty() {
+            state.deliver_invitation_in(&region, administrator, now);
+        }
+
+        // `message` and `disableEmailNotification` govern the EMAIL the
+        // invitation is announced by, which this emulator does not send and no
+        // read reports — the modelled `Invitation` carries neither
+        // (`smithy_query(query="shape",shape="Invitation")`) — so neither member
+        // is persisted.
+        //
+        // The list is reported whether or not it carries an entry: this
+        // operation's output documents no null form for it, unlike the
+        // per-account errors of a batch update, which "is null if the request
+        // succeeded for all specified accounts".
+        Ok(CreateInvitationsOutput {
+            unprocessed_accounts: Some(unprocessed),
+        })
     }
 }

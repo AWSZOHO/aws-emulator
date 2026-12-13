@@ -197,7 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(member) = state.member(&region, &input.id) else {
             return Err(GetMemberErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(NOT_AN_ASSOCIATED_MEMBER_MESSAGE.to_string()),
+                    message: Some(
+                        crate::state::NOT_AN_ASSOCIATED_MEMBER_MESSAGE.to_string(),
+                    ),
                 },
             )
             .into());
@@ -218,10 +220,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// How the service refuses a read of an account it holds no association for.
-/// The whole sentence is fixed text — it interpolates no request value.
-const NOT_AN_ASSOCIATED_MEMBER_MESSAGE: &str =
-    "The request is rejected because the given account ID is not an associated member of \
-     the current account.";
 

@@ -22,7 +22,9 @@
 //!
 //! The member plane lives here too: the accounts `CreateMember` associates with
 //! this administrator account, which `GetMember` projects and `ListMembers`
-//! enumerates.
+//! enumerates — together with the membership invitations `CreateInvitations`
+//! sends for those accounts, whose received half `GetInvitationsCount` sizes
+//! (see [`invitations`]).
 //!
 //! So does the findings-filter plane: the filters `CreateFindingsFilter`
 //! defines, which `GetFindingsFilter` projects, `UpdateFindingsFilter` edits and
@@ -83,6 +85,11 @@ pub mod bounded_pattern;
 
 pub mod allow_lists;
 
+/// The membership invitations an account has RECEIVED through one region's
+/// endpoint: the inbox `CreateInvitations` delivers into and
+/// `GetInvitationsCount` sizes, beside the member records the same send moves.
+pub mod invitations;
+
 /// How a tagging call's `resourceArn` names ONE Macie resource, and the tag
 /// set of that resource such a call edits — the tags themselves live on the
 /// record each resource's own read reports them from.
@@ -90,6 +97,7 @@ pub mod tagging;
 
 pub use allow_lists::{AllowList, AllowListCriterion};
 pub use constraint_refusal::*;
+pub use invitations::*;
 pub use tagging::{missing_parameter_message, TAG_KEYS_PARAMETER};
 
 /// Region used when a request carries no SigV4 credential scope to read one
@@ -737,6 +745,11 @@ pub struct ComAmazonawsMacie2Macie2State {
     /// same account may be a member in two regions, and each association is its
     /// own record.
     pub members: BTreeMap<(String, String), Member>,
+    /// The membership invitations each region's endpoint has received, keyed by
+    /// that region and the account that SENT each one — one invitation of one
+    /// sending account is outstanding at a time, so that pair identifies it.
+    /// See [`invitations`] for the inbox these records make up.
+    pub received_invitations: BTreeMap<(String, String), ReceivedInvitation>,
     /// The classification jobs of every region, keyed by job id, so an
     /// id-addressed read is O(log n) and an enumeration is in a stable total
     /// order. A job's own `region` is what scopes it, the same way a custom
@@ -1005,6 +1018,11 @@ impl ComAmazonawsMacie2Macie2State {
     /// configuration, its custom data identifiers, its classification jobs,
     /// its findings, its findings filters, its allow lists, its member
     /// associations and the client tokens that minted them all go.
+    ///
+    /// The invitations the region's endpoint RECEIVED stay where they are: they
+    /// were sent to this account rather than created by it, which is why a
+    /// count of them is answered whatever session the region carries (see
+    /// [`invitations`]).
     pub fn forget_region(&mut self, region: &str) {
         self.sessions.remove(region);
         self.automated_discovery.remove(region);
