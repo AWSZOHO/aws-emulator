@@ -728,6 +728,82 @@ mod tests {
         }
     }
 
+    /// RULE: whether an `ElicitSlot` reply can be read is decided by the members
+    /// the ACTION itself names — the slot it elicits — and not by the state of
+    /// the intent it elicits it for: the reply carries the dialog on, so it is
+    /// read whichever state the intent carries and whether it carries one at all,
+    /// while a reply naming no slot is refused as the slot it did not name, with
+    /// the same state set.
+    #[test]
+    fn an_elicit_slot_reply_is_decided_by_the_slot_it_names() {
+        // The states an intent can carry are the modelled member set
+        // (`smithy_query(query="shape",shape="IntentState")`, read here off the
+        // generated `INTENT_STATE_VALUES`), plus the state a reply carrying the
+        // dialog on need not restate at all. `ReadyForFulfillment` is left out of
+        // the span: it is the one state no reply deciding the next action itself
+        // may leave the intent in, a rule of its own that
+        // [`a_reply_outside_the_response_format_is_refused`] drives.
+        let states: Vec<Option<&str>> = std::iter::once(None)
+            .chain(
+                INTENT_STATE_VALUES
+                    .iter()
+                    .filter(|state| **state != INTENT_STATE_READY_FOR_FULFILLMENT)
+                    .copied()
+                    .map(Some),
+            )
+            .collect();
+        // (how the reply states the slot it elicits, the member the refusal names,
+        // empty where the reply is one the reader accepts)
+        let slots: [(Option<&str>, &str); 3] = [
+            (Some("size"), ""),
+            (None, "SlotToElicit"),
+            // `DialogAction$slotToElicit` is "the name of the slot that should be
+            // elicited", and the empty string names no slot, so the reader is
+            // given none either way.
+            (Some(""), "SlotToElicit"),
+        ];
+
+        for intent_state in states {
+            for (slot, missing) in slots {
+                let case = format!(
+                    "an ElicitSlot reply eliciting {slot:?} on an intent whose state is \
+                     {intent_state:?}"
+                );
+                let answered = reply(
+                    Some(SessionState {
+                        intent: Some(Intent {
+                            name: "BookLocker".to_string(),
+                            state: intent_state.map(str::to_string),
+                            ..Intent::default()
+                        }),
+                        ..state("ElicitSlot", slot, None)
+                    }),
+                    None,
+                );
+                match (missing.is_empty(), check_readable(&answered)) {
+                    (true, Ok(())) => {}
+                    (true, Err(error)) => panic!(
+                        "case {case:?}: expected the reply to be read, got {:?}",
+                        error.message()
+                    ),
+                    (false, Ok(())) => panic!(
+                        "case {case:?}: expected the reply to be refused naming {missing:?}"
+                    ),
+                    (false, Err(error)) => assert_eq!(
+                        error.message(),
+                        format!(
+                            "Invalid Lambda Response: Received invalid response from Lambda: \
+                             Cannot construct instance of `IntentResponse`, problem: {missing} \
+                             must not be null when DialogActionType is ElicitSlot at [Source: \
+                             UNKNOWN; byte offset: #UNKNOWN]"
+                        ),
+                        "case {case:?}: the sentence the refusal carries"
+                    ),
+                }
+            }
+        }
+    }
+
     /// RULE: the reply's intent has to carry every property the modelled shape
     /// requires — `name`, which is required and non-empty — and a reply that
     /// leaves one out is refused as the builder that was not given it.
