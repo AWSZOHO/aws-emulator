@@ -131,7 +131,7 @@ fn wait_cases() -> Vec<WaitCase> {
             stack: "signal-wait-instance",
             template: r#"{"Resources":{
                 "Gate":{"Type":"AWS::EC2::Instance",
-                  "Properties":{"ImageId":"ami-0123456789abcdef0",
+                  "Properties":{"ImageId":"ami-00000000000000001",
                     "InstanceType":"t3.micro"},
                   "CreationPolicy":{"ResourceSignal":{"Count":1,"Timeout":"PT10M"}}},
                 "Behind":{"Type":"AWS::SNS::Topic","DependsOn":"Gate",
@@ -152,7 +152,7 @@ fn wait_cases() -> Vec<WaitCase> {
                       "Version":{"Fn::GetAtt":["GateLaunch","LatestVersionNumber"]}}},
                   "CreationPolicy":{"ResourceSignal":{"Count":"2","Timeout":"PT1H"}}},
                 "GateLaunch":{"Type":"AWS::EC2::LaunchTemplate",
-                  "Properties":{"LaunchTemplateData":{"ImageId":"ami-0123456789abcdef0",
+                  "Properties":{"LaunchTemplateData":{"ImageId":"ami-00000000000000001",
                     "InstanceType":"t3.micro"}}},
                 "Behind":{"Type":"AWS::SNS::Topic",
                   "Properties":{"TopicName":"signal-wait-group-behind",
@@ -181,7 +181,7 @@ fn wait_cases() -> Vec<WaitCase> {
                 "  Gate:\n",
                 "    Type: AWS::EC2::Instance\n",
                 "    Properties:\n",
-                "      ImageId: ami-0123456789abcdef0\n",
+                "      ImageId: ami-00000000000000001\n",
                 "      InstanceType: t3.micro\n",
                 "    CreationPolicy:\n",
                 "      ResourceSignal:\n",
@@ -638,7 +638,7 @@ async fn a_resource_signal_wait_that_runs_out_fails_the_create_as_aws_words_it()
         let template = format!(
             r#"{{"Resources":{{"Gate":{{
                 "Type":"AWS::EC2::Instance",
-                "Properties":{{"ImageId":"ami-0123456789abcdef0",
+                "Properties":{{"ImageId":"ami-00000000000000001",
                   "InstanceType":"t3.micro"}},
                 "CreationPolicy":{{"ResourceSignal":{{
                   "Count":"{}","Timeout":"PT1S"}}}}}}}}}}"#,

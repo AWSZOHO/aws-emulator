@@ -71,7 +71,7 @@ const STAYS_UP: [&str; 3] = ["sh", "-c", "while true; do sleep 1; done"];
 
 /// The AMI a launch boots. Well-formed (`ami-<17 hexadecimal digits>`), which is all a launch
 /// needs: which AMI carries the container agent is not a fact this emulator publishes.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The instance type the launched host is, and the one the agent-registered hosts report.
 const INSTANCE_TYPE: &str = "t3.micro";

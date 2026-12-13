@@ -57,7 +57,7 @@ const MONITORING_VERSION: &str = "2010-08-01";
 const MONITORING_SIGNING_NAME: &str = "monitoring";
 
 /// The AMI and instance type every launch template below names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The namespace and the dimension name the rows publish their series under.

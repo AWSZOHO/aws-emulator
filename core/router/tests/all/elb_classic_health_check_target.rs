@@ -49,7 +49,7 @@ const EC2_API_VERSION: &str = "2016-11-15";
 const CLASSIC_ELB_VERSION: &str = "2012-06-01";
 
 /// The AMI every launch here names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The port the serving backend listens on, the directory its server serves and the path it
 /// holds a document at — what a check of it can be answered on.

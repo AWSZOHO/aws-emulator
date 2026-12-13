@@ -59,7 +59,7 @@ const ELB_VERSION: &str = "2015-12-01";
 const ASG_VERSION: &str = "2011-01-01";
 
 /// The AMI and instance type every launch template here names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// How long a leg waits for the clock-owed moves it depends on — an instance's launch, its

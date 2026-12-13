@@ -35,7 +35,7 @@ use super::wire::{child, child_text, document, param, Param};
 const REGION: &str = "us-west-2";
 
 /// The image every launch here names.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// The instance types the rows span: a two-vCPU type that offers one core, a larger one of
 /// the same family, and a compute type of another family — so the expectations below are

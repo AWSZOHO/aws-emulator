@@ -280,7 +280,7 @@ pub(crate) async fn given_launch_source(
         "CreateLaunchTemplate",
         &[
             p("LaunchTemplateName", TEMPLATE),
-            p("LaunchTemplateData.ImageId", "ami-0abcdef1234567890"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
         ],
     )

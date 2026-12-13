@@ -45,7 +45,7 @@ const REGION: &str = "us-west-2";
 
 /// An AMI id of the right FORM for the launch parameters every row carries: a template stores
 /// its parameters without resolving them, so which image it names is not the subject here.
-const SOME_AMI: &str = "ami-0123456789abcdef0";
+const SOME_AMI: &str = "ami-00000000000000001";
 
 /// The fleet role a Spot Fleet request names: an ARN of the right form, which is all this
 /// suite's subject needs of it.

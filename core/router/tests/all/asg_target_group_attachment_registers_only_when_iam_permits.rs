@@ -56,7 +56,7 @@ const ELBV2_KEY: &str = "elasticloadbalancingv2";
 
 /// The AMI and instance type the launch template every group here launches from names, and the
 /// name of that launch template.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 const LAUNCH_TEMPLATE: &str = "asg-attach-template";
 

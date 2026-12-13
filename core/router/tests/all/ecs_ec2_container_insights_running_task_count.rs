@@ -96,7 +96,7 @@ const INSIGHTS_ENABLED: &str = "enabled";
 
 /// The AMI the launch below boots. Well-formed (`ami-<17 hexadecimal digits>`), which is all a
 /// launch needs; which AMI carries the container agent is not a fact this emulator publishes.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The instance type the capacity comes from: large enough that the resources it offers are
 /// never what keeps a task of this suite from being placed.

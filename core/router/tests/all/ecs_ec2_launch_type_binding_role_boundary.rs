@@ -91,7 +91,7 @@ const LOAD_BALANCER: &str = "ecsec2boundary-alb";
 
 /// The AMI the host boots. Well-formed (`ami-<17 hexadecimal digits>`), which is all a launch
 /// needs: which AMI carries the container agent is not a fact this emulator publishes.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The instance type the host is — room for every admitted row's task at once.
 const INSTANCE_TYPE: &str = "m5.large";

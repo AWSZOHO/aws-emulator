@@ -174,7 +174,7 @@ async fn create_template(
         "CreateLaunchTemplate",
         &[
             p("LaunchTemplateName", name),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
         ],
     )
@@ -191,7 +191,7 @@ async fn create_template(
             "CreateLaunchTemplateVersion",
             &[
                 p("LaunchTemplateId", &id),
-                p("LaunchTemplateData.ImageId", "ami-0123456789abcdef1"),
+                p("LaunchTemplateData.ImageId", "ami-00000000000000002"),
                 p("LaunchTemplateData.InstanceType", "t3.small"),
             ],
         )

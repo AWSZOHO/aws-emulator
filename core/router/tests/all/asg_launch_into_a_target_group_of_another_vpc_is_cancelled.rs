@@ -37,7 +37,7 @@ const REGION: &str = "us-east-1";
 const EC2_API_VERSION: &str = "2016-11-15";
 const ELB_VERSION: &str = "2015-12-01";
 const ASG_VERSION: &str = "2011-01-01";
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 /// The fixed text Amazon EC2 Auto Scaling opens the activity of a launch it could not bring
 /// into a target group with, which is what a client matches the activity on.

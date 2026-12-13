@@ -44,7 +44,7 @@ const REGION: &str = "us-west-2";
 
 /// An AMI id of the right FORM that this account holds no image for: the launch is still
 /// served, and its root device is the one the image this crate publishes by default carries.
-const UNHELD_AMI: &str = "ami-0123456789abcdef0";
+const UNHELD_AMI: &str = "ami-00000000000000001";
 
 /// The refusal a launch that cannot hibernate is answered with.
 const UNSUPPORTED_HIBERNATION: &str = "UnsupportedHibernationConfiguration";

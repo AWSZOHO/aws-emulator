@@ -75,7 +75,7 @@ const ASG_VERSION: &str = "2011-01-01";
 
 /// The AMI and instance type every launch template here names; this suite asserts nothing
 /// about either.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The health-check schedule every target group below is created with: the shortest cadence

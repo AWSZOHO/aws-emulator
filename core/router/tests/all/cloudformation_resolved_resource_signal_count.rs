@@ -51,7 +51,7 @@ const REGION: &str = "us-west-2";
 const CFN_VERSION: &str = "2010-05-15";
 
 /// The image and instance type the declared launch data names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The logical id the template declares the group under, which is what its instances' signals

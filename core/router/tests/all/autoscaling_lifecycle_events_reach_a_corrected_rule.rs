@@ -49,7 +49,7 @@ const LAUNCH_SUCCESSFUL: &str = "EC2 Instance Launch Successful";
 const TERMINATE_SUCCESSFUL: &str = "EC2 Instance Terminate Successful";
 
 /// The AMI and instance type the launch template names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// How long a leg waits for the clock-owed moves it depends on — the launch, and the

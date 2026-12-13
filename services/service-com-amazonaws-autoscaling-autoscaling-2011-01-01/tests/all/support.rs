@@ -76,7 +76,7 @@ const SUITE_LAUNCH_TEMPLATES: &[&str] = &[
 /// EC2 Auto Scaling reads the launch parameters of the version a group points at when the group
 /// is configured: a template stating no image names nothing its instances could run, so every
 /// template a suite here creates a group from states this one.
-pub const SEEDED_IMAGE_ID: &str = "ami-0123456789abcdef0";
+pub const SEEDED_IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The instance type the launch templates of this harness state.
 ///

@@ -39,7 +39,7 @@ use crate::ecs_wire::{
 };
 
 /// The AMI the group's machines boot. Well-formed, which is all a launch needs.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The machine type they run as, whose registration offers room for the parked task.
 const INSTANCE_TYPE: &str = "t3.micro";

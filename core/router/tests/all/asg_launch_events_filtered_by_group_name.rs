@@ -64,7 +64,7 @@ const BARRIER_SOURCE: &str = "asgfilter.barrier";
 const BARRIER_DETAIL_TYPE: &str = "Barrier";
 
 /// The image and instance type the launch templates name.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The zone the subnet of this suite sits in.

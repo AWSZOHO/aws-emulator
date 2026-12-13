@@ -358,7 +358,7 @@ async fn a_version_create_takes_the_same_forms_the_create_takes() {
         "CreateLaunchTemplate",
         &[
             p("LaunchTemplateName", "alias.form.versions"),
-            data("ImageId", "ami-0123456789abcdef0"),
+            data("ImageId", "ami-00000000000000001"),
             data("InstanceType", INSTANCE_TYPE),
         ],
     )

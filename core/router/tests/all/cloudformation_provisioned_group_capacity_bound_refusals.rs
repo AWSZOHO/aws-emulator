@@ -183,7 +183,7 @@ fn template(narrow_max: &str, wide_min: &str) -> String {
   "Subnet":{{"Type":"AWS::EC2::Subnet","Properties":{{
     "VpcId":{{"Ref":"Vpc"}},"CidrBlock":"10.0.0.0/24","AvailabilityZone":"{REGION}a"}}}},
   "Lt":{{"Type":"AWS::EC2::LaunchTemplate","Properties":{{"LaunchTemplateData":{{
-    "ImageId":"ami-0abcdef1234567890","InstanceType":"t3.micro"}}}}}},
+    "ImageId":"ami-00000000000000001","InstanceType":"t3.micro"}}}}}},
   "NarrowAsg":{{"Type":"AWS::AutoScaling::AutoScalingGroup","Properties":{{
     "MinSize":"0","MaxSize":"{narrow_max}","DesiredCapacity":"0",
     "LaunchTemplate":{{"LaunchTemplateId":{{"Ref":"Lt"}},

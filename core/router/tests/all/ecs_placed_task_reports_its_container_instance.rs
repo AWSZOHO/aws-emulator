@@ -47,7 +47,7 @@ const ASG_API_VERSION: &str = "2011-01-01";
 
 /// The AMI every launch boots and the instance type it is. Well-formed
 /// (`ami-<17 hexadecimal digits>`), which is all a launch needs.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The lifecycle statuses this suite waits on, spelled out here rather than imported from the

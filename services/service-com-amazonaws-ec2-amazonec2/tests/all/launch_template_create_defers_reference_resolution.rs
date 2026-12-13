@@ -66,8 +66,10 @@ struct Row {
 
 /// Every reference below is of the FORM Amazon EC2 issues for that resource, so a refusal of it
 /// is "the account holds no such resource" rather than "this is not an id at all" — each is the
-/// value the matching row names.
-const ABSENT_IMAGE: &str = "ami-0123456789abcdef0";
+/// value the matching row names. The image id is one this service could have ISSUED and holds no
+/// image for, since a value it cannot read as an AMI id at all is refused by the write itself
+/// ([`super::launch_template_image_reference_form`]).
+const ABSENT_IMAGE: &str = "ami-00000000000000001";
 const ABSENT_KEY_PAIR: &str = "a-key-pair-nothing-created";
 const ABSENT_GROUP_ID: &str = "sg-0123456789abcdef0";
 const ABSENT_GROUP_NAME: &str = "a-group-nothing-created";

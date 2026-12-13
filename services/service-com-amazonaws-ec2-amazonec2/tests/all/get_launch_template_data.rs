@@ -45,7 +45,7 @@ const REGION: &str = "us-west-2";
 
 /// An AMI id of the right FORM that this account holds no image for: the launch is still
 /// served, and the instance reports the id it was given.
-const UNHELD_AMI: &str = "ami-0123456789abcdef0";
+const UNHELD_AMI: &str = "ami-00000000000000001";
 
 /// How long a poll loop keeps looking before it gives up — generous, so a loaded or slow
 /// host is never the reason a case fails.

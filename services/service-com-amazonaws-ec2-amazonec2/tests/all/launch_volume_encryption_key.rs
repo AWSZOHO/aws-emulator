@@ -51,7 +51,7 @@ pub(crate) const REGION: &str = "us-west-2";
 /// An AMI id of the right FORM that this account holds no image for: the launch is served,
 /// and its root device is the one the image this crate publishes by default carries — which
 /// every row reads off a probe launch rather than writing it out here.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// A device that is not the AMI's root one, so a row can show the rules hold for any entry of
 /// the mapping rather than only for the device the instance boots from.

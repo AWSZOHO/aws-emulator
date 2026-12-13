@@ -52,7 +52,7 @@ use crate::ecs_wire::{
 
 /// The AMI every group launches from. Well-formed (`ami-<17 hexadecimal digits>`), which is all
 /// a launch needs; which AMI carries the container agent is not a fact this emulator publishes.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The instance type every host is launched as: two vCPUs (2048 CPU units) and 1024 MiB of
 /// memory, as Amazon EC2 publishes them for it.

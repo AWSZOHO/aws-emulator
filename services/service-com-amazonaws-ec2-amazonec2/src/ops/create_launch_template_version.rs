@@ -228,13 +228,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // data the request carried, as sent.
         let specified = specified_launch_template_data(&input.launch_template_data);
 
-        // THE FORM THE IMAGE THIS VERSION NAMES IS PRINTED IN, screened before anything is
+        // WHETHER THIS SERVICE CAN READ THE IMAGE THIS VERSION NAMES, screened before anything is
         // stored, through the one screen of that member `CreateLaunchTemplate` takes
-        // ([`crate::state::screen_launch_template_image_id`]): a value that is neither an AMI
-        // id nor a Systems Manager parameter reference names no image a launch from this
-        // version could run, so the version is refused `InvalidAMIID.Malformed` rather than
-        // stored. A reference this version INHERITS was screened when its source was created.
-        crate::state::screen_launch_template_image_id(specified.image_id.as_deref())?;
+        // ([`crate::state::screen_launch_template_image_id`]): a value that is neither an AMI id
+        // this service could have issued nor a Systems Manager parameter reference names no image
+        // a launch from this version could run, so the version is refused
+        // `InvalidAMIID.Malformed` rather than stored. A reference this version INHERITS was
+        // screened when its source was created.
+        let state = require_service_state(&*self.engine)?;
+        crate::state::screen_launch_template_image_id(&state.lock(), specified.image_id.as_deref())?;
 
         // WHAT AN `ImageId` OF THE `resolve:ssm:` FORM NAMES, asked of the service that OWNS
         // Systems Manager parameters and asked HERE, outside this service's lock, because the
@@ -258,7 +260,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
 
         // The reference resolved above, read through the ONE reading of an answered resolution

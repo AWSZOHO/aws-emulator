@@ -65,7 +65,7 @@ const GROUP: &str = "emu-started-asg-events";
 const TEMPLATE: &str = "emu-started-asg-events";
 
 /// The image and instance type the launch template names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// How long any one condition is waited for, and how often it is looked at. Generous next to

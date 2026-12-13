@@ -310,7 +310,7 @@ async fn given_estate(router: &MultiServiceRouter, row: &Row) {
         "instanceId": "i-0c0ffee0c0ffee0c0",
         "region": REGION,
         "accountId": ACCOUNT,
-        "imageId": "ami-0abcdef1234567890",
+        "imageId": "ami-00000000000000001",
         "instanceType": "m5.large",
         "availabilityZone": format!("{REGION}a"),
     })

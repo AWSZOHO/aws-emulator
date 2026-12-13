@@ -47,7 +47,7 @@ const REGION: &str = "eu-west-1";
 /// An AMI id of the right FORM that this account holds no image for: the launch is still
 /// served, and its root device is the one the image this crate publishes by default carries —
 /// which the suite reads off a probe launch rather than writing out here.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// The `StateReason` an instance whose volume key will not produce a data key reports, spelled
 /// out here rather than imported from the service crate, so a wrong constant in the

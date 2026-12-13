@@ -138,7 +138,7 @@ async fn a_group_built_on_an_ec2_launch_template_holds_its_scheduled_actions() {
             "CreateLaunchTemplate",
             &[
                 ("LaunchTemplateName", TEMPLATE),
-                ("LaunchTemplateData.ImageId", "ami-0abcdef1234567890"),
+                ("LaunchTemplateData.ImageId", "ami-00000000000000001"),
                 ("LaunchTemplateData.InstanceType", "t3.micro"),
             ],
         )

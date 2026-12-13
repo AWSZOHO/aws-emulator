@@ -140,7 +140,7 @@ async fn group_with(
         "CreateLaunchTemplate",
         &[
             ("LaunchTemplateName", template.as_str()),
-            ("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            ("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             ("LaunchTemplateData.InstanceType", "t3.micro"),
         ],
     )

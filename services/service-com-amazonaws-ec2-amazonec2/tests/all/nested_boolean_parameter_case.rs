@@ -35,7 +35,7 @@ const REGION: &str = "us-west-2";
 
 /// An AMI id of the right FORM for the launch parameters every row carries: a launch template
 /// stores its parameters without resolving them, so which image it names is not the subject.
-const SOME_AMI: &str = "ami-0123456789abcdef0";
+const SOME_AMI: &str = "ami-00000000000000001";
 
 /// A `(name, value)` form field.
 fn p(name: &str, value: &str) -> (String, String) {

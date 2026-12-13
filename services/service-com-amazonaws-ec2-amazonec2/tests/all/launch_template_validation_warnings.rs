@@ -51,7 +51,7 @@ const ACCOUNT_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
 
 /// An AMI id of the right FORM for the launch parameters every row carries: a template
 /// stores its parameters without resolving them, so which image it names is not the subject.
-const SOME_AMI: &str = "ami-0123456789abcdef0";
+const SOME_AMI: &str = "ami-00000000000000001";
 
 /// A security group id of the right form, for the rows that name one: a template stores the
 /// reference, so whether the account holds the group is not the subject either.

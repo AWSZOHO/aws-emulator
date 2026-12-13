@@ -207,7 +207,7 @@ async fn a_refresh_will_not_start_while_its_cloudwatch_monitor_is_in_alarm() {
             "CreateLaunchTemplate",
             &[
                 ("LaunchTemplateName", template.as_str()),
-                ("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+                ("LaunchTemplateData.ImageId", "ami-00000000000000001"),
                 ("LaunchTemplateData.InstanceType", "t3.micro"),
             ],
         )

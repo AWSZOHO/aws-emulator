@@ -52,7 +52,7 @@ const TARGET_TYPE_INSTANCE: &str = "instance";
 /// its launch templates name: fixed, because what the rows differ along is what stopped the
 /// launch and what lifted it.
 const TARGET_GROUP_PORT: i32 = 80;
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// How long a row waits for the launch the group owes, and how often it looks: FAR above the

@@ -237,7 +237,7 @@ async fn create_launch_template(router: &MultiServiceRouter, name: &str) {
         "CreateLaunchTemplate",
         &[
             p("LaunchTemplateName", name),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
         ],
     )

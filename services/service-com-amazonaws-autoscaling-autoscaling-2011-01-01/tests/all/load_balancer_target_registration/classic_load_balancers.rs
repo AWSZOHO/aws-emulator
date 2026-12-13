@@ -137,7 +137,7 @@ const HEALTHY_THRESHOLD: i32 = 2;
 
 /// The image a launch outside a group names. Any well-formed image id: what this suite needs
 /// of such an instance is that Amazon EC2 HOLDS it.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// Launch ONE instance of the account's own Amazon EC2, outside every group here, and answer
 /// the id EC2 minted for it.

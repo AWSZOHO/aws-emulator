@@ -49,7 +49,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// The AMI a standalone instance of this suite is launched from.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The launch template every group of this suite launches from.
 const TEMPLATE: &str = "lt-attach-instance-wording";

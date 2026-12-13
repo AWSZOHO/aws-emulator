@@ -31,7 +31,7 @@ const REGION: &str = "us-east-1";
 /// An AMI id of the right FORM for the launch parameters every version carries: a launch
 /// template stores its parameters without resolving them, so which image it names is not the
 /// subject.
-const SOME_AMI: &str = "ami-0123456789abcdef0";
+const SOME_AMI: &str = "ami-00000000000000001";
 
 /// The most versions one row of this suite builds. Eight is past every count the neighbouring
 /// suite covers (one, two, three and five), so the order is asserted on counts it did not

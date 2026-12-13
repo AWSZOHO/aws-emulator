@@ -60,7 +60,7 @@ const ASG_VERSION: &str = "2011-01-01";
 const ELBV2_VERSION: &str = "2015-12-01";
 
 /// The AMI and the instance type the declared launch data names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The stack status a create must finish in, and the ones it is still in flight in.

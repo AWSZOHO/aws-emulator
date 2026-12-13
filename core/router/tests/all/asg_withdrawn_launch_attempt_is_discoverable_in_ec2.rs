@@ -59,7 +59,7 @@ const ASG_VERSION: &str = "2011-01-01";
 const KMS_TARGET_PREFIX: &str = "TrentService";
 
 /// The AMI, instance type and Availability Zone every launch here names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 const ZONE: &str = "us-east-1a";
 

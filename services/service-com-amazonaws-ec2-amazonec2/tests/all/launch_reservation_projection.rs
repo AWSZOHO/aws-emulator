@@ -51,7 +51,7 @@ use super::wire::{child, child_text, document, set_items};
 
 /// An AMI id of the right FORM that this account holds no image for: the launch is served, and
 /// which image it names is nothing either rule turns on.
-const AMI: &str = "ami-0fedcba987654321f";
+const AMI: &str = "ami-00000000000000001";
 
 /// A key reference of the right form that names no key of the account: the volume has no key
 /// to be encrypted under, so the launch is taken back exactly as one naming an unusable key is.

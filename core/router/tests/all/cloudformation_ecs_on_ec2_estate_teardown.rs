@@ -249,7 +249,7 @@ fn template(row: &Row) -> String {
             "Type": "AWS::EC2::LaunchTemplate",
             "Properties": {
                 "LaunchTemplateData": {
-                    "ImageId": "ami-00000000000000083",
+                    "ImageId": "ami-00000000000000001",
                     "InstanceType": "t3.micro",
                     "SecurityGroupIds": [{ "Ref": "SecurityGroup" }],
                 },

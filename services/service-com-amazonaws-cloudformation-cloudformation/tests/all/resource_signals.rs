@@ -87,7 +87,7 @@ fn template(declared: Declared, marker: &str) -> String {
         Declared::CreationPolicy => json!({
             "Type": "AWS::EC2::Instance",
             "Properties": {
-                "ImageId": "ami-0123456789abcdef0",
+                "ImageId": "ami-00000000000000001",
                 // A published instance type: the stack LAUNCHES this instance in Amazon EC2,
                 // which refuses a type it does not publish — so the row's own marker goes in
                 // a tag, which is a declared property an update can change just as freely.
@@ -108,7 +108,7 @@ fn template(declared: Declared, marker: &str) -> String {
                 json!({
                     "Type": "AWS::EC2::LaunchTemplate",
                     "Properties": {"LaunchTemplateData": {
-                        "ImageId": "ami-0123456789abcdef0",
+                        "ImageId": "ami-00000000000000001",
                         "InstanceType": "t3.micro"
                     }}
                 }),

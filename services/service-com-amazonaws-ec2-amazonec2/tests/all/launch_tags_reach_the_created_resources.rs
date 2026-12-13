@@ -39,7 +39,7 @@ use super::wire::{child_text, document, set_items};
 const REGION: &str = "us-west-2";
 
 /// The image every launch here names, in the long id form this service accepts.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// One `(name, value)` request parameter.
 fn p(name: &str, value: &str) -> (String, String) {

@@ -147,7 +147,7 @@ fn template() -> String {
   "Sg":{{"Type":"AWS::EC2::SecurityGroup","Properties":{{
     "GroupDescription":"instances of the group","VpcId":{{"Ref":"Vpc"}}}}}},
   "Lt":{{"Type":"AWS::EC2::LaunchTemplate","Properties":{{"LaunchTemplateData":{{
-    "ImageId":"ami-0abcdef1234567890","InstanceType":"t3.micro",
+    "ImageId":"ami-00000000000000001","InstanceType":"t3.micro",
     "SecurityGroupIds":[{{"Fn::GetAtt":["Sg","GroupId"]}}],
     "TagSpecifications":[{{"ResourceType":"instance",
       "Tags":[{{"Key":"Name","Value":"from-the-template"}}]}}]}}}}}},

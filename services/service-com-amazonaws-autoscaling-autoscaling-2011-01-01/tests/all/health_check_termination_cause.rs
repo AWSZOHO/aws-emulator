@@ -348,7 +348,7 @@ async fn drive_load_balancer_verdict(
         "CreateLaunchTemplate",
         &[
             p("LaunchTemplateName", template.as_str()),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
             p("LaunchTemplateData.SecurityGroupId.1", instance_group.as_str()),
         ],

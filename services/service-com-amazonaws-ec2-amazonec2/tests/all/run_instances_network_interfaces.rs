@@ -39,7 +39,7 @@ const REGION: &str = "us-east-1";
 
 /// The image every launch names: `RunInstances` only has to accept the id, and which image an
 /// instance was launched from has no bearing on its interfaces.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// The CIDR block of the VPC this suite creates, outside the `172.31.0.0/16` a default VPC
 /// has, so a reported address says which network it came from.

@@ -388,7 +388,7 @@ fn asg_notifications_reach_an_endpoint_addressed_client() {
         "CreateLaunchTemplate",
         &[
             ("LaunchTemplateName", template),
-            ("LaunchTemplateData.ImageId", "ami-0abcdef1234567890"),
+            ("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             ("LaunchTemplateData.InstanceType", "t3.micro"),
         ],
     );

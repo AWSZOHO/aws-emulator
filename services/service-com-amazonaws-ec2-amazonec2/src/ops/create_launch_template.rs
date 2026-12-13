@@ -281,15 +281,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // THE FORM THE IMAGE THIS TEMPLATE NAMES IS PRINTED IN, screened before anything is
-        // stored: the member carries either an AMI id or a Systems Manager parameter
-        // reference, so a value that is neither names no image a launch from this template
-        // could ever run and the create is refused `InvalidAMIID.Malformed`
+        // WHETHER THIS SERVICE CAN READ THE IMAGE THIS TEMPLATE NAMES, screened before anything
+        // is stored: the member carries either an AMI id — a printed form whose long form
+        // decodes to an identifier this service could have issued — or a Systems Manager
+        // parameter reference, so a value that is neither names no image a launch from this
+        // template could ever run and the create is refused `InvalidAMIID.Malformed`
         // ([`crate::state::screen_launch_template_image_id`], the one screen of that member
-        // `CreateLaunchTemplateVersion` takes as well). Whether an AMI of that id EXISTS is
-        // not asked here — a template may name an image of another account, and a
+        // `CreateLaunchTemplateVersion` takes as well). Whether an AMI of a READABLE id EXISTS is
+        // not asked here — a template may be built before its image is registered, and a
         // `resolve:ssm:` reference resolves on launch.
-        crate::state::screen_launch_template_image_id(specified.image_id.as_deref())?;
+        let state = require_service_state(&*self.engine)?;
+        crate::state::screen_launch_template_image_id(&state.lock(), specified.image_id.as_deref())?;
 
         // `OperatorRequest$Principal` is "the service provider that manages the
         // resource", and `OperatorResponse$Managed` is true "if the resource is managed by
@@ -357,7 +359,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let payload_bytes = launch_template_payload_bytes(&spec);
 
-        let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
 
         // The reference resolved above, read through the ONE reading of an answered resolution

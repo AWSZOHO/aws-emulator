@@ -52,7 +52,7 @@ const IAM_API_VERSION: &str = "2010-05-08";
 const ASG_API_VERSION: &str = "2011-01-01";
 
 /// The AMI and instance type every launch template here names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The bucket every program writes into, and the one key prefix the role is scoped to.

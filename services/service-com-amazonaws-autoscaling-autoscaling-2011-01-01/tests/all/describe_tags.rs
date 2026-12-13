@@ -140,7 +140,7 @@ async fn given_tagged_groups(
         "CreateLaunchTemplate",
         &[
             p("LaunchTemplateName", "tags-template"),
-            p("LaunchTemplateData.ImageId", "ami-0abcdef1234567890"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
         ],
     )

@@ -317,7 +317,7 @@ fn template(row: &Row) -> String {
     Properties:
       LaunchTemplateName: {cluster}-lt
       LaunchTemplateData:
-        ImageId: ami-0123456789abcdef0
+        ImageId: ami-00000000000000001
         InstanceType: t3.micro
         SecurityGroupIds:
           - !Ref InstanceSecurityGroup

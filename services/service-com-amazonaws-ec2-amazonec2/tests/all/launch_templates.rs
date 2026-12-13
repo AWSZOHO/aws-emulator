@@ -129,7 +129,7 @@ fn rows() -> Vec<Row> {
             case: "shortest name, one launch parameter, no tags, deleted by id",
             name: "abc".to_string(),
             version_description: None,
-            data: vec![data("ImageId", "ami-0abcdef1234567890")],
+            data: vec![data("ImageId", "ami-00000000000000002")],
             tags: Vec::new(),
             operator_principal: None,
             delete_by: DeleteBy::Id,
@@ -424,7 +424,7 @@ async fn a_name_is_accepted_exactly_when_the_modelled_name_can_carry_it() {
     for (case, name, is_accepted) in cases {
         let params = vec![
             p("LaunchTemplateName", name.clone()),
-            data("ImageId", "ami-0abcdef1234567890"),
+            data("ImageId", "ami-00000000000000002"),
         ];
         let (status, body) = api(&router, "CreateLaunchTemplate", &params).await;
         if is_accepted {
@@ -1039,8 +1039,8 @@ mod describe_launch_template_versions {
             (
                 "one scalar launch parameter",
                 "roundtrip.one",
-                vec![data("ImageId", "ami-0abcdef1234567890")],
-                vec![("imageId", "ami-0abcdef1234567890")],
+                vec![data("ImageId", "ami-00000000000000002")],
+                vec![("imageId", "ami-00000000000000002")],
             ),
             (
                 "two scalars",

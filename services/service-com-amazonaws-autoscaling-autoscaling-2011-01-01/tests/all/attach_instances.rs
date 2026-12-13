@@ -50,7 +50,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// The AMI a standalone instance of this suite is launched from. An AMI id is all a launch
 /// has to name, and this is one of the issued form.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The `LifecycleState` an instance of a group reaches once it is in service.
 const IN_SERVICE: &str = "InService";

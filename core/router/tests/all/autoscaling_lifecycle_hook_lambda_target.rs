@@ -86,7 +86,7 @@ const AUTOSCALING_VERSION: &str = "2011-01-01";
 
 /// What the groups below launch from.
 const TEMPLATE: &str = "hook-lambda-target-template";
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The group every row's hook belongs to, and a SECOND group that exists only to be the source a

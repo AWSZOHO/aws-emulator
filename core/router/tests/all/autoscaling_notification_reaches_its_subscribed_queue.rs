@@ -300,7 +300,7 @@ async fn an_asg_notification_reaches_the_queue_subscribed_to_its_topic() {
             "CreateLaunchTemplate",
             &[
                 ("LaunchTemplateName", TEMPLATE),
-                ("LaunchTemplateData.ImageId", "ami-0abcdef1234567890"),
+                ("LaunchTemplateData.ImageId", "ami-00000000000000001"),
                 ("LaunchTemplateData.InstanceType", "t3.micro"),
             ],
         )

@@ -55,7 +55,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(25);
 const TEMPLATE: &str = "lt-1";
 
 /// The AMI a standalone instance of this suite is launched from.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The one resource type a tag of this service may name, from the model's own documentation
 /// for `Tag$ResourceType`: "The only supported value is auto-scaling-group."
@@ -703,7 +703,7 @@ async fn the_launch_source_is_validated_before_the_account_refusal() {
             case: "an image with no instance type",
             params: &[
                 ("LaunchConfigurationName", "lc-image-only"),
-                ("ImageId", "ami-0123456789abcdef0"),
+                ("ImageId", "ami-00000000000000001"),
             ],
             code: "ValidationError",
             message: NO_LAUNCH_SOURCE,
@@ -721,7 +721,7 @@ async fn the_launch_source_is_validated_before_the_account_refusal() {
             case: "both halves of the image-and-type source",
             params: &[
                 ("LaunchConfigurationName", "lc-image-and-type"),
-                ("ImageId", "ami-0123456789abcdef0"),
+                ("ImageId", "ami-00000000000000001"),
                 ("InstanceType", "t3.micro"),
             ],
             code: "UnsupportedOperation",
@@ -741,7 +741,7 @@ async fn the_launch_source_is_validated_before_the_account_refusal() {
             params: &[
                 ("LaunchConfigurationName", "lc-instance-and-image"),
                 ("InstanceId", "i-0123456789abcdef0"),
-                ("ImageId", "ami-0123456789abcdef0"),
+                ("ImageId", "ami-00000000000000001"),
             ],
             code: "UnsupportedOperation",
             message: CREATION_UNAVAILABLE,

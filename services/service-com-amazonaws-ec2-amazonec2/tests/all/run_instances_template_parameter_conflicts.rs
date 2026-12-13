@@ -27,7 +27,7 @@ use super::wire::{param, Param};
 const REGION: &str = "us-east-1";
 
 /// The image every launch here uses; `RunInstances` only needs one that resolves.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// The sentence EC2 refuses a launch that names its security groups on both sides with,
 /// whichever of the two instance-level members named them.

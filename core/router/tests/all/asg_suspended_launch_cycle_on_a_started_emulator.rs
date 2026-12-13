@@ -44,7 +44,7 @@ use crate::query_wire::{element, elements, items_of, opt_element};
 /// The launch template every group of this suite launches from, and the image and instance type
 /// it names.
 const TEMPLATE: &str = "emu-started-asg-suspend";
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The process that adds instances to a group, and the `LifecycleState` of a member that has

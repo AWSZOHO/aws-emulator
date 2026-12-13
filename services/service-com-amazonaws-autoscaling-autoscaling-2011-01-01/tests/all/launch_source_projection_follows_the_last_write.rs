@@ -589,7 +589,7 @@ async fn add_version(router: &MultiServiceRouter, case: &str, launch_template_id
         "CreateLaunchTemplateVersion",
         &[
             p("LaunchTemplateId", launch_template_id),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef1"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000002"),
             p("LaunchTemplateData.InstanceType", "t3.small"),
         ],
     )

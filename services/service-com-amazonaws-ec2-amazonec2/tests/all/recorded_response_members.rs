@@ -1655,7 +1655,7 @@ async fn every_reported_launch_template_names_the_principal_that_created_it() {
     // Rows: the one member of the launch template data the create names, so a row is a
     // template of its own rather than a repeat of one request.
     let rows: [(&str, &str, &str); 3] = [
-        ("an image", "web", "ImageId=ami-0123456789abcdef0"),
+        ("an image", "web", "ImageId=ami-00000000000000001"),
         ("an instance type", "db.tier-1", "InstanceType=t3.micro"),
         ("a key pair", "Analytics/Reports", "KeyName=analytics-key"),
     ];

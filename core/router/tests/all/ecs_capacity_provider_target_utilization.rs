@@ -158,7 +158,7 @@ const EC2_API_VERSION: &str = "2016-11-15";
 
 /// The launch template every group below launches from, and the machine it describes.
 const TEMPLATE: &str = "tc-capacity-template";
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// One `ec2Query` Amazon EC2 call that has to succeed, answered with its XML body.

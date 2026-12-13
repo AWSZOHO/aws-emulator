@@ -41,7 +41,7 @@ use crate::stack_lifecycle::{
 /// The zone the stack's subnet is placed in, and the image and type the instance that holds it
 /// is launched with.
 const ZONE: &str = "us-east-1a";
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// How Amazon EC2 words a delete it refuses because something else still holds the resource,

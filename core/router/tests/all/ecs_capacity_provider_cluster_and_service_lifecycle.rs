@@ -71,7 +71,7 @@ const ACCOUNT_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
 
 /// The AMI and instance type the launch template names, and the template every Auto Scaling
 /// group of this suite launches from.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 const TEMPLATE: &str = "ecscplifecycle-template";
 

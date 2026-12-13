@@ -106,7 +106,7 @@ const QUEUE_PUBLISH: &str = "sqs:SendMessage";
 const TOPIC_PUBLISH: &str = "sns:Publish";
 
 /// The AMI the launch data names, in Amazon EC2's own id form.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The launch template the groups this suite creates itself launch from.

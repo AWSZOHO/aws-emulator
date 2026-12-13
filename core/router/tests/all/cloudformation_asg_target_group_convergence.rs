@@ -53,7 +53,7 @@ const ELB_VERSION: &str = "2015-12-01";
 const EC2_API_VERSION: &str = "2016-11-15";
 
 /// The AMI and instance type the launch template of every row names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The stack statuses a create is still in flight in, and the one it must finish in.

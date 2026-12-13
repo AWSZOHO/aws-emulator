@@ -165,7 +165,7 @@ fn rows() -> Vec<Row> {
 async fn create(router: &MultiServiceRouter, case: &str, name: &str) -> String {
     let params = vec![
         p("LaunchTemplateName", name.to_string()),
-        p("LaunchTemplateData.ImageId", "ami-0abcdef1234567890"),
+        p("LaunchTemplateData.ImageId", "ami-00000000000000002"),
     ];
     let (status, body) = api(router, "CreateLaunchTemplate", &params).await;
     assert_eq!(

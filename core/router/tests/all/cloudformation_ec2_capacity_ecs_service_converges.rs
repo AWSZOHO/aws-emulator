@@ -81,7 +81,7 @@ enum Grant {
 }
 
 /// A literal AMI id, well-formed, which is all a launch needs.
-const LITERAL_IMAGE: &str = "ami-0123456789abcdef0";
+const LITERAL_IMAGE: &str = "ami-00000000000000001";
 
 /// The dynamic reference to the public Systems Manager parameter AWS publishes the
 /// ECS-optimized AMI's id under — the way AWS's own ECS cluster templates pick that AMI.

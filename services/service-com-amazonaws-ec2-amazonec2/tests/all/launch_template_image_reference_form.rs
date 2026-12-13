@@ -4,12 +4,21 @@
 //!
 //! The RULE pinned here: **`RequestLaunchTemplateData$ImageId` carries "the ID of the AMI" or,
 //! "alternatively, … a Systems Manager parameter … [which] will resolve to an AMI ID on
-//! launch", so a launch-template write stores a value printed in one of those two forms and
-//! refuses one printed in neither — HTTP 400 `InvalidAMIID.Malformed`, "The image ID '<the
-//! value sent>' is not valid. The expected format is ami-xxxxxxxx or ami-xxxxxxxxxxxxxxxxx."
-//! — creating nothing, so the NAME such a request asked for is still free afterwards and the
-//! id the write that does succeed under it mints is the id every later read of that template
-//! reports.**
+//! launch", so a launch-template write stores a value this service can READ as one of those two
+//! things — an AMI id in a printed form whose long form decodes to an identifier this service
+//! could have issued, or a parameter reference — and refuses every other value: HTTP 400
+//! `InvalidAMIID.Malformed`, "The image ID '<the value sent>' is not valid. The expected format
+//! is ami-xxxxxxxx or ami-xxxxxxxxxxxxxxxxx." — creating nothing, so the NAME such a request
+//! asked for is still free afterwards and the id the write that does succeed under it mints is
+//! the id every later read of that template reports.**
+//!
+//! The DECODE half is the reading every reader of one image in this service takes
+//! ([`ec2::state::image_id_is_readable`]): a long-form value whose identifier this service never
+//! issued — the `ami-0123456789abcdef0` shape documentation examples and hand-written probes
+//! reach for — is no AMI id at all, which is what `CreateStoreImageTask`, `DeregisterImage` and
+//! `GetImageAncestry` are each recorded answering `InvalidAMIID.Malformed` for. Whether an AMI
+//! of a READABLE id exists is still not asked by the write: a template may be built before its
+//! image is registered.
 //!
 //! Everything a LAUNCH requires of these parameters is a launch-time rule and no part of the
 //! write: a network-interface entry that carries no `DeviceIndex` is stored and reported,
@@ -23,7 +32,8 @@
 //! else the parameters carry beside it (a network interface with no device index, two of them,
 //! security groups inside the interface, no image at all), and HOW a refused value fails to be
 //! either form (no suffix, a suffix of the wrong length, one that is not hexadecimal, one in
-//! upper case, another resource kind's id, a bare prefix, text that is no id at all).
+//! upper case, another resource kind's id, a bare prefix, text that is no id at all, and a
+//! long form whose identifier this service never issued).
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -52,6 +62,18 @@ fn published_parameter() -> String {
         .first()
         .map(|(alias, _published_as)| (*alias).to_string())
         .expect("the published image catalog must publish at least one parameter name")
+}
+
+/// The id of an image the account's published catalog holds, read out of the service's own
+/// state rather than written here: an id this service ISSUED, which is what the decode half of
+/// the reading asks about.
+fn catalog_image() -> String {
+    ec2::state::ComAmazonawsEc2Amazonec2State::default()
+        .images
+        .keys()
+        .next()
+        .cloned()
+        .expect("a fresh account must publish at least one image")
 }
 
 /// A `(key, value)` request parameter.
@@ -130,11 +152,13 @@ async fn described_version_count(router: &MultiServiceRouter, launch_template_id
     elements(&body, "versionNumber").len()
 }
 
-/// Every value printed in NEITHER documented form, each with the way it fails to be one.
+/// Every value this service cannot read as an image reference, each with the way it fails to be
+/// one.
 ///
 /// The forms themselves come from the refusal's own sentence — an AMI id is printed as `ami-`
-/// and eight or seventeen lowercase hexadecimal digits — and from `$ImageId`'s documented
-/// `resolve:ssm:` reference, so each row is a value outside both.
+/// and eight or seventeen lowercase hexadecimal digits — from `$ImageId`'s documented
+/// `resolve:ssm:` reference, and from the DECODE this service makes of a long-form id
+/// ([`ec2::state::image_id_is_readable`]), so each row is a value outside all three.
 fn values_of_no_documented_form() -> Vec<(&'static str, String)> {
     vec![
         ("no suffix at all", "ami-".to_string()),
@@ -157,6 +181,20 @@ fn values_of_no_documented_form() -> Vec<(&'static str, String)> {
         (
             "an id with text around it",
             "ami-00000000000000001/snapshot".to_string(),
+        ),
+        // The decode half of the reading: a long form this service never issued an AMI id
+        // under names no image it could ever have held, whatever the printed form reads like.
+        (
+            "the long form the documentation examples reach for",
+            "ami-0123456789abcdef0".to_string(),
+        ),
+        (
+            "a long form of every hexadecimal digit",
+            "ami-0abcdef1234567890".to_string(),
+        ),
+        (
+            "a long form above every identifier the mint allots",
+            "ami-0ffffffffffffffff".to_string(),
         ),
     ]
 }
@@ -186,8 +224,8 @@ async fn a_launch_template_write_stores_an_image_printed_in_either_documented_fo
             vec![data("InstanceType", "t3.micro")],
         ),
         (
-            "a long id of every hexadecimal digit",
-            Some("ami-0abcdef1234567890".to_string()),
+            "a published image of the account's own catalog",
+            Some(catalog_image()),
             Vec::new(),
         ),
         (

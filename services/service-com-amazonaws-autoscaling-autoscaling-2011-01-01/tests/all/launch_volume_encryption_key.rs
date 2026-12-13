@@ -53,7 +53,7 @@ use crate::support::{
 /// are Amazon EC2's own — and the id is chosen ABOVE every id that service's mint hands out,
 /// so a published-catalogue row added later cannot come to hold it and give this suite's
 /// launches an image whose facts it never meant to exercise.
-const IMAGE_ID: &str = "ami-0ffffffffffffffff";
+const IMAGE_ID: &str = "ami-00000000000000004";
 
 /// The instance type every launch template in this suite names.
 const INSTANCE_TYPE: &str = "t3.micro";

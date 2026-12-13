@@ -75,7 +75,7 @@ const TOLERANCE: f64 = 0.05;
 const IMAGE: &str = "public.ecr.aws/docker/library/busybox:1.36";
 
 /// The AMI every machine of this suite boots. Well-formed, which is all a launch needs.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The machine type the capacity provider's group launches.
 const INSTANCE_TYPE: &str = "t3.micro";

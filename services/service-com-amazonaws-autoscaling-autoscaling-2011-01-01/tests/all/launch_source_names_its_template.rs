@@ -702,7 +702,7 @@ async fn a_group_is_configured_only_against_a_launchable_template_version() {
         let template = format!("lt-launchable-{index}");
         let mut data = vec![
             p("LaunchTemplateName", template.clone()),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
         ];
         for device_index in 0..*interfaces {
@@ -847,7 +847,7 @@ async fn the_version_the_group_references_is_the_one_held_to_the_rule() {
         "CreateLaunchTemplate",
         &[
             p("LaunchTemplateName", template),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
             p("LaunchTemplateData.NetworkInterface.1.DeviceIndex", "0"),
             p(
@@ -868,7 +868,7 @@ async fn the_version_the_group_references_is_the_one_held_to_the_rule() {
         "CreateLaunchTemplateVersion",
         &[
             p("LaunchTemplateName", template),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.micro"),
             p("LaunchTemplateData.NetworkInterface.1.DeviceIndex", "0"),
             p(
@@ -931,7 +931,7 @@ async fn add_template_version(router: &MultiServiceRouter, template_id: &str) ->
         "CreateLaunchTemplateVersion",
         &[
             p("LaunchTemplateId", template_id),
-            p("LaunchTemplateData.ImageId", "ami-0123456789abcdef0"),
+            p("LaunchTemplateData.ImageId", "ami-00000000000000001"),
             p("LaunchTemplateData.InstanceType", "t3.small"),
         ],
     )

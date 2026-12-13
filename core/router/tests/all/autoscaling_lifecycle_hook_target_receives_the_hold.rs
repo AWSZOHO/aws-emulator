@@ -61,7 +61,7 @@ const IAM_VERSION: &str = "2010-05-08";
 
 /// What the groups below launch from.
 const TEMPLATE: &str = "hook-target-template";
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The two transitions a hook can hold, from that member's own documentation: "to create a

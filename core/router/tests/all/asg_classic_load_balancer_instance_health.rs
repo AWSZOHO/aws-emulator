@@ -53,7 +53,7 @@ const CLASSIC_ELB_VERSION: &str = "2012-06-01";
 const ASG_VERSION: &str = "2011-01-01";
 
 /// The AMI and instance type every launch template here names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The port every backend of this suite serves, which is the port its load balancer's

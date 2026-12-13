@@ -118,7 +118,7 @@ fn data(member: &str, value: &str) -> (String, String) {
 /// the one it drives.
 fn anchor(member: &str) -> (String, String) {
     if member == "InstanceType" {
-        data("ImageId", "ami-0fffffffffffffff0")
+        data("ImageId", "ami-00000000000000009")
     } else {
         data("InstanceType", "t3.nano")
     }

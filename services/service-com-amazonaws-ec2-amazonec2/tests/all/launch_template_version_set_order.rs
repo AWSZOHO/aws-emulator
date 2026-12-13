@@ -41,7 +41,7 @@ const REGION: &str = "us-east-1";
 
 /// An AMI id of the right FORM for the launch parameters every row carries: a launch template
 /// stores its parameters without resolving them, so which image it names is not the subject.
-const SOME_AMI: &str = "ami-0123456789abcdef0";
+const SOME_AMI: &str = "ami-00000000000000001";
 
 /// The instance type version `n` of an ordering row carries, so a reported item is told apart
 /// by its own launch parameters as well as by its number. Index 0 is version 1.

@@ -43,7 +43,7 @@ const ABSENT_CLUSTER: &str = "fleetabsent";
 
 /// The AMI every launch boots. Well-formed (`ami-<17 hexadecimal digits>`), which is all a
 /// launch needs: which AMI carries the container agent is not a fact this emulator publishes.
-const IMAGE_ID: &str = "ami-0123456789abcdef0";
+const IMAGE_ID: &str = "ami-00000000000000001";
 
 /// The instance type every launch is.
 const INSTANCE_TYPE: &str = "t3.micro";

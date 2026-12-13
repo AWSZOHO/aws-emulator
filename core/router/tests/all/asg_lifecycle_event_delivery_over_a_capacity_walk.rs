@@ -63,7 +63,7 @@ const OTHER_GROUP: &str = "asgwalk-other-group";
 const TEMPLATE: &str = "asgwalk-template";
 
 /// The image and instance type the launch template names.
-const IMAGE_ID: &str = "ami-0abcdef1234567890";
+const IMAGE_ID: &str = "ami-00000000000000001";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// How long a leg waits for the clock-owed moves it depends on — the launch, the termination and

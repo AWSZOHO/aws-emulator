@@ -399,7 +399,7 @@ async fn an_instance_a_scale_out_launched_names_the_template_version_it_came_fro
                 "CreateLaunchTemplateVersion",
                 &[
                     p("LaunchTemplateId", template_id.clone()),
-                    p("LaunchTemplateData.ImageId", "ami-0abcdef1234567891"),
+                    p("LaunchTemplateData.ImageId", "ami-00000000000000002"),
                     p("LaunchTemplateData.InstanceType", "t3.small"),
                 ],
             )

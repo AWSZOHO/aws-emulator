@@ -68,8 +68,8 @@ const FLOATING_TEMPLATE_NAME: &str = "cdk-l2-asg-provenance-floating";
 
 /// The AMIs and the instance type the declared launch data names. The floating template's
 /// image is what the stack UPDATE changes, which is what gives that template a second version.
-const IMAGE_ONE: &str = "ami-0abcdef1234567890";
-const IMAGE_TWO: &str = "ami-0abcdef1234567891";
+const IMAGE_ONE: &str = "ami-00000000000000001";
+const IMAGE_TWO: &str = "ami-00000000000000002";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// The group tag every declared group propagates to the instances it launches, so the reserved

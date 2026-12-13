@@ -49,7 +49,7 @@ const ACCOUNT_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
 
 /// The AMI every template below names: which image an instance comes from has nothing to do with
 /// how its instance profile is read.
-const AMI: &str = "ami-0123456789abcdef0";
+const AMI: &str = "ami-00000000000000001";
 
 /// The status EC2 refuses a parameter it cannot use on.
 const REFUSAL_STATUS: u16 = 400;
