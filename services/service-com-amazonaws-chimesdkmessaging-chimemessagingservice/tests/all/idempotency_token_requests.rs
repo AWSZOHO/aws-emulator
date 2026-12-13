@@ -481,8 +481,9 @@ async fn a_create_channel_token_replays_for_a_request_asking_for_the_same_channe
 /// first request still answers with the first flow's ARN.
 ///
 /// The rows span the members `CreateChannelFlow` carries: its `Name`, its `Processors` (a
-/// processor's function, execution order, fallback action and name, and the number of them)
-/// and its `Tags`.
+/// processor's function, execution order, fallback action and name, and the number of them
+/// up to the modelled `ProcessorList len 1..3`) and its `Tags`, each appearing, changing
+/// value and disappearing.
 #[tokio::test]
 async fn a_create_channel_flow_token_carrying_a_different_request_conflicts() {
     let cases = [
@@ -511,12 +512,34 @@ async fn a_create_channel_flow_token_carrying_a_different_request_conflicts() {
             second: Some(json!([processor("only", 1, "CONTINUE", PROCESSOR_LAMBDA)])),
         },
         TokenCase {
+            label: "a processor's name changes",
+            member: "Processors",
+            first: Some(json!([processor("only", 1, "ABORT", PROCESSOR_LAMBDA)])),
+            second: Some(json!([processor("renamed", 1, "ABORT", PROCESSOR_LAMBDA)])),
+        },
+        TokenCase {
             label: "a second processor is declared",
             member: "Processors",
             first: Some(json!([processor("first", 1, "ABORT", PROCESSOR_LAMBDA)])),
             second: Some(json!([
                 processor("first", 1, "ABORT", PROCESSOR_LAMBDA),
                 processor("second", 2, "CONTINUE", OTHER_PROCESSOR_LAMBDA),
+            ])),
+        },
+        TokenCase {
+            // The modelled `ProcessorList len 1..3`
+            // (`smithy_query(query="shape", shape="ProcessorList")`) at its upper bound: the
+            // longest list a create may carry is still compared member by member.
+            label: "the processors grow to the modelled maximum",
+            member: "Processors",
+            first: Some(json!([
+                processor("first", 1, "ABORT", PROCESSOR_LAMBDA),
+                processor("second", 2, "CONTINUE", OTHER_PROCESSOR_LAMBDA),
+            ])),
+            second: Some(json!([
+                processor("first", 1, "ABORT", PROCESSOR_LAMBDA),
+                processor("second", 2, "CONTINUE", OTHER_PROCESSOR_LAMBDA),
+                processor("third", 3, "CONTINUE", PROCESSOR_LAMBDA),
             ])),
         },
         TokenCase {
@@ -530,6 +553,18 @@ async fn a_create_channel_flow_token_carrying_a_different_request_conflicts() {
             member: "Tags",
             first: Some(tags(&[("env", "dev")])),
             second: Some(tags(&[("env", "prod")])),
+        },
+        TokenCase {
+            label: "a tag is added",
+            member: "Tags",
+            first: Some(tags(&[("env", "dev")])),
+            second: Some(tags(&[("env", "dev"), ("team", "chat")])),
+        },
+        TokenCase {
+            label: "tags disappear",
+            member: "Tags",
+            first: Some(tags(&[("env", "dev")])),
+            second: None,
         },
     ];
 
@@ -840,4 +875,126 @@ async fn a_send_channel_message_token_reads_a_map_by_value_and_a_list_by_order()
         .call(CREATOR, "POST", &messages_uri, Some(&other_values))
         .await;
     assert_token_conflict("string values reordered", &reply);
+}
+
+/// RULE: a token stands for the request that PRODUCED a resource, so a create that was
+/// refused binds nothing: the same token presented afterwards is served — even carrying a
+/// request that differs from the refused one — and only the request that did succeed is
+/// what a later presentation of that token is compared against.
+///
+/// The rows span the ways a `CreateChannelFlow` is refused with nothing written: a
+/// `FallbackAction` and an `InvocationType` outside the catalogs the model declares
+/// (`smithy_query(query="shape", shape="FallbackAction")`: `CONTINUE` | `ABORT`;
+/// `smithy_query(query="shape", shape="InvocationType")`: `ASYNC`), and a `Processors` list
+/// past the modelled `ProcessorList len 1..3`.
+#[tokio::test]
+async fn a_channel_flow_token_a_refused_create_carried_still_stands_for_nothing() {
+    // (case, the `Processors` the refused create declares)
+    let refused: [(&str, Value); 3] = [
+        (
+            "a FallbackAction the model does not declare",
+            json!([processor("only", 1, "MAYBE", PROCESSOR_LAMBDA)]),
+        ),
+        (
+            "an InvocationType the model does not declare",
+            json!([{
+                "Name": "only",
+                "Configuration": {
+                    "Lambda": { "ResourceArn": PROCESSOR_LAMBDA, "InvocationType": "SYNC" },
+                },
+                "ExecutionOrder": 1,
+                "FallbackAction": "ABORT",
+            }]),
+        ),
+        (
+            "one processor more than the modelled maximum",
+            json!([
+                processor("first", 1, "ABORT", PROCESSOR_LAMBDA),
+                processor("second", 2, "ABORT", PROCESSOR_LAMBDA),
+                processor("third", 3, "ABORT", PROCESSOR_LAMBDA),
+                processor("fourth", 3, "ABORT", OTHER_PROCESSOR_LAMBDA),
+            ]),
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (index, (case, processors)) in refused.iter().enumerate() {
+        let token = format!("refused-flow-tok-{index}");
+        let flows_before = channel_flow_count(&emulator).await;
+
+        let reply = emulator
+            .call(
+                CREATOR,
+                "POST",
+                "/channel-flows",
+                Some(&json!({
+                    "AppInstanceArn": APP_INSTANCE,
+                    "Name": "refused",
+                    "ClientRequestToken": token,
+                    "Processors": processors,
+                })),
+            )
+            .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: the create must be refused with HTTP 400, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            channel_flow_count(&emulator).await,
+            flows_before,
+            "case {case:?}: the refused create must mint no channel flow"
+        );
+
+        // The SAME token, now carrying a request this service serves and one that asks for
+        // a DIFFERENT flow than the refused request did: the refusal left the token standing
+        // for nothing, so this is a create rather than the conflict a bound token earns.
+        let served = json!({
+            "AppInstanceArn": APP_INSTANCE,
+            "Name": "served",
+            "ClientRequestToken": token,
+            "Processors": [processor("only", 1, "ABORT", PROCESSOR_LAMBDA)],
+        });
+        let created = emulator
+            .call(CREATOR, "POST", "/channel-flows", Some(&served))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: a token no created flow stands for must be served, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = created.body["ChannelFlowArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no ChannelFlowArn, body {:?}", created.body))
+            .to_string();
+        assert_eq!(
+            channel_flow_count(&emulator).await,
+            flows_before + 1,
+            "case {case:?}: the served create must mint exactly one channel flow"
+        );
+
+        // From here the token stands for THAT request: replaying it answers with the flow it
+        // produced, and the request the refusal carried — now the DIFFERENT one — conflicts.
+        let replay = emulator
+            .call(CREATOR, "POST", "/channel-flows", Some(&served))
+            .await;
+        assert_eq!(
+            (replay.status, replay.body["ChannelFlowArn"].as_str()),
+            (201, Some(arn.as_str())),
+            "case {case:?}: a replay must answer 201 with {arn:?}, got {} {:?}",
+            replay.status,
+            replay.body
+        );
+        let mut different = served.clone();
+        different["Name"] = json!("renamed");
+        let conflicted = emulator
+            .call(CREATOR, "POST", "/channel-flows", Some(&different))
+            .await;
+        assert_token_conflict(case, &conflicted);
+        assert_eq!(
+            channel_flow_count(&emulator).await,
+            flows_before + 1,
+            "case {case:?}: the conflicting create must mint no second channel flow"
+        );
+    }
 }
