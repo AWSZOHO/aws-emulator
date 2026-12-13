@@ -132,16 +132,18 @@ async fn deleting_one_scheduled_action_leaves_every_other_action_of_the_group() 
     create_group(&router, other_group, 2).await;
 
     // Two actions on the group, and one of the same NAME on another group: a delete addressed
-    // at one pair cannot be passing by deleting every action of that name.
-    for (holder, action) in [
-        (group, "nightly"),
-        (group, "weekend"),
-        (other_group, "nightly"),
+    // at one pair cannot be passing by deleting every action of that name. Each action of one
+    // group recurs at its own time of day, because no two actions of a group may be scheduled
+    // to start at the same instant.
+    for (holder, action, recurrence) in [
+        (group, "nightly", "0 1 * * *"),
+        (group, "weekend", "30 2 * * *"),
+        (other_group, "nightly", "0 1 * * *"),
     ] {
         let params = vec![
             p("AutoScalingGroupName", holder),
             p("ScheduledActionName", action),
-            p("Recurrence", "0 1 * * *"),
+            p("Recurrence", recurrence),
             p("MinSize", "0"),
             p("MaxSize", "2"),
             p("DesiredCapacity", "1"),

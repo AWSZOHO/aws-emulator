@@ -68,6 +68,13 @@ fn too_many_names_message(count: usize) -> String {
     )
 }
 
+/// The instant the action at index `index` of a call is scheduled to start at: no two
+/// scheduled actions of one group may start at the same instant, so each action of a call
+/// takes its own minute of one day, which bounds this suite's calls at a day's minutes.
+fn start_time(index: usize) -> String {
+    format!("2030-06-01T{:02}:{:02}:00Z", index / 60, index % 60)
+}
+
 /// A router carrying Amazon EC2 Auto Scaling on one engine, with the group `name` created on
 /// it and nothing to launch.
 async fn given_group(name: &str) -> MultiServiceRouter {
@@ -93,12 +100,15 @@ async fn given_group(name: &str) -> MultiServiceRouter {
 }
 
 /// Put the scheduled actions `actions` on `group`, each timed and setting one size.
+///
+/// No two actions of one group may be scheduled to start at the same instant, so each one
+/// here is timed by its own minute of the day [`start_time`] names.
 async fn given_actions(router: &MultiServiceRouter, group: &str, actions: &[&str]) {
     let mut params = vec![p("AutoScalingGroupName", group)];
     for (index, action) in actions.iter().enumerate() {
         let prefix = format!("ScheduledUpdateGroupActions.member.{}", index + 1);
         params.push(p(&format!("{prefix}.ScheduledActionName"), *action));
-        params.push(p(&format!("{prefix}.StartTime"), "2030-06-01T12:00:00Z"));
+        params.push(p(&format!("{prefix}.StartTime"), start_time(index)));
         params.push(p(&format!("{prefix}.MinSize"), "1"));
     }
     let (status, body) = query(

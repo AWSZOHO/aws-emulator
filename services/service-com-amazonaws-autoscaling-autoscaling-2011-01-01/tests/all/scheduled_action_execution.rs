@@ -585,10 +585,14 @@ async fn an_action_is_reported_only_while_it_is_still_scheduled() {
     create_group(&router, group, GROUP_MAX_SIZE).await;
 
     let fires_at = instant_ahead(FIRES_IN);
-    let window_closes_at = instant_ahead(FIRES_IN + Duration::from_secs(1));
+    let windowed_fires_at = instant_ahead(FIRES_IN + Duration::from_secs(1));
+    let window_closes_at = instant_ahead(FIRES_IN + Duration::from_secs(2));
+    let recurring_fires_at = instant_ahead(FIRES_IN + Duration::from_secs(3));
     let stays_pending_at = instant_ahead(STAYS_PENDING_IN);
 
-    // (case, the action name, the definition)
+    // (case, the action name, the definition). Every action of the group takes its OWN
+    // instant, because no two actions of one group may be scheduled to start at the same
+    // instant.
     let rows: Vec<StoredCase<'_>> = vec![
         (
             "a one-time action that runs",
@@ -602,7 +606,7 @@ async fn an_action_is_reported_only_while_it_is_still_scheduled() {
             "an action whose window opens and then closes",
             "windowed",
             vec![
-                ("StartTime", fires_at.as_str()),
+                ("StartTime", windowed_fires_at.as_str()),
                 ("EndTime", window_closes_at.as_str()),
                 ("MaxSize", "3"),
             ],
@@ -619,7 +623,7 @@ async fn an_action_is_reported_only_while_it_is_still_scheduled() {
             "a recurring action that runs and recurs",
             "recurring",
             vec![
-                ("StartTime", fires_at.as_str()),
+                ("StartTime", recurring_fires_at.as_str()),
                 ("Recurrence", "0 12 * * *"),
                 ("MaxSize", "3"),
             ],
@@ -633,8 +637,9 @@ async fn an_action_is_reported_only_while_it_is_still_scheduled() {
     let before = reported_member("the recurring action", &router, group, "recurring", "StartTime")
         .await;
     assert_eq!(
-        before, fires_at,
-        "expected the recurring action to be scheduled at {fires_at:?}, got {before:?}"
+        before, recurring_fires_at,
+        "expected the recurring action to be scheduled at {recurring_fires_at:?}, got \
+         {before:?}"
     );
 
     // Once the window has closed, exactly the two actions that are still scheduled are
@@ -647,13 +652,33 @@ async fn an_action_is_reported_only_while_it_is_still_scheduled() {
         "case {case:?}: expected the spent and the elapsed action to drop out, got {names:?}"
     );
 
-    // ...and the recurring one has moved on to the occurrence AFTER the one it ran.
-    let after = reported_member(case, &router, group, "recurring", "StartTime").await;
+    // ...and the recurring one has moved on to the occurrence AFTER the one it ran, which is
+    // waited for as the CONDITION it is: its own occurrence falls due after the ones above.
+    let after = member_settling_past(case, &router, group, "recurring", &before).await;
     assert!(
         after > before,
         "case {case:?}: expected the recurring action to report the next occurrence after \
          {before:?}, got {after:?}"
     );
+}
+
+/// Read the action `name` until the member `StartTime` it reports is past `after`, or a
+/// generous deadline passes — the CONDITION, never a fixed wait. Answers what it last read.
+async fn member_settling_past(
+    case: &str,
+    router: &MultiServiceRouter,
+    group: &str,
+    name: &str,
+    after: &str,
+) -> String {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let reported = reported_member(case, router, group, name, "StartTime").await;
+        if reported.as_str() > after || Instant::now() >= deadline {
+            return reported;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// RULE 4: a sub-second fraction a request states is truncated to whole seconds on write.
@@ -678,7 +703,10 @@ async fn an_instant_a_put_states_is_held_to_whole_seconds() {
 
     for (index, (case, fraction)) in rows.iter().enumerate() {
         let name = format!("truncated-{index}");
-        let start_time = format!("2035-06-01T12:00:00{fraction}Z");
+        // Each row takes its own whole second: no two actions of one group may be scheduled to
+        // start at the same instant, and what every row shows is that the FRACTION is dropped.
+        let whole_second = format!("2035-06-01T12:00:{index:02}Z");
+        let start_time = format!("2035-06-01T12:00:{index:02}{fraction}Z");
         let end_time = format!("2035-07-01T00:00:00{fraction}Z");
         put_served(
             &router,
@@ -696,8 +724,8 @@ async fn an_instant_a_put_states_is_held_to_whole_seconds() {
         // `Time` is the legacy spelling of the one instant the action starts at, so it is
         // held to the same whole second.
         for (member, expected) in [
-            ("StartTime", "2035-06-01T12:00:00Z"),
-            ("Time", "2035-06-01T12:00:00Z"),
+            ("StartTime", whole_second.as_str()),
+            ("Time", whole_second.as_str()),
             ("EndTime", "2035-07-01T00:00:00Z"),
         ] {
             let reported = reported_member(case, &router, group, &name, member).await;
@@ -840,14 +868,18 @@ async fn a_put_is_taken_against_the_bounds_the_action_itself_states() {
     // Room for one instance, so a capacity of three is outside the bounds the group holds
     // now while being inside none the action states.
     create_group(&router, group, 1).await;
-    let at = instant_ahead(STAYS_PENDING_IN);
+    // Each row takes its OWN instant, far enough ahead to stay pending for the whole test: no
+    // two actions of one group may be scheduled to start at the same instant.
+    let at: Vec<String> = (0..5)
+        .map(|row| instant_ahead(STAYS_PENDING_IN + Duration::from_secs(row)))
+        .collect();
 
     // (case, the definition, the whole message it is refused with, or None when it is served)
     let rows: Vec<BoundsCase<'_>> = vec![
         (
             "a capacity below the minimum the action itself states",
             vec![
-                ("StartTime", at.as_str()),
+                ("StartTime", at[0].as_str()),
                 ("MinSize", "2"),
                 ("DesiredCapacity", "1"),
             ],
@@ -856,7 +888,7 @@ async fn a_put_is_taken_against_the_bounds_the_action_itself_states() {
         (
             "a capacity above the maximum the action itself states",
             vec![
-                ("StartTime", at.as_str()),
+                ("StartTime", at[1].as_str()),
                 ("MaxSize", "2"),
                 ("DesiredCapacity", "3"),
             ],
@@ -865,7 +897,7 @@ async fn a_put_is_taken_against_the_bounds_the_action_itself_states() {
         (
             "a maximum below the minimum, both stated by the action",
             vec![
-                ("StartTime", at.as_str()),
+                ("StartTime", at[2].as_str()),
                 ("MinSize", "5"),
                 ("MaxSize", "1"),
             ],
@@ -873,12 +905,12 @@ async fn a_put_is_taken_against_the_bounds_the_action_itself_states() {
         ),
         (
             "a capacity outside the bounds the action leaves to the group",
-            vec![("StartTime", at.as_str()), ("DesiredCapacity", "3")],
+            vec![("StartTime", at[3].as_str()), ("DesiredCapacity", "3")],
             None,
         ),
         (
             "a minimum above the maximum the action leaves to the group",
-            vec![("StartTime", at.as_str()), ("MinSize", "5")],
+            vec![("StartTime", at[4].as_str()), ("MinSize", "5")],
             None,
         ),
     ];

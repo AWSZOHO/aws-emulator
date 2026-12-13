@@ -64,13 +64,21 @@ async fn create_group(router: &MultiServiceRouter, name: &str) {
     );
 }
 
-/// Put the scheduled actions `actions` on `group`, each timed and setting one size.
+/// The instant the action at index `index` of a call is scheduled to start at: no two
+/// scheduled actions of one group may start at the same instant, so each action of a call
+/// takes its own minute of one day.
+fn start_time(index: usize) -> String {
+    format!("2030-06-01T{:02}:{:02}:00Z", index / 60, index % 60)
+}
+
+/// Put the scheduled actions `actions` on `group`, each timed by its own instant and setting
+/// one size.
 async fn given_actions(router: &MultiServiceRouter, group: &str, actions: &[&str]) {
     let mut params = vec![p("AutoScalingGroupName", group)];
     for (index, action) in actions.iter().enumerate() {
         let prefix = format!("ScheduledUpdateGroupActions.member.{}", index + 1);
         params.push(p(&format!("{prefix}.ScheduledActionName"), *action));
-        params.push(p(&format!("{prefix}.StartTime"), "2030-06-01T12:00:00Z"));
+        params.push(p(&format!("{prefix}.StartTime"), start_time(index)));
         params.push(p(&format!("{prefix}.MinSize"), "1"));
     }
     let (status, body) = query(

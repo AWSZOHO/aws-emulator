@@ -49,12 +49,20 @@ fn quota_message() -> String {
     )
 }
 
+/// The instant the action at index `index` of this suite is scheduled to start at: no two
+/// scheduled actions of one group may be scheduled to start at the same instant, so each
+/// action holding the quota takes its own minute of one day.
+fn start_time(index: usize) -> String {
+    format!("2030-06-01T{:02}:{:02}:00Z", index / 60, index % 60)
+}
+
+/// The instant an action put BESIDE the ones holding the quota is timed at: an instant no
+/// action of the group holds, so what refuses such a put is the quota and nothing else.
+const FREE_START_TIME: &str = "2030-06-02T12:00:00Z";
+
 /// One scheduled action of a call: the members every action here states beyond its name.
-fn definition(min_size: &str) -> Vec<(String, String)> {
-    vec![
-        p("StartTime", "2030-06-01T12:00:00Z"),
-        p("MinSize", min_size),
-    ]
+fn definition(starts_at: &str, min_size: &str) -> Vec<(String, String)> {
+    vec![p("StartTime", starts_at), p("MinSize", min_size)]
 }
 
 /// A router carrying Amazon EC2 Auto Scaling on one engine, with the group `name` created on
@@ -86,12 +94,13 @@ async fn put_action(
     router: &MultiServiceRouter,
     group: &str,
     action: &str,
+    starts_at: &str,
 ) -> (u16, String, String) {
     let mut params = vec![
         p("AutoScalingGroupName", group),
         p("ScheduledActionName", action),
     ];
-    params.extend(definition("1"));
+    params.extend(definition(starts_at, "1"));
     let (status, body) = query(
         router,
         "PutScheduledUpdateGroupAction",
@@ -105,18 +114,19 @@ async fn put_action(
     )
 }
 
-/// Post one `BatchPutScheduledUpdateGroupAction` stating `actions`, and answer its status,
-/// the entries it reported as failed, and its body.
+/// Post one `BatchPutScheduledUpdateGroupAction` stating `actions` — each the name of an
+/// action and the instant it starts at — and answer its status, the entries it reported as
+/// failed, and its body.
 async fn batch_put(
     router: &MultiServiceRouter,
     group: &str,
-    actions: &[String],
+    actions: &[(String, String)],
 ) -> (u16, Vec<(String, String, String)>, String) {
     let mut params = vec![p("AutoScalingGroupName", group)];
-    for (index, action) in actions.iter().enumerate() {
+    for (index, (action, starts_at)) in actions.iter().enumerate() {
         let prefix = format!("ScheduledUpdateGroupActions.member.{}", index + 1);
         params.push(p(&format!("{prefix}.ScheduledActionName"), action.clone()));
-        for (member, value) in definition("1") {
+        for (member, value) in definition(starts_at, "1") {
             params.push(p(&format!("{prefix}.{member}"), value));
         }
     }
@@ -166,10 +176,10 @@ async fn held_count(router: &MultiServiceRouter, case: &str, group: &str) -> usi
 
 /// Fill `group` to the quota, in calls of at most the per-call maximum.
 async fn fill_to_the_quota(router: &MultiServiceRouter, group: &str) {
-    let names: Vec<String> = (0..MAX_SCHEDULED_ACTIONS_PER_GROUP)
-        .map(|index| format!("held-{index:03}"))
+    let actions: Vec<(String, String)> = (0..MAX_SCHEDULED_ACTIONS_PER_GROUP)
+        .map(|index| (format!("held-{index:03}"), start_time(index)))
         .collect();
-    for batch in names.chunks(MAX_SCHEDULED_ACTIONS_PER_CALL) {
+    for batch in actions.chunks(MAX_SCHEDULED_ACTIONS_PER_CALL) {
         let (status, failed, body) = batch_put(router, group, batch).await;
         assert_eq!(
             (status, failed.as_slice()),
@@ -193,7 +203,7 @@ async fn the_scheduled_action_quota_is_refused_with_one_sentence() {
     fill_to_the_quota(&router, group).await;
 
     // ROW 1 — the single put: the quota is the call's own modelled failure.
-    let (status, code, message) = put_action(&router, group, "one-too-many").await;
+    let (status, code, message) = put_action(&router, group, "one-too-many", FREE_START_TIME).await;
     assert_eq!(
         (status, code.as_str(), message.as_str()),
         (400, LIMIT_EXCEEDED, quota_message().as_str()),
@@ -201,7 +211,15 @@ async fn the_scheduled_action_quota_is_refused_with_one_sentence() {
     );
 
     // ROW 2 — the batch: the same quota, reported for the entry it could not store.
-    let (status, failed, body) = batch_put(&router, group, &["batched-too-many".to_string()]).await;
+    let (status, failed, body) = batch_put(
+        &router,
+        group,
+        &[(
+            "batched-too-many".to_string(),
+            FREE_START_TIME.to_string(),
+        )],
+    )
+    .await;
     assert_eq!(
         (status, failed.as_slice()),
         (
@@ -227,7 +245,7 @@ async fn the_scheduled_action_quota_is_refused_with_one_sentence() {
     // The ceiling bounds CREATES: the same request against a name the group already holds is
     // served at the quota, so what the refusal above is about is the new action and not the
     // request's own members.
-    let (status, code, message) = put_action(&router, group, "held-000").await;
+    let (status, code, message) = put_action(&router, group, "held-000", FREE_START_TIME).await;
     assert_eq!(
         (status, code.as_str(), message.as_str()),
         (200, "", ""),
@@ -255,7 +273,7 @@ async fn the_scheduled_action_quota_is_refused_with_one_sentence() {
         status, 200,
         "deleting one action must succeed, got {status} with {body:?}"
     );
-    let (status, code, message) = put_action(&router, group, "one-too-many").await;
+    let (status, code, message) = put_action(&router, group, "one-too-many", FREE_START_TIME).await;
     assert_eq!(
         (status, code.as_str(), message.as_str()),
         (200, "", ""),

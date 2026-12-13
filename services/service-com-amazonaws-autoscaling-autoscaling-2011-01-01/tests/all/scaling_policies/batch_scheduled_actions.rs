@@ -14,13 +14,12 @@
 //! 1. One call puts EVERY action it states, each stated whole, and the read then reports all
 //!    of them against the group the call named, carrying the members each action stated; a
 //!    call that could store every action it stated reports no failed action at all.
-//! 2. An entry of the batch CREATES an action in the collection both writers of a scheduled
-//!    action write, so a `ScheduledActionName` already taken — by an action the group holds,
-//!    whichever operation created it, or by an earlier entry of the same call — is a
-//!    CONFLICT: the call commits nothing, reports every entry it stated under
-//!    `FailedScheduledUpdateGroupActions` with the already-exists code and sentence, and
-//!    leaves each held action with the definition and the identity it had. Restating a held
-//!    action is `PutScheduledUpdateGroupAction`'s upsert, which still replaces it whole.
+//! 2. Each entry of the batch states its action WHOLE, so an entry naming an action the group
+//!    already holds UPDATES it — keeping the identity minted when it was created — and an
+//!    entry naming one it does not hold creates it. A `ScheduledActionName` ONE call states
+//!    TWICE names no single action of that call: each entry of that name is reported under its
+//!    own name with the duplicate-name reason and neither is written, while the entries stated
+//!    beside them are.
 //! 3. An action the call could not store is reported on its own under
 //!    `FailedScheduledUpdateGroupActions` ("the names of the scheduled actions that could not
 //!    be created or updated, including an error message"), under the wire error code of its
@@ -67,6 +66,13 @@ const MAX_SCHEDULED_ACTIONS_PER_CALL: usize = 50;
 /// The most instances this process holds one group to — the ceiling an action's size is held
 /// to, which the operations answer their modelled `LimitExceededFault` for.
 const MAX_GROUP_CAPACITY: i32 = 1_000;
+
+/// The instant the action at index `index` of a call is scheduled to start at: no two
+/// scheduled actions of one group may be scheduled to start at the same instant, so each
+/// action of a call takes its own minute of one day.
+fn start_time(index: usize) -> String {
+    format!("2030-06-01T{:02}:{:02}:00Z", index / 60, index % 60)
+}
 
 /// The whole message an action stating none of the three sizes is refused with: the rule as
 /// the member's own documentation states it.
@@ -436,11 +442,12 @@ async fn one_call_puts_every_action_it_states() {
     }
 }
 
-/// RULE 2: an entry of the batch CREATES an action, so a name already taken is a conflict
-/// that writes nothing and reports every entry of the call — while the single put's upsert
-/// still replaces a held action whole and keeps its identity.
+/// RULE 2: an entry naming an action the group already holds UPDATES it and keeps the
+/// identity it was created with, while a name ONE call states twice names no action of that
+/// call: each entry of it is reported under its own name and neither is written, the entries
+/// stated beside them still being.
 #[tokio::test]
-async fn a_batch_put_cannot_take_a_name_the_group_already_holds() {
+async fn a_batch_entry_updates_a_held_name_and_refuses_a_name_stated_twice() {
     let group = "batch-upsert";
     let router = given_group(group).await;
 
@@ -495,8 +502,8 @@ async fn a_batch_put_cannot_take_a_name_the_group_already_holds() {
     };
 
     // One call restating both held definitions WHOLE, beside an action the group does not
-    // hold yet: a name already taken is a conflict, so the call commits nothing and reports
-    // every entry it stated — the free name beside the taken ones included.
+    // hold yet: each entry states its action whole, so the two held names are updated and the
+    // free one is created.
     let failed = batch_served(
         &router,
         "restating both definitions",
@@ -517,18 +524,63 @@ async fn a_batch_put_cannot_take_a_name_the_group_already_holds() {
         ],
     )
     .await;
-    assert_eq!(
-        failed,
-        vec![
-            conflict_report("from-single-put", "from-single-put"),
-            conflict_report("from-batch-put", "from-single-put"),
-            conflict_report("new-in-the-update", "from-single-put"),
-        ],
-        "expected every entry of the conflicting call to be reported, got {failed:?}"
+    assert!(
+        failed.is_empty(),
+        "expected every entry of the update to be served, got {failed:?}"
     );
+    let updated = held_names(&router, "after the update", group).await;
+    assert_eq!(
+        updated,
+        vec![
+            "from-batch-put".to_string(),
+            "from-single-put".to_string(),
+            "new-in-the-update".to_string(),
+        ],
+        "expected the update to leave the group holding every name it stated, got {updated:?}"
+    );
+    // Each updated action carries what the update stated and nothing of what it replaced, and
+    // keeps the identity minted when it was created.
+    for (name, members) in [
+        (
+            "from-single-put",
+            vec![("Recurrence", "30 0 1 1,6,12 *"), ("MinSize", "1")],
+        ),
+        (
+            "from-batch-put",
+            vec![("StartTime", "2035-01-01T00:00:00Z"), ("MaxSize", "3")],
+        ),
+    ] {
+        let action = held_action(&router, "after the update", group, name)
+            .await
+            .unwrap_or_else(|| panic!("the read reports no action {name:?}"));
+        for (member, expected) in members {
+            let value = tag_value(&action, member);
+            assert_eq!(
+                value, expected,
+                "expected the updated {name:?} to report {member} {expected:?}, got {value:?} \
+                 in {action}"
+            );
+        }
+        assert!(
+            tag_value(&action, "DesiredCapacity").is_empty(),
+            "expected the update to state {name:?} whole, so the capacity it was created with \
+             is gone, got {action}"
+        );
+        let minted = created
+            .iter()
+            .find(|(created_name, _)| created_name == name)
+            .map(|(_, arn)| arn.clone())
+            .unwrap_or_default();
+        let reported = tag_value(&action, "ScheduledActionARN");
+        assert_eq!(
+            reported, minted,
+            "expected {name:?} to keep the ARN minted when it was created ({minted:?}), got \
+             {reported:?}"
+        );
+    }
 
-    // A name the CALL ITSELF states twice is taken by its own earlier entry, which is the
-    // same conflict.
+    // A name the CALL ITSELF states twice names no action of that call: each entry of it is
+    // reported under its own name and neither is written, while the free name beside them is.
     let failed = batch_served(
         &router,
         "one call stating one name twice",
@@ -542,40 +594,34 @@ async fn a_batch_put_cannot_take_a_name_the_group_already_holds() {
                 "stated-twice",
                 vec![("StartTime", "2038-01-01T00:00:00Z"), ("MinSize", "2")],
             ),
+            (
+                "free-beside-them",
+                vec![("StartTime", "2039-01-01T00:00:00Z"), ("MinSize", "1")],
+            ),
         ],
     )
     .await;
     assert_eq!(
         failed,
         vec![
-            conflict_report("stated-twice", "stated-twice"),
-            conflict_report("stated-twice", "stated-twice"),
+            duplicate_report("stated-twice"),
+            duplicate_report("stated-twice"),
         ],
-        "expected a call stating one name twice to report the conflict, got {failed:?}"
+        "expected each entry of the duplicated name to be reported on its own, got {failed:?}"
     );
 
-    let names = held_names(&router, "after the conflicting calls", group).await;
+    let names = held_names(&router, "after the call stating one name twice", group).await;
     assert_eq!(
         names,
-        vec!["from-batch-put".to_string(), "from-single-put".to_string()],
-        "expected a conflicting call to write nothing, got {names:?}"
+        vec![
+            "free-beside-them".to_string(),
+            "from-batch-put".to_string(),
+            "from-single-put".to_string(),
+            "new-in-the-update".to_string(),
+        ],
+        "expected the duplicated name to be written for neither entry, and the free name \
+         beside them to be written, got {names:?}"
     );
-
-    for (name, arn) in &created {
-        let action = held_action(&router, "after the conflicting calls", group, name)
-            .await
-            .unwrap_or_else(|| panic!("the read reports no action {name:?}"));
-        let reported = tag_value(&action, "ScheduledActionARN");
-        assert_eq!(
-            &reported, arn,
-            "expected {name:?} to keep the ARN minted when it was created ({arn:?}), got \
-             {reported:?}"
-        );
-        assert!(
-            !tag_value(&action, "DesiredCapacity").is_empty(),
-            "expected {name:?} to keep the definition it was created with, got {action}"
-        );
-    }
 
     // The upsert of a HELD action is the single put's: it states the action whole, so the
     // capacity the action was created with is gone and the identity is the one it was
@@ -627,24 +673,15 @@ async fn a_batch_put_cannot_take_a_name_the_group_already_holds() {
     );
 }
 
-/// The whole message a call naming an action the group already holds is reported with: the
-/// shape this service states an already-exists refusal in, naming the action whose name was
-/// taken. Written out here rather than taken from the crate.
-fn already_exists_message(action_name: &str) -> String {
-    format!(
-        "ScheduledUpdateGroupAction by this name already exists - A scheduled action with the \
-         name {action_name} already exists"
-    )
-}
-
-/// One entry of the report a conflicting call answers with: the entry's own name, the
-/// `awsQueryError` code of the already-exists fault, and the sentence naming the action whose
-/// name was taken.
-fn conflict_report(entry: &str, taken: &str) -> (String, String, String) {
+/// One entry of the report a call stating one scheduled action name twice answers with: the
+/// entry's OWN name, the wire error code this service answers a defect of what a request
+/// carries under, and the short reason for that entry. Written out here rather than taken from
+/// the crate.
+fn duplicate_report(entry: &str) -> (String, String, String) {
     (
         entry.to_string(),
-        "AlreadyExists".to_string(),
-        already_exists_message(taken),
+        "ValidationError".to_string(),
+        "Duplicate scheduled action name".to_string(),
     )
 }
 
@@ -724,8 +761,11 @@ async fn an_action_that_cannot_be_scheduled_is_reported_on_its_own() {
     let mut stored: Vec<String> = Vec::new();
     for (index, (case, definition, expected_code, expected_message)) in rows.iter().enumerate() {
         // The good action beside it is the control: a refused action must not take it down.
+        // It takes its own instant per row, because no two actions of one group may be
+        // scheduled to start at the same instant.
         let good = format!("served-{index:02}");
         let bad = format!("refused-{index:02}");
+        let good_starts_at = format!("2030-06-{:02}T12:00:00Z", index + 1);
         let failed = batch_served(
             &router,
             case,
@@ -733,7 +773,7 @@ async fn an_action_that_cannot_be_scheduled_is_reported_on_its_own() {
             &[
                 (
                     good.as_str(),
-                    vec![("StartTime", "2030-06-01T12:00:00Z"), ("MinSize", "1")],
+                    vec![("StartTime", good_starts_at.as_str()), ("MinSize", "1")],
                 ),
                 (bad.as_str(), definition.clone()),
             ],
@@ -850,16 +890,17 @@ async fn the_most_actions_one_call_may_state() {
     let router = given_group(group).await;
 
     // One past the bound FIRST, so what the group holds afterwards shows the refused call
-    // wrote nothing.
-    let over: Vec<String> = (0..=MAX_SCHEDULED_ACTIONS_PER_CALL)
-        .map(|index| format!("over-{index:03}"))
+    // wrote nothing. Each action takes its own minute of the day, because no two actions of
+    // one group may be scheduled to start at the same instant.
+    let over: Vec<(String, String)> = (0..=MAX_SCHEDULED_ACTIONS_PER_CALL)
+        .map(|index| (format!("over-{index:03}"), start_time(index)))
         .collect();
     let over_actions: Vec<Action<'_>> = over
         .iter()
-        .map(|name| {
+        .map(|(name, starts_at)| {
             (
                 name.as_str(),
-                vec![("StartTime", "2030-06-01T12:00:00Z"), ("MinSize", "1")],
+                vec![("StartTime", starts_at.as_str()), ("MinSize", "1")],
             )
         })
         .collect();
@@ -882,15 +923,15 @@ async fn the_most_actions_one_call_may_state() {
     );
 
     // Exactly the bound: served whole, so the group holds every action the call stated.
-    let at_bound: Vec<String> = (0..MAX_SCHEDULED_ACTIONS_PER_CALL)
-        .map(|index| format!("bound-{index:03}"))
+    let at_bound: Vec<(String, String)> = (0..MAX_SCHEDULED_ACTIONS_PER_CALL)
+        .map(|index| (format!("bound-{index:03}"), start_time(index)))
         .collect();
     let bound_actions: Vec<Action<'_>> = at_bound
         .iter()
-        .map(|name| {
+        .map(|(name, starts_at)| {
             (
                 name.as_str(),
-                vec![("StartTime", "2030-06-01T12:00:00Z"), ("MinSize", "1")],
+                vec![("StartTime", starts_at.as_str()), ("MinSize", "1")],
             )
         })
         .collect();
@@ -899,9 +940,13 @@ async fn the_most_actions_one_call_may_state() {
         failed.is_empty(),
         "a call at the bound must store every action it stated, got {failed:?}"
     );
+    let expected_names: Vec<String> = at_bound
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
     let names = held_names(&router, "at the bound", group).await;
     assert_eq!(
-        names, at_bound,
+        names, expected_names,
         "expected the group to hold the {MAX_SCHEDULED_ACTIONS_PER_CALL} actions the call \
          stated, got {} of them: {names:?}",
         names.len()

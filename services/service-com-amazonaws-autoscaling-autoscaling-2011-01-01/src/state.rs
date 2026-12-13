@@ -243,14 +243,15 @@ pub mod recurrence;
 pub mod scheduled_actions;
 
 pub use scheduled_actions::{
-    invalid_recurrence_message, scheduled_action_already_exists_message, scheduled_action_arn,
+    duplicated_scheduled_action_names, invalid_recurrence_message, scheduled_action_arn,
     too_many_scheduled_action_names_in_one_call_message,
     too_many_scheduled_actions_in_one_call_message, too_many_scheduled_actions_message,
     ScheduledActionPut, ScheduledActionRefusal, ScheduledActions, StoredScheduledAction,
-    ABSENT_SCHEDULED_ACTION_MESSAGE, ALREADY_EXISTS_ERROR_CODE, END_TIME_MESSAGE,
+    ABSENT_SCHEDULED_ACTION_MESSAGE, DUPLICATE_SCHEDULED_ACTION_NAME_MESSAGE, END_TIME_MESSAGE,
     INVALID_TIME_ZONE_MESSAGE,
     LIMIT_EXCEEDED_ERROR_CODE, MAX_SCHEDULED_ACTIONS_PER_CALL, MAX_SCHEDULED_ACTIONS_PER_GROUP,
-    SIZE_REQUIRED_MESSAGE, START_TIME_IN_PAST_MESSAGE, VALIDATION_ERROR_CODE,
+    SIZE_REQUIRED_MESSAGE, START_TIME_ALREADY_TAKEN_MESSAGE, START_TIME_IN_PAST_MESSAGE,
+    START_TIME_TAKEN_BY_A_FUTURE_ACTION_MESSAGE, VALIDATION_ERROR_CODE,
 };
 
 /// Performing one of those policies — `ExecutePolicy` — which policy a request names, the

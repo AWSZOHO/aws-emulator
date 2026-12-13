@@ -29,18 +29,28 @@
 //! store is reported on its own ([`ScheduledActionRefusal::error_code`]) rather than
 //! refusing the actions beside it.
 //!
-//! # The name a batch entry may take
+//! # What makes a scheduled action unique
 //!
-//! A scheduled action's NAME is its identity within its group, and a name the group already
-//! holds is held by an action a batch did not state: so an entry of a batch can only CREATE
-//! an action, and a name already taken — by an action the group holds, or by an earlier entry
-//! of the same call — is a CONFLICT rather than an update
-//! ([`super::AutoScalingState::first_taken_scheduled_action_name`],
-//! [`scheduled_action_already_exists_message`]). The conflict is found before any entry of
-//! the call is committed, so such a call writes NOTHING: the action the name belongs to keeps
-//! the definition it had, and every entry of the call — the free names beside the taken one
-//! included — is reported under `FailedScheduledUpdateGroupActions`. Restating a held action
-//! WHOLE is what `PutScheduledUpdateGroupAction` is for, and its upsert is unaffected.
+//! Two things identify a scheduled action inside its group, and every write is taken against
+//! both:
+//!
+//! * its NAME, which is its identity — so a write naming an action the group already holds
+//!   UPDATES that action, whichever of the two operations states it, while one call that
+//!   states the same name TWICE names no single action: each entry of that name is reported
+//!   on its own ([`DUPLICATE_SCHEDULED_ACTION_NAME_MESSAGE`]) and neither is written, the
+//!   entries stated beside them still being;
+//! * the INSTANT it is scheduled to start at, which no two actions of one group may share: a
+//!   write that would leave a second action starting at an instant another action of the
+//!   group already starts at is refused ([`ScheduledActionRefusal::StartTimeAlreadyTaken`]),
+//!   so a group's schedule never holds two actions competing for one instant. A write of the
+//!   action that already starts at that instant is no such conflict — the instant is its
+//!   own.
+//!
+//! An entry of a batch is taken against those rules ON ITS OWN: the entries one call could
+//! store are stored, and each one it could not is reported under
+//! `FailedScheduledUpdateGroupActions` ("the names of the scheduled actions that could not be
+//! created or updated, including an error message") under its own name, with the reason for
+//! THAT entry ([`ScheduledActionRefusal::per_entry_message`]).
 //!
 //! # What the action carries
 //!
@@ -421,35 +431,25 @@ impl StoredScheduledAction {
     }
 }
 
-impl super::AutoScalingState {
-    /// The first name of `action_names`, in the order the request states them, that a
-    /// scheduled action could not be CREATED under on `group_name` because the name is
-    /// already taken — by an action the group already holds, or by an earlier entry of this
-    /// same list.
-    ///
-    /// A scheduled action's name is its identity within its group, so a call that CREATES
-    /// one can only create a name the group does not hold yet; this is the check a batch is
-    /// taken against ([`MAX_SCHEDULED_ACTIONS_PER_GROUP`]'s sibling rule, stated in this
-    /// module's header). `None` when every name is free, and `None` for a name no group
-    /// answers to: the caller resolves the group and refuses that with its own absent-group
-    /// sentence.
-    #[must_use]
-    pub fn first_taken_scheduled_action_name(
-        &self,
-        group_name: &str,
-        action_names: &[String],
-    ) -> Option<String> {
-        let group = self.groups.get(group_name)?;
-        let mut stated: BTreeSet<&str> = BTreeSet::new();
-        action_names
-            .iter()
-            .find(|name| {
-                group.scheduled_actions.contains_key(name.as_str())
-                    || !stated.insert(name.as_str())
-            })
-            .cloned()
+/// The names `action_names` states more than ONCE.
+///
+/// A scheduled action's name is its identity within its group, so a name ONE call states
+/// twice names no single action of that call: every entry of such a name is reported on its
+/// own and none of them is written, while the entries stated beside them are taken on their
+/// own merits (this module's header).
+#[must_use]
+pub fn duplicated_scheduled_action_names(action_names: &[String]) -> BTreeSet<&str> {
+    let mut stated: BTreeSet<&str> = BTreeSet::new();
+    let mut duplicated: BTreeSet<&str> = BTreeSet::new();
+    for name in action_names {
+        if !stated.insert(name.as_str()) {
+            duplicated.insert(name.as_str());
+        }
     }
+    duplicated
+}
 
+impl super::AutoScalingState {
     /// Create or replace the scheduled action `action_name` of `group_name`, per the upsert
     /// rule in this module's own documentation, and answer the action as it now stands.
     ///
@@ -476,6 +476,22 @@ impl super::AutoScalingState {
         // what the store holds are then the one value ([`ScheduledActionPut::in_whole_seconds`]).
         let put = put.in_whole_seconds();
         put.validate(group, now)?;
+        // No two actions of one group start at the same instant, so a put that would leave a
+        // SECOND action starting where another already does is refused — the action of this
+        // very name excepted, since the instant it is scheduled at is its own
+        // (this module's header). The instant compared is the one the action would be STORED
+        // with, so a purely recurring action is held to the occurrence it resolved to exactly
+        // as a timed one is held to the instant it stated.
+        if let Some(start_time) = put.resolved_start_time(now) {
+            if group.scheduled_actions.iter().any(|(held_name, held)| {
+                held_name.as_str() != action_name
+                    && held
+                        .start_time
+                        .is_some_and(|held_start| held_start.secs() == start_time.secs())
+            }) {
+                return Err(ScheduledActionRefusal::StartTimeAlreadyTaken);
+            }
+        }
         let region = group.region.clone();
         let held_arn = group
             .scheduled_actions
@@ -879,6 +895,15 @@ pub enum ScheduledActionRefusal {
     /// The group already holds [`MAX_SCHEDULED_ACTIONS_PER_GROUP`] actions and this request
     /// names one more.
     LimitExceeded,
+    /// Another action of the group is already scheduled to start at the instant this request
+    /// states. Carries nothing: the refusal states the rule rather than the instant that is
+    /// taken ([`START_TIME_ALREADY_TAKEN_MESSAGE`]).
+    StartTimeAlreadyTaken,
+    /// The call states this action's name more than once, so the name names no single action
+    /// of it — a defect only a call stating SEVERAL actions can carry, which is why it is
+    /// reported per entry and never as a call's own error
+    /// ([`DUPLICATE_SCHEDULED_ACTION_NAME_MESSAGE`]).
+    DuplicateNameInCall,
 }
 
 impl ScheduledActionRefusal {
@@ -913,7 +938,36 @@ impl ScheduledActionRefusal {
             Self::InvalidRecurrence(recurrence) => invalid_recurrence_message(recurrence),
             Self::InvalidTimeZone => INVALID_TIME_ZONE_MESSAGE.to_string(),
             Self::LimitExceeded => too_many_scheduled_actions_message(),
+            Self::StartTimeAlreadyTaken => START_TIME_ALREADY_TAKEN_MESSAGE.to_string(),
+            Self::DuplicateNameInCall => DUPLICATE_SCHEDULED_ACTION_NAME_MESSAGE.to_string(),
         }
+    }
+
+    /// What the caller is told when this refusal is reported PER ENTRY, inside the answer of
+    /// a call that puts several actions at once rather than as the call's own error.
+    ///
+    /// The same sentence [`Self::message`] states for every refusal about what one entry
+    /// carries; the conflict with another action's start time is the one situation the two
+    /// spell differently, because a per-entry report states the action holding the instant as
+    /// the future action of the group it is, where a call's own error states the conflict as
+    /// the already-exists fault it answers with.
+    #[must_use]
+    pub fn per_entry_message(&self) -> String {
+        match self {
+            Self::StartTimeAlreadyTaken => {
+                START_TIME_TAKEN_BY_A_FUTURE_ACTION_MESSAGE.to_string()
+            }
+            other => other.message(),
+        }
+    }
+
+    /// Whether this refusal is a CONFLICT with a scheduled action the group already holds
+    /// rather than a defect of the request's own members, which is what decides the error
+    /// class a single put answers it with: the `AlreadyExistsFault` both writers of a
+    /// scheduled action model (`smithy_query(query="shape",shape="AlreadyExistsFault")`).
+    #[must_use]
+    pub fn is_already_exists(&self) -> bool {
+        matches!(self, Self::StartTimeAlreadyTaken)
     }
 
     /// Whether this refusal is a resource QUOTA rather than a bad request, which is what
@@ -932,6 +986,10 @@ impl ScheduledActionRefusal {
     /// the operations model (wire code `LimitExceeded`), and everything else is about what
     /// the request carries, which this service answers `ValidationError` for — so one
     /// refusal reads the same whichever operation the caller reached it through.
+    ///
+    /// A conflict with another action ([`Self::is_already_exists`]) is reported per entry
+    /// under `ValidationError` too: an entry's report says what that ENTRY could not do,
+    /// where the fault code belongs to a call that fails whole.
     #[must_use]
     pub fn error_code(&self) -> &'static str {
         if self.is_quota() {
@@ -1018,26 +1076,27 @@ pub fn too_many_scheduled_actions_message() -> String {
     )
 }
 
-/// The wire error code a per-action report carries for a name the group already holds: the
-/// `awsQueryError` code of the `AlreadyExistsFault` both writers of a scheduled action model
-/// (`smithy_query(query="shape",shape="AlreadyExistsFault")`), so the conflict reads the same
-/// whether it is reported as a call's own error or per action inside a batch's answer.
-pub const ALREADY_EXISTS_ERROR_CODE: &str = "AlreadyExists";
-
-/// The sentence a request that would CREATE a scheduled action under a name the group
-/// already holds is refused with.
+/// The sentence a request that would leave a SECOND action of one group scheduled to start at
+/// an instant another of its actions already starts at is refused with.
 ///
-/// The shape this service states its already-exists refusals in — the resource word, that a
-/// resource of this name is already held, then the detail naming it — the same `<subject>
-/// … - <detail>` shape its absent-resource refusals carry. The action name, taken verbatim
-/// from the request, is its only variable part.
-#[must_use]
-pub fn scheduled_action_already_exists_message(action_name: &str) -> String {
-    format!(
-        "ScheduledUpdateGroupAction by this name already exists - A scheduled action with the \
-         name {action_name} already exists"
-    )
-}
+/// Entirely fixed text: the defect is that the instant is already taken, so neither the
+/// instant nor the action holding it appears in it, and the refusal reads the same whichever
+/// instant was asked for.
+pub const START_TIME_ALREADY_TAKEN_MESSAGE: &str =
+    "Scheduled action with this scheduled start time already exists";
+
+/// The same conflict as [`START_TIME_ALREADY_TAKEN_MESSAGE`], as it is reported for ONE entry
+/// of a call that puts several actions at once: the entry is told a future action of the group
+/// already holds the instant it stated. Entirely fixed text — the entry's own
+/// `FailedScheduledUpdateGroupActionRequest$ScheduledActionName` names which entry it is
+/// about.
+pub const START_TIME_TAKEN_BY_A_FUTURE_ACTION_MESSAGE: &str =
+    "A future action already exists with the same scheduled start time";
+
+/// The sentence each entry of a call stating one scheduled action name more than once is
+/// reported with: the short reason for that entry — its name is stated twice — with no part of
+/// the request in it, since the entry's own `ScheduledActionName` carries the name.
+pub const DUPLICATE_SCHEDULED_ACTION_NAME_MESSAGE: &str = "Duplicate scheduled action name";
 
 /// The ARN of a scheduled action, in the form the service reports:
 /// `arn:aws:autoscaling:{region}:{account}:scheduledUpdateGroupAction:{id}:autoScalingGroupName/{group}:scheduledActionName/{name}`.

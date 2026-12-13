@@ -1050,14 +1050,18 @@ async fn a_quota_is_answered_as_the_modelled_limit_exceeded_fault() {
          {message:?}"
     );
 
-    // The group holds as many actions as the quota allows, and then one more.
+    // The group holds as many actions as the quota allows, and then one more. No two actions
+    // of one group may be scheduled to start at the same instant, so each of them takes its
+    // own minute of the day — and the one past the quota takes a free instant too, so what
+    // refuses it is the quota and nothing else.
     for index in 0..MAX_SCHEDULED_ACTIONS_PER_GROUP {
+        let starts_at = format!("2030-06-01T{:02}:{:02}:00Z", index / 60, index % 60);
         put_served(
             &router,
             "filling the quota",
             group,
             &format!("action-{index:03}"),
-            &[("StartTime", "2030-06-01T12:00:00Z"), ("MinSize", "1")],
+            &[("StartTime", starts_at.as_str()), ("MinSize", "1")],
         )
         .await;
     }
@@ -1065,7 +1069,7 @@ async fn a_quota_is_answered_as_the_modelled_limit_exceeded_fault() {
         &router,
         group,
         "one-too-many",
-        &[("StartTime", "2030-06-01T12:00:00Z"), ("MinSize", "1")],
+        &[("StartTime", "2030-06-02T12:00:00Z"), ("MinSize", "1")],
     )
     .await;
     assert_eq!(

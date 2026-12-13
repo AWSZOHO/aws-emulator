@@ -27,9 +27,12 @@ const LAUNCH_SOURCE: (&str, &str) = ("LaunchTemplate.LaunchTemplateName", "lt-1"
 /// Where every group here places the instances it would launch.
 const ZONE: (&str, &str) = ("AvailabilityZones.member.1", "us-west-2a");
 
-/// The instant every action of this suite is scheduled for: one far enough ahead that no
-/// case depends on when it runs.
-const START_TIME: &str = "2035-06-01T00:00:00Z";
+/// The instant the action at index `index` of a group is scheduled for: no two scheduled
+/// actions of one group may be scheduled to start at the same instant, so each takes its own
+/// minute of a day far enough ahead that no case depends on when it runs.
+fn start_time(index: usize) -> String {
+    format!("2035-06-01T00:{index:02}:00Z")
+}
 
 /// The wire error code a refused delete carries.
 const VALIDATION_ERROR: &str = "ValidationError";
@@ -77,12 +80,13 @@ async fn given_group(name: &str) -> MultiServiceRouter {
     router
 }
 
-/// Put the scheduled action `action` on `group`, timed and setting one size.
-async fn given_action(router: &MultiServiceRouter, group: &str, action: &str) {
+/// Put the scheduled action `action` on `group`, timed by its own instant and setting one
+/// size.
+async fn given_action(router: &MultiServiceRouter, group: &str, action: &str, index: usize) {
     let params = vec![
         p("AutoScalingGroupName", group),
         p("ScheduledActionName", action),
-        p("StartTime", START_TIME),
+        p("StartTime", start_time(index)),
         p("MinSize", "1"),
     ];
     let (status, body) = query(
@@ -188,8 +192,8 @@ async fn a_delete_takes_the_action_out_of_what_the_read_reports() {
             let case = format!("{case} deleted through {via:?}");
             let group = format!("asg-delete-{row}-{via:?}");
             let router = given_group(&group).await;
-            for action in &given {
-                given_action(&router, &group, action).await;
+            for (index, action) in given.iter().enumerate() {
+                given_action(&router, &group, action, index).await;
             }
             // The action is there to begin with, so what the read reports afterwards is the
             // delete's own doing.
@@ -225,8 +229,8 @@ async fn a_delete_takes_the_action_out_of_what_the_read_reports() {
 async fn a_delete_naming_no_action_of_the_group_deletes_nothing() {
     let group = "asg-delete-refusals";
     let router = given_group(group).await;
-    for action in ["alpha", "beta"] {
-        given_action(&router, group, action).await;
+    for (index, action) in ["alpha", "beta"].into_iter().enumerate() {
+        given_action(&router, group, action, index).await;
     }
 
     // Each row: the case, the group the delete names, the action it names, and the whole

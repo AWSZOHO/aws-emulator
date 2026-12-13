@@ -270,6 +270,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                     .into()
+                } else if refusal.is_already_exists() {
+                    // A CONFLICT with a scheduled action the group already holds is the
+                    // operation's modelled `AlreadyExistsFault` (wire code `AlreadyExists`,
+                    // HTTP 400) rather than a defect of the request's own members.
+                    PutScheduledUpdateGroupActionErrorModeled::AlreadyExistsFault(
+                        AlreadyExistsFault {
+                            message: Some(message),
+                        },
+                    )
+                    .into()
                 } else {
                     crate::scaffolded::Scaffolded::validation_error(message)
                 }

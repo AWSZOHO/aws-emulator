@@ -14,11 +14,12 @@
 //! be created or updated, including an error message") rather than refusing the actions
 //! beside it.
 //!
-//! An entry of this call CREATES an action, so a `ScheduledActionName` the group already
-//! holds — or one an earlier entry of the same call states — is a CONFLICT: the call commits
-//! nothing and reports EVERY entry of the batch under
-//! `FailedScheduledUpdateGroupActions`, carrying the already-exists code and sentence
-//! ([`crate::state::scheduled_actions`]).
+//! An entry of this call states its action WHOLE, so an action the group already holds under
+//! that name is UPDATED by it ("creates or updates one or more scheduled scaling actions"),
+//! and a name the SAME call states twice names no single action: each entry of such a name is
+//! reported, under its own name, with the duplicate-name reason, and neither is written
+//! ([`crate::state::scheduled_actions`]). Every other entry of the call is taken on its own
+//! merits.
 //!
 //! ## Shape of an operation
 //!
@@ -221,44 +222,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(absent_group());
             }
 
-            // Every name the call states, in the order it states them: an entry of a batch
-            // CREATES an action, so a name already taken is a conflict and not an update
-            // ([`crate::state::scheduled_actions`]). The conflict is found before any entry
-            // is committed, so the call writes nothing and every entry of it — the free
-            // names beside the taken one included — is reported as failed, carrying the
-            // conflict that rejected the call.
+            // Every name the call states, in the order it states them: a name ONE call states
+            // twice names no single action of it, so each entry of such a name is reported on
+            // its own and neither is written, while every entry beside them is taken on its
+            // own merits ([`crate::state::scheduled_actions`]).
             let stated: Vec<String> = requested
                 .iter()
                 .map(|request| request.scheduled_action_name.clone())
                 .collect();
-            if let Some(taken) = state.first_taken_scheduled_action_name(&group_name, &stated) {
-                let message = crate::state::scheduled_action_already_exists_message(&taken);
-                crate::state::audit(
-                    ctx.parts(),
-                    Self::NAME,
-                    &group_name,
-                    "refused: a scheduled action of this name is already held",
-                );
-                return Ok(BatchPutScheduledUpdateGroupActionOutput {
-                    failed_scheduled_update_group_actions: Some(
-                        stated
-                            .into_iter()
-                            .map(|action_name| FailedScheduledUpdateGroupActionRequest {
-                                scheduled_action_name: action_name,
-                                error_code: Some(
-                                    crate::state::ALREADY_EXISTS_ERROR_CODE.to_string(),
-                                ),
-                                error_message: Some(message.clone()),
-                            })
-                            .collect(),
-                    ),
-                });
-            }
+            let duplicated: ::std::collections::BTreeSet<String> =
+                crate::state::duplicated_scheduled_action_names(&stated)
+                    .into_iter()
+                    .map(::std::string::ToString::to_string)
+                    .collect();
 
             let mut written: Vec<String> = Vec::with_capacity(requested.len());
             let mut failed: Vec<FailedScheduledUpdateGroupActionRequest> = Vec::new();
             for request in requested {
                 let action_name = request.scheduled_action_name;
+                // Each entry is a resource of its own, so each is reported under ITS OWN
+                // name: a client keys the entries it resubmits off that name.
+                if duplicated.contains(&action_name) {
+                    failed.push(failed_entry(
+                        action_name,
+                        &crate::state::ScheduledActionRefusal::DuplicateNameInCall,
+                    ));
+                    continue;
+                }
                 // The batch's request shape carries no legacy `Time` member
                 // (`smithy_query(query="shape",shape="ScheduledUpdateGroupActionRequest")`),
                 // so `StartTime` is the only spelling of the instant an action starts at
@@ -281,11 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // One action the call could not store: the caller is told which action
                     // and why, and the actions beside it are still written — each action of
                     // this request is a resource of its own.
-                    Err(refusal) => failed.push(FailedScheduledUpdateGroupActionRequest {
-                        scheduled_action_name: action_name,
-                        error_code: Some(refusal.error_code().to_string()),
-                        error_message: Some(refusal.message()),
-                    }),
+                    Err(refusal) => failed.push(failed_entry(action_name, &refusal)),
                 }
             }
             (written, failed)
@@ -300,6 +286,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(BatchPutScheduledUpdateGroupActionOutput {
             failed_scheduled_update_group_actions: Some(failed),
         })
+    }
+}
+
+/// One entry of `FailedScheduledUpdateGroupActions`: the entry's OWN name, the wire error
+/// code of the refusal's class and the sentence that refusal is reported per entry with
+/// ([`crate::state::ScheduledActionRefusal::per_entry_message`]).
+fn failed_entry(
+    action_name: String,
+    refusal: &crate::state::ScheduledActionRefusal,
+) -> FailedScheduledUpdateGroupActionRequest {
+    FailedScheduledUpdateGroupActionRequest {
+        scheduled_action_name: action_name,
+        error_code: Some(refusal.error_code().to_string()),
+        error_message: Some(refusal.per_entry_message()),
     }
 }
 

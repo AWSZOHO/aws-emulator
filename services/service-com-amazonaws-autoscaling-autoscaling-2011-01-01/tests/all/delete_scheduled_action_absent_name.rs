@@ -37,6 +37,10 @@ const START_TIME: &str = "2035-06-01T00:00:00Z";
 /// stored action rather than a repeat of the first.
 const UPSERT_START_TIME: &str = "2036-07-02T03:04:00Z";
 
+/// The instant the action a group KEEPS throughout a case is scheduled for: its own, because
+/// no two actions of one group may be scheduled to start at the same instant.
+const KEPT_START_TIME: &str = "2034-05-01T00:00:00Z";
+
 /// The wire error code this service answers a request about a resource it has no record of
 /// with: Amazon EC2 Auto Scaling's single generic client-error code.
 const VALIDATION_ERROR: &str = "ValidationError";
@@ -94,12 +98,18 @@ async fn put_one(router: &MultiServiceRouter, group: &str, action: &str, start_t
 
 /// Put the scheduled actions `actions` on `group` through the BATCH put, so a case can reach
 /// the same collection by the other writer.
+///
+/// Each entry takes its own minute of the day the suite schedules for: no two actions of one
+/// group may be scheduled to start at the same instant.
 async fn put_batch(router: &MultiServiceRouter, group: &str, actions: &[&str]) {
     let mut params = vec![p("AutoScalingGroupName", group)];
     for (index, action) in actions.iter().enumerate() {
         let prefix = format!("ScheduledUpdateGroupActions.member.{}", index + 1);
         params.push(p(&format!("{prefix}.ScheduledActionName"), *action));
-        params.push(p(&format!("{prefix}.StartTime"), START_TIME));
+        params.push(p(
+            &format!("{prefix}.StartTime"),
+            format!("2035-06-01T00:{:02}:00Z", index + 1),
+        ));
         params.push(p(&format!("{prefix}.MinSize"), "1"));
     }
     let (status, body) = query(
@@ -224,7 +234,7 @@ async fn an_absent_action_name_is_refused_with_the_same_fixed_sentence() {
         let group = format!("asg-absent-{}", case.to_lowercase());
         let other_group = format!("{group}-other");
         let router = given_groups(&[&group, &other_group]).await;
-        put_one(&router, &group, kept, START_TIME).await;
+        put_one(&router, &group, kept, KEPT_START_TIME).await;
 
         // Reach the state the case is about, with the positive control inside it: every delete
         // of an action the group DOES hold must be served.
