@@ -2515,6 +2515,9 @@ impl ContainerShell {
                     // own streams rather than into a file of its filesystem, so nothing here
                     // keeps those lines (`GuestServer::request_log`).
                     request_log: None,
+                    // One of the catalog's own static servers, so no program of the container
+                    // answers for this port (`GuestServer::served_by_program`).
+                    served_by_program: None,
                 },
                 files,
                 // The container this server runs the SCRIPTS of its CGI directory in: its own

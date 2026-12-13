@@ -3502,3 +3502,9 @@ mod streams;
 /// path that named one of them still resolves; nothing of what they state is changed.
 mod grammar;
 pub use grammar::*;
+/// A server one of the session's own PROGRAMS is: the port such a program bound and what it
+/// answers a request with, as the component that owns the machine holds it — the seam between
+/// the component that can RUN a caller's program and the one that holds the ports a machine is
+/// listening on.
+pub mod served_programs;
+pub use served_programs::*;

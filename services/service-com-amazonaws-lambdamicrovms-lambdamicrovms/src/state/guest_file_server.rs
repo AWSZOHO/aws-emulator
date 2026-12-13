@@ -63,6 +63,9 @@ pub fn answer(
         // is run with no stream of a shell behind it, so nothing of the machine keeps those
         // lines ([`GuestServer::request_log`]).
         request_log: None,
+        // A static reading of a directory: the module is the server, so no program of the
+        // guest answers for this port ([`GuestServer::served_by_program`]).
+        served_by_program: None,
     };
     // `request.url` is the path the client appended to the published endpoint, which is the
     // GUEST's own path in full.

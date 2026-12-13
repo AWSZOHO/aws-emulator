@@ -48,6 +48,7 @@ use ::std::sync::{Arc, Mutex, PoisonError};
 
 use ::service_common::posix_shell_session::{
     EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
+    ServedProgram, ServedProgramRequest,
 };
 // The ONE reading this workspace has of which web server an invocation names, what its shipped
 // configuration serves, and what an interpreter's own HTTP server module was invoked for —
@@ -165,7 +166,7 @@ const MAX_UNIT_START_DEPTH: usize = 4;
 
 /// One server one guest is listening with: which program serves it, on which port, out of
 /// which directory of the machine's own tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct GuestServer {
     /// The unit or program serving it.
     pub program: String,
@@ -188,7 +189,35 @@ pub struct GuestServer {
     /// redirected it nowhere. A server the INIT SYSTEM started has the streams its unit file
     /// names, which this emulator holds no reading of, so it carries none either.
     pub request_log: Option<String>,
+    /// The PROGRAM answering for this port, where the server is one of the guest's own
+    /// programs rather than a static reading of a directory
+    /// ([`::service_common::posix_shell_session::ServedProgram`]) — and `None` for a server
+    /// that serves the files of [`Self::document_root`] and nothing else.
+    ///
+    /// A workload that is not one of the distribution's packaged servers is deployed as a
+    /// program that binds a port and answers requests itself, so the status, the media type
+    /// and the bytes such a server answers with are its handler's own. The program is held as
+    /// the handle the component that can RUN it handed over, because answering means running
+    /// it again over whatever the machine holds at that instant.
+    pub served_by_program: Option<::std::sync::Arc<dyn ServedProgram>>,
 }
+
+/// Two servers are the SAME server when the same program is listening on the same port over
+/// the same directory: the handle a program-backed server carries is the means of answering
+/// rather than a property of the server, and two handles for one program answer the same
+/// requests.
+impl PartialEq for GuestServer {
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program
+            && self.port == other.port
+            && self.document_root == other.document_root
+            && self.lists_directories == other.lists_directories
+            && self.request_log == other.request_log
+            && self.served_by_program.is_some() == other.served_by_program.is_some()
+    }
+}
+
+impl Eq for GuestServer {}
 
 /// What one guest's init system holds: which packages are installed, which units are enabled
 /// to come up on every boot, and what is listening right now.
@@ -342,6 +371,27 @@ impl GuestRuntime {
         lists_directories: bool,
         request_log: Option<&str>,
     ) -> bool {
+        self.listen_server(
+            program,
+            port,
+            document_root,
+            lists_directories,
+            request_log,
+            None,
+        )
+    }
+
+    /// [`Self::listen`] for a server that is one of the guest's OWN PROGRAMS: `served_by_program`
+    /// is the handle that answers a request to this port ([`GuestServer::served_by_program`]).
+    fn listen_server(
+        &mut self,
+        program: &str,
+        port: i32,
+        document_root: &str,
+        lists_directories: bool,
+        request_log: Option<&str>,
+        served_by_program: Option<::std::sync::Arc<dyn ServedProgram>>,
+    ) -> bool {
         if let Some(held) = self.listening.get(&port) {
             return held.program == program;
         }
@@ -356,6 +406,7 @@ impl GuestRuntime {
                 document_root: document_root.to_string(),
                 lists_directories,
                 request_log: request_log.map(str::to_string),
+                served_by_program,
             },
         );
         true
@@ -1229,7 +1280,21 @@ impl EnvironmentPrograms for UnitFilePrograms {
         ) {
             return Some(written(outcome));
         }
-        self.inner.run_invocation(invocation, files)
+        let streams = self.inner.run_invocation(invocation, files)?;
+        // A program the SCRIPT itself started may be a server of its own, exactly as a unit's
+        // command may: the port it bound is a port this machine is listening on from here on,
+        // recorded under the program's own name ([`GuestServer::served_by_program`]).
+        for server in self.inner.bound_served_programs() {
+            self.held().listen_server(
+                invocation.name,
+                server.port,
+                invocation.working_directory,
+                false,
+                invocation.error_stream_file,
+                Some(server.program),
+            );
+        }
+        Some(streams)
     }
 
     /// The init system's control program returns once the job it was asked for is done, so
@@ -1406,6 +1471,12 @@ impl UnitFilePrograms {
             files,
         );
         self.unit_starts.fetch_sub(1, Ordering::Relaxed);
+        // What the unit's own command BOUND, where the program it ran is a server of its own:
+        // the init system started it, so the port is the UNIT's from here on — it is what
+        // `systemctl is-active` reports active and what stops when the unit stops
+        // ([`GuestServer::served_by_program`]). Read before the status is judged, so a handle
+        // the program handed over is never left with the environment that performed it.
+        let bound = self.inner.bound_served_programs();
         let Some(streams) = ran else {
             // The machine's init system WOULD have run this command, and nothing of this guest
             // has a program for it: a unit a machine runs is there to do something, and what it
@@ -1420,6 +1491,19 @@ impl UnitFilePrograms {
             return failed;
         }
         let mut held = self.held();
+        for server in bound {
+            held.listen_server(
+                &declared.name,
+                server.port,
+                declared
+                    .working_directory
+                    .as_deref()
+                    .unwrap_or(working_directory),
+                false,
+                None,
+                Some(server.program),
+            );
+        }
         let opened: Vec<i32> = held
             .listening
             .keys()
@@ -1794,6 +1878,36 @@ pub const GUEST_HTTP_NOT_FOUND: u16 = 404;
 /// The status it answers a method it serves no document for with.
 pub const GUEST_HTTP_METHOD_NOT_ALLOWED: u16 = 405;
 
+/// The status a request to a server that is one of the guest's own programs is answered with
+/// when that program produced NO response at all: the server is listening and the request
+/// reached it, and nothing came back — which is the server's own failure
+/// ([`GuestServer::served_by_program`]).
+pub const GUEST_HTTP_NO_ANSWER: u16 = 502;
+
+/// ONE server of a guest, as a caller that is about to ask it holds it: the server itself and
+/// the files of the machine it serves out of, both taken out of the store
+/// ([`ComAmazonawsEc2Amazonec2State::instance_guest_server_at`]).
+///
+/// It exists so that the ANSWER happens outside that store's guard: the files are the machine's
+/// as they stood at the instant the request reached it, which is the state a server answers out
+/// of anyway, and a server that is one of the guest's own programs is then run with no caller of
+/// Amazon EC2 waiting behind it.
+#[derive(Debug, Clone)]
+pub struct ReachedGuestServer {
+    /// The server listening on the port the request was made to.
+    server: GuestServer,
+    /// The files of the machine it serves out of.
+    files: BTreeMap<String, String>,
+}
+
+impl ReachedGuestServer {
+    /// What this server answers for a request for `path` with `method`.
+    #[must_use]
+    pub fn answered(&self, method: &str, path: &str) -> GuestHttpResponse {
+        served_by(&self.server, &self.files, method, path)
+    }
+}
+
 /// The methods a static server serves a document for: the one that asks for it, and the one
 /// that asks for everything but its body.
 const GET_METHOD: &str = "GET";
@@ -1830,6 +1944,42 @@ pub fn served_from(
     method: &str,
     path: &str,
 ) -> GuestHttpResponse {
+    // A server that is one of the guest's OWN PROGRAMS answers for itself: the status, the
+    // media type and the bytes are what its request handler produced, run over what the
+    // machine holds at this instant ([`GuestServer::served_by_program`]). A handle that
+    // produced no answer at all is a server that did not respond, which is reported as the
+    // request's own failure rather than as a document nothing wrote.
+    if let Some(program) = server.served_by_program.as_ref() {
+        let request = ServedProgramRequest {
+            method: method.trim().to_ascii_uppercase(),
+            path: path.to_string(),
+            port: server.port,
+        };
+        // Answering means RUNNING that program, which is work of this host: the thread waiting
+        // for it is handed back to whatever else it was serving for the duration
+        // ([`::service_common::posix_shell_session::answered_off_the_runtime`]), so a request
+        // served on an asynchronous runtime does not hold a worker while one machine's
+        // workload answers.
+        let answered = ::service_common::posix_shell_session::answered_off_the_runtime(|| {
+            program.answer(&request, files)
+        });
+        return match answered {
+            Some(answered) => GuestHttpResponse {
+                status: answered.status,
+                content_type: answered.content_type,
+                body: if request.method == HEAD_METHOD {
+                    Vec::new()
+                } else {
+                    answered.body
+                },
+            },
+            None => GuestHttpResponse {
+                status: GUEST_HTTP_NO_ANSWER,
+                content_type: None,
+                body: Vec::new(),
+            },
+        };
+    }
     let method = method.trim().to_ascii_uppercase();
     if method != GET_METHOD && method != HEAD_METHOD {
         return GuestHttpResponse {
@@ -2085,6 +2235,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// load balancer forwarding a request to a target registered as this instance serves it
     /// from here. A READ: serving a request moves nothing about the instance, exactly as it
     /// moves nothing about the load balancer that forwarded it.
+    ///
+    /// It answers with THIS STORE'S GUARD HELD, so a caller that may reach a server whose
+    /// answer is one of the guest's own PROGRAMS takes [`Self::instance_guest_server_at`]
+    /// instead: running a program is work of this host, and no caller of this store should wait
+    /// for another machine's workload to answer ([`GuestServer::served_by_program`]).
     #[must_use]
     pub fn serve_instance_guest_http(
         &self,
@@ -2093,9 +2248,34 @@ impl ComAmazonawsEc2Amazonec2State {
         method: &str,
         path: &str,
     ) -> Option<GuestHttpResponse> {
+        self.instance_guest_server_at(instance_id, port)
+            .map(|reached| reached.answered(method, path))
+    }
+
+    /// The server of the guest of `instance_id` a request to `port` reaches, taken OUT of this
+    /// store together with the files it serves out of — so the answer is computed with NO guard
+    /// of this store held ([`ReachedGuestServer::answered`]).
+    ///
+    /// What a server answers is not always a reading of a directory: it may be one of the
+    /// guest's own PROGRAMS, which answers by running ([`GuestServer::served_by_program`]). That
+    /// is work of this host, bounded by whoever runs it, and holding this store's guard across
+    /// it would make every other caller of Amazon EC2 wait for one machine's workload to
+    /// answer. So a caller resolves the server here, gives the guard up, and asks it afterwards.
+    ///
+    /// `None` for an instance with no guest that can answer, and for a port nothing of that
+    /// guest is listening on.
+    #[must_use]
+    pub fn instance_guest_server_at(
+        &self,
+        instance_id: &str,
+        port: i32,
+    ) -> Option<ReachedGuestServer> {
         let instance = self.serving_instance(instance_id)?;
-        let server = instance.guest_runtime.listening.get(&port)?;
-        Some(served_by(server, &instance.guest_files, method, path))
+        let server = instance.guest_runtime.listening.get(&port)?.clone();
+        Some(ReachedGuestServer {
+            server,
+            files: instance.guest_files.clone(),
+        })
     }
 
     /// The instance whose own interface holds `address`, for a caller that reaches a workload
@@ -2165,6 +2345,7 @@ mod tests {
             document_root: "/var/www/html".to_string(),
             lists_directories: false,
             request_log: None,
+            served_by_program: None,
         };
         let files: BTreeMap<String, String> = [
             ("/var/www/html/index.html", "<h1>root</h1>"),
@@ -2305,6 +2486,7 @@ mod tests {
             document_root: "/srv/site".to_string(),
             lists_directories: true,
             request_log: None,
+            served_by_program: None,
         };
         let answered = served_by(&listing_server, &files, "GET", "/");
         assert_eq!(

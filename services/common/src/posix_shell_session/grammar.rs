@@ -172,6 +172,18 @@ pub trait EnvironmentPrograms: ::std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// The ports the program this environment performed LAST bound a server on, each with the
+    /// program that answers requests to it ([`BoundServedProgram`]) — taken, so one run's
+    /// servers are reported once.
+    ///
+    /// Empty by default, which is an environment none of whose programs serves anything. It is
+    /// asked straight after the invocation that may have bound one, by the component that owns
+    /// the ports the machine is listening on: a program may be a SERVER, and what it bound is
+    /// not something the status it answered with can say.
+    fn bound_served_programs(&self) -> Vec<BoundServedProgram> {
+        Vec::new()
+    }
+
     /// Whether this environment PROVIDES a program called `name` at all, asked WITHOUT
     /// performing anything.
     ///
@@ -337,6 +349,14 @@ impl EnvironmentPrograms for LayeredPrograms {
     fn provides(&self, name: &str) -> bool {
         self.own.provides(name) || self.supplied.provides(name)
     }
+
+    /// Both catalogs': whichever of them performed the invocation is the one that holds what
+    /// its program bound, and the other has nothing to report.
+    fn bound_served_programs(&self) -> Vec<BoundServedProgram> {
+        let mut bound = self.own.bound_served_programs();
+        bound.extend(self.supplied.bound_served_programs());
+        bound
+    }
 }
 
 /// ONE catalog of programs, SHARED by several sessions.
@@ -399,6 +419,10 @@ impl EnvironmentPrograms for SharedPrograms {
 
     fn provides(&self, name: &str) -> bool {
         self.held.provides(name)
+    }
+
+    fn bound_served_programs(&self) -> Vec<BoundServedProgram> {
+        self.held.bound_served_programs()
     }
 }
 

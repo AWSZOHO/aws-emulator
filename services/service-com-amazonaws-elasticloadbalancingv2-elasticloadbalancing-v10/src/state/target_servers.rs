@@ -174,7 +174,13 @@ fn instance_guest<Eng: Send + Sync + 'static>(
         // ([`crate::service::data_plane`]).
         _ => None,
     }?;
-    let answered = store.serve_instance_guest_http(&instance_id, port, method, path)?;
+    // The server is RESOLVED under that guard and ASKED without it: what such a server answers
+    // may be one of the guest's own programs, which answers by running, and no other caller of
+    // Amazon EC2 waits behind a workload of one machine while it does
+    // (`ec2::state::ComAmazonawsEc2Amazonec2State::instance_guest_server_at`).
+    let reached = store.instance_guest_server_at(&instance_id, port)?;
+    drop(store);
+    let answered = reached.answered(method, path);
     Some(TargetAnswer {
         answer: AddressAnswer {
             status: answered.status,

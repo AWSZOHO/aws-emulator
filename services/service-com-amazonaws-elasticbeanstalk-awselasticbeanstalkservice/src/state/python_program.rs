@@ -157,6 +157,13 @@ pub fn python_program_run(
             path: format!("{SERVE_MODULE}{PYTHON_SUFFIX}"),
             source: SERVE_SOURCE.to_string(),
         },
+        // ... and under it the ONE serving layer this workspace puts beneath a program that
+        // binds a port, which the module above imports
+        // ([`::service_common::posix_shell_session::SERVING_LAYER_MODULE`]).
+        PackageModule {
+            path: ::service_common::posix_shell_session::SERVING_LAYER_MODULE_PATH.to_string(),
+            source: ::service_common::posix_shell_session::SERVING_LAYER_MODULE.to_string(),
+        },
         super::instance_provisioning::provisioning_module(),
     ];
     supplied.extend_from_slice(modules);
@@ -195,6 +202,13 @@ import sys
 
 import __eb_instance
 
+# The ONE serving layer this workspace puts under a program that binds a port and answers
+# requests on it (`service_common::posix_shell_session::SERVING_LAYER_MODULE`): the bind that
+# reaches no operating system, the accept loop the program is stopped at, the connection one
+# request is handed to the server on, and the response that server wrote read back as a client
+# reads it. The platform supplies it beside this module.
+import _served_program
+
 # Everything else this module needs it imports where it uses it: the modules of the standard
 # library the serving layer is built on are imported while the run SERVES, rather than while
 # the interpreter is still standing up, so a slow host spends them against the run's own span.
@@ -202,77 +216,12 @@ import __eb_instance
 # The directory a deployment's files are under, which is what a frame of the program names.
 _TASK_ROOT = "/var/task"
 
-# What the server reports about the host it runs on, where this runtime resolves no name, and
-# the host a request that carried none is served under.
-_HOST_NAME = "localhost"
 
-# The client of one request as the program's server sees it: the proxy on the instance itself,
-# which is what forwards a request to the application.
-_CLIENT_ADDRESS = ("127.0.0.1", 0)
-
-# The headers of the client's own request that are NOT handed to the program's server: no body
-# is forwarded, so a length or a transfer encoding declaring one would describe a body that is
-# not there.
-_HEADERS_NOT_FORWARDED = ("content-length", "transfer-encoding")
-
-
-class _Serving(BaseException):
-    """Where the program hands its socket to its own accept loop.
-
-    A program that starts serving does not return: the call it is stopped at here is the one
-    that runs for the life of the process. Not an `Exception`, so a program's own error
-    handling does not catch the point at which it started serving.
-    """
-
-
-# The PROCESS this module is the serving layer of: the server the program started, and whether
-# the program has been started at all. Module state, so it is the same from one request to the
-# next for as long as the process stands — exactly what makes the application's own in-memory
-# state outlive the request that wrote it.
+# The PROCESS this module is the serving layer of: whether the program has been started at all.
+# Module state, so it is the same from one request to the next for as long as the process stands
+# — exactly what makes the application's own in-memory state outlive the request that wrote it,
+# and the server the program started is kept beside it by the layer above.
 _STARTED = {}
-
-
-def _bound(self):
-    """`server_bind`: NO socket is bound.
-
-    The address the program asked for stays the address its server reports, because no
-    operating system lent it one — the requests this server answers are the ones the
-    environment's own address received.
-    """
-
-
-def _activated(self):
-    """`server_activate`: nothing is listened on, for the same reason."""
-
-
-def _serving(self, *arguments, **keywords):
-    """The server's accept loop: the point the program starts serving at.
-
-    The server is kept and the program is stopped exactly there, which is where a real run of
-    it stays for the life of the process.
-    """
-    _STARTED["server"] = self
-    raise _Serving()
-
-
-def _hostname(name=""):
-    """The name of the host the server runs on, where this runtime resolves none itself."""
-    return name or _HOST_NAME
-
-
-def _install():
-    """Put the platform's serving layer under the program, before a line of it runs."""
-    import socket
-    import socketserver
-
-    socketserver.TCPServer.server_bind = _bound
-    socketserver.TCPServer.server_activate = _activated
-    socketserver.BaseServer.serve_forever = _serving
-    socketserver.BaseServer.handle_request = _serving
-    try:
-        socket.getfqdn("")
-    except Exception:
-        socket.getfqdn = _hostname
 
 
 def _start(event):
@@ -282,7 +231,7 @@ def _start(event):
     run again by every later request, exactly as a process that died is not re-run by the
     request that arrives next.
     """
-    _install()
+    _served_program.install()
     program = event["program"]
     filename = _TASK_ROOT + "/" + program["path"]
     scope = {
@@ -296,160 +245,17 @@ def _start(event):
     try:
         __eb_instance.provisioned(event.get("provisioning"))
         exec(compile(program["source"], filename, "exec"), scope)
-    except _Serving:
+    except _served_program.Serving:
         pass
     finally:
         _STARTED["started"] = True
-
-
-class _Connection(object):
-    """The connection one request arrived on, as the program's own server reads and writes it.
-
-    The bytes it reads are the request the environment's address received and the bytes it
-    writes are the answer the client is given: there is no socket underneath, because the
-    connection the client opened is the emulator's own.
-    """
-
-    def __init__(self, received):
-        self._received = io.BytesIO(received)
-        self._sent = bytearray()
-
-    def sent(self):
-        """Everything the server has written on this connection."""
-        return bytes(self._sent)
-
-    def makefile(self, mode="rb", bufsize=-1, *arguments, **keywords):
-        """The stream the server reads the request off, or writes its answer to."""
-        if "r" in mode:
-            return self._received
-        return self
-
-    def recv(self, size=-1):
-        return self._received.read(size)
-
-    def sendall(self, data):
-        self._sent.extend(data)
-
-    def send(self, data):
-        self._sent.extend(data)
-        return len(data)
-
-    def write(self, data):
-        self._sent.extend(data)
-        return len(data)
-
-    def flush(self):
-        pass
-
-    def close(self):
-        pass
-
-    @property
-    def closed(self):
-        return False
-
-    def settimeout(self, timeout):
-        pass
-
-    def gettimeout(self):
-        return None
-
-    def setsockopt(self, *arguments, **keywords):
-        pass
-
-    def getsockopt(self, *arguments, **keywords):
-        return 0
-
-    def shutdown(self, how=0):
-        pass
-
-    def fileno(self):
-        return -1
-
-    def getpeername(self):
-        return _CLIENT_ADDRESS
-
-    def getsockname(self):
-        return (_CLIENT_ADDRESS[0], 0)
-
-
-def _framed(name, value):
-    """Whether a header can be handed over as it stands: a name or a value carrying a line
-    ending, and a name carrying the separator or a space, is one no request could carry."""
-    for character in ("\r", "\n", "\x00"):
-        if character in name or character in value:
-            return False
-    return name != "" and ":" not in name and " " not in name
-
-
-def _requested(request):
-    """The request bytes the program's server is handed: the request line and the headers the
-    client sent, as HTTP frames them — and `None` for a request that cannot be framed at all."""
-    method = str(request.get("method") or "GET").upper()
-    target = str(request.get("path") or "") or "/"
-    if not _framed(method, target):
-        return None
-    lines = ["%s %s HTTP/1.1" % (method, target)]
-    host = None
-    for name, value in (request.get("headers") or {}).items():
-        name = str(name)
-        value = str(value)
-        if name.lower() in _HEADERS_NOT_FORWARDED or not _framed(name, value):
-            continue
-        if name.lower() == "host":
-            host = value
-        lines.append("%s: %s" % (name, value))
-    if host is None:
-        lines.append("Host: %s" % _HOST_NAME)
-    lines.append("")
-    lines.append("")
-    return "\r\n".join(lines).encode("iso-8859-1", "replace")
-
-
-def _answered(sent):
-    """The response the server wrote, read as a client reads it: the status it set, the headers
-    it wrote and the body after them. A server that wrote no status line answered nothing."""
-    import base64
-    import http.client
-
-    head, separator, body = sent.partition(b"\r\n\r\n")
-    status_line, _, header_lines = head.partition(b"\r\n")
-    stated = status_line.decode("iso-8859-1", "replace").split(" ")
-    if len(stated) < 2 or not stated[1].isdigit():
-        return {}
-    headers = http.client.parse_headers(io.BytesIO(header_lines + b"\r\n\r\n"))
-    return {
-        "status": int(stated[1]),
-        "headers": [[str(name), str(value)] for name, value in headers.items()],
-        # The body travels BASE64-encoded, because a server answers BYTES: a response body is
-        # an image, an archive or any other content that is not text, and encoding it is what
-        # carries those bytes back unchanged.
-        "body": base64.b64encode(bytes(body)).decode("ascii"),
-    }
-
-
-def _answer(server, request):
-    """Hand ONE request to the server the program started, the way its own accept loop does."""
-    received = _requested(request)
-    if received is None:
-        return {}
-    connection = _Connection(received)
-    try:
-        server.finish_request(connection, _CLIENT_ADDRESS)
-    except Exception:
-        # The server's own error handling, which is what a real run does with a request its
-        # handler raised on: the account of it goes to the program's own log.
-        server.handle_error(connection, _CLIENT_ADDRESS)
-    finally:
-        server.shutdown_request(connection)
-    return _answered(connection.sent())
 
 
 def serve(event, context):
     """Serve one request with the process the platform started, starting it if it is not up."""
     if not _STARTED.get("started"):
         _start(event)
-    server = _STARTED.get("server")
+    server = _served_program.first_server()
     request = event.get("request")
     if server is None or request is None:
         # A run with no request to serve, and a program that started no server at all: what
@@ -462,7 +268,7 @@ def serve(event, context):
     writing, failing = sys.stdout, sys.stderr
     sys.stdout = sys.stderr = served
     try:
-        answered = _answer(server, request)
+        answered = _served_program.answer(server, request) or {}
     except BaseException:
         # The program wrote this before it raised, and a run that answered nothing reports no
         # request's output: it belongs in the run's own log instead of being lost.

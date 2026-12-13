@@ -85,7 +85,9 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
     AwsAccess, Budget, Clock, Completion, Stop, RUN_STACK_BYTES,
 };
 use ::service_common::posix_shell_session::{
-    EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
+    BoundServedProgram, EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome,
+    ProgramStreams, ServedProgramAnswer, ServedProgramRequest, SERVING_LAYER_MODULE,
+    SERVING_LAYER_MODULE_PATH,
 };
 
 use super::guest_machine_files::{
@@ -98,6 +100,11 @@ use super::guest_machine_files::{
 /// workspace reads ([`::service_common::static_web_servers::INTERPRETERS`], where the same two
 /// names are read for the server module one of them serves a directory with).
 use ::service_common::static_web_servers::INTERPRETERS;
+
+/// The ports a server can be asked to listen on, read through the ONE statement of that range
+/// this workspace has ([`::service_common::static_web_servers::SERVED_PORTS`]): a program
+/// reporting anything outside it reports no port a server could be reached at.
+use ::service_common::static_web_servers::SERVED_PORTS;
 
 /// The module the kernel is handed to the engine as, and the entry point it resolves on it.
 const KERNEL_MODULE: &str = "node_guest_python";
@@ -212,14 +219,14 @@ struct RunPool {
 }
 
 impl RunPool {
-    /// Take one place, waiting at most [`PLACE_WAIT`] for one — `None` when every place was
+    /// Take one place, waiting at most `place_wait` for one — `None` when every place was
     /// still taken by then, which is a program this emulator did not run.
-    fn taken(&'static self) -> Option<RunPlace> {
+    fn taken(&'static self, place_wait: Duration) -> Option<RunPlace> {
         let mut free = self
             .free
             .lock()
             .unwrap_or_else(::std::sync::PoisonError::into_inner);
-        let deadline = ::std::time::Instant::now() + PLACE_WAIT;
+        let deadline = ::std::time::Instant::now() + place_wait;
         while *free == 0 {
             let left = deadline.saturating_duration_since(::std::time::Instant::now());
             if left.is_zero() {
@@ -388,10 +395,10 @@ const MAX_LOG_BYTES: usize = 64 * 1024;
 /// what it wrote is a file of the machine the crossing was going to carry anyway.
 const MAX_ANSWER_BYTES: usize = 4 * MAX_STORAGE_BYTES / 3 + 1024 * 1024;
 
-/// What one guest program run may spend.
-fn run_budget() -> Budget {
+/// What one guest program run may spend, over the span `ceiling` gives it.
+fn run_budget(ceiling: Duration) -> Budget {
     Budget {
-        wall_clock: RUN_CEILING,
+        wall_clock: ceiling,
         steps: MAX_STEPS,
         memory_bytes: MAX_MEMORY_BYTES,
         ephemeral_bytes: MAX_SCRATCH_BYTES,
@@ -400,6 +407,72 @@ fn run_budget() -> Budget {
         recursion_limit: MAX_RECURSION,
     }
 }
+
+/// The SPANS one run is held to: how long the program's own clock gives it, how much of this
+/// host's time it may take, how long the caller waits for the thread it happens on, and how long
+/// it waits for one of this process's run places.
+///
+/// Two kinds of run reach this module and they are waited for by different callers, so the spans
+/// are stated per kind rather than once ([`DELIVERED_PROGRAM`], [`SERVED_ANSWER`]): a program a
+/// COMMAND delivered is waited for by the agent performing that command, which is the request
+/// that sent it, while a program run to ANSWER AN INBOUND REQUEST is waited for by whatever made
+/// that request — a client of the machine, or a load balancer's health check — and must come back
+/// inside the span such a caller waits for a server at all.
+#[derive(Debug, Clone, Copy)]
+struct RunSpans {
+    /// How long the run's own clock gives the program ([`RUN_CEILING`]).
+    ceiling: Duration,
+    /// How much of THIS host's own time it may take, past which the engine stops it
+    /// ([`HOST_CEILING`]).
+    host_ceiling: Duration,
+    /// How long the caller waits for the thread the run happens on, past which the run has been
+    /// given up on ([`HOST_WAIT`]).
+    host_wait: Duration,
+    /// How long it waits for one of this process's run places ([`PLACE_WAIT`]).
+    place_wait: Duration,
+}
+
+/// The spans a program a COMMAND DELIVERED is held to: the ones this module has always given
+/// one.
+const DELIVERED_PROGRAM: RunSpans = RunSpans {
+    ceiling: RUN_CEILING,
+    host_ceiling: HOST_CEILING,
+    host_wait: HOST_WAIT,
+    place_wait: PLACE_WAIT,
+};
+
+/// The spans a program run to ANSWER ONE INBOUND REQUEST is held to ([`ServingProgram`]).
+///
+/// CHOSEN, and far shorter than the ones above, because a different caller waits for it: a client
+/// of the machine, or the health check of a load balancer in front of it, is answered inside the
+/// span it gives a server rather than inside the span a delivered script may take. The longest
+/// such a caller waits here is therefore this, whatever the program does — and the wait for a
+/// PLACE is bounded the same way, so a request that arrives while every place is taken is
+/// answered that instead of queueing behind another's run.
+///
+/// The program's OWN span is the short one: seconds, above the timeout a load balancer's own
+/// health check may be configured with at its low end (`HealthCheckTimeoutSeconds`, "the range is
+/// 2-120 seconds"), so a handler that answers promptly is never cut off by this rather than by
+/// the check's own timeout, and far below the minutes a delivered program may spend. What the
+/// span of THIS HOST adds to it is the engine's own standing-up of the interpreter, which is this
+/// emulator's work rather than the program's and is bounded as such everywhere in this module
+/// ([`HOST_CEILING`] is the same sum).
+const SERVED_ANSWER: RunSpans = RunSpans {
+    ceiling: SERVED_ANSWER_CEILING,
+    host_ceiling: SERVED_ANSWER_HOST_CEILING,
+    host_wait: SERVED_ANSWER_HOST_CEILING.saturating_add(Duration::from_secs(3)),
+    place_wait: SERVED_ANSWER_CEILING,
+};
+
+/// How long the PROGRAM answering one inbound request may run of its own time; see
+/// [`SERVED_ANSWER`].
+const SERVED_ANSWER_CEILING: Duration = Duration::from_secs(5);
+
+/// How much of THIS host's own time such a run may take: the program's own span above, plus the
+/// engine's standing-up of the interpreter it runs in, exactly as [`HOST_CEILING`] is composed.
+const SERVED_ANSWER_HOST_CEILING: Duration =
+    ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::INIT_PHASE_LIMIT
+        .saturating_add(SERVED_ANSWER_CEILING);
 
 /// The interpreter a command's script runs its inline programs with.
 ///
@@ -431,6 +504,15 @@ pub struct GuestInterpreter {
     /// The PROGRAMS THE MACHINE has installed in its guest, which a program this interpreter
     /// runs starts as a CHILD ([`MachinePrograms`]).
     machine: Arc<MachinePrograms>,
+    /// The servers the program this interpreter ran LAST bound, waiting to be taken by the
+    /// component that holds the ports the machine is listening on
+    /// ([`EnvironmentPrograms::bound_served_programs`]).
+    ///
+    /// A program may be a SERVER — it binds a port and answers requests on it for as long as
+    /// the machine runs — and which port that was is not something the status the run answered
+    /// with can say. So it is reported here, straight after the invocation, and TAKEN: one run's
+    /// servers are recorded once.
+    bound: ::std::sync::Mutex<Vec<BoundServedProgram>>,
 }
 
 /// The programs of the guest this interpreter is installed in, as the interpreter reaches them.
@@ -488,6 +570,7 @@ pub fn interpreter_programs(
         aws,
         exports,
         machine: Arc::clone(machine),
+        bound: ::std::sync::Mutex::new(Vec::new()),
     })
 }
 
@@ -606,15 +689,48 @@ impl EnvironmentPrograms for GuestInterpreter {
                 let held = held_by_the_machine(files);
                 let file_systems = mounted_file_systems(self.exports.as_ref(), files);
                 let ran = performed(
-                    name,
-                    &with_the_machines_files(event, &held),
-                    invocation.environment,
-                    &self.allowance,
-                    self.aws.clone(),
-                    &file_systems,
-                    self.machine.catalog(),
+                    PerformedProgram {
+                        name,
+                        event: &with_the_machines_files(event.clone(), &held),
+                        environment: invocation.environment,
+                        allowance: &self.allowance,
+                        aws: self.aws.clone(),
+                        file_systems: &file_systems,
+                        machine: self.machine.catalog(),
+                    },
+                    // A program a COMMAND delivered: the agent performing that command waits
+                    // for it, so it is held to the spans such a program has always had.
+                    DELIVERED_PROGRAM,
                 );
                 keep_what_was_left(files, &ran.left);
+                // A program that got as far as its own accept loop is SERVING: the ports it
+                // bound are ports this machine is listening on from here on, and what each of
+                // them answers is this same program, run again over whatever the machine holds
+                // when the request arrives ([`ServingProgram`]).
+                //
+                // ONE handle for the whole program, however many ports it bound: the program,
+                // its arguments and its environment are the same for each of them, so the ports
+                // share the handle rather than each holding a copy of the program's text.
+                if !ran.bound.is_empty() {
+                    let program: Arc<dyn ::service_common::posix_shell_session::ServedProgram> =
+                        Arc::new(ServingProgram {
+                            name: name.to_string(),
+                            event: event.clone(),
+                            environment: invocation.environment.clone(),
+                            aws: self.aws.clone(),
+                            answered: ::std::sync::Mutex::new(None),
+                        });
+                    let mut bound = self
+                        .bound
+                        .lock()
+                        .unwrap_or_else(::std::sync::PoisonError::into_inner);
+                    for port in &ran.bound {
+                        bound.push(BoundServedProgram {
+                            port: *port,
+                            program: Arc::clone(&program),
+                        });
+                    }
+                }
                 ran.streams
             }
         })
@@ -627,6 +743,144 @@ impl EnvironmentPrograms for GuestInterpreter {
         let name = name.rsplit('/').next().unwrap_or(name);
         INTERPRETERS.contains(&name)
     }
+
+    /// The servers the program this interpreter ran last BOUND ([`GuestInterpreter::bound`]),
+    /// taken: the component that holds the ports of the machine records them, and one run's
+    /// servers are reported once.
+    fn bound_served_programs(&self) -> Vec<BoundServedProgram> {
+        let mut bound = self
+            .bound
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner);
+        ::std::mem::take(&mut *bound)
+    }
+}
+
+/// A SERVER one of this guest's own Python programs is: the program that bound the port, run
+/// again for each request that port is asked.
+///
+/// A program that serves does not return — it sits in its own accept loop for the life of the
+/// machine — so there is no run to hold open and no thread of this process waiting in one.
+/// What stands instead is the program ITSELF: each request runs it again, over the machine's
+/// storage AS IT STANDS at that instant, and stops it at the same accept loop, and the request
+/// is then handed to the server it started through that server's own accept path. So the
+/// status, the media type and the bytes a client reads back are what the program's own handler
+/// produced, and a handler that reads a file of the machine answers out of what the machine
+/// holds now.
+#[derive(Debug)]
+struct ServingProgram {
+    /// The name the interpreter was invoked under, which its diagnostics carry.
+    name: String,
+    /// The program itself, as the event the kernel is handed: its source, the file name its
+    /// frames carry and the arguments it reads as `sys.argv`.
+    event: ::serde_json::Value,
+    /// The variables the session the server was started in held, which is the environment the
+    /// program runs with — the environment a service started by the init system keeps.
+    environment: BTreeMap<String, String>,
+    /// The seam the program's own AWS SDK calls are made through
+    /// ([`GuestInterpreter::aws`]).
+    aws: Option<AwsAccess>,
+    /// The answer this server last produced, with the REQUEST it answered and the state of the
+    /// machine it answered out of ([`Answered`]).
+    ///
+    /// A load balancer in front of such a server asks it the same question over and over —
+    /// `HealthCheckIntervalSeconds` apart, for as long as the target is registered — and a
+    /// script that waits for its own endpoint asks it twice in a row. The same program over the
+    /// same storage for the same request computes the same answer, so the one it already
+    /// computed is the answer, and the program is run again as soon as anything it reads has
+    /// moved. That is what keeps a machine whose workload is a program of its own as cheap to
+    /// READ as one whose workload is a packaged server.
+    answered: ::std::sync::Mutex<Option<Answered>>,
+}
+
+/// The answer [`ServingProgram`] last produced, and what it was the answer TO: the request, and
+/// the state of the machine's storage the program read it out of.
+#[derive(Debug)]
+struct Answered {
+    /// The request the program was asked.
+    request: ServedProgramRequest,
+    /// What the machine held when it answered, as the digest of the files and directories the
+    /// program was handed — so any write to the machine between two requests is a new state and
+    /// the program runs again.
+    machine: u64,
+    /// What it answered.
+    answer: ServedProgramAnswer,
+}
+
+impl ::service_common::posix_shell_session::ServedProgram for ServingProgram {
+    fn answer(
+        &self,
+        request: &ServedProgramRequest,
+        files: &dyn ProgramFiles,
+    ) -> Option<ServedProgramAnswer> {
+        let held = held_by_the_machine(files);
+        let machine = digest_of_the_machine(&held);
+        if let Some(answered) = self
+            .answered
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|answered| answered.machine == machine && &answered.request == request)
+        {
+            return Some(answered.answer.clone());
+        }
+        let mut event = with_the_machines_files(self.event.clone(), &held);
+        if let Some(members) = event.as_object_mut() {
+            members.insert(
+                "request".to_string(),
+                ::serde_json::json!({
+                    "method": request.method,
+                    "path": request.path,
+                    "port": request.port,
+                }),
+            );
+        }
+        // A request is not the send that started the server, so it spends an allowance of its
+        // own: the programs of the request that deployed this workload are long finished, and
+        // a server that answered one request is not thereby one run closer to answering none.
+        // What bounds THIS run instead is the span the caller waiting for the answer gives a
+        // server at all ([`SERVED_ANSWER`]) — the run's own clock, the host time it may take,
+        // the wait for one of this process's places and the wait for its thread, each of them
+        // seconds rather than the minutes a delivered program may spend.
+        let ran = performed(
+            PerformedProgram {
+                name: &self.name,
+                event: &event,
+                environment: &self.environment,
+                allowance: &ProgramAllowance::for_one_request(),
+                aws: self.aws.clone(),
+                // A server answers out of the machine's own storage, which the run is handed
+                // whole: the filesystems the machine had MOUNTED are resolved from a session's
+                // own mount table and there is no session here, and a child of this program is
+                // resolved against the guest's catalog, which stands for the life of the
+                // delivery that assembled it rather than for the life of the server.
+                file_systems: &[],
+                machine: None,
+            },
+            SERVED_ANSWER,
+        );
+        let answer = ran.response?;
+        *self
+            .answered
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner) = Some(Answered {
+            request: request.clone(),
+            machine,
+            answer: answer.clone(),
+        });
+        Some(answer)
+    }
+}
+
+/// What the machine HELD when a program of it was run, as one number
+/// ([`Answered::machine`]): the files it was handed and the directories they stand in, in the
+/// order the crossing lists them.
+fn digest_of_the_machine(held: &HeldByTheMachine) -> u64 {
+    use ::std::hash::{Hash, Hasher};
+    let mut hasher = ::std::collections::hash_map::DefaultHasher::new();
+    held.directories.hash(&mut hasher);
+    held.files.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// `event` with the files of the machine's storage in it, and the bounds the run hands them
@@ -902,15 +1156,36 @@ const VERSION_PROGRAM: &str = "import sys\n\
 /// that thread, because this is performed with the guest's own store guard held (the one place
 /// every program of a guest runs), so an unwind reaching the thread that served the request
 /// would poison that guard for every later caller.
-fn performed(
-    name: &str,
-    event: &::serde_json::Value,
-    environment: &BTreeMap<String, String>,
-    allowance: &Arc<ProgramAllowance>,
+/// ONE program this module is to run, as the caller states it: everything about the run that is
+/// not the SPANS it is held to ([`RunSpans`], which the two kinds of caller state differently).
+struct PerformedProgram<'a> {
+    /// The name the interpreter was invoked under, which its diagnostics carry.
+    name: &'a str,
+    /// The event the kernel is handed: the program, its arguments, what it reads on standard
+    /// input, and what the machine holds.
+    event: &'a ::serde_json::Value,
+    /// The variables the program runs with.
+    environment: &'a BTreeMap<String, String>,
+    /// What the programs of this request may spend between them ([`ProgramAllowance`]).
+    allowance: &'a Arc<ProgramAllowance>,
+    /// The seam the program's own AWS SDK calls are made through.
     aws: Option<AwsAccess>,
-    file_systems: &[::service_com_amazonaws_lambda_awsgirapiservice::state::FileSystemMount],
+    /// The filesystems the machine has MOUNTED, served live to the program.
+    file_systems: &'a [::service_com_amazonaws_lambda_awsgirapiservice::state::FileSystemMount],
+    /// The programs of the guest a CHILD of this program is resolved against.
     machine: Option<Arc<dyn EnvironmentPrograms>>,
-) -> Ran {
+}
+
+fn performed(program: PerformedProgram<'_>, spans: RunSpans) -> Ran {
+    let PerformedProgram {
+        name,
+        event,
+        environment,
+        allowance,
+        aws,
+        file_systems,
+        machine,
+    } = program;
     // The REQUEST's own allowance is READ first of all: a request this emulator will run no
     // further program for is answered here, because whether a place of this process is free
     // changes nothing about such a program — so it is reported straight away rather than queued
@@ -922,7 +1197,7 @@ fn performed(
     // Then ONE of this process's places, before anything of the program is set up — and the wait
     // for it is charged to the request whether or not a program then runs.
     let began = ::std::time::Instant::now();
-    let place = RUN_PLACES.taken();
+    let place = RUN_PLACES.taken(spans.place_wait);
     allowance.spent(began.elapsed());
     let Some(place) = place else {
         return not_run(
@@ -954,10 +1229,19 @@ fn performed(
             // Held for as long as the run really lasts, whoever is still waiting for it.
             let _place = place;
             let run = || {
-                let modules = vec![PackageModule {
-                    path: format!("{KERNEL_MODULE}.py"),
-                    source: KERNEL_SOURCE.to_string(),
-                }];
+                let modules = vec![
+                    PackageModule {
+                        path: format!("{KERNEL_MODULE}.py"),
+                        source: KERNEL_SOURCE.to_string(),
+                    },
+                    // ... and the ONE serving layer this workspace puts under a program that
+                    // binds a port, which the kernel imports
+                    // ([`::service_common::posix_shell_session::SERVING_LAYER_MODULE`]).
+                    PackageModule {
+                        path: SERVING_LAYER_MODULE_PATH.to_string(),
+                        source: SERVING_LAYER_MODULE.to_string(),
+                    },
+                ];
                 python::run_against_rooted_in(
                     &python::Run {
                         modules: &modules,
@@ -982,7 +1266,7 @@ fn performed(
                         // Nor an Amazon Cognito identity: the machine's program is this
                         // service's own run, made by no identity a pool vended credentials to.
                         cognito_identity: None,
-                        budget: run_budget(),
+                        budget: run_budget(spans.ceiling),
                         // How the program reaches the rest of this emulator through the AWS
                         // SDK the interpreter supplies: the MACHINE's own seam, signed as the
                         // role its instance profile carries and held to what its network
@@ -1011,7 +1295,7 @@ fn performed(
                     // filesystem, which the two exchange barrier files through — so a wait
                     // spent on the run's own clock alone would be a wait nothing else could
                     // make progress during.
-                    &Clock::driven(CLOCK_TICK).within(HOST_CEILING).waiting(),
+                    &Clock::driven(CLOCK_TICK).within(spans.host_ceiling).waiting(),
                     // The run's writable storage is the MACHINE's own, served at its root: the
                     // files the program opens are the machine's, at the paths the commands of
                     // the same script name them by ([`super::guest_machine_files`]).
@@ -1030,12 +1314,12 @@ fn performed(
     if spawned.is_err() {
         return not_run(name, "the program could not be given a thread to run on");
     }
-    match receiver.recv_timeout(HOST_WAIT) {
+    match receiver.recv_timeout(spans.host_wait) {
         Ok(Some(finished)) => {
             // What the run took of THIS host is charged to the request, so the programs of one
             // request cannot spend more of it between them than the allowance allows.
             allowance.spent(finished.elapsed);
-            answered(name, &finished.completion)
+            answered(name, &finished.completion, spans)
         }
         // The thread ended without answering: there is no outcome of a program to report.
         Ok(None) => not_run(name, "the program ended without answering"),
@@ -1043,13 +1327,13 @@ fn performed(
         // — which the engine has by then stopped the run on — so this emulator gave up on it,
         // and the command says exactly that.
         Err(_) => {
-            allowance.spent(HOST_WAIT);
+            allowance.spent(spans.host_wait);
             not_run(
                 name,
                 &format!(
                     "the program was given up on: it had not answered within the {} seconds \
                      this emulator waits for one run",
-                    HOST_WAIT.as_secs()
+                    spans.host_wait.as_secs()
                 ),
             )
         }
@@ -1065,10 +1349,17 @@ struct Ran {
     streams: ProgramStreams,
     /// What the machine holds afterwards that it did not hold before.
     left: LeftOnTheMachine,
+    /// The ports the program BOUND a server on, in the order it bound them — empty for a
+    /// program that started no server ([`ServingProgram`]).
+    bound: Vec<i32>,
+    /// What the server the program started answered the request this run carried, where it
+    /// carried one — `None` for a run that was given no request, and for one whose server
+    /// wrote no response at all.
+    response: Option<ServedProgramAnswer>,
 }
 
 /// What the command reports for a run the engine answered for.
-fn answered(name: &str, completion: &Completion) -> Ran {
+fn answered(name: &str, completion: &Completion, spans: RunSpans) -> Ran {
     match completion {
         Completion::Returned(returned) => read_answer(name, returned),
         // The engine's LATCH: a run whose budget was spent is a stopped run whatever the
@@ -1077,7 +1368,7 @@ fn answered(name: &str, completion: &Completion) -> Ran {
             streams: ProgramStreams {
                 status: RAISED,
                 output: Vec::new(),
-                errors: vec![format!("{name}: {}", stopped(*stop))],
+                errors: vec![format!("{name}: {}", stopped(*stop, spans))],
             },
             ..Ran::default()
         },
@@ -1103,16 +1394,16 @@ fn answered(name: &str, completion: &Completion) -> Ran {
 }
 
 /// How a run the engine STOPPED is reported, in the words of the bound it ran past.
-fn stopped(stop: Stop) -> String {
+fn stopped(stop: Stop, spans: RunSpans) -> String {
     match stop {
         Stop::Deadline => format!(
             "the program was stopped after the {} seconds one program of this guest may run",
-            RUN_CEILING.as_secs()
+            spans.ceiling.as_secs()
         ),
         Stop::HostCeiling => format!(
             "the program was stopped: it took more of this host's own time than the {} seconds \
              one program of this guest may take of it",
-            HOST_CEILING.as_secs()
+            spans.host_ceiling.as_secs()
         ),
         Stop::Steps => "the program was stopped after spending its step budget".to_string(),
         Stop::Memory => {
@@ -1201,7 +1492,108 @@ fn read_answer(name: &str, answer: &str) -> Ran {
             errors: lines("stderr"),
         },
         left: LeftOnTheMachine::read(&document),
+        bound: read_bound_ports(document.get("bound")),
+        response: read_response(document.get("response")),
     }
+}
+
+/// How many ports ONE run may report having BOUND a server on.
+///
+/// THE EMULATOR'S OWN BOUND: the list comes out of a caller-supplied program's own answer, and
+/// each entry is a port the machine then holds a server for — so what one run can make this
+/// process hold is bounded here rather than by the length that program chose. It is the number
+/// of ports one guest may listen on at all
+/// (`…ec2…::state::guest_services::MAX_GUEST_SERVERS`), past which the machine takes no further
+/// server anyway.
+const MAX_BOUND_PORTS: usize = 8;
+
+/// The ports the program reported having BOUND a server on, as the machine may hold them:
+/// within the range of a TCP port, each one once, and no more than [`MAX_BOUND_PORTS`] of them.
+///
+/// Read as a bound list rather than as whatever the program's answer carried, because the answer
+/// is a caller-supplied program's own: a value outside the range names no port a server could be
+/// reached at, a repeated one names the server already recorded, and the count is this
+/// emulator's.
+fn read_bound_ports(reported: Option<&::serde_json::Value>) -> Vec<i32> {
+    let mut bound: Vec<i32> = Vec::new();
+    let Some(ports) = reported.and_then(::serde_json::Value::as_array) else {
+        return bound;
+    };
+    for port in ports
+        .iter()
+        .filter_map(::serde_json::Value::as_i64)
+        .filter_map(|port| i32::try_from(port).ok())
+        .filter(|port| SERVED_PORTS.contains(port))
+    {
+        if bound.len() >= MAX_BOUND_PORTS {
+            break;
+        }
+        if !bound.contains(&port) {
+            bound.push(port);
+        }
+    }
+    bound
+}
+
+/// The response field whose value is the MEDIA TYPE of what a server wrote, which is the one
+/// header of a served answer this reading takes: the rest are the program's own and travel
+/// nowhere this emulator reports them.
+const CONTENT_TYPE_FIELD: &str = "content-type";
+
+/// What the server the program started ANSWERED, as the kernel reported it — `None` for a run
+/// that was given no request and for one whose server wrote no response at all.
+///
+/// The body crosses as base64, because a server answers BYTES: a response is a document, an
+/// image or anything else the handler wrote, so the bytes come back unchanged. A report this
+/// reading cannot make sense of is no answer, which the caller reports as a server that did
+/// not respond rather than as a response nothing wrote.
+fn read_response(reported: Option<&::serde_json::Value>) -> Option<ServedProgramAnswer> {
+    let reported = reported?.as_object()?;
+    let status = reported
+        .get("status")
+        .and_then(::serde_json::Value::as_u64)
+        .and_then(|status| u16::try_from(status).ok())?;
+    let content_type = reported
+        .get("headers")
+        .and_then(::serde_json::Value::as_array)
+        .and_then(|headers| {
+            headers
+                .iter()
+                .filter_map(::serde_json::Value::as_array)
+                .find(|field| {
+                    field
+                        .first()
+                        .and_then(::serde_json::Value::as_str)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(CONTENT_TYPE_FIELD))
+                })
+                .and_then(|field| field.get(1))
+                .and_then(::serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|declared| !declared.is_empty());
+    let body = reported
+        .get("body")
+        .and_then(::serde_json::Value::as_str)
+        .and_then(|encoded| {
+            ::base64::Engine::decode(
+                &::base64::engine::general_purpose::STANDARD,
+                encoded,
+            )
+            .ok()
+        })
+        .unwrap_or_default();
+    let took = reported
+        .get("tookSeconds")
+        .and_then(::serde_json::Value::as_f64)
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or(Duration::ZERO);
+    Some(ServedProgramAnswer {
+        status,
+        content_type,
+        body,
+        took,
+    })
 }
 
 /// The KERNEL one run resolves: the program that executes what the invocation named as
@@ -1231,6 +1623,12 @@ import io
 import os
 import sys
 import traceback
+
+# The ONE serving layer this workspace puts under a program that binds a port and answers
+# requests on it (`service_common::posix_shell_session::SERVING_LAYER_MODULE`), supplied to this
+# run beside this kernel: the bind that reaches no operating system, the accept loop the program
+# is stopped at, and the connection one request is handed to the server on.
+import _served_program
 
 
 def _ran(event, namespace):
@@ -1363,6 +1761,21 @@ def _left(storage, sent):
     return written, removed
 
 
+def _served(request):
+    """Hand ONE request to the server the program started, through the ONE serving layer this
+    workspace supplies under such a program (`_served_program`): the server that bound the port
+    the request addressed answers it, through its own accept path.
+
+    `None` when the program started no server for that port, and when the one it started wrote
+    no response at all.
+    """
+    try:
+        port = int(request.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    return _served_program.answer(_served_program.server_on(port), request)
+
+
 def main(event, context):
     storage = _storage(event)
     sent = _held(storage)
@@ -1375,9 +1788,15 @@ def main(event, context):
     sys.stdout, sys.stderr, sys.stdin = out, err, given
     sys.argv = list(event.get("argv") or [""])
     status = 0
+    response = None
     try:
+        _served_program.install()
         try:
             _ran(event, namespace)
+        except _served_program.Serving:
+            # The program is SERVING: it got as far as its own accept loop, which is where a
+            # real run of it stays for the life of the process.
+            status = 0
         except SystemExit as ended:
             code = ended.code
             if code is None:
@@ -1392,6 +1811,13 @@ def main(event, context):
         except BaseException:
             _reported(out, err)
             status = 1
+        requested = event.get("request")
+        if requested is not None and status == 0:
+            try:
+                response = _served(requested)
+            except BaseException:
+                _reported(out, err)
+                response = None
     finally:
         sys.stdout, sys.stderr, sys.argv = held_out, held_err, held_argv
         sys.stdin = held_in
@@ -1402,6 +1828,8 @@ def main(event, context):
         "exitCode": status,
         "files": written,
         "removed": removed,
+        "bound": _served_program.bound_ports(),
+        "response": response,
     }
 "#;
 

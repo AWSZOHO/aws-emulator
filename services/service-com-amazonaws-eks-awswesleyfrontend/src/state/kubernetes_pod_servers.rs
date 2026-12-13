@@ -313,6 +313,9 @@ impl ContainerServers {
                     // container's own streams rather than into a file of this tree, so nothing
                     // here keeps those lines ([`GuestServer::request_log`]).
                     request_log: None,
+                    // One of the catalog's own static servers, so no program of the container
+                    // answers for this port ([`GuestServer::served_by_program`]).
+                    served_by_program: None,
                 },
                 documents,
                 // It is PUBLISHED where the pod's run is recorded, which is where the outcome
