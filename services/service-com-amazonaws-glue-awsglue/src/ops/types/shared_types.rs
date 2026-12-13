@@ -470,20 +470,14 @@ pub struct DataQualityAggregatedMetrics {
     pub total_rules_failed: Option<f64>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityEvaluationRunAdditionalRunOptions")]
-#[derive(Debug, Clone, Default)]
-pub struct DataQualityEvaluationRunAdditionalRunOptions {
-    pub cloud_watch_metrics_enabled: Option<bool>,
-    pub results_s3_prefix: Option<String>,
-    pub composite_rule_evaluation_method: Option<String>,
-    pub custom_log_group_prefix: Option<String>,
-    pub row_level_results: Option<RowLevelResultsOptions>,
-    pub profiling_results: Option<ProfilingResultsOptions>,
-    pub observation_scope: Option<String>,
-    pub observation_mode: Option<String>,
-    pub data_quality_rule_results: Option<DataQualityRuleResultsOptions>,
-    pub observation_results: Option<ObservationResultsOptions>,
-}
+// `DataQualityEvaluationRunAdditionalRunOptions` is declared from this crate's OVERLAY model
+// instead (`crate::service::types_local::recorded_data_quality_shapes`): a read of an
+// evaluation run answers the `Engine` it ran on beside the options the start named, and the
+// snapshot declares no such member.
+pub use crate::service::types_local::recorded_data_quality_shapes::{
+    DataQualityEvaluationRunAdditionalRunOptions,
+    DATA_QUALITY_EVALUATION_RUN_ADDITIONAL_RUN_OPTIONS_SCHEMA,
+};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#RowLevelResultsOptions")]
 #[derive(Debug, Clone, Default)]

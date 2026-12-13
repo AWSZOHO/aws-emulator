@@ -58,6 +58,15 @@ const METRIC_UNIQUENESS: &str = "Uniqueness";
 /// The metric a count of a column's distinct values measures.
 const METRIC_DISTINCT_VALUES_COUNT: &str = "DistinctValuesCount";
 
+/// The metric the SMALLEST value a column holds measures: what a condition bounding the
+/// column's values from below is decided by, and the name that bound's check reports its
+/// measurement under.
+const METRIC_MINIMUM: &str = "Minimum";
+
+/// The metric the LARGEST value a column holds measures, for a condition bounding its values
+/// from above — see [`METRIC_MINIMUM`].
+const METRIC_MAXIMUM: &str = "Maximum";
+
 /// How long a metric's name may be: `EvaluatedMetricsMap`'s key is a `NameString` of
 /// `length 1..255`, so a name past it is not one that map carries.
 const MAX_METRIC_NAME: usize = 255;
@@ -189,9 +198,15 @@ pub fn evaluate_dqdl_rule(rule: &str, rows: &TableRows) -> Option<DqdlRuleOutcom
             let (column, rest) = column_of(rest)?;
             let cells = rows.column_cells(&column)?;
             let condition = value_condition_of(rest)?;
-            // A condition each row either satisfies or does not: what this check decides is
-            // that, and it measures no metric of the column to report.
-            (cells.iter().all(|cell| condition.admits(*cell)), None)
+            // A condition that bounds the column's values from one side is decided by the
+            // EXTREMUM on that side — every value is above a lower bound exactly when the
+            // smallest one is — so that extremum is what checking such a rule measures over
+            // the rows, and it is reported as the rule's metric. A condition on text, on a set
+            // of values or on a span measures no one value of the column, so it reports none.
+            let metric = condition
+                .bounding_extremum(&cells)
+                .and_then(|(metric, measured)| column_metric(rows, &column, metric, measured));
+            (cells.iter().all(|cell| condition.admits(*cell)), metric)
         }
         _ => return None,
     };
@@ -395,6 +410,33 @@ impl DqdlValueCondition {
             }
             Self::Matches { value: against, negated } => (against == value) != *negated,
         }
+    }
+
+    /// The extremum of `cells` this condition is decided by, under the name its metric is
+    /// reported by: the SMALLEST value for a condition bounding the column's values from below
+    /// ([`METRIC_MINIMUM`]) and the LARGEST for one bounding them from above
+    /// ([`METRIC_MAXIMUM`]).
+    ///
+    /// `None` for a condition no one value of the column decides — an equality, a set, a span
+    /// or a comparison against text — and for a column holding no number at all, which has no
+    /// extremum to measure.
+    fn bounding_extremum(&self, cells: &[Option<&str>]) -> Option<(&'static str, f64)> {
+        let Self::Numeric(DqdlNumericCondition::Compare(comparison, _)) = self else {
+            return None;
+        };
+        let metric = match comparison {
+            DqdlComparison::Greater | DqdlComparison::GreaterOrEqual => METRIC_MINIMUM,
+            DqdlComparison::Less | DqdlComparison::LessOrEqual => METRIC_MAXIMUM,
+            DqdlComparison::Equal | DqdlComparison::NotEqual => return None,
+        };
+        let numbers = cells
+            .iter()
+            .filter_map(|cell| (*cell)?.trim().parse::<f64>().ok());
+        let measured = match metric {
+            METRIC_MINIMUM => numbers.fold(f64::INFINITY, f64::min),
+            _ => numbers.fold(f64::NEG_INFINITY, f64::max),
+        };
+        measured.is_finite().then_some((metric, measured))
     }
 }
 

@@ -226,8 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "cancelled a Glue data quality ruleset evaluation run"
         );
 
-        // The response carries no member: what the caller reads back is the run's status,
-        // through `GetDataQualityRulesetEvaluationRun`.
-        Ok(CancelDataQualityRulesetEvaluationRunOutput {})
+        // The cancel answers the run it was asked for and the status it left that run in — a
+        // run still in flight is `STOPPING` and one that had already finished keeps its
+        // terminal status — so a caller learns which of the two happened without a second
+        // read, and the status is the run's own, exactly as the single-run read reports it at
+        // this instant.
+        Ok(CancelDataQualityRulesetEvaluationRunOutput {
+            run_id: Some(run.id.clone()),
+            status: Some(run.status.clone()),
+        })
     }
 }

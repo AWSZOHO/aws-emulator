@@ -79,6 +79,14 @@ use super::types::*;
 /// size for a request that names none.
 const MAX_PAGE_SIZE: i32 = 1_000;
 
+/// The member a refusal names the window's lower bound by, spelled as the model spells it
+/// (`DataQualityResultFilterCriteria$StartedAfter`).
+const STARTED_AFTER_MEMBER: &str = "StartedAfter";
+
+/// The member a refusal names the window's upper bound by
+/// (`DataQualityResultFilterCriteria$StartedBefore`).
+const STARTED_BEFORE_MEMBER: &str = "StartedBefore";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -193,6 +201,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // "Filter results by the time for results started before provided time" and "…after
+        // provided time": a pair naming a window no instant can sit in narrows the listing to
+        // nothing, so it is refused rather than served as an empty page
+        // ([`crate::state::inverted_filter_window`]).
+        if let Some(filter) = input.filter.as_ref() {
+            if let Some((after, before)) = crate::state::inverted_filter_window(
+                filter.started_after.as_ref(),
+                filter.started_before.as_ref(),
+            ) {
+                return Err(invalid_input(
+                    crate::state::messages::filter_window_not_ordered(
+                        STARTED_AFTER_MEMBER,
+                        after,
+                        STARTED_BEFORE_MEMBER,
+                        before,
+                    ),
+                ));
+            }
+        }
+
         // "The maximum number of results to return" (`MaxResults`, range 1..1000). Absent,
         // the page is the largest the model accepts for it; the clamp re-states that range
         // here so the page size is never 0 even if the boundary validator ever stops
@@ -208,6 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every result that was owed by now rather than only those a previous caller happened
         // to materialise.
         store.settle_due_data_quality_ruleset_evaluation_runs(now);
+        // Taken off the store before the records are borrowed below, so issuing a token and
+        // reading the results never hold the two guards in both orders.
+        let token_key = store.page_tokens.clone();
 
         // Each admitted result is paired with its ordering key ONCE, so neither the sort nor
         // the cursor comparison below rebuilds a key per probe. The walk is over the whole
@@ -233,14 +264,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order is total and the same on every call.
         ordered.sort_by(|(left, _), (right, _)| right.cmp(left));
 
-        // The token is the ordering key of the last result of the previous page, so the page
-        // resumes at the first result strictly older than it — which stays correct across
-        // results published or dropped between two calls, exactly as this crate's other
-        // histories resume. A token this service never issued is DELIBERATELY a position in
-        // that order rather than a refusal, for the same reason: the cursor is a key in the
-        // listing's own order, so every string names one.
+        // The token is OPAQUE and bound to THIS listing ([`crate::state::pagination`]): it
+        // names the position of the last result of the previous page, so the page resumes at
+        // the first result strictly older than it, and a value this store did not issue for
+        // this listing names no position at all and is REFUSED rather than resolved against a
+        // key that happens to sort somewhere.
+        let token_scope = crate::state::listing_scope(Self::NAME, &[]);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => ordered.partition_point(|(key, _)| key.as_str() >= cursor),
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(invalid_input(
+                        crate::state::messages::INVALID_DATA_QUALITY_PAGINATION_TOKEN.to_string(),
+                    ));
+                };
+                ordered.partition_point(|(key, _)| key.as_str() >= cursor.as_str())
+            }
             None => 0,
         };
         let end = start.saturating_add(page_size).min(ordered.len());
@@ -260,7 +300,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // underflow on an empty page, and is absent once the page reaches the end of the
             // listing.
             next_token: if end < ordered.len() {
-                page.last().map(|(key, _)| key.clone())
+                page.last()
+                    .map(|(key, _)| crate::state::encode_page_token(&token_key, &token_scope, key))
             } else {
                 None
             },
@@ -268,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's modelled refusal of a filter whose data source addresses no table.
+/// This operation's modelled refusal of input it cannot read a page of results out of.
 fn invalid_input(message: String) -> ListDataQualityResultsError {
     ListDataQualityResultsErrorModeled::InvalidInputException(InvalidInputException {
         message: Some(message),

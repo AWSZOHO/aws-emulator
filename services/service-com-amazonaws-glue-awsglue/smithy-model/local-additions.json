@@ -702,6 +702,121 @@
         "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
       }
     },
+    "com.amazonaws.glue#CancelDataQualityRulesetEvaluationRunResponse": {
+      "type": "structure",
+      "members": {
+        "RunId": { "target": "com.amazonaws.glue#HashString" },
+        "Status": { "target": "com.amazonaws.glue#TaskStatusType" }
+      }
+    },
+    "com.amazonaws.glue#DataQualityEvaluationRunAdditionalRunOptions": {
+      "type": "structure",
+      "members": {
+        "CloudWatchMetricsEnabled": { "target": "com.amazonaws.glue#NullableBoolean" },
+        "ResultsS3Prefix": { "target": "com.amazonaws.glue#UriString" },
+        "CompositeRuleEvaluationMethod": {
+          "target": "com.amazonaws.glue#DQCompositeRuleEvaluationMethod"
+        },
+        "CustomLogGroupPrefix": { "target": "com.amazonaws.glue#GenericString" },
+        "RowLevelResults": { "target": "com.amazonaws.glue#RowLevelResultsOptions" },
+        "ProfilingResults": { "target": "com.amazonaws.glue#ProfilingResultsOptions" },
+        "ObservationScope": { "target": "com.amazonaws.glue#ObservationConfiguration" },
+        "ObservationMode": { "target": "com.amazonaws.glue#ObservationMode" },
+        "DataQualityRuleResults": { "target": "com.amazonaws.glue#DataQualityRuleResultsOptions" },
+        "ObservationResults": { "target": "com.amazonaws.glue#ObservationResultsOptions" },
+        "Engine": { "target": "com.amazonaws.glue#DataQualityEngine" }
+      }
+    },
+    "com.amazonaws.glue#UriString": { "type": "string" },
+    "com.amazonaws.glue#RowLevelResultsOptions": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#ProfilingResultsOptions": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#DataQualityRuleResultsOptions": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#ObservationResultsOptions": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#DataQualityEngine": {
+      "type": "enum",
+      "members": {
+        "SPARK": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SPARK" }
+        },
+        "PYTHON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PYTHON" }
+        }
+      }
+    },
+    "com.amazonaws.glue#DQCompositeRuleEvaluationMethod": {
+      "type": "enum",
+      "members": {
+        "COLUMN": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "COLUMN" }
+        },
+        "ROW": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ROW" }
+        }
+      }
+    },
+    "com.amazonaws.glue#ObservationConfiguration": {
+      "type": "enum",
+      "members": {
+        "ALL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALL" }
+        },
+        "NONE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NONE" }
+        }
+      }
+    },
+    "com.amazonaws.glue#ObservationMode": {
+      "type": "enum",
+      "members": {
+        "SCHEDULED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SCHEDULED" }
+        },
+        "FIXED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FIXED" }
+        }
+      }
+    },
+    "com.amazonaws.glue#TaskStatusType": {
+      "type": "enum",
+      "members": {
+        "STARTING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STARTING" }
+        },
+        "RUNNING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RUNNING" }
+        },
+        "STOPPING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STOPPING" }
+        },
+        "STOPPED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STOPPED" }
+        },
+        "SUCCEEDED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SUCCEEDED" }
+        },
+        "FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FAILED" }
+        },
+        "TIMEOUT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TIMEOUT" }
+        }
+      }
+    },
     "com.amazonaws.glue#ExportSetting": {
       "type": "enum",
       "members": {

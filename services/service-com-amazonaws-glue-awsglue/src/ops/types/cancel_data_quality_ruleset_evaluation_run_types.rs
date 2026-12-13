@@ -11,14 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
+// `CancelDataQualityRulesetEvaluationRunOutput` is declared from this crate's OVERLAY model
+// instead (`crate::service::types_local::recorded_data_quality_shapes`, re-exported below):
+// the recorded cancel answers with the run it was asked for and the status it left that run
+// in, where the snapshot's response shape declares no member at all — and the derive admits
+// only members the model it is given declares.
+pub use crate::service::types_local::recorded_data_quality_shapes::{
+    CancelDataQualityRulesetEvaluationRunOutput,
+    CANCEL_DATA_QUALITY_RULESET_EVALUATION_RUN_OUTPUT_SCHEMA,
+};
+
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#CancelDataQualityRulesetEvaluationRunRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct CancelDataQualityRulesetEvaluationRunInput {
     pub run_id: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CancelDataQualityRulesetEvaluationRunResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct CancelDataQualityRulesetEvaluationRunOutput {
 }
 

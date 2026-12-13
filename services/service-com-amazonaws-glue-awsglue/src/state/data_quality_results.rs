@@ -87,6 +87,15 @@ pub const DATA_QUALITY_RULE_RESULT_PASS: &str = "PASS";
 /// See [`DATA_QUALITY_RULE_RESULT_PASS`]: the value of a rule the rows did not satisfy.
 pub const DATA_QUALITY_RULE_RESULT_FAIL: &str = "FAIL";
 
+/// `EvaluationRunMode` of a result an evaluation run of this service produced: "`ON_DEMAND`
+/// for a run started by `StartDataQualityRulesetEvaluationRun`, or `EVALUATION_CONFIG` for a
+/// run started by a data quality evaluation configuration" — of the modelled
+/// `DataQualityEvaluationRunMode` (`ON_DEMAND | EVALUATION_CONFIG`), the on-demand one, since
+/// a run of this service is started by that operation and by nothing else. "Not returned for
+/// results that no evaluation run produced", which is why a PUBLISHED result reports none
+/// ([`crate::state::StoredDataQualityResult::to_data_quality_result`]).
+pub const DATA_QUALITY_EVALUATION_RUN_MODE_ON_DEMAND: &str = "ON_DEMAND";
+
 /// `DataQualityRuleResult$Name` of the rule at `position` in its ruleset's rule list,
 /// counted from one: a rule of a ruleset is named by where it stands in that list, since
 /// DQDL gives a rule no name of its own.
@@ -279,10 +288,20 @@ impl DataQualityResultEntry {
                 // holding a metric this evaluation did not compute.
                 evaluated_metrics: (!rule.metrics.is_empty())
                     .then(|| rule.metrics.iter().cloned().collect()),
+                // "An evaluation message": a rule the data did NOT satisfy reports what the
+                // check measured and that the rule's constraint does not admit it
+                // ([`messages::data_quality_constraint_not_met`]), over the one metric this
+                // rule's own result reports. A rule the data satisfied has nothing to report,
+                // and one whose type measured no value of the data has no value to name.
+                evaluation_message: match (rule.passed, rule.metrics.first()) {
+                    (false, Some((_, measured))) => {
+                        Some(messages::data_quality_constraint_not_met(*measured))
+                    }
+                    _ => None,
+                },
                 // The members a row-level or historical analysis would carry are left unset:
                 // this evaluation decides whether the rows satisfy the rule, and reports no
                 // distribution, label or observation it did not compute.
-                evaluation_message: None,
                 evaluated_rule: None,
                 rule_metrics: None,
                 labels: None,
@@ -318,8 +337,9 @@ impl DataQualityResultEntry {
     /// alongside this result, where its evaluation measured anything at all. This evaluation
     /// computes no analyzer, observation or aggregated metric, so it reports none, and the
     /// evaluation configs are the resource `CreateDataQualityEvaluationConfig` writes, which
-    /// this emulator does not serve yet — so no run of it was started by one and neither member
-    /// a configured run would report carries anything.
+    /// this emulator does not serve yet — so no run of it was started by one and the config
+    /// member a configured run would report carries nothing, while the run MODE the result
+    /// reports is the on-demand one every run of this service is started in.
     pub fn to_data_quality_result(&self) -> DataQualityResult {
         DataQualityResult {
             result_id: Some(self.id.clone()),
@@ -337,7 +357,13 @@ impl DataQualityResultEntry {
             analyzer_results: None,
             observations: None,
             aggregated_metrics: None,
-            evaluation_run_mode: None,
+            // "How the evaluation run that produced the result started": this result came out
+            // of a run `StartDataQualityRulesetEvaluationRun` started
+            // ([`DATA_QUALITY_EVALUATION_RUN_MODE_ON_DEMAND`]). The evaluation configs are the
+            // resource `CreateDataQualityEvaluationConfig` writes, which this emulator does not
+            // serve yet, so no run of it was started by one and the config member a configured
+            // run would report carries nothing.
+            evaluation_run_mode: Some(DATA_QUALITY_EVALUATION_RUN_MODE_ON_DEMAND.to_string()),
             data_quality_evaluation_config: None,
         }
     }
@@ -365,11 +391,10 @@ impl DataQualityResultEntry {
             job_name: None,
             job_run_id: None,
             started_on: Some(to_date_time(self.started_on)),
-            // The evaluation run this result came out of named no data quality evaluation
-            // config and ran in no mode of one: the configs are the resource
-            // `CreateDataQualityEvaluationConfig` writes, which this emulator does not serve
-            // yet, so neither member a configured run would report carries anything.
-            evaluation_run_mode: None,
+            // See [`Self::to_data_quality_result`]: this result came out of a run
+            // `StartDataQualityRulesetEvaluationRun` started, and no evaluation config
+            // configured that run.
+            evaluation_run_mode: Some(DATA_QUALITY_EVALUATION_RUN_MODE_ON_DEMAND.to_string()),
             data_quality_evaluation_config: None,
         }
     }

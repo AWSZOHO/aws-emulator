@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#BatchGetDataQualityResultRequest")]
+// `ResultIds` carries `skip_validation`: a `ResultIds` outside the bounds its member declares
+// is refused in THIS operation's OWN input error — `InvalidInputException`, the error class a
+// Glue client matches and the one this operation models — and not with the cross-service
+// `ValidationException` the boundary walk answers with, which this operation does not model at
+// all. The bounds themselves are unchanged and are applied by the handler that reads the
+// member (`crate::ops::batch_get_data_quality_result`), beside the grammar every data quality
+// result id carries.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#BatchGetDataQualityResultRequest",
+    skip_validation = ["ResultIds"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct BatchGetDataQualityResultInput {
     pub result_ids: Vec<String>,

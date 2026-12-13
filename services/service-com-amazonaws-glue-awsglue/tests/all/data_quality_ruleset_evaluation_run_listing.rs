@@ -600,11 +600,15 @@ async fn a_filter_narrows_the_listing_to_the_runs_it_admits() {
             admitted: &[3],
         },
         FilterCase {
+            // A window the runs sit outside of: it opens and closes long before any of them
+            // started, so it admits none. (A window whose bounds are INVERTED is bad input
+            // rather than a window admitting nothing — `crate::data_quality_listing_input`
+            // pins that refusal.)
             case: "a window that excludes every run, with a ruleset one of them evaluates",
             filter: json!({
                 "DataSource": source_through("GlueTable", DATABASE, TABLE, None),
-                "StartedAfter": long_ahead,
-                "StartedBefore": long_past,
+                "StartedAfter": long_past,
+                "StartedBefore": 1_000_000_000i64,
                 "RulesetName": OTHER_RULESET,
             }),
             admitted: &[],

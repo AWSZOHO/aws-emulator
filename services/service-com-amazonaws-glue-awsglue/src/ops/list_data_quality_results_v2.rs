@@ -10,9 +10,11 @@
 //! ([`crate::state::PublishedDataQualityResultEntry::matches`]). Reporting only; nothing is
 //! written.
 //!
-//! A `Filter` whose `DataSource` addresses neither kind of table is bad input — the filter
-//! documents `DatabaseName` and `TableName` as required of it — so it earns this operation's
-//! modelled `InvalidInputException`, the same refusal the V1 listing gives such a data source.
+//! A `Filter` whose `DataSource` carries anything but a plain `GlueTable`, or whose
+//! `PublishedAfter`/`PublishedBefore` pair describes a window no instant can sit in, is bad
+//! input, and so is a `NextToken` this store did not issue for this listing — each earns this
+//! operation's modelled `InvalidInputException`, worded as this operation words it
+//! ([`crate::state::messages`]).
 //!
 //! ## Shape of an operation
 //!
@@ -81,6 +83,14 @@ use super::types::*;
 /// (`ListDataQualityResultsV2Request$MaxResults`, `PageSize` range 1..1000) — and so the page
 /// size for a request that names none.
 const MAX_PAGE_SIZE: i32 = 1_000;
+
+/// The member a refusal names the window's lower bound by, spelled as the model spells it
+/// (`DataQualityResultsV2FilterCriteria$PublishedAfter`).
+const PUBLISHED_AFTER_MEMBER: &str = "PublishedAfter";
+
+/// The member a refusal names the window's upper bound by
+/// (`DataQualityResultsV2FilterCriteria$PublishedBefore`).
+const PUBLISHED_BEFORE_MEMBER: &str = "PublishedBefore";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -170,23 +180,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The data source used to filter the results … `DatabaseName` and `TableName` are
         // required": the member is optional, so criteria that name none narrow by no data
-        // source at all, but one that IS named has to address a table — both members of a
-        // `DataSource` are optional — which is the same reading, and the same refusal, the V1
-        // listing gives a `DataSource` addressing neither kind of table.
-        if let Some(data_source) = input.filter.as_ref().and_then(|filter| filter.data_source.as_ref())
-        {
-            if crate::state::data_source_table(data_source).is_none() {
-                return Err(
-                    ListDataQualityResultsV2ErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(
-                                crate::state::messages::DATA_SOURCE_REQUIRES_A_TABLE.to_string(),
-                            ),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
+        // source at all, but one that IS named has to be a plain `GlueTable` and nothing else
+        // — this listing filters by that one member of a `DataSource`
+        // ([`crate::state::names_only_glue_table`]), so a data source carrying the data
+        // quality table, carrying both or carrying neither is bad input.
+        if let Some(filter) = input.filter.as_ref() {
+            if let Some(data_source) = filter.data_source.as_ref() {
+                if !crate::state::names_only_glue_table(data_source) {
+                    return Err(invalid_input(
+                        crate::state::messages::DATA_SOURCE_MUST_CONTAIN_ONLY_GLUE_TABLE
+                            .to_string(),
+                    ));
+                }
+            }
+            // "The time after which to include published results" and "the time before which
+            // to include published results": a pair naming a window no instant can sit in
+            // narrows the listing to nothing, so it is refused rather than served as an empty
+            // page ([`crate::state::inverted_filter_window`]).
+            if let Some((after, before)) = crate::state::inverted_filter_window(
+                filter.published_after.as_ref(),
+                filter.published_before.as_ref(),
+            ) {
+                return Err(invalid_input(
+                    crate::state::messages::filter_window_not_ordered(
+                        PUBLISHED_AFTER_MEMBER,
+                        after,
+                        PUBLISHED_BEFORE_MEMBER,
+                        before,
+                    ),
+                ));
             }
         }
 
@@ -221,14 +243,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order is total and the same on every call.
         ordered.sort_by(|(left, _), (right, _)| right.cmp(left));
 
-        // The token is the ordering key of the last result of the previous page, so the page
-        // resumes at the first result published strictly before it — which stays correct across
-        // results published or dropped between two calls, exactly as this crate's other
-        // histories resume. A token this service never issued is DELIBERATELY a position in
-        // that order rather than a refusal, for the same reason: the cursor is a key in the
-        // listing's own order, so every string names one.
+        // The token is OPAQUE and bound to THIS listing ([`crate::state::pagination`]): it
+        // names the position of the last result of the previous page, so the page resumes at
+        // the first result published strictly before it, and a value this store did not issue
+        // for this listing names no position at all and is REFUSED rather than resolved
+        // against a key that happens to sort somewhere.
+        let token_scope = crate::state::listing_scope(Self::NAME, &[]);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => ordered.partition_point(|(key, _)| key.as_str() >= cursor),
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
+                else {
+                    return Err(invalid_input(
+                        crate::state::messages::INVALID_DATA_QUALITY_PAGINATION_TOKEN.to_string(),
+                    ));
+                };
+                ordered.partition_point(|(key, _)| key.as_str() >= cursor.as_str())
+            }
             None => 0,
         };
         let end = start.saturating_add(page_size).min(ordered.len());
@@ -247,10 +278,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the page, taken from the page itself so there is no index arithmetic to underflow
             // on an empty page, and is absent once the page reaches the end of the listing.
             next_token: if end < ordered.len() {
-                page.last().map(|(key, _)| key.clone())
+                page.last().map(|(key, _)| {
+                    crate::state::encode_page_token(&store.page_tokens, &token_scope, key)
+                })
             } else {
                 None
             },
         })
     }
+}
+
+/// This listing's modelled refusal of input it cannot read a page of results out of.
+fn invalid_input(message: String) -> ListDataQualityResultsV2Error {
+    ListDataQualityResultsV2ErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }

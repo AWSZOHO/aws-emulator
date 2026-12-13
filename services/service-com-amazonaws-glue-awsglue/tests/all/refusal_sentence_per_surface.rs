@@ -448,14 +448,20 @@ async fn a_name_the_registration_will_not_take_states_the_whole_grammar() {
 const INVALID_DATA_SOURCE: &str =
     "Invalid DataSource: Must contain either GlueTable or DataQualityGlueTable";
 
-/// A `DataSource` that addresses neither kind of Glue table is refused with one and the same
-/// sentence by every surface that takes one — the two run STARTS and the run LISTINGS that
-/// filter by a data source — because the sentence belongs to the error class and not to one
-/// operation.
+/// The sentence the RECOMMENDATION RUN LISTING words that same refusal with: its criteria
+/// require the table, so it states the requirement rather than the error class — one more
+/// surface wording one refusal its own way.
+const GLUE_TABLE_REQUIRED: &str = "Glue table must be set if Filter Criteria is set";
+
+/// A `DataSource` that addresses neither kind of Glue table is refused by every surface that
+/// takes one — the two run STARTS and the run LISTINGS that filter by a data source — each
+/// wording the refusal the way THAT surface words it: the starts and the two listings that
+/// group it under the error class share one sentence, and the recommendation run listing states
+/// the requirement its criteria put on the table.
 ///
 /// The rows differ along which operation takes the data source, where in the request it sits
-/// (the start's own member, an additional data source of a start, a listing's filter), and
-/// what the empty data source carries: nothing at all, or a member of neither table form.
+/// (the start's own member, a listing's filter), and what the empty data source carries:
+/// nothing at all, or a member of neither table form.
 #[tokio::test]
 async fn a_data_source_naming_neither_table_is_refused_alike_everywhere() {
     let router = emulator();
@@ -469,11 +475,12 @@ async fn a_data_source_naming_neither_table_is_refused_alike_everywhere() {
             json!({ "AdditionalOptions": { "sampleRatio": "1.0" } }),
         ),
     ] {
-        for (case, operation, request) in [
+        for (case, operation, request, expected) in [
             (
                 "the recommendation run start",
                 "StartDataQualityRuleRecommendationRun",
                 json!({ "DataSource": data_source.clone(), "Role": ROLE_ARN }),
+                INVALID_DATA_SOURCE,
             ),
             (
                 "the evaluation run start",
@@ -483,21 +490,25 @@ async fn a_data_source_naming_neither_table_is_refused_alike_everywhere() {
                     "Role": ROLE_ARN,
                     "RulesetNames": ["wording-ruleset"],
                 }),
+                INVALID_DATA_SOURCE,
             ),
             (
                 "the recommendation run listing's filter",
                 "ListDataQualityRuleRecommendationRuns",
                 json!({ "Filter": { "DataSource": data_source.clone() } }),
+                GLUE_TABLE_REQUIRED,
             ),
             (
                 "the evaluation run listing's filter",
                 "ListDataQualityRulesetEvaluationRuns",
                 json!({ "Filter": { "DataSource": data_source.clone() } }),
+                INVALID_DATA_SOURCE,
             ),
             (
                 "the result listing's filter",
                 "ListDataQualityResults",
                 json!({ "Filter": { "DataSource": data_source.clone() } }),
+                INVALID_DATA_SOURCE,
             ),
         ] {
             assert_refusal(
@@ -506,7 +517,7 @@ async fn a_data_source_naming_neither_table_is_refused_alike_everywhere() {
                 operation,
                 &request,
                 "InvalidInputException",
-                INVALID_DATA_SOURCE,
+                expected,
             )
             .await;
         }

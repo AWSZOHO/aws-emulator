@@ -2927,6 +2927,78 @@ pub const DATA_QUALITY_MODEL_HAS_NO_STATISTICS: &str =
 pub const DATA_SOURCE_REQUIRES_A_TABLE: &str =
     "Invalid DataSource: Must contain either GlueTable or DataQualityGlueTable";
 
+/// The data quality RESULTS listing whose filter criteria carry a `DataSource` holding
+/// anything but a plain `GlueTable` (`crate::ops::list_data_quality_results_v2`).
+///
+/// RECORDED constant: the whole sentence is fixed text, naming the one member of a
+/// `DataSource` this listing filters by (`DataSource$GlueTable`) and nothing of the request.
+/// It is NOT [`DATA_SOURCE_REQUIRES_A_TABLE`]: that sentence belongs to the listings and the
+/// run starts that take either kind of table, where this one admits the plain table alone.
+pub const DATA_SOURCE_MUST_CONTAIN_ONLY_GLUE_TABLE: &str =
+    "DataSource must contain only GlueTable";
+
+/// The data quality RECOMMENDATION-RUN listing whose filter criteria name no Glue table
+/// (`crate::ops::list_data_quality_rule_recommendation_runs`).
+///
+/// RECORDED constant: the whole sentence is fixed text — the criteria are named as the API
+/// documents them ("the filter criteria") and the table as the model spells the member that
+/// carries it — and nothing of the request is echoed. One more wording of the same refusal
+/// per operation, as [`DATA_SOURCE_REQUIRES_A_TABLE`] says.
+pub const GLUE_TABLE_REQUIRED_WITH_FILTER_CRITERIA: &str =
+    "Glue table must be set if Filter Criteria is set";
+
+/// A data quality listing handed a `NextToken` this account's store did not issue for it
+/// (`ListDataQualityResults`, `ListDataQualityResultsV2`,
+/// `ListDataQualityRuleRecommendationRuns`, `ListDataQualityRulesetEvaluationRuns`).
+///
+/// RECORDED constant, with nothing of the value echoed — the token is the caller's, and a
+/// refusal that quoted it back would be the only place a forged cursor is reflected. The data
+/// quality surface words this refusal WITHOUT the terminal period the job listing's own
+/// sentence carries ([`INVALID_PAGINATION_TOKEN`]), which is why the two are two strings.
+pub const INVALID_DATA_QUALITY_PAGINATION_TOKEN: &str = "Invalid pagination token";
+
+/// A data quality listing whose filter criteria describe a window no instant can sit in: the
+/// `…After` bound they name is not before the `…Before` bound.
+///
+/// RECORDED template: the fixed text is "must be before", and the variable parts are the two
+/// members the criteria state the bounds at, spelled as the model spells them, and the two
+/// instants the request submitted, each rendered as [`refused_instant`] renders one.
+pub fn filter_window_not_ordered(
+    after_member: &str,
+    after: &::aws_smithy_types::DateTime,
+    before_member: &str,
+    before: &::aws_smithy_types::DateTime,
+) -> String {
+    format!(
+        "{after_member} {} must be before {before_member} {}",
+        refused_instant(after),
+        refused_instant(before)
+    )
+}
+
+/// One instant as a refusal of this service renders it: the day of the week, the month, the
+/// day, the time of day, the zone and the year — `Tue Nov 14 22:23:20 UTC 2023` — read in UTC
+/// and to the second, the resolution this rendering carries.
+///
+/// RECORDED rendering: a refused timestamp is reported in this form rather than in the
+/// ISO-8601 one a response member carries, so the whole message reads as the service words it.
+/// The rendering itself is the one shared across this workspace
+/// (`service_common::validation::printed_instant`), so no two services print one instant two
+/// ways.
+fn refused_instant(at: &::aws_smithy_types::DateTime) -> String {
+    ::service_common::validation::printed_instant(at)
+}
+
+/// `DataQualityRuleResult$EvaluationMessage` of a rule the data did not satisfy: what the
+/// evaluation MEASURED, and that the rule's constraint does not admit it.
+///
+/// RECORDED template: the fixed text is "Value: " and "does not meet the constraint
+/// requirement!", and the variable part is the value the check measured over the data source
+/// — the one metric the rule's own result reports in its `EvaluatedMetrics`.
+pub fn data_quality_constraint_not_met(measured: f64) -> String {
+    format!("Value: {measured:?} does not meet the constraint requirement!")
+}
+
 /// `DataQualityRulesetEvaluationRun$ErrorString` of a run whose data source could not be
 /// read, so none of its rules was evaluated against any data.
 ///

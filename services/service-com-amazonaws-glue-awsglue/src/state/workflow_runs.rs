@@ -543,6 +543,63 @@ pub const DEFAULT_DATA_QUALITY_RUN_TIMEOUT_MINUTES: i32 = 2_880;
 /// (`StartDataQualityRuleRecommendationRunRequest$RecommendationMode`).
 pub const DEFAULT_RECOMMENDATION_MODE: &str = "BASIC";
 
+/// The `ObservationScope` an evaluation run runs under when the start names none: of the
+/// modelled `ObservationConfiguration` (`ALL | NONE`), the one that leaves anomaly detection
+/// over the run's own measurements enabled — "the scope of the observation for the evaluation
+/// run. Specifies whether anomaly detection is enabled or disabled"
+/// (`DataQualityEvaluationRunAdditionalRunOptions$ObservationScope`).
+///
+/// RECORDED: a read of a run started with no additional run options reports the scope and the
+/// mode it runs under rather than no options at all, so the pair below is what such a run
+/// carries.
+pub const DEFAULT_OBSERVATION_SCOPE: &str = "ALL";
+
+/// The `ObservationMode` an evaluation run runs under when the start names none: of the
+/// modelled `ObservationMode` (`SCHEDULED | FIXED`), the one whose bounds are recalculated as
+/// runs go on — "the observation mode for the evaluation run. Specifies how anomaly detection
+/// bounds are calculated"
+/// (`DataQualityEvaluationRunAdditionalRunOptions$ObservationMode`). See
+/// [`DEFAULT_OBSERVATION_SCOPE`].
+pub const DEFAULT_OBSERVATION_MODE: &str = "SCHEDULED";
+
+/// The `Engine` an evaluation run runs on: of the modelled `DataQualityEngine`
+/// (`SPARK | PYTHON`, the value set `DataQualityTelemetry$Engine` names a data quality engine
+/// from), the Spark one — the engine behind `StartDataQualityRulesetEvaluationRun`, which
+/// takes the workers and the timeout of a Glue ETL run
+/// (`StartDataQualityRulesetEvaluationRunRequest$NumberOfWorkers`, `$Timeout`).
+///
+/// The MEMBER is recorded: a read of an evaluation run answers the engine it ran on beside the
+/// options its start named, which is why the member is declared at all
+/// (`crate::service::types_local::recorded_data_quality_shapes`). The VALUE is CHOSEN, from
+/// that modelled value set, because the snapshot states no engine for a run and no recording
+/// this emulator can read states which of the two a run of this operation reports.
+pub const DATA_QUALITY_EVALUATION_RUN_ENGINE: &str = "SPARK";
+
+/// The `AdditionalRunOptions` an evaluation run RUNS UNDER: the options the start named, with
+/// the engine it runs on ([`DATA_QUALITY_EVALUATION_RUN_ENGINE`]) and the anomaly-detection
+/// members every run carries filled in where the start named none
+/// ([`DEFAULT_OBSERVATION_SCOPE`], [`DEFAULT_OBSERVATION_MODE`]).
+///
+/// Filled in where the run is STARTED, beside the other members the model documents a default
+/// for ([`DEFAULT_DATA_QUALITY_RUN_WORKERS`], [`DEFAULT_DATA_QUALITY_RUN_TIMEOUT_MINUTES`]), so
+/// every read of the run reports the options it is running under and no read invents them.
+#[must_use]
+pub fn evaluation_run_options(
+    named: Option<&DataQualityEvaluationRunAdditionalRunOptions>,
+) -> DataQualityEvaluationRunAdditionalRunOptions {
+    let mut options = named.cloned().unwrap_or_default();
+    options.engine = options
+        .engine
+        .or_else(|| Some(DATA_QUALITY_EVALUATION_RUN_ENGINE.to_string()));
+    options.observation_scope = options
+        .observation_scope
+        .or_else(|| Some(DEFAULT_OBSERVATION_SCOPE.to_string()));
+    options.observation_mode = options
+        .observation_mode
+        .or_else(|| Some(DEFAULT_OBSERVATION_MODE.to_string()));
+    options
+}
+
 /// How many data quality rule recommendation runs this account keeps.
 ///
 /// CHOSEN: the emulator's own window, for the same reason as
@@ -1099,8 +1156,9 @@ pub struct DataQualityRulesetEvaluationRunEntry {
     /// The `ClientToken` the start carried, which is what makes a repeat of that start the
     /// duplicate the service refuses instead of a second run.
     pub client_token: Option<String>,
-    /// `AdditionalRunOptions`, as the start named them.
-    pub additional_run_options: Option<DataQualityEvaluationRunAdditionalRunOptions>,
+    /// `AdditionalRunOptions`: the options the start named, with the members every run
+    /// carries filled in where it named none ([`evaluation_run_options`]).
+    pub additional_run_options: DataQualityEvaluationRunAdditionalRunOptions,
     /// `RulesetNames`: the rulesets this run evaluates, as the start listed them.
     pub ruleset_names: Vec<String>,
     /// One of the modelled `TaskStatusType` values.
@@ -1161,7 +1219,7 @@ impl DataQualityRulesetEvaluationRunEntry {
                 .timeout
                 .unwrap_or(DEFAULT_DATA_QUALITY_RUN_TIMEOUT_MINUTES),
             client_token: input.client_token.clone(),
-            additional_run_options: input.additional_run_options.clone(),
+            additional_run_options: evaluation_run_options(input.additional_run_options.as_ref()),
             ruleset_names: input.ruleset_names.clone(),
             status: DATA_QUALITY_RUN_STATE_STARTING.to_string(),
             settles_at: Some(
@@ -1325,14 +1383,23 @@ impl DataQualityRulesetEvaluationRunEntry {
         DataQualityRulesetEvaluationRun {
             run_id: Some(self.id.clone()),
             data_source: Some(reported_data_source(&self.data_source)),
-            additional_data_sources: self
-                .additional_data_sources
-                .as_ref()
-                .map(reported_data_sources),
+            // "A map of reference strings to additional data sources you can specify for an
+            // evaluation run": the map the run holds, reported as a read reports a data source
+            // ([`reported_data_sources`]) — EMPTY where the start named none, since the run has
+            // a map of additional data sources either way and the member carries no length
+            // constraint that would exclude an empty one.
+            additional_data_sources: Some(
+                self.additional_data_sources
+                    .as_ref()
+                    .map(reported_data_sources)
+                    .unwrap_or_default(),
+            ),
             role: Some(self.role.clone()),
             number_of_workers: Some(self.number_of_workers),
             timeout: Some(self.timeout),
-            additional_run_options: self.additional_run_options.clone(),
+            // The options the run is RUNNING under, which every run carries
+            // ([`evaluation_run_options`]).
+            additional_run_options: Some(self.additional_run_options.clone()),
             status: Some(self.status.clone()),
             error_string: self.error_string.clone(),
             started_on: Some(to_date_time(self.started_on)),

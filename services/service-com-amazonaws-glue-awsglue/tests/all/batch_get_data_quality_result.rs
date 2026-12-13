@@ -33,7 +33,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState;
+use service_com_amazonaws_glue_awsglue::state::{
+    ComAmazonawsGlueAwsglueState, DATA_QUALITY_RESULT_ID_PREFIX,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator_on, error_code, ok, string_list};
@@ -308,10 +310,16 @@ fn missing_ids(body: &Value) -> Vec<String> {
     string_list(body, "ResultsNotFound")
 }
 
-/// An address of a result nothing minted: inside the grammar the member declares and the
-/// length it admits, so it reaches the lookup and is reported as the absence it is.
+/// An address of a result nothing minted: the grammar every data quality result id carries
+/// ([`DATA_QUALITY_RESULT_ID_PREFIX`]) over a token no result was minted under, so it is a
+/// legal address inside the length the member admits and reaches the lookup, where it is
+/// reported as the absence it is.
+///
+/// An id OUTSIDE that grammar is not an address at all and is refused up front
+/// ([`result_ids_outside_the_modeled_bounds_are_refused`] pins that), exactly as the V2 batch
+/// read of results refuses one.
 fn unknown_id(token: &str) -> String {
-    format!("no-such-result-{token}")
+    format!("{DATA_QUALITY_RESULT_ID_PREFIX}no-such-result-{token}")
 }
 
 /// The catalog state and the results every test below reads: two runs over two tables, the
@@ -625,10 +633,11 @@ async fn the_batch_read_publishes_only_the_results_the_clock_owed() {
 // The modelled bounds and the member's grammar are refused, not reported as a miss
 // ---------------------------------------------------------------------------
 
-/// An id at each published bound is SERVED — reported as a result or as a miss — while an id
-/// outside the modelled `length 1..255`, a batch outside the modelled `length 1..100`, an id
-/// outside the grammar `HashString` declares and an absent `@required` member are each refused:
-/// none of them addresses a result, so each is a bad request rather than an absence.
+/// An id at the published element ceiling is SERVED — reported as a result or as a miss — while
+/// an id outside the modelled `length 1..255`, a batch outside the modelled `length 1..100`, an
+/// id outside the grammar `HashString` declares, an id outside the grammar every data quality
+/// result id carries and an absent `@required` member are each refused: none of them addresses
+/// a result, so each is a bad request rather than an absence.
 ///
 /// Source for both bounds: `smithy_query(query="shape",shape="DataQualityResultIds")` — the
 /// list is `length 1..100` and its member targets `HashString`, `length 1..255` with
@@ -639,21 +648,25 @@ async fn result_ids_outside_the_modeled_bounds_are_refused() {
     let (router, engine) = emulator_with_engine();
     let stored = published_results(&router, &engine).await;
 
-    // At each published element bound an id of the grammar is a legal address, so it is simply
-    // unknown — reported as a miss rather than refused.
-    for length in [MIN_RESULT_ID_LENGTH, MAX_RESULT_ID_LENGTH] {
-        let id = "r".repeat(length);
-        let body = batch_get(&router, std::slice::from_ref(&id)).await;
-        assert_eq!(
-            string_list(&body, "ResultsNotFound"),
-            vec![id.clone()],
-            "case an id of {length} characters: a legal but unknown id is a miss, got {body}"
-        );
-        assert!(
-            batched_results(&body).is_empty(),
-            "case an id of {length} characters: no result is stored under it, got {body}"
-        );
-    }
+    // At the largest published element bound an id of the grammar is a legal address, so it is
+    // simply unknown — reported as a miss rather than refused. (The smallest the member admits
+    // is one character, which is too short to carry the grammar every result id does, so such
+    // an id is no address at all and sits among the refusals below.)
+    let longest = format!(
+        "{DATA_QUALITY_RESULT_ID_PREFIX}{}",
+        "r".repeat(MAX_RESULT_ID_LENGTH - DATA_QUALITY_RESULT_ID_PREFIX.len())
+    );
+    let body = batch_get(&router, std::slice::from_ref(&longest)).await;
+    assert_eq!(
+        string_list(&body, "ResultsNotFound"),
+        vec![longest.clone()],
+        "case an id of {MAX_RESULT_ID_LENGTH} characters: a legal but unknown id is a miss, got \
+         {body}"
+    );
+    assert!(
+        batched_results(&body).is_empty(),
+        "case an id of {MAX_RESULT_ID_LENGTH} characters: no result is stored under it, got {body}"
+    );
 
     // A batch at each published list bound is served: the smallest the model admits, and the
     // largest.
@@ -683,6 +696,18 @@ async fn result_ids_outside_the_modeled_bounds_are_refused() {
         (
             "an id of 256 characters",
             json!({ "ResultIds": ["r".repeat(MAX_RESULT_ID_LENGTH + 1)] }),
+        ),
+        (
+            "an id at the member's own minimum, too short to carry the grammar",
+            json!({ "ResultIds": ["r".repeat(MIN_RESULT_ID_LENGTH)] }),
+        ),
+        (
+            "an id of no recognisable form",
+            json!({ "ResultIds": ["no-such-result-at-all"] }),
+        ),
+        (
+            "a stored id beside one outside the grammar",
+            json!({ "ResultIds": [stored[0].clone(), "not-a-result-id"] }),
         ),
         (
             "a stored id beside an over-long one",
@@ -735,9 +760,9 @@ async fn result_ids_outside_the_modeled_bounds_are_refused() {
         );
     }
 
-    // A tab IS inside that grammar, so an id carrying one addresses a result — and simply
-    // misses.
-    let with_tab = "result\tid".to_string();
+    // A tab IS inside that grammar, so an id of the grammar carrying one addresses a result —
+    // and simply misses.
+    let with_tab = format!("{DATA_QUALITY_RESULT_ID_PREFIX}result\tid");
     let body = batch_get(&router, std::slice::from_ref(&with_tab)).await;
     assert_eq!(
         string_list(&body, "ResultsNotFound"),

@@ -10,9 +10,11 @@
 //! service mints run ids in moves a run still in flight into `STOPPING`, with `STOPPED` owed
 //! by the clock one span later and nothing evaluated further — so the stopped run publishes no
 //! data quality result — and leaves a run that has already reached a terminal status exactly
-//! as it stands; an id OF that grammar this account holds no run under is the operation's
-//! modelled `EntityNotFoundException`, and an id outside the grammar is refused up front as
-//! bad input. The same rule the rule recommendation run's cancel follows
+//! as it stands; either way the cancel ANSWERS the run it was asked for and the status it left
+//! that run in, so a caller learns which of the two happened without a second read. An id OF
+//! that grammar this account holds no run under is the operation's modelled
+//! `EntityNotFoundException`, and an id outside the grammar is refused up front as bad input.
+//! The same rule the rule recommendation run's cancel follows
 //! (`crate::data_quality_rule_recommendation_runs`), applied to the other kind of data
 //! quality run.
 //!
@@ -326,8 +328,9 @@ async fn a_cancel_stops_a_run_still_in_flight() {
         let answered = cancel_run(&router, &run_id).await;
         assert_eq!(
             answered,
-            json!({}),
-            "case {}: the cancel's response carries no member, got {answered}",
+            json!({ "RunId": &run_id, "Status": DATA_QUALITY_RUN_STATE_STOPPING }),
+            "case {}: the cancel answers the run it was asked for and the status it left that \
+             run in, got {answered}",
             case.case
         );
 
@@ -434,7 +437,13 @@ async fn a_cancel_of_a_finished_run_changes_nothing() {
             "case {case}: the run must have finished before the cancel, got {before}"
         );
 
-        cancel_run(&router, &run_id).await;
+        let answered = cancel_run(&router, &run_id).await;
+        assert_eq!(
+            answered,
+            json!({ "RunId": &run_id, "Status": expected_status }),
+            "case {case}: the cancel of a finished run answers the status it finished in, got \
+             {answered}"
+        );
         let after = get_run(&router, &run_id).await;
         assert_eq!(
             after, before,
@@ -465,7 +474,13 @@ async fn repeating_the_cancel_keeps_the_run_on_the_one_stop_path() {
 
     set_due_instant(&engine, far_future());
     for cancels in 1..=3 {
-        cancel_run(&router, &run_id).await;
+        let answered = cancel_run(&router, &run_id).await;
+        assert_eq!(
+            answered,
+            json!({ "RunId": &run_id, "Status": DATA_QUALITY_RUN_STATE_STOPPING }),
+            "case cancel {cancels}: each cancel answers the status it left the run in, got \
+             {answered}"
+        );
         set_due_instant(&engine, far_future());
         let draining = get_run(&router, &run_id).await;
         assert_eq!(
@@ -483,7 +498,13 @@ async fn repeating_the_cancel_keeps_the_run_on_the_one_stop_path() {
         "case the stop falls due: the clock owes a cancelled run its stop, got {stopped}"
     );
 
-    cancel_run(&router, &run_id).await;
+    let answered = cancel_run(&router, &run_id).await;
+    assert_eq!(
+        answered,
+        json!({ "RunId": &run_id, "Status": DATA_QUALITY_RUN_STATE_STOPPED }),
+        "case a cancel after the stop: the cancel answers the status the run is in, got \
+         {answered}"
+    );
     let after = get_run(&router, &run_id).await;
     assert_eq!(
         after, stopped,

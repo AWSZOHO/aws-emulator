@@ -38,12 +38,12 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     ComAmazonawsGlueAwsglueState, DataQualityRulesetEvaluationRunEntry,
-    DATA_QUALITY_RESULT_ID_PREFIX, DATA_QUALITY_RULESET_EVALUATION_RUN_SETTLES_AFTER,
-    DATA_QUALITY_RUN_ID_PREFIX,
+    DATA_QUALITY_EVALUATION_RUN_ENGINE, DATA_QUALITY_RESULT_ID_PREFIX,
+    DATA_QUALITY_RULESET_EVALUATION_RUN_SETTLES_AFTER, DATA_QUALITY_RUN_ID_PREFIX,
     DATA_QUALITY_RUN_STATE_FAILED, DATA_QUALITY_RUN_STATE_STARTING,
     DATA_QUALITY_RUN_STATE_SUCCEEDED, DEFAULT_DATA_QUALITY_RUN_TIMEOUT_MINUTES,
-    DEFAULT_DATA_QUALITY_RUN_WORKERS, MAX_DATA_QUALITY_RULESET_EVALUATION_RUNS,
-    TERMINAL_DATA_QUALITY_RUN_STATES,
+    DEFAULT_DATA_QUALITY_RUN_WORKERS, DEFAULT_OBSERVATION_MODE, DEFAULT_OBSERVATION_SCOPE,
+    MAX_DATA_QUALITY_RULESET_EVALUATION_RUNS, TERMINAL_DATA_QUALITY_RUN_STATES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -432,10 +432,21 @@ async fn a_started_run_is_read_back_through_get_data_quality_ruleset_evaluation_
             &data_source,
             run.get("DataSource").unwrap_or(&Value::Null),
         );
-        assert_echoed(
-            case,
-            extra.get("AdditionalDataSources").unwrap_or(&Value::Null),
-            run.get("AdditionalDataSources").unwrap_or(&Value::Null),
+        // "A map of reference strings to additional data sources": the run carries one either
+        // way, so a start that named none reports an EMPTY map rather than no member.
+        let named_sources = extra
+            .get("AdditionalDataSources")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let reported_sources = run.get("AdditionalDataSources").unwrap_or(&Value::Null);
+        assert_echoed(case, &named_sources, reported_sources);
+        assert_eq!(
+            reported_sources
+                .as_object()
+                .map(serde_json::Map::len),
+            named_sources.as_object().map(serde_json::Map::len),
+            "case {case:?}: the run reports one entry per additional data source the start \
+             named, and an empty map where it named none, got {run}"
         );
         assert_eq!(
             run.get("Role").and_then(Value::as_str),
@@ -459,10 +470,34 @@ async fn a_started_run_is_read_back_through_get_data_quality_ruleset_evaluation_
             expected_timeout,
             "case {case:?}: expected Timeout {expected_timeout}, got {run}"
         );
+        // The options the run RUNS UNDER: the ones the start named, plus the engine it runs on
+        // and the anomaly-detection pair every evaluation run carries.
+        let reported_options = run.get("AdditionalRunOptions").unwrap_or(&Value::Null);
+        assert_echoed(
+            case,
+            extra.get("AdditionalRunOptions").unwrap_or(&json!({})),
+            reported_options,
+        );
         assert_eq!(
-            run.get("AdditionalRunOptions"),
-            extra.get("AdditionalRunOptions"),
-            "case {case:?}: the run reports the additional run options the start named, got {run}"
+            reported_options.get("Engine").and_then(Value::as_str),
+            Some(DATA_QUALITY_EVALUATION_RUN_ENGINE),
+            "case {case:?}: the run reports the engine it runs on, got {run}"
+        );
+        assert_eq!(
+            reported_options
+                .get("ObservationScope")
+                .and_then(Value::as_str),
+            Some(DEFAULT_OBSERVATION_SCOPE),
+            "case {case:?}: a start naming no observation scope runs under the default one, \
+             got {run}"
+        );
+        assert_eq!(
+            reported_options
+                .get("ObservationMode")
+                .and_then(Value::as_str),
+            Some(DEFAULT_OBSERVATION_MODE),
+            "case {case:?}: a start naming no observation mode runs under the default one, got \
+             {run}"
         );
         assert!(
             run.get("CompletedOn").is_none() && run.get("ResultIds").is_none(),
@@ -551,6 +586,126 @@ async fn a_started_run_is_read_back_through_get_data_quality_ruleset_evaluation_
         "the retention bound",
         stored_runs(&engine).len()
     );
+}
+
+/// One row of the run-options table: the `AdditionalRunOptions` a start names, and the three
+/// members the reported run has to carry for them.
+struct RunOptionsCase<'a> {
+    case: &'a str,
+    /// The `AdditionalRunOptions` the start names, or `None` where it names none at all.
+    named: Option<Value>,
+    /// The `Engine` the run must report it runs on.
+    engine: &'a str,
+    /// The `ObservationScope` and `ObservationMode` it must report.
+    scope: &'a str,
+    mode: &'a str,
+}
+
+/// A read of an evaluation run reports the options the run is RUNNING UNDER: the ones its
+/// start named, and for every one it did not name the value the run carries anyway — the
+/// engine it runs on and the anomaly-detection scope and mode.
+///
+/// `AdditionalRunOptions` is "additional run options you can specify for an evaluation run"
+/// (`smithy_query shape="DataQualityEvaluationRunAdditionalRunOptions"`), and the three
+/// members below are the ones a run has whether or not the start spelled them, so a start that
+/// spelled none is still a run with an engine and an observation configuration. The rows
+/// differ along which of the three the start names, whether it names an unrelated option
+/// beside them, and whether it names the options member at all.
+#[tokio::test]
+async fn a_run_reports_the_options_it_runs_under() {
+    let (router, engine) = emulator_with_engine();
+    store_table(&router, "options_db", "options").await;
+    store_ruleset(&router, "options-ruleset").await;
+
+    let cases: [RunOptionsCase<'_>; 5] = [
+        RunOptionsCase {
+            case: "a start naming no options at all",
+            named: None,
+            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            scope: DEFAULT_OBSERVATION_SCOPE,
+            mode: DEFAULT_OBSERVATION_MODE,
+        },
+        RunOptionsCase {
+            case: "a start naming an unrelated option only",
+            named: Some(json!({ "CloudWatchMetricsEnabled": true })),
+            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            scope: DEFAULT_OBSERVATION_SCOPE,
+            mode: DEFAULT_OBSERVATION_MODE,
+        },
+        RunOptionsCase {
+            case: "a start naming the other observation mode",
+            named: Some(json!({ "ObservationMode": "FIXED" })),
+            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            scope: DEFAULT_OBSERVATION_SCOPE,
+            mode: "FIXED",
+        },
+        RunOptionsCase {
+            case: "a start turning the observation scope off",
+            named: Some(json!({ "ObservationScope": "NONE", "ResultsS3Prefix": "s3://b/p/" })),
+            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            scope: "NONE",
+            mode: DEFAULT_OBSERVATION_MODE,
+        },
+        RunOptionsCase {
+            case: "a start naming the other engine",
+            named: Some(json!({ "Engine": "PYTHON", "ObservationScope": "NONE",
+                                "ObservationMode": "FIXED" })),
+            engine: "PYTHON",
+            scope: "NONE",
+            mode: "FIXED",
+        },
+    ];
+
+    for RunOptionsCase {
+        case,
+        named,
+        engine: expected_engine,
+        scope,
+        mode,
+    } in cases
+    {
+        let mut extra = json!({});
+        if let Some(options) = named.as_ref() {
+            extra["AdditionalRunOptions"] = options.clone();
+        }
+        let run_id = start_run(
+            &router,
+            &start_body(
+                &glue_table_source("options_db", "options", json!({})),
+                &["options-ruleset"],
+                extra,
+            ),
+        )
+        .await;
+        // Read while the clock still owes the run its terminal status, so the options a run in
+        // flight reports are the ones under test.
+        set_due_instant(&engine, far_future());
+        let run = get_run(&router, &run_id).await;
+        let options = run.get("AdditionalRunOptions").unwrap_or(&Value::Null);
+        // Whatever the start named comes back unchanged beside them.
+        if let Some(named) = named.as_ref() {
+            assert_echoed(case, named, options);
+        }
+        for (member, expected) in [
+            ("Engine", expected_engine),
+            ("ObservationScope", scope),
+            ("ObservationMode", mode),
+        ] {
+            assert_eq!(
+                options.get(member).and_then(Value::as_str),
+                Some(expected),
+                "case {case:?}: the run reports {member} {expected:?}, got {run}"
+            );
+        }
+        // The run carries a map of additional data sources either way, so one started without
+        // any reports an empty map rather than no member.
+        assert_eq!(
+            run.get("AdditionalDataSources"),
+            Some(&json!({})),
+            "case {case:?}: a run started with no additional data source reports an empty map, \
+             got {run}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

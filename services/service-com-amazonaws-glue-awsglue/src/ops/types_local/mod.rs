@@ -26,5 +26,13 @@
 #[path = "../types/recorded_catalog_shapes.rs"]
 pub mod recorded_catalog_shapes;
 
+/// The data quality shapes whose member list the overlay model restates and extends: the
+/// answer of a ruleset evaluation run's cancel.
+#[path = "../types/recorded_data_quality_shapes.rs"]
+pub mod recorded_data_quality_shapes;
+
 #[allow(unused_imports)]
 pub use recorded_catalog_shapes::*;
+
+#[allow(unused_imports)]
+pub use recorded_data_quality_shapes::*;

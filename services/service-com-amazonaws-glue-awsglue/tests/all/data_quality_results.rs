@@ -29,8 +29,9 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    ComAmazonawsGlueAwsglueState, DATA_QUALITY_RULE_RESULT_FAIL, DATA_QUALITY_RULE_RESULT_PASS,
-    DATA_QUALITY_RUN_STATE_FAILED, DATA_QUALITY_RUN_STATE_SUCCEEDED,
+    ComAmazonawsGlueAwsglueState, DATA_QUALITY_EVALUATION_RUN_MODE_ON_DEMAND,
+    DATA_QUALITY_RULE_RESULT_FAIL, DATA_QUALITY_RULE_RESULT_PASS, DATA_QUALITY_RUN_STATE_FAILED,
+    DATA_QUALITY_RUN_STATE_SUCCEEDED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1043,6 +1044,173 @@ async fn a_reported_metric_is_measured_from_the_table_that_was_evaluated() {
                 "case {case:?}: the metric {name:?} measures {measurement} over the staged rows, \
                  got {measured}"
             );
+        }
+    }
+}
+
+/// One row of the value-bound table: a rule bounding a column's values on one side, the
+/// metric that bound is decided by, and whether the staged rows satisfy it.
+struct ValueBoundCase {
+    case: &'static str,
+    /// The one rule the ruleset declares, as its author writes it.
+    rule: &'static str,
+    /// The metric the rule's result reports, under the name it is reported by, or `None` where
+    /// the condition is decided by no one value of the column.
+    metric: Option<(&'static str, f64)>,
+    /// Whether the staged rows satisfy the rule.
+    passes: bool,
+}
+
+/// A condition on a column's VALUES is decided by the extremum on the side it bounds, and a
+/// rule the data did not satisfy says what the evaluation measured.
+///
+/// Two rules at once, over the same table of rows:
+///
+/// * a rule bounding the values from below (`>`, `>=`) is decided by the column's SMALLEST
+///   value and reports it as `Column.<column>.Minimum`; one bounding them from above (`<`,
+///   `<=`) by its LARGEST, as `Column.<column>.Maximum`; and a condition no one value decides
+///   — an equality or a set — measures nothing, as the metric table above pins;
+/// * every rule result the data did not satisfy reports the modelled `EvaluationMessage`
+///   naming the value the check measured, whatever kind of metric that is (the dataset's own
+///   row count is one row below), and a rule the data satisfied reports none.
+///
+/// The result itself reports the `EvaluationRunMode` its run was started in: `ON_DEMAND`, the
+/// mode of a run `StartDataQualityRulesetEvaluationRun` started (the other modelled value,
+/// `EVALUATION_CONFIG`, is a run a data quality evaluation configuration started).
+///
+/// The rows differ along which side the condition bounds, whether the rows satisfy it, the
+/// column it is over, and the two conditions decided by no extremum at all.
+#[tokio::test]
+async fn a_value_bound_reports_the_extremum_it_measured_and_why_it_failed() {
+    let (router, engine) = emulator_with_s3();
+    store_table(&router, "bounds", Some(ROWS)).await;
+
+    // `id` holds 1, 2 and 3 over the staged rows, so the smallest value is 1 and the largest
+    // is 3.
+    let cases: [ValueBoundCase; 8] = [
+        ValueBoundCase {
+            case: "a lower bound the smallest value does not clear",
+            rule: "ColumnValues \"id\" > 1",
+            metric: Some(("Column.id.Minimum", 1.0)),
+            passes: false,
+        },
+        ValueBoundCase {
+            case: "a lower bound the smallest value sits on",
+            rule: "ColumnValues \"id\" >= 1",
+            metric: Some(("Column.id.Minimum", 1.0)),
+            passes: true,
+        },
+        ValueBoundCase {
+            case: "an upper bound the largest value does not clear",
+            rule: "ColumnValues \"id\" < 3",
+            metric: Some(("Column.id.Maximum", 3.0)),
+            passes: false,
+        },
+        ValueBoundCase {
+            case: "an upper bound the largest value sits on",
+            rule: "ColumnValues \"id\" <= 3",
+            metric: Some(("Column.id.Maximum", 3.0)),
+            passes: true,
+        },
+        ValueBoundCase {
+            case: "a lower bound under every value",
+            rule: "ColumnValues \"id\" > 0",
+            metric: Some(("Column.id.Minimum", 1.0)),
+            passes: true,
+        },
+        ValueBoundCase {
+            case: "a count of the rows the data does not satisfy",
+            rule: "RowCount = 999",
+            metric: Some(("Dataset.*.RowCount", 3.0)),
+            passes: false,
+        },
+        ValueBoundCase {
+            case: "an equality over text, which no extremum decides",
+            rule: "ColumnValues \"status\" = \"ACTIVE\"",
+            metric: None,
+            passes: false,
+        },
+        ValueBoundCase {
+            case: "a span, which no one extremum decides",
+            rule: "ColumnValues \"id\" between 0 and 10",
+            metric: None,
+            passes: true,
+        },
+    ];
+
+    for (position, ValueBoundCase { case, rule, metric, passes }) in cases.into_iter().enumerate() {
+        let ruleset = format!("bound-ruleset-{position}");
+        store_ruleset(&router, &ruleset, &[rule]).await;
+        let run_id = start_run(&router, "bounds", &[ruleset.as_str()]).await;
+        make_terminal_status_due(&engine);
+        let run = get_run(&router, &run_id).await;
+        let ids = result_ids(&run);
+        assert_eq!(
+            ids.len(),
+            1,
+            "case {case:?}: the run evaluated one ruleset, so it publishes one result, got {run}"
+        );
+
+        let result = get_result(&router, &ids[0]).await;
+        assert_eq!(
+            result.get("EvaluationRunMode").and_then(Value::as_str),
+            Some(DATA_QUALITY_EVALUATION_RUN_MODE_ON_DEMAND),
+            "case {case:?}: the result reports the mode its run was started in, got {result}"
+        );
+        let reported = result
+            .get("RuleResults")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: the result reports RuleResults, got {result}"));
+        let entry = reported
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: one rule was evaluated, got {reported:?}"));
+        assert_eq!(
+            entry.get("Result").and_then(Value::as_str),
+            Some(if passes {
+                DATA_QUALITY_RULE_RESULT_PASS
+            } else {
+                DATA_QUALITY_RULE_RESULT_FAIL
+            }),
+            "case {case:?}: the rule {rule:?} is answered over the staged rows, got {entry}"
+        );
+
+        match metric {
+            Some((name, expected)) => {
+                let measured = entry
+                    .get("EvaluatedMetrics")
+                    .and_then(Value::as_object)
+                    .and_then(|metrics| metrics.get(name))
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: checking {rule:?} measures {name:?}, got {entry}"
+                        )
+                    });
+                assert!(
+                    (measured - expected).abs() < SCORE_TOLERANCE,
+                    "case {case:?}: the metric {name:?} measures {expected}, got {measured}"
+                );
+                let expected_message = (!passes).then(|| {
+                    format!("Value: {measured:?} does not meet the constraint requirement!")
+                });
+                assert_eq!(
+                    entry
+                        .get("EvaluationMessage")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    expected_message,
+                    "case {case:?}: a rule the data did not satisfy names the value it \
+                     measured, and one it satisfied names nothing, got {entry}"
+                );
+            }
+            None => {
+                assert!(
+                    entry.get("EvaluatedMetrics").is_none()
+                        && entry.get("EvaluationMessage").is_none(),
+                    "case {case:?}: checking {rule:?} measures no value, so neither the metric \
+                     map nor an evaluation message is reported, got {entry}"
+                );
+            }
         }
     }
 }

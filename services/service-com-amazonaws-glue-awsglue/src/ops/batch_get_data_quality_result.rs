@@ -94,6 +94,22 @@ fn result_ids_member_path(index: usize) -> String {
     format!("resultIds.{index}.member")
 }
 
+/// The fewest result ids one batch may address, from the member's own constraint
+/// (`BatchGetDataQualityResultRequest$ResultIds`, `DataQualityResultIds` `length 1..100`).
+const MIN_RESULT_IDS: usize = 1;
+
+/// The most result ids one batch may address — see [`MIN_RESULT_IDS`].
+const MAX_RESULT_IDS: usize = 100;
+
+/// The most characters ONE result id may carry, from the element's own constraint
+/// (the member of `DataQualityResultIds`, a `HashString` of `length 1..255`).
+const MAX_RESULT_ID_LENGTH: usize = 255;
+
+/// Whether one element of `ResultIds` is inside the bounds its own member declares.
+fn addresses_a_result(result_id: &str) -> bool {
+    (1..=MAX_RESULT_ID_LENGTH).contains(&result_id.chars().count())
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -167,10 +183,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Data quality results live in one per-account namespace, so nothing here depends on
         // the request's Region.
         let _ = ctx;
-        // A malformed address is refused BEFORE anything is read: an element outside the
-        // `@pattern` its member declares names no result that could ever have been published,
-        // so reporting it in `ResultsNotFound` would tell the caller the request was
-        // well-formed and that the result simply does not exist.
+        // A malformed address is refused BEFORE anything is read: a batch outside the bounds
+        // `ResultIds` declares, an element outside the `@pattern` its member declares, or one
+        // without the grammar every data quality result id carries, names no result that could
+        // ever have been published, so reporting it in `ResultsNotFound` would tell the caller
+        // the request was well-formed and that the result simply does not exist. Each is this
+        // operation's OWN modelled refusal rather than the boundary walk's
+        // `ValidationException` (see `skip_validation` on its input shape), and each carries
+        // the error class alone, exactly as the V2 batch read of results beside this one
+        // refuses a `ResultIds` it rejects
+        // (`crate::ops::batch_get_data_quality_result_v2`). The BATCH is where the bounds and
+        // the grammar are stated at all: the read that addresses ONE result models the miss
+        // (`EntityNotFoundException`) and answers that for such an id, where this batch models
+        // no miss of a single id.
+        if !(MIN_RESULT_IDS..=MAX_RESULT_IDS).contains(&input.result_ids.len())
+            || !input
+                .result_ids
+                .iter()
+                .all(|result_id| addresses_a_result(result_id))
+        {
+            return Err(rejected_result_ids());
+        }
         for (index, result_id) in input.result_ids.iter().enumerate() {
             if let Some(message) = crate::service::hash_string_pattern_refusal(
                 &result_ids_member_path(index),
@@ -185,6 +218,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
+            }
+            if !crate::state::is_data_quality_result_id(result_id) {
+                return Err(rejected_result_ids());
             }
         }
 
@@ -247,4 +283,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             results_not_found: (!results_not_found.is_empty()).then_some(results_not_found),
         })
     }
+}
+
+/// This operation's refusal of a `ResultIds` it rejects: its own modelled
+/// `InvalidInputException`, carrying the error CLASS alone.
+///
+/// RECORDED: the refusal of a `ResultIds` outside its bounds and of one naming no result this
+/// surface could ever have published carry no sentence at all — exactly as the V2 batch read
+/// beside this one refuses one — so none is invented for either.
+fn rejected_result_ids() -> BatchGetDataQualityResultError {
+    BatchGetDataQualityResultErrorModeled::InvalidInputException(InvalidInputException {
+        message: None,
+        from_federation_source: None,
+    })
+    .into()
 }
