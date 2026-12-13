@@ -34,6 +34,16 @@ pub struct StepRecord {
     pub stop_due_at: Option<SystemTime>,
     /// The state [`Self::stop_due_at`] lands this step in.
     pub stop_state: Option<String>,
+    /// WHY this step last changed state, for a change this service attributes a reason to:
+    /// "the descriptive message for the state change reason"
+    /// (`StepStateChangeReason$Message` doc). Recorded when the change is MADE — a cancel the
+    /// caller asked for records [`STEP_CANCELLED_BY_USER_REASON`] — so every later read of the
+    /// step reports the same sentence rather than re-deriving one per call.
+    ///
+    /// `None` for a step whose moves carry no reason of their own: the ordinary course of a
+    /// step's own run (queued, started, ended in what its work answered), whose failure says
+    /// why in the failure's own details instead ([`StepOutcome::failure`]).
+    pub state_change_reason: Option<String>,
     /// The work this step's command submits, read off that command once when the step was
     /// submitted ([`read_step_work`]), and `None` when the command submits none this
     /// service can account for.
@@ -107,6 +117,14 @@ pub struct StepRecord {
     /// never re-derived, so every later read reports the same ones.
     pub resource_manager_application_ids: Vec<String>,
 }
+
+/// `StepStateChangeReason$Message` of a step whose state changed because the CALLER cancelled
+/// it ([`StepRecord::begin_cancellation`]).
+///
+/// Recorded behavior for the text: Amazon EMR's own fixed sentence for that transition, with
+/// nothing of the request, the step or the cluster interpolated into it — which is what tells a
+/// client or an operator a user cancellation apart from a stop the service itself brought.
+pub const STEP_CANCELLED_BY_USER_REASON: &str = "Cancelled by user";
 
 impl StepRecord {
     /// Persist a submitted `StepConfig` under `id`.
@@ -185,6 +203,7 @@ impl StepRecord {
             end_date_time: None,
             stop_due_at: None,
             stop_state: None,
+            state_change_reason: None,
             work,
             catalog_access: None,
             outcome: None,
@@ -294,6 +313,10 @@ impl StepRecord {
     /// "CancelSteps is idempotent but asynchronous" (`CancelSteps` doc): the step goes
     /// `CANCEL_PENDING` now and the clock owes it the move to `CANCELLED`, so a second
     /// cancel of the same step reports the same submission and changes nothing.
+    ///
+    /// The move is one this service attributes a REASON to — the caller asked for it — so the
+    /// step records that reason ([`Self::state_change_reason`]) and every read of it, single
+    /// or summary, reports it.
     pub fn begin_cancellation(&mut self, now: SystemTime) -> bool {
         // "CancelSteps is idempotent but asynchronous" (`CancelSteps` doc): a step
         // whose cancel is already pending was accepted once, so repeating the request
@@ -307,7 +330,22 @@ impl StepRecord {
         self.state = step_state::CANCEL_PENDING.to_string();
         self.stop_due_at = Some(now + TRANSITION_SPAN);
         self.stop_state = Some(step_state::CANCELLED.to_string());
+        self.state_change_reason = Some(STEP_CANCELLED_BY_USER_REASON.to_string());
         true
+    }
+
+    /// `CancelStepsInfo$Reason` for a cancel this step is PAST acting on — "the reason for
+    /// the failure if the CancelSteps request fails" (`CancelStepsInfo$Reason` doc), the only
+    /// explanation a per-step `FAILED` entry of a batch cancel carries.
+    ///
+    /// Recorded behavior for the text: Amazon EMR's own fixed sentence, whose single variable
+    /// part is the state the step is in NOW, read from this record. Nothing of the request is
+    /// interpolated into it — the entry already names the step it answers for
+    /// (`CancelStepsInfo$StepId`) — so a client that matches the sentence or reads the state
+    /// out of it finds the same wording whichever step was asked about.
+    #[must_use]
+    pub fn cancellation_refusal_reason(&self) -> String {
+        format!("Cannot cancel the step. It is already {}.", self.state)
     }
 
     /// Owe this step the stop its cluster's shutdown brings, due at `terminated_at`.
@@ -497,22 +535,24 @@ impl StepRecord {
                 STEP_NOT_EXECUTED_MESSAGE.to_string(),
             ),
         };
+        // "The reason for the step execution status change" (`StepStatus$StateChangeReason`
+        // doc): the reason RECORDED when the step was last moved for one, which is what a
+        // caller tells a cancellation the caller asked for apart from a stop nobody did
+        // ([`Self::state_change_reason`]). A step that ended in a FAILURE says why in the
+        // same member, from the failure's own reason. A step whose moves carry neither has
+        // nothing to report, so it carries the EMPTY reason the service answers with rather
+        // than no member at all; the code stays absent either way, because "currently, the
+        // service provides no code for the state change"
+        // (`StepStateChangeReason$Code` doc).
+        let state_change_message = self
+            .state_change_reason
+            .clone()
+            .or_else(|| failed.then(|| reason.clone()));
         StepStatus {
             state: Some(self.state.clone()),
-            // A step that did NOT fail has nothing to report in the reason — it was not a
-            // failure and "currently, the service provides no code for the state change"
-            // (`StepStateChangeReason$Code` doc) — so it carries the EMPTY reason the
-            // service answers with rather than either a message or no member at all.
-            state_change_reason: Some(if failed {
-                StepStateChangeReason {
-                    code: None,
-                    message: Some(reason.clone()),
-                }
-            } else {
-                StepStateChangeReason {
-                    code: None,
-                    message: None,
-                }
+            state_change_reason: Some(StepStateChangeReason {
+                code: None,
+                message: state_change_message,
             }),
             failure_details: failed.then_some(FailureDetails {
                 reason: Some(reason),

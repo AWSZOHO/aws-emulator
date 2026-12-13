@@ -228,14 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             (cancel_steps_request_status::SUBMITTED, None)
                         } else {
                             // The step is past cancelling: "you can cancel steps that are
-                            // in a PENDING or RUNNING state" (`CancelSteps` doc).
+                            // in a PENDING or RUNNING state" (`CancelSteps` doc), so the
+                            // entry FAILS carrying the service's own sentence for that
+                            // refusal, with the state the step is in now
+                            // ([`crate::state::StepRecord::cancellation_refusal_reason`]).
                             (
                                 cancel_steps_request_status::FAILED,
-                                Some(format!(
-                                    "Step {step_id} is in state {} and can no longer be \
-                                     cancelled",
-                                    step.state
-                                )),
+                                Some(step.cancellation_refusal_reason()),
                             )
                         }
                     }
