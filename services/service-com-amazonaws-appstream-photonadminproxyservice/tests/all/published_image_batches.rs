@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::images::{catalog, describe, published_image_arn, reported_names, walk};
+use crate::images::{catalog, describe, is_sample_image, published_image_arn, reported_names, walk};
 use crate::refusal_messages::{not_found_sentence, refusal};
 use crate::stack_fleet_lifecycle::Emulator;
 
@@ -286,7 +286,6 @@ async fn a_published_image_is_reported_with_the_whole_projection_a_client_reads(
                 ("DynamicApplicationCatalogEnabled", json!(false)),
                 ("DynamicAppProvidersEnabled", json!("DISABLED")),
                 ("ImageSharedWithOthers", json!("FALSE")),
-                ("Applications", json!([])),
                 ("ImageErrors", json!([])),
                 (
                     // The model's `VolumeConfig$VolumeSizeInGb` doc: "The default is 200
@@ -303,6 +302,18 @@ async fn a_published_image_is_reported_with_the_whole_projection_a_client_reads(
                 assert_eq!(
                     image[member], expected,
                     "case {case:?}: expected {member} {expected}, got {image}"
+                );
+            }
+
+            // The applications are the image's own, published with it: an
+            // operating-system base image ships none and says so with an empty list, and
+            // the sample image publishes the ones it was built with
+            // (`tests/all/published_sample_image.rs` asserts what they state).
+            if !is_sample_image(&name) {
+                assert_eq!(
+                    image["Applications"],
+                    json!([]),
+                    "case {case:?}: expected Applications [], got {image}"
                 );
             }
 

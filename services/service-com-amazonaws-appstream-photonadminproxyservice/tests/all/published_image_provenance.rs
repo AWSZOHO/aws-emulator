@@ -14,8 +14,10 @@
 //!
 //! * a published base image's description is the sentence AWS publishes for its operating
 //!   system and its accelerator — words carried per operating system, which cannot be
-//!   rendered from the platform token (two Linux releases are worded differently, and one
-//!   operating system words its general-purpose and its accelerated image differently);
+//!   rendered from the platform token (two Linux releases are worded differently, one
+//!   operating system words its general-purpose and its accelerated image differently, and
+//!   every Windows Server family is published under ONE subject that names no Windows
+//!   release at all, because the release an image runs is reported in `Platform`);
 //! * `SupportedInstanceTypeGroups` is a member every image states, so it is PRESENT and
 //!   empty on a base image, in every form of the read;
 //! * the recipe an image reports is the published build it came out of: an ARN of the
@@ -35,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::images::{catalog, describe, published_image_arn, reported_names};
+use crate::images::{catalog, describe, is_sample_image, published_image_arn, reported_names};
 use crate::stack_fleet_lifecycle::Emulator;
 
 /// The ARN `service` segment of a published base-image recipe: the recipe belongs to the
@@ -130,7 +132,9 @@ async fn a_published_image_states_the_description_aws_words_for_it() {
 
     // Rows: one published image per wording the catalog carries — the two Linux releases
     // AWS words differently, the one that words its general-purpose and its accelerated
-    // image differently, and an operating system and a batch no recorded request named.
+    // image differently, the Windows Server families, which are published under one
+    // subject naming no release, and an operating system and a batch no recorded request
+    // named.
     let rows: &[(&str, &str)] = &[
         (
             "AppStream-RHEL8-11-10-2025",
@@ -155,8 +159,23 @@ async fn a_published_image_states_the_description_aws_words_for_it() {
         ),
         (
             "AppStream-Graphics-G6-WinServer2022-04-16-2026",
-            "AppStream Windows Server 2022 image for launching Graphics G6 image builder \
-             instances",
+            "AppStream image for launching Graphics G6 image builder instances",
+        ),
+        (
+            "AppStream-WinServer2016-05-30-2025",
+            "AppStream image for launching image builder instances",
+        ),
+        (
+            "AppStream-WinServer2019-11-10-2025",
+            "AppStream image for launching image builder instances",
+        ),
+        (
+            "AppStream-Graphics-G5-WinServer2019-02-11-2025",
+            "AppStream image for launching Graphics G5 image builder instances",
+        ),
+        (
+            "AppStream-Graphics-NV-WinServer2025-09-22-2026",
+            "AppStream image for launching Graphics NV image builder instances",
         ),
     ];
 
@@ -169,11 +188,20 @@ async fn a_published_image_states_the_description_aws_words_for_it() {
         );
     }
 
-    // Every image of the catalog states the published launch clause of its kind: an
+    // Every base image of the catalog states the published launch clause of its kind: an
     // accelerated image names the accelerator the instances it launches carry, a
-    // general-purpose one names none.
+    // general-purpose one names none. The sample image is not launched from, so it carries
+    // its own sentence instead (`tests/all/published_sample_image.rs`).
     for (name, image) in by_name(&emulator).await {
         let description = image["Description"].as_str().unwrap_or_default().to_string();
+        assert!(
+            description.starts_with("AppStream "),
+            "case {name:?}: a published description names the service it is published by, \
+             got {description:?}"
+        );
+        if is_sample_image(&name) {
+            continue;
+        }
         let expected_tail = match accelerator_of(&name) {
             Some(accelerator) => {
                 format!("for launching Graphics {accelerator} image builder instances")
@@ -185,11 +213,27 @@ async fn a_published_image_states_the_description_aws_words_for_it() {
             "case {name:?}: expected a description ending {expected_tail:?}, got \
              {description:?}"
         );
-        assert!(
-            description.starts_with("AppStream "),
-            "case {name:?}: a published description names the service it is published by, \
-             got {description:?}"
-        );
+        // The Windows release an image runs is reported in `Platform`, and the description
+        // AWS publishes for a Windows base image does not repeat it: every Windows Server
+        // family is published under the same subject, so no Windows image's description
+        // names a release.
+        if image["Platform"]
+            .as_str()
+            .is_some_and(|platform| platform.starts_with("WINDOWS"))
+        {
+            let expected = match accelerator_of(&name) {
+                Some(accelerator) => format!(
+                    "AppStream image for launching Graphics {accelerator} image builder \
+                     instances"
+                ),
+                None => format!("AppStream {GENERAL_LAUNCH_CLAUSE}"),
+            };
+            assert_eq!(
+                description, expected,
+                "case {name:?}: expected the published Windows sentence {expected:?}, \
+                 got {description:?}"
+            );
+        }
     }
 }
 

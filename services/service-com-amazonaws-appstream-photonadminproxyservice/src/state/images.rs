@@ -47,14 +47,18 @@
 //!
 //! A row carries only what the published image states: the members an account's own
 //! activity fills — the image builder that produced it, the base image it was created
-//! from, its applications, its sharing permissions, its errors — are ABSENT on a base
-//! image, and a private image record fills them.
+//! from, its sharing permissions, its errors — are ABSENT on a base image, and a private
+//! image record fills them. Its APPLICATIONS are not one of those members: what an image
+//! carries is published with the image, so the sample image — the one published image whose
+//! purpose is to ship pre-installed applications — publishes its application catalog
+//! ([`SAMPLE_IMAGE_APPLICATIONS`]), and an operating-system base image, which ships none,
+//! publishes an empty one.
 
 use std::collections::BTreeMap;
 
 use crate::ops::types::{
     Application, Image, ImagePermissions, ImageSoftwareMetadata, ImageStateChangeReason,
-    ImageVolumeConfig, ResourceError,
+    ImageVolumeConfig, ResourceError, S3Location,
 };
 
 use super::{
@@ -225,7 +229,7 @@ pub struct ImageRecord {
     pub platform: String,
     pub state_change_reason: Option<ImageStateChangeReason>,
     /// The applications the image carries; empty for an image that advertises none.
-    pub applications: Vec<Application>,
+    pub applications: Vec<ImageApplication>,
     pub created_time: ::aws_smithy_types::DateTime,
     pub public_base_image_released_date: Option<::aws_smithy_types::DateTime>,
     pub appstream_agent_version: Option<String>,
@@ -284,7 +288,11 @@ impl ImageRecord {
     }
 
     /// Render the stored record as the modelled `Image` every reader returns.
-    pub fn to_image(&self, region: &str) -> Image {
+    ///
+    /// The signer mints the time-limited URL each application's icon is fetched from
+    /// ([`ImageApplication::reported`]), so a read that reports an image's applications hands
+    /// out addresses that lead back to this emulator rather than stored ones that expired.
+    pub fn to_image(&self, region: &str, signer: &::smithy_server_runtime::UrlSigner) -> Image {
         Image {
             name: self.name.clone(),
             arn: Some(self.arn(region)),
@@ -302,7 +310,12 @@ impl ImageRecord {
             // cleared attributes, neither list is a configuration an image can be without
             // — an image with no application catalog and nothing wrong with it reports two
             // empty lists.
-            applications: Some(self.applications.clone()),
+            applications: Some(
+                self.applications
+                    .iter()
+                    .map(|application| application.reported(signer))
+                    .collect(),
+            ),
             created_time: Some(self.created_time),
             public_base_image_released_date: self.public_base_image_released_date,
             appstream_agent_version: self.appstream_agent_version.clone(),
@@ -332,6 +345,56 @@ impl ImageRecord {
                 _ => None,
             },
             appstream_recipe_release_timestamp: self.appstream_recipe_released,
+        }
+    }
+}
+
+/// One application an image carries, as the image's record holds it.
+///
+/// What an image states about an application it ships is the name it is launched by, the
+/// executable that launch runs, the directory it runs in and the icon that represents it.
+/// The URL the icon is fetched from is NOT held: `Application$IconURL` is "the URL for the
+/// application icon. This URL might be time-limited", so it is minted per read against the
+/// stored object ([`ImageApplication::reported`]), the way an account's own application
+/// reports the icon its create named ([`super::ApplicationRecord::to_application`]).
+#[derive(Debug, Clone)]
+pub struct ImageApplication {
+    /// The name the application is reported and launched under.
+    pub name: String,
+    /// "The path to the application executable in the instance"
+    /// (`Application$LaunchPath`).
+    pub launch_path: String,
+    /// The directory the application runs in, reported as the `WORKING_DIRECTORY` entry of
+    /// `Application$Metadata` ([`super::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY`]).
+    pub working_directory: String,
+    /// The object the icon the read reports an address for is stored in.
+    pub icon: S3Location,
+}
+
+impl ImageApplication {
+    /// Render the stored application as the modelled `Application` an image reports.
+    ///
+    /// The members are the ones an image publishes about an application it ships: no
+    /// application of a published image is an AppStream `Application` resource of its own,
+    /// so it carries neither an ARN nor an app block, and the description and launch
+    /// parameters a created application takes from its request are not published either.
+    pub fn reported(&self, signer: &::smithy_server_runtime::UrlSigner) -> Application {
+        Application {
+            name: Some(self.name.clone()),
+            launch_path: Some(self.launch_path.clone()),
+            icon_url: super::icon_url(signer, &self.icon),
+            // An application the image was built with is one a session can launch:
+            // `Application$Enabled` is false only for one a problem took out of service.
+            enabled: Some(true),
+            // The attributes that describe the application, keyed by the attribute names
+            // the model declares (`APPLICATION_ATTRIBUTE_VALUES` in
+            // `ops/types/shared_types.rs`) — reported as a map, so a reader never has to
+            // tell an absent map from one with no entries.
+            metadata: Some(::std::collections::HashMap::from([(
+                super::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY.to_string(),
+                self.working_directory.clone(),
+            )])),
+            ..Application::default()
         }
     }
 }
@@ -415,6 +478,146 @@ const GRAPHICS_ACCELERATORS: &[Accelerator] = &[
 /// `AppStream-` head nor an operating-system token — so the name is carried here rather
 /// than rendered from the family it belongs to.
 const SAMPLE_IMAGE_NAME: &str = "Amazon-AppStream2-Sample-Image";
+
+/// The name to display AWS publishes the sample image under: its PRODUCT name, which is
+/// [`SAMPLE_IMAGE_NAME`] without a publication date.
+///
+/// A base image is displayed under the published name it is launched by, date and all
+/// ([`PublishedImage::record`]). The sample image's name to display is the product's
+/// instead and does not move as the image is republished, so a picker that groups the
+/// catalog by name to display shows ONE sample image however many publications of it the
+/// catalog carries.
+const SAMPLE_IMAGE_DISPLAY_NAME: &str = SAMPLE_IMAGE_NAME;
+
+/// The description AWS publishes for the sample image.
+///
+/// PUBLISHED TEXT, and not the launch sentence an operating-system base image carries
+/// ([`PublishedImage::description`]): the sample image is published to be STREAMED with the
+/// applications it ships rather than to be built on, so what it states is what it carries.
+const SAMPLE_IMAGE_DESCRIPTION: &str = "AppStream sample image with sample applications installed";
+
+/// The bucket the catalog publishes the sample image's application icons in, the bucket of
+/// the `S3Location` each published application's reported `IconURL` addresses
+/// ([`ImageApplication::reported`]).
+const SAMPLE_IMAGE_ASSET_BUCKET: &str = "appstream2-sample-image-assets";
+
+/// The key prefix those icon objects are published under within that bucket.
+const SAMPLE_IMAGE_ICON_PREFIX: &str = "icons";
+
+/// One application the sample image ships, as the catalog publishes it.
+#[derive(Debug, Clone, Copy)]
+struct PublishedApplication {
+    /// The `Name` the application is published under, which is what a session launches it
+    /// by: the executable's own name, as the published applications report it.
+    name: &'static str,
+    /// The directory the application is installed in on the instance: the head of its
+    /// `Application$LaunchPath` and the directory it runs in.
+    install_directory: &'static str,
+    /// The executable within that directory the launch path ends in.
+    executable: &'static str,
+    /// The file name of the icon object the catalog publishes for the application, under
+    /// [`SAMPLE_IMAGE_ICON_PREFIX`] in [`SAMPLE_IMAGE_ASSET_BUCKET`]. Carried rather than
+    /// rendered from [`Self::name`], which is an executable name and not a file name a
+    /// published asset is addressed by.
+    icon: &'static str,
+}
+
+/// The applications AWS publishes the sample image with: a browser, a text editor, a
+/// development environment and the office suite, each installed in the image and launched
+/// from the path it was installed to.
+///
+/// PUBLISHED INVENTORY: the sample image exists to be streamed with applications already
+/// in it, so what it ships is published data of that image rather than anything an account
+/// installed — which is why the rows carry each application's own install directory and
+/// executable instead of rendering a path from its name.
+const SAMPLE_IMAGE_APPLICATIONS: &[PublishedApplication] = &[
+    PublishedApplication {
+        name: "firefox",
+        install_directory: r"C:\Program Files (x86)\Mozilla Firefox",
+        executable: "firefox.exe",
+        icon: "firefox.png",
+    },
+    PublishedApplication {
+        name: "notepad++",
+        install_directory: r"C:\Program Files\Notepad++",
+        executable: "notepad++.exe",
+        icon: "notepad-plus-plus.png",
+    },
+    PublishedApplication {
+        name: "eclipse",
+        install_directory: r"C:\Program Files\eclipse",
+        executable: "eclipse.exe",
+        icon: "eclipse.png",
+    },
+    PublishedApplication {
+        name: "soffice",
+        install_directory: LIBRE_OFFICE_DIRECTORY,
+        executable: "soffice.exe",
+        icon: "libreoffice.png",
+    },
+    PublishedApplication {
+        name: "scalc",
+        install_directory: LIBRE_OFFICE_DIRECTORY,
+        executable: "scalc.exe",
+        icon: "libreoffice-calc.png",
+    },
+    PublishedApplication {
+        name: "sdraw",
+        install_directory: LIBRE_OFFICE_DIRECTORY,
+        executable: "sdraw.exe",
+        icon: "libreoffice-draw.png",
+    },
+    PublishedApplication {
+        name: "simpress",
+        install_directory: LIBRE_OFFICE_DIRECTORY,
+        executable: "simpress.exe",
+        icon: "libreoffice-impress.png",
+    },
+    PublishedApplication {
+        name: "smath",
+        install_directory: LIBRE_OFFICE_DIRECTORY,
+        executable: "smath.exe",
+        icon: "libreoffice-math.png",
+    },
+    PublishedApplication {
+        name: "swriter",
+        install_directory: LIBRE_OFFICE_DIRECTORY,
+        executable: "swriter.exe",
+        icon: "libreoffice-writer.png",
+    },
+    PublishedApplication {
+        name: "sbase",
+        install_directory: LIBRE_OFFICE_DIRECTORY,
+        executable: "sbase.exe",
+        icon: "libreoffice-base.png",
+    },
+];
+
+/// The directory the office suite's applications are installed in, shared by every one of
+/// them because they are one installation.
+const LIBRE_OFFICE_DIRECTORY: &str = r"C:\Program Files\LibreOffice\program";
+
+/// The applications the sample image publishes, as the records a read renders.
+fn sample_applications() -> Vec<ImageApplication> {
+    SAMPLE_IMAGE_APPLICATIONS
+        .iter()
+        .map(|published| ImageApplication {
+            name: published.name.to_string(),
+            launch_path: format!(
+                "{}\\{}",
+                published.install_directory, published.executable
+            ),
+            working_directory: published.install_directory.to_string(),
+            icon: S3Location {
+                s3_bucket: SAMPLE_IMAGE_ASSET_BUCKET.to_string(),
+                s3_key: Some(format!(
+                    "{SAMPLE_IMAGE_ICON_PREFIX}/{}",
+                    published.icon
+                )),
+            },
+        })
+        .collect()
+}
 
 /// The days AWS publishes a Linux family's general-purpose base image, and its `G4dn` and
 /// `G5` accelerated images, on — `YYYY-MM-DD`, the day the published name carries as
@@ -525,6 +728,18 @@ const SAMPLE_IMAGE_RELEASES: &[&str] = &["2023-03-11", "2024-06-17"];
 /// version at all.
 const AGENT_VERSION_LATEST: &str = "LATEST";
 
+/// The subject AWS publishes EVERY Windows Server family's base images under — its
+/// general-purpose image and its accelerated ones alike.
+///
+/// PUBLISHED TEXT: the Windows release an image runs is reported in `Image$Platform`, and
+/// the description AWS publishes for a Windows base image does not repeat it, so one
+/// subject serves every Windows Server family and the only variable part of an accelerated
+/// image's sentence is the accelerator its name carries
+/// ([`PublishedImage::description`]). The Linux families are published under subjects of
+/// their own instead, each naming its distribution and release
+/// ([`PublishedOs::general_description_subject`]).
+const WINDOWS_DESCRIPTION_SUBJECT: &str = "AppStream image";
+
 /// One operating system the published catalog carries base images for.
 #[derive(Debug, Clone, Copy)]
 struct PublishedOs {
@@ -537,8 +752,9 @@ struct PublishedOs {
     ///
     /// PUBLISHED TEXT, not a rendering of [`Self::token`]: AWS words each operating system
     /// its own way (one names its distribution and its release in brackets, another spells
-    /// its name out), so the sentence cannot be generated from the platform and is carried
-    /// per operating system instead.
+    /// its name out, and every Windows Server family is published under one subject that
+    /// names no release at all — [`WINDOWS_DESCRIPTION_SUBJECT`]), so the sentence cannot be
+    /// generated from the platform and is carried per operating system instead.
     general_description_subject: &'static str,
     /// The same subject for an ACCELERATED base image of this operating system, which AWS
     /// words separately from the general-purpose one.
@@ -613,11 +829,8 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2016",
-        // PUBLISHED TEXT: AWS words this operating system's base images with the service's
-        // own name and no release in the subject, where the newer Windows Server images
-        // name their release.
-        general_description_subject: "AppStream image",
-        graphics_description_subject: "AppStream image",
+        general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
+        graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2016",
         agent_version: Some(AGENT_VERSION_LATEST),
         general_releases: WINDOWS_RELEASES,
@@ -626,8 +839,8 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2019",
-        general_description_subject: "AppStream Windows Server 2019 image",
-        graphics_description_subject: "AppStream Windows Server 2019 image",
+        general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
+        graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2019",
         agent_version: Some(AGENT_VERSION_LATEST),
         general_releases: WINDOWS_GENERAL_RELEASES,
@@ -637,8 +850,8 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2022",
-        general_description_subject: "AppStream Windows Server 2022 image",
-        graphics_description_subject: "AppStream Windows Server 2022 image",
+        general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
+        graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2022",
         agent_version: Some(AGENT_VERSION_LATEST),
         general_releases: WINDOWS_GENERAL_RELEASES,
@@ -647,8 +860,8 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     },
     PublishedOs {
         token: "WinServer2025",
-        general_description_subject: "AppStream Windows Server 2025 image",
-        graphics_description_subject: "AppStream Windows Server 2025 image",
+        general_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
+        graphics_description_subject: WINDOWS_DESCRIPTION_SUBJECT,
         platform: "WINDOWS_SERVER_2025",
         agent_version: Some(AGENT_VERSION_LATEST),
         general_releases: NEWEST_WINDOWS_GENERAL_RELEASES,
@@ -891,11 +1104,18 @@ impl PublishedImage {
 
     /// The description AWS publishes for the image: the subject its operating system is
     /// published under, and the clause stating what the image launches — an accelerated
-    /// image names the accelerator the instances it launches carry.
+    /// image names the accelerator the instances it launches carry. The sample image
+    /// carries its own published sentence instead ([`SAMPLE_IMAGE_DESCRIPTION`]): it is
+    /// published to be streamed with the applications it ships, not to be built on.
     ///
     /// The subject is the operating system's PUBLISHED text and not a rendering of its
-    /// platform or its name token ([`PublishedOs::general_description_subject`]).
+    /// platform or its name token ([`PublishedOs::general_description_subject`]), and for a
+    /// Windows Server family it names no Windows release
+    /// ([`WINDOWS_DESCRIPTION_SUBJECT`]).
     fn description(&self) -> String {
+        if self.sample {
+            return SAMPLE_IMAGE_DESCRIPTION.to_string();
+        }
         match self.accelerator {
             Some(accelerator) => format!(
                 "{} for launching Graphics {} image builder instances",
@@ -1003,9 +1223,16 @@ impl PublishedImage {
         let name = self.name();
         let (recipe_name, recipe_revision) = self.recipe();
         ImageRecord {
-            // AWS publishes the image under its own name, so the name to display for it
-            // is that name.
-            display_name: Some(name.clone()),
+            // AWS publishes a base image under its own name, so the name to display for
+            // it is that name; the sample image is displayed under its product name
+            // ([`SAMPLE_IMAGE_DISPLAY_NAME`]).
+            display_name: Some(
+                match self.sample {
+                    true => SAMPLE_IMAGE_DISPLAY_NAME,
+                    false => name.as_str(),
+                }
+                .to_string(),
+            ),
             description: Some(self.description()),
             name,
             // Every Region and every account carries the published image, so its ARN is
@@ -1015,14 +1242,23 @@ impl PublishedImage {
             base_image_arn: None,
             state: IMAGE_STATE_AVAILABLE.to_string(),
             visibility: VISIBILITY_PUBLIC.to_string(),
-            // "Indicates whether an image builder can be launched from this image":
-            // a published base image is what an image builder starts from.
-            image_builder_supported: true,
+            // "Indicates whether an image builder can be launched from this image": an
+            // image builder starts from an operating-system base image and is built up
+            // from there. The sample image is published ready to stream the applications
+            // it already carries rather than as a base to build on, so it is not one an
+            // image builder is launched from.
+            image_builder_supported: !self.sample,
             // No image builder produced it, and nothing has gone wrong with it.
             image_builder_name: None,
             platform: self.os.platform.to_string(),
             state_change_reason: None,
-            applications: Vec::new(),
+            // "The applications associated with the image": an image publishes the
+            // applications it was built with, which is the sample image's whole purpose
+            // and which an operating-system base image ships none of.
+            applications: match self.sample {
+                true => sample_applications(),
+                false => Vec::new(),
+            },
             // The image's own publish instants, which are two instants of one publication
             // and not the day its name carries ([`PublishedImage::publish_instants`]).
             created_time: created,

@@ -54,6 +54,22 @@ const AVAILABLE: &str = "AVAILABLE";
 /// `src/ops/types/shared_types.rs`: BYOL | CUSTOM | NATIVE).
 const NATIVE: &str = "NATIVE";
 
+/// The name AWS publishes its SAMPLE image under, which every publication of it carries a
+/// date after (`SAMPLE_IMAGE_NAME` in `src/state/images.rs`).
+///
+/// Shared with the other suites in this target, so every suite names the sample image once.
+pub(crate) const SAMPLE_IMAGE_NAME: &str = "Amazon-AppStream2-Sample-Image";
+
+/// Whether the published image of this name is a publication of the sample image rather
+/// than one of the operating-system base images.
+///
+/// The two publish different things: an operating-system base image is what an image
+/// builder is launched from and ships no applications, while the sample image ships the
+/// applications it was built with and is not a base to build on.
+pub(crate) fn is_sample_image(name: &str) -> bool {
+    name.starts_with(SAMPLE_IMAGE_NAME)
+}
+
 /// Every operating system this API models an image platform for
 /// (`smithy_query(query="shape", shape="PlatformType")`, generated as
 /// `PLATFORM_TYPE_VALUES` in `src/ops/types/shared_types.rs`).
@@ -207,8 +223,9 @@ async fn the_catalog_is_reported_with_the_members_a_client_picks_an_image_by() {
             );
             assert_eq!(
                 image["ImageBuilderSupported"].as_bool(),
-                Some(true),
-                "case {case:?}: an image builder launches from a base image, got {image}"
+                Some(!is_sample_image(&name)),
+                "case {case:?}: an image builder launches from a base image and not from \
+                 the sample image, got {image}"
             );
             assert_eq!(
                 image["ImageType"].as_str().unwrap_or_default(),
@@ -265,15 +282,24 @@ async fn the_catalog_is_reported_with_the_members_a_client_picks_an_image_by() {
 
             // The applications an image carries and the errors it has are reported as a
             // list that is PRESENT and empty when there are none: neither is a
-            // configuration an image can be without.
-            for member in ["ImageErrors", "Applications"] {
-                assert_eq!(
-                    image[member].as_array().map(Vec::len),
-                    Some(0),
-                    "case {case:?}: {member} is reported empty on a published image, \
-                     got {image}"
-                );
-            }
+            // configuration an image can be without. An operating-system base image ships
+            // no applications; the sample image publishes the ones it was built with.
+            assert_eq!(
+                image["ImageErrors"].as_array().map(Vec::len),
+                Some(0),
+                "case {case:?}: ImageErrors is reported empty on a published image, \
+                 got {image}"
+            );
+            let applications = image["Applications"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or_else(|| panic!("case {case:?}: Applications is a list, got {image}"));
+            assert_eq!(
+                applications > 0,
+                is_sample_image(&name),
+                "case {case:?}: only the sample image publishes applications, \
+                 got {applications} of them"
+            );
 
             // The name is one a fleet or image builder can be launched with: `ImageName`'s
             // pattern is `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$`

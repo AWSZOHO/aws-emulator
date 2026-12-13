@@ -257,11 +257,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "NextToken is not a pagination token this service issued",
                 )
             })?;
+        let signer = ctx.url_signer();
         let images: Vec<Image> = page
             .names
             .iter()
             .filter_map(|name| state.images.get(name))
-            .map(|record| record.to_image(&region))
+            .map(|record| record.to_image(&region, &signer))
             .collect();
 
         Ok(DescribeImagesOutput {

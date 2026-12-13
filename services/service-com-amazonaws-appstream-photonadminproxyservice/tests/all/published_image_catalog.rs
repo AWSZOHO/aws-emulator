@@ -30,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::images::{
-    catalog as published_catalog, describe, image_arn, published_image_arn, walk,
+    catalog as published_catalog, describe, image_arn, is_sample_image, published_image_arn, walk,
+    SAMPLE_IMAGE_NAME,
 };
 use crate::refusal_messages::{not_found_sentence, refusal};
 use crate::stack_fleet_lifecycle::Emulator;
@@ -67,10 +68,6 @@ const GRAPHICS_FAMILIES: &[&str] = &["Graphics G4", "Graphics G5", "Graphics G6"
 /// The general-purpose families of that same enumeration — the ones a non-accelerated
 /// image serves.
 const GENERAL_FAMILIES: &[&str] = &["General Purpose", "Compute Optimized", "Memory Optimized"];
-
-/// The name AWS publishes its sample image under, which is not the base-image naming the
-/// other published images carry (`SAMPLE_IMAGE_NAME` in `src/state/images.rs`).
-const SAMPLE_IMAGE_NAME: &str = "Amazon-AppStream2-Sample-Image";
 
 /// The catalog as a client reads it: every published image the sibling suite's whole-catalog
 /// read reports (`crate::images::catalog`), keyed by its `Name` so a row can look one up.
@@ -185,10 +182,17 @@ async fn the_catalog_carries_a_published_image_for_every_platform_and_instance_f
                     || ['_', '.', '-'].contains(&letter)),
             "case {case:?}: the name must be one a fleet can name"
         );
+        // AWS publishes a base image under its own name, so its name to display is that
+        // name; the sample image is displayed under its product name instead, which stays
+        // the same as the image is republished.
+        let expected_display_name = match is_sample_image(name) {
+            true => SAMPLE_IMAGE_NAME,
+            false => name.as_str(),
+        };
         assert_eq!(
             image["DisplayName"].as_str(),
-            Some(name.as_str()),
-            "case {case:?}: AWS publishes the image under its own name, got {image}"
+            Some(expected_display_name),
+            "case {case:?}: expected DisplayName {expected_display_name:?}, got {image}"
         );
         assert_eq!(
             image["Visibility"].as_str(),
