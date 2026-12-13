@@ -24,6 +24,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator};
+use crate::read_members_the_service_resolves::poll_until_stopped;
 use crate::training_job_admission::{image_specification, training_body};
 
 /// Long enough to pass `state::TRAINING_JOB_STOPS_AFTER` (300 ms).
@@ -189,14 +190,10 @@ async fn stopping_a_running_job_moves_it_to_stopping_then_stopped() {
              job is Stopping, got {stopping:?}"
         );
 
-        tokio::time::sleep(PAST_STOP_DUE).await;
-
-        let (status, after) = describe(&emulator, row.region, row.name).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected the read after the stop fell due to answer 200, \
-             got {status} with {after:?}"
-        );
+        // Wait for the CONDITION — the job reaching the terminal status the stop owes it —
+        // rather than for a fixed time (`crate::read_members_the_service_resolves` owns the
+        // one poll this crate's suites share for it).
+        let after = poll_until_stopped(&emulator, row.region, row.name).await;
         assert_eq!(
             (
                 str_field(&after, "TrainingJobStatus"),
@@ -224,8 +221,9 @@ async fn stopping_a_running_job_moves_it_to_stopping_then_stopped() {
             "case {case:?}: expected TrainingEndTime {end_time} at or after CreationTime \
              {creation_time}, got {after:?}"
         );
-        assert!(
-            after.get("FinalMetricDataList").is_none(),
+        assert_eq!(
+            after.get("FinalMetricDataList"),
+            Some(&json!([])),
             "case {case:?}: expected no metric reported for a run the caller cut short, \
              got {after:?}"
         );

@@ -215,20 +215,39 @@ pub const TRAINING_SECONDARY_STATUS_STOPPED: &str = "Stopped";
 /// `StoppingCondition$MaxRuntimeInSeconds` ends in.
 pub const TRAINING_SECONDARY_STATUS_MAX_RUNTIME_EXCEEDED: &str = "MaxRuntimeExceeded";
 
+/// `TrainingInputMode`'s member whose data is "streamed directly from Amazon S3 to the
+/// container" with "file system access to the data" (`TrainingInputMode`'s model doc).
+pub const TRAINING_INPUT_MODE_FAST_FILE: &str = "FastFile";
+
+/// Whether a channel reads its data in FAST FILE mode, which is the mode the channel RUNS
+/// in: its own `InputMode` when it states one, and otherwise the mode of the algorithm
+/// specification it belongs to ("If you don't set a value for InputMode, SageMaker uses the
+/// value set for TrainingInputMode", `Channel$InputMode`).
+///
+/// One reading for every read that reports it — a training job's own channels and the
+/// channels of the definition a tuning job launches from — so one channel answers alike
+/// whichever job reported it.
+#[must_use]
+pub fn reads_in_fast_file_mode(channel_mode: Option<&str>, specification_mode: Option<&str>) -> bool {
+    channel_mode.or(specification_mode) == Some(TRAINING_INPUT_MODE_FAST_FILE)
+}
+
 /// "A detailed description of the progress within a secondary status"
 /// (`SecondaryStatusTransition$StatusMessage`): what the history says beside each
 /// `SecondaryStatus` a training job has been in.
 ///
-/// Every message is the model's OWN words for that status — the one
-/// `SecondaryStatusTransition$StatusMessage` lists as its example for `Starting` and for
-/// `Training`, and otherwise the sentence `DescribeTrainingJob$SecondaryStatus` describes the
-/// status with — so the history describes the progress the status itself names. `Failed`
-/// has none of its own: "the reason for the failure is returned in the `FailureReason`
-/// field", which is what the history carries beside it.
+/// The service words each status with ONE fixed sentence, which a history of the same status
+/// carries whenever a job passes through it. The sentences for the statuses a stop takes a job
+/// through are the recorded service's own; the rest are the model's words for that status — the
+/// one `SecondaryStatusTransition$StatusMessage` lists as its example for `Training`, and
+/// otherwise the sentence `DescribeTrainingJob$SecondaryStatus` describes the status with — so
+/// the history describes the progress the status itself names. `Failed` has none of its own:
+/// "the reason for the failure is returned in the `FailureReason` field", which is what the
+/// history carries beside it.
 #[must_use]
 pub fn training_status_message(status: &str) -> Option<&'static str> {
     match status {
-        TRAINING_SECONDARY_STATUS_STARTING => Some("Starting the training job."),
+        TRAINING_SECONDARY_STATUS_STARTING => Some("Starting the training job"),
         TRAINING_SECONDARY_STATUS_DOWNLOADING => {
             Some("Data is being downloaded to the ML storage volumes.")
         }
@@ -239,8 +258,8 @@ pub fn training_status_message(status: &str) -> Option<&'static str> {
             Some("Training is complete and the model artifacts are being uploaded to the S3 location.")
         }
         TRAINING_SECONDARY_STATUS_COMPLETED => Some("The training job has completed."),
-        TRAINING_SECONDARY_STATUS_STOPPING => Some("Stopping the training job."),
-        TRAINING_SECONDARY_STATUS_STOPPED => Some("The training job has stopped."),
+        TRAINING_SECONDARY_STATUS_STOPPING => Some("Stopping the training job"),
+        TRAINING_SECONDARY_STATUS_STOPPED => Some("Training job stopped"),
         TRAINING_SECONDARY_STATUS_MAX_RUNTIME_EXCEEDED => {
             Some("The job stopped because it exceeded the maximum allowed runtime.")
         }
@@ -846,6 +865,15 @@ impl TrainingJob {
         self.pending_checkpoints = Vec::new();
         self.last_modified_time = now;
         self.ends_at = now + TRAINING_JOB_STOPS_AFTER;
+        // `Stopping` is a status the job IS IN, so the history records it like every other
+        // stage the job entered: the stages its run had still to reach are abandoned with the
+        // run itself, and the stop is entered after the ones it did reach.
+        self.phases.truncate(self.entered.min(self.phases.len()));
+        self.phases.push(TrainingPhase {
+            status: TRAINING_SECONDARY_STATUS_STOPPING.to_string(),
+            starts_at: now,
+        });
+        self.entered = self.phases.len();
     }
 
     /// "The training time in seconds" (`DescribeTrainingJob$TrainingTimeInSeconds`): the
@@ -942,12 +970,10 @@ impl TrainingJob {
     pub fn secondary_status_transitions(&self) -> Vec<SecondaryStatusTransition> {
         let entered = &self.phases[..self.entered.min(self.phases.len())];
         // When the job left the last stage it entered: the instant the clock materialised its
-        // terminal status once it has one, and the instant the stop was recorded while one is
-        // in flight. The windows the history reports are the ones the stages were REVEALED
-        // over, so each of them ends where a poller would have found the next one.
-        let left_last = self
-            .settled_at
-            .or_else(|| self.is_stopping().then_some(self.last_modified_time));
+        // terminal status, once it has one. The windows the history reports are the ones the
+        // stages were REVEALED over, so each of them ends where a poller would have found the
+        // next one, and the stage a job is still in is open-ended.
+        let left_last = self.settled_at;
         let mut transitions: Vec<SecondaryStatusTransition> = entered
             .iter()
             .enumerate()
@@ -1118,6 +1144,19 @@ impl HyperParameterTuningJob {
     #[must_use]
     pub fn reported_run(&self) -> Option<&crate::state::TuningRunResult> {
         self.is_terminal().then_some(self.run.as_ref()).flatten()
+    }
+
+    /// "The wall clock runtime in seconds used by your hyperparameter tuning job"
+    /// (`HyperParameterTuningJobConsumedResources$RuntimeInSeconds`): the span from the
+    /// instant the job was created to the instant its work ended, and to `now` for a job whose
+    /// work is still going — the wall clock a caller watching the job would measure. Rounded
+    /// up to whole seconds, like every other runtime this service reports.
+    #[must_use]
+    pub fn runtime_in_seconds(&self, now: SystemTime) -> i32 {
+        crate::state::whole_seconds_between(
+            timestamp(self.creation_time),
+            timestamp(self.end_time.unwrap_or(now)),
+        )
     }
 
     /// Record that the caller asked this job to stop: it moves to `Stopping` now, and the

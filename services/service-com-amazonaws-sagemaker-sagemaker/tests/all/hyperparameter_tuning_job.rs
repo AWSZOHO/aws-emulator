@@ -440,11 +440,21 @@ async fn a_tuning_job_ends_in_the_status_its_launched_training_jobs_produced() {
     assert!(
         settled.get("BestTrainingJob").is_none()
             && settled.get("OverallBestTrainingJob").is_none()
-            && settled.get("TuningJobCompletionDetails").is_none()
-            && settled.get("ConsumedResources").is_none(),
-        "case {name:?}: no training job evaluated the objective metric, so no best job, \
-         completion detail or consumed resource may be reported, got {settled}"
+            && settled.get("TuningJobCompletionDetails").is_none(),
+        "case {name:?}: no training job evaluated the objective metric, so no best job or \
+         completion detail may be reported, got {settled}"
     );
+    // The resources the job consumed are reported whatever its children produced: the wall
+    // clock it ran for, and the seconds the training jobs it launched are billed for.
+    let consumed = settled
+        .get("ConsumedResources")
+        .unwrap_or_else(|| panic!("case {name:?}: ConsumedResources in {settled}"));
+    for member in ["RuntimeInSeconds", "BillableTimeInSeconds"] {
+        assert!(
+            consumed.get(member).and_then(Value::as_i64).is_some_and(|seconds| seconds >= 0),
+            "case {name:?}: {member} counts the job's own work, got {consumed:?}"
+        );
+    }
     assert_eq!(
         str_field(&settled, "HyperParameterTuningJobArn"),
         arn,

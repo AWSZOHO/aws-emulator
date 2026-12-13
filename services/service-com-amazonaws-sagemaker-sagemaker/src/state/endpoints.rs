@@ -639,6 +639,35 @@ pub fn unsupported_instance_type_refusal<'variants>(
     })
 }
 
+/// The ML instance type the fleet `endpoint_name` runs its variant `variant_name` on, and
+/// `None` when this store holds no endpoint of that name, no configuration behind it, or
+/// no such variant naming an instance type.
+///
+/// `InferenceComponentPlacementStatus$InstanceType` is "The instance type that the
+/// inference component is placed on": a component's copies run on the instances of the
+/// endpoint variant HOSTING them, so the type is the one that variant's production
+/// configuration names, read from the fleet rather than snapshotted on the component.
+/// `variant_name` of `None` selects a single-variant fleet's only variant — a component
+/// that names none is placed by SageMaker, and such a fleet leaves one choice.
+#[must_use]
+pub fn variant_instance_type(
+    endpoints: &BTreeMap<String, Endpoint>,
+    endpoint_configs: &BTreeMap<String, EndpointConfig>,
+    endpoint_name: &str,
+    variant_name: Option<&str>,
+) -> Option<String> {
+    let endpoint = endpoints.get(endpoint_name)?;
+    let variants = &endpoint_configs.get(&endpoint.config_name)?.production_variants;
+    let variant = match variant_name {
+        Some(name) => variants.iter().find(|variant| variant.variant_name == name)?,
+        None => match variants.as_slice() {
+            [only] => only,
+            _ => return None,
+        },
+    };
+    variant.instance_type.clone()
+}
+
 /// Materialise the `Creating` -> `InService` transition the clock already owes a
 /// resource that carries one.
 ///

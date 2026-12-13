@@ -103,6 +103,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The members this read answers with that the on-disk model does not declare, declared in
+// the module the generator does not write (`crate::state::types_local`), so a model
+// update's rewrite of `types/mod.rs` cannot drop them.
+#[allow(unused_imports)]
+use crate::state::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -159,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribeImageVersion<Eng>
 {
     type Input = DescribeImageVersionInput;
-    type Output = DescribeImageVersionOutput;
+    type Output = DescribeImageVersionRecordedOutput;
     type Error = DescribeImageVersionError;
 
     const NAME: &'static str = "DescribeImageVersion";
@@ -253,10 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let output = DescribeImageVersionOutput {
             base_image: Some(version.base_image.clone()),
-            // `ContainerImage` is the registry path the service RESOLVED the base image
-            // to. This emulator resolves nothing in a registry, so the member is omitted
-            // rather than echoing `BaseImage` back as if it had been resolved.
-            container_image: None,
+            // The registry path the service RESOLVED the base image to, pinned to the
+            // content digest the registry holding it reported when the version was created
+            // (`crate::state::ImageVersion::container_image`).
+            container_image: Some(version.container_image.clone()),
             creation_time: Some(crate::state::timestamp(version.creation_time)),
             failure_reason: version.failure_reason.clone(),
             image_arn: Some(version.image_arn.clone()),
@@ -274,6 +279,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let version_arn = version.arn.clone();
         drop(store);
+
+        // The two members this read answers with that the on-disk model does not declare
+        // (`crate::state::types_local::recorded_read_members` for how such a member reaches
+        // the wire), both read off what the version IS rather than echoed from a request:
+        // `OverrideAliasImageVersion` is false because a create that would have taken an
+        // alias another version of the image already holds is refused rather than allowed to
+        // override it (`crate::ops::create_image_version`), and `SociImage` is false because
+        // nothing here builds a SOCI index for an image.
+        let output = DescribeImageVersionRecordedOutput::new(output, false, false);
 
         if settled {
             // The transition is a state change, so it leaves the same record a create

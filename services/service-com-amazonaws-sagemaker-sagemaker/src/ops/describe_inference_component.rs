@@ -205,6 +205,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let mut store = state.lock();
+        // WHERE this component's copies are placed: on the instances of the endpoint
+        // variant hosting it, whose instance type is read from that fleet
+        // (`crate::state::variant_instance_type`) before the component is reached for the
+        // write below. A specification may name an instance type of its own, and that one
+        // wins where it does.
+        let hosting_instance_type = store
+            .inference_components
+            .get(&input.inference_component_name)
+            .and_then(|component| {
+                crate::state::variant_instance_type(
+                    &store.endpoints,
+                    &store.endpoint_configs,
+                    &component.endpoint_name,
+                    component.variant_name.as_deref(),
+                )
+            });
         let Some(component) = store
             .inference_components
             .get_mut(&input.inference_component_name)
@@ -232,12 +248,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // all of them once the placement the clock owed has happened, and the count that
         // was already placed while a deployment is in flight.
         //
-        // `PlacementStatus` is per INSTANCE TYPE, so it is reported only where this
-        // emulator can state it without inventing a distribution: when the
-        // specifications name exactly one distinct instance type, every current copy
-        // sits on it. Several distinct types means the copies are split across them in a
-        // way nothing here places, and none at all leaves nothing to key the entry on
-        // (the list is `len 1..`), so the member is omitted in both cases.
+        // `PlacementStatus` is per INSTANCE TYPE: the copies run on the instances of the
+        // specification's own instance type where it names one, and otherwise on the
+        // instances of the endpoint variant hosting them. Several distinct types across
+        // the specifications means the copies are split in a way nothing here places, and
+        // no type at all leaves nothing to key the entry on (the list is `len 1..`), so
+        // the member is omitted in both cases.
         let runtime_config = component.runtime_config.as_ref().map(|runtime| {
             let current = component.current_copy_count;
             let instance_types: ::std::collections::BTreeSet<&str> = component
@@ -245,15 +261,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .filter_map(|specification| specification.instance_type.as_deref())
                 .collect();
-            let placement = match instance_types.iter().copied().next() {
-                Some(instance_type) if instance_types.len() == 1 => {
-                    Some(vec![InferenceComponentPlacementStatus {
-                        instance_type: instance_type.to_string(),
-                        current_copy_count: current,
-                    }])
-                }
-                _ => None,
+            let placed_on = match instance_types.iter().copied().next() {
+                Some(instance_type) if instance_types.len() == 1 => Some(instance_type),
+                Some(_) => None,
+                None => hosting_instance_type.as_deref(),
             };
+            let placement = placed_on.map(|instance_type| {
+                vec![InferenceComponentPlacementStatus {
+                    instance_type: instance_type.to_string(),
+                    current_copy_count: current,
+                }]
+            });
             InferenceComponentRuntimeConfigSummary {
                 desired_copy_count: Some(runtime.copy_count),
                 current_copy_count: Some(current),

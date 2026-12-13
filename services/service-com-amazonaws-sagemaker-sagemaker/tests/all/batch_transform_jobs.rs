@@ -324,12 +324,12 @@ async fn describe_transform_job_replays_what_create_stored_with_documented_defau
     ];
 
     // Members the service stores and reports verbatim: present in the request means
-    // present and equal in the answer, absent means absent.
+    // present and equal in the answer, absent means absent. `TransformOutput` and
+    // `DataProcessing` are checked below instead: the service resolves a documented value on
+    // each of them.
     let echoed = [
-        "TransformOutput",
         "TransformResources",
         "DataCaptureConfig",
-        "DataProcessing",
         "ExperimentConfig",
         "ModelClientConfig",
         "Environment",
@@ -381,6 +381,44 @@ async fn describe_transform_job_replays_what_create_stored_with_documented_defau
             Some(&expected_input),
             "case {case}: TransformInput, got {:?}",
             described.get("TransformInput")
+        );
+
+        // `TransformOutput` is replayed with the member whose documented fallback is "no key
+        // of the caller's": "If you don't provide a KMS key ID, Amazon SageMaker uses the
+        // default KMS key for Amazon S3 for your role's account" (`TransformOutput$KmsKeyId`,
+        // `@length 0..`), which the service states as the empty value rather than by leaving
+        // the member out. `DataProcessing` is replayed with the documented default of each of
+        // its members, and is reported for a job that named none at all: "accept the default
+        // value `$`" (`InputFilter`), "leave the default value, `$`" (`OutputFilter`) and
+        // "The default value is `None`" (`JoinSource`).
+        let mut expected_output = body["TransformOutput"].clone();
+        if expected_output.get("KmsKeyId").is_none() {
+            expected_output["KmsKeyId"] = json!("");
+        }
+        assert_eq!(
+            described.get("TransformOutput"),
+            Some(&expected_output),
+            "case {case}: TransformOutput, got {:?}",
+            described.get("TransformOutput")
+        );
+        let mut expected_processing = body
+            .get("DataProcessing")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        for (member, default) in [
+            ("InputFilter", "$"),
+            ("OutputFilter", "$"),
+            ("JoinSource", "None"),
+        ] {
+            if expected_processing.get(member).is_none() {
+                expected_processing[member] = json!(default);
+            }
+        }
+        assert_eq!(
+            described.get("DataProcessing"),
+            Some(&expected_processing),
+            "case {case}: DataProcessing, got {:?}",
+            described.get("DataProcessing")
         );
 
         // "The default value is 6 MB" (`CreateTransformJob$MaxPayloadInMB`), and
@@ -563,8 +601,12 @@ async fn a_duplicate_transform_job_name_is_refused_and_the_stored_job_survives()
             "case {case}: the stored job must be untouched, got {described:?}"
         );
         assert_eq!(
-            described.get("TransformOutput"),
-            first.get("TransformOutput"),
+            described
+                .get("TransformOutput")
+                .and_then(|output| output.get("S3OutputPath")),
+            first
+                .get("TransformOutput")
+                .and_then(|output| output.get("S3OutputPath")),
             "case {case}: the stored job's TransformOutput must be untouched, got {described:?}"
         );
     }

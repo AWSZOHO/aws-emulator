@@ -489,6 +489,14 @@ async fn describe_image_version_replays_every_stored_member() {
                     "case {case}: VendorGuidance defaults to NOT_PROVIDED, got {:?}",
                     described.get(member)
                 ),
+                // "Indicates Horovod compatibility": a create that declares none declares
+                // the version not compatible, which the service states as `false`.
+                None if member == "Horovod" => assert_eq!(
+                    described.get(member).and_then(Value::as_bool),
+                    Some(false),
+                    "case {case}: Horovod defaults to false, got {:?}",
+                    described.get(member)
+                ),
                 None => assert!(
                     described.get(member).is_none(),
                     "case {case}: {member} was not sent, so it must be absent, got {:?}",

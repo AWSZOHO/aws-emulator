@@ -29,11 +29,12 @@ use serde_json::{json, Value};
 
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};
 
-/// Long enough to pass `state::TRAINING_JOB_ENDS_AFTER`, whatever that span is.
-const PAST_ENDS_DUE: Duration =
-    service_com_amazonaws_sagemaker_sagemaker::state::TRAINING_JOB_ENDS_AFTER
-        .saturating_mul(2)
-        .saturating_add(Duration::from_millis(100));
+/// How long a poll below gives the clock to settle a training job: far longer than the span
+/// the state gives a job's work, so a loaded host still settles well inside it.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
+
+/// How often such a poll looks again. Only the loop's condition decides when it stops.
+const SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The region every request below signs for, so a minted ARN is comparable to one the
 /// test builds.
@@ -193,7 +194,6 @@ async fn an_accepted_training_job_reads_back_through_describe() {
             "TrainingStartTime",
             "TrainingTimeInSeconds",
             "BillableTimeInSeconds",
-            "FinalMetricDataList",
             "FailureReason",
         ] {
             assert!(
@@ -201,6 +201,15 @@ async fn an_accepted_training_job_reads_back_through_describe() {
                 "case {case:?}: {absent} must be absent while nothing ran, got {described}"
             );
         }
+        // The measurements themselves are a LIST, which a read reports for every job: a job
+        // whose run has emitted no metric reports it empty rather than leaving it out, so a
+        // client that iterates it reads a list either way.
+        assert_eq!(
+            described.get("FinalMetricDataList"),
+            Some(&json!([])),
+            "case {case:?}: FinalMetricDataList must be empty while nothing ran, got \
+             {described}"
+        );
         // Every request member the describe models is replayed from the store. The
         // members the SERVICE supplies on top of the request (the channel and output
         // defaults, the switches, the profiling status, the status history, and the members
@@ -312,10 +321,8 @@ async fn the_clock_settles_a_training_job_into_its_terminal_status() {
         )
         .await;
 
-    tokio::time::sleep(PAST_ENDS_DUE).await;
-    let settled = emulator
-        .ok("DescribeTrainingJob", &json!({ "TrainingJobName": name }))
-        .await;
+    // Wait for the CONDITION — the job leaving `InProgress` — rather than for a fixed time.
+    let settled = poll_until_the_job_settles(&emulator, name).await;
     assert_eq!(
         (
             str_field(&settled, "TrainingJobStatus"),
@@ -346,8 +353,9 @@ async fn the_clock_settles_a_training_job_into_its_terminal_status() {
         "case settled: a failed run reports the location it would have written to, got \
          {settled}"
     );
-    assert!(
-        settled.get("FinalMetricDataList").is_none(),
+    assert_eq!(
+        settled.get("FinalMetricDataList"),
+        Some(&json!([])),
         "case settled: a failed run reports no metric it did not measure, got {settled}"
     );
 
@@ -359,6 +367,32 @@ async fn the_clock_settles_a_training_job_into_its_terminal_status() {
         reread, settled,
         "case settled: a settled job must read back identically, got {reread}"
     );
+}
+
+/// Poll `DescribeTrainingJob` for `name` until the job reaches a status nothing leaves on
+/// its own, answering that last read.
+///
+/// The wait is on the CONDITION rather than on a span: the loop looks again until the clock
+/// has settled the job, or until a deadline far longer than the span the state gives a job's
+/// work has passed.
+async fn poll_until_the_job_settles(emulator: &Emulator, name: &str) -> Value {
+    /// The `TrainingJobStatus` members nothing leaves on its own.
+    const TERMINAL: [&str; 3] = ["Completed", "Failed", "Stopped"];
+
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let described = emulator
+            .ok("DescribeTrainingJob", &json!({ "TrainingJobName": name }))
+            .await;
+        if TERMINAL.contains(&str_field(&described, "TrainingJobStatus").as_str()) {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the training job {name} must reach a terminal status, last read {described}"
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
 }
 
 /// RULE: `AlgorithmSpecification` names the training algorithm EXACTLY ONCE — by a

@@ -244,10 +244,9 @@ use super::types::*;
 #[allow(unused_imports)]
 use crate::state::types_local::*;
 
-/// The `TrainingInputMode` whose data is streamed from Amazon S3 with file system access to
-/// it, as that modelled enum spells it
-/// (`smithy_query(query="shape",shape="TrainingInputMode")`: `Pipe` | `File` | `FastFile`).
-const FAST_FILE_INPUT_MODE: &str = "FastFile";
+// The `TrainingInputMode` whose data is streamed from Amazon S3 with file system access to
+// it is read through the ONE reading of that question every job's channels are reported by
+// (`crate::state::reads_in_fast_file_mode`).
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -404,9 +403,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the record holds — so it says exactly what the job's own status and
             // `FailureReason` say.
             secondary_status_transitions: Some(job.secondary_status_transitions()),
-            // What the run MEASURED over the channels it read, once it reported it.
-            final_metric_data_list: (!job.final_metrics.is_empty())
-                .then(|| job.final_metrics.clone()),
+            // What the run MEASURED over the channels it read: the metrics it reported, and
+            // an EMPTY list for a job whose run emitted none — a client that iterates the
+            // list reads one for every job rather than telling "no metrics" from "not
+            // reported".
+            final_metric_data_list: Some(job.final_metrics.clone()),
             // A debugger or profiler rule is evaluated against a running job; none ran.
             debug_rule_evaluation_statuses: None,
             profiler_rule_evaluation_statuses: None,
@@ -493,14 +494,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "SageMaker streams data directly from S3 to the container … and provides file
             // system access to the data" (`TrainingInputMode`) — which is exactly the mode
             // the channel runs in: its own `InputMode` when it states one, and otherwise the
-            // specification's ("If you don't set a value for InputMode, SageMaker uses the
-            // value set for TrainingInputMode", `Channel$InputMode`).
-            let mode = channel
-                .modelled
-                .input_mode
-                .clone()
-                .or_else(|| training_input_mode.clone());
-            channel.enable_ffm = Some(mode.as_deref() == Some(FAST_FILE_INPUT_MODE));
+            // specification's (`crate::state::reads_in_fast_file_mode`).
+            channel.enable_ffm = Some(crate::state::reads_in_fast_file_mode(
+                channel.modelled.input_mode.as_deref(),
+                training_input_mode.as_deref(),
+            ));
         }
         if let Some(config) = output.output_data_config.as_mut() {
             // The run UPLOADS the model it fitted, as the archive `ModelArtifacts`

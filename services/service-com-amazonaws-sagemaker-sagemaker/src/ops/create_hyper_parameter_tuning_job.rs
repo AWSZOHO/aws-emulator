@@ -848,8 +848,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.hyper_parameter_tuning_job_name.clone(),
                 arn: arn.clone(),
                 config: input.hyper_parameter_tuning_job_config.clone(),
-                training_job_definition: input.training_job_definition.clone(),
-                training_job_definitions: input.training_job_definitions.clone(),
+                // The definitions the job LAUNCHES FROM: the request's, with what SageMaker
+                // itself resolves on them filled in
+                // (`crate::state::materialise_tuning_job_definition`), so the stored job is
+                // what its children run and every reader replays one resolution.
+                training_job_definition: input.training_job_definition.clone().map(
+                    |mut definition| {
+                        crate::state::materialise_tuning_job_definition(
+                            &mut definition,
+                            &input.hyper_parameter_tuning_job_config,
+                        );
+                        definition
+                    },
+                ),
+                training_job_definitions: input.training_job_definitions.clone().map(|list| {
+                    list.into_iter()
+                        .map(|mut definition| {
+                            crate::state::materialise_tuning_job_definition(
+                                &mut definition,
+                                &input.hyper_parameter_tuning_job_config,
+                            );
+                            definition
+                        })
+                        .collect()
+                }),
                 warm_start_config: input.warm_start_config.clone(),
                 autotune: input.autotune.clone(),
                 // SageMaker sets the status to `InProgress` when it accepts the job; the

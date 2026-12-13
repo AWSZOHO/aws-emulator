@@ -2058,15 +2058,10 @@ async fn an_inference_component_round_trips_through_describe_for_every_specifica
         }
     }
 
-    tokio::time::sleep(PAST_IN_SERVICE_DUE).await;
-
     for (case, name, body) in &created {
-        let settled = emulator
-            .ok(
-                "DescribeInferenceComponent",
-                &json!({ "InferenceComponentName": name }),
-            )
-            .await;
+        // Wait for the CONDITION — the placement the clock owes — rather than for a fixed
+        // time.
+        let settled = poll_until_component_is_placed(&emulator, case, name).await;
         assert_eq!(
             str_field(&settled, "InferenceComponentStatus"),
             "InService",
@@ -2095,9 +2090,12 @@ async fn an_inference_component_round_trips_through_describe_for_every_specifica
                 Some(desired),
                 "case {case}: every requested copy is current once placed, got {runtime:?}"
             );
-            // `PlacementStatus` is keyed by instance type, so it is reported exactly
-            // when the specifications name ONE distinct type — then every current copy
-            // sits on it. Several distinct types, or none, leave the member out.
+            // `PlacementStatus` is keyed by instance type: the copies run on the
+            // specifications' own instance type where they name exactly ONE distinct type,
+            // and otherwise on the instances of the endpoint variant hosting them — which
+            // every endpoint this suite stands up runs on `ml.m5.large`
+            // (`one_variant_config`). Several distinct types leave the member out, because
+            // nothing here splits copies across them.
             let mut instance_types: Vec<String> = match (
                 body.get("Specification"),
                 body.get("Specifications").and_then(Value::as_array),
@@ -2117,11 +2115,17 @@ async fn an_inference_component_round_trips_through_describe_for_every_specifica
             };
             instance_types.sort();
             instance_types.dedup();
+            // The type the copies are PLACED on, which is the hosting variant's where the
+            // specifications name none of their own.
+            let placed_on: Vec<String> = match instance_types.len() {
+                0 => vec!["ml.m5.large".to_string()],
+                1 => instance_types,
+                _ => Vec::new(),
+            };
             match runtime.get("PlacementStatus").and_then(Value::as_array) {
-                None => assert_ne!(
-                    instance_types.len(),
-                    1,
-                    "case {case}: {instance_types:?} is one instance type, so a placement \
+                None => assert!(
+                    placed_on.is_empty(),
+                    "case {case}: the copies are placed on {placed_on:?}, so a placement \
                      status is owed, got {runtime:?}"
                 ),
                 Some(placements) => {
@@ -2130,9 +2134,9 @@ async fn an_inference_component_round_trips_through_describe_for_every_specifica
                         .map(|placement| str_field(placement, "InstanceType"))
                         .collect();
                     assert_eq!(
-                        reported, instance_types,
-                        "case {case}: the placement status names the one instance type the \
-                         specifications named, got {runtime:?}"
+                        reported, placed_on,
+                        "case {case}: the placement status names the instance type the copies \
+                         are placed on, got {runtime:?}"
                     );
                     for placement in placements {
                         assert_eq!(
@@ -2144,6 +2148,38 @@ async fn an_inference_component_round_trips_through_describe_for_every_specifica
                 }
             }
         }
+    }
+}
+
+/// Poll `DescribeInferenceComponent` for `name` until the component reports `InService`,
+/// answering that last read.
+///
+/// The wait is on the CONDITION rather than on a span: the loop looks again until the clock
+/// has placed the component's copies, or until a deadline far longer than the span the state
+/// gives that placement has passed.
+async fn poll_until_component_is_placed(emulator: &Emulator, case: &str, name: &str) -> Value {
+    /// Far longer than the span the state gives the placement, so a loaded host still
+    /// settles well inside it.
+    const PLACED_DEADLINE: Duration = Duration::from_secs(120);
+    /// How often the poll looks again. Only the loop's condition decides when it stops.
+    const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+    let deadline = std::time::Instant::now() + PLACED_DEADLINE;
+    loop {
+        let described = emulator
+            .ok(
+                "DescribeInferenceComponent",
+                &json!({ "InferenceComponentName": name }),
+            )
+            .await;
+        if str_field(&described, "InferenceComponentStatus") == "InService" {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case}: the component {name} must be placed, last read {described:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 

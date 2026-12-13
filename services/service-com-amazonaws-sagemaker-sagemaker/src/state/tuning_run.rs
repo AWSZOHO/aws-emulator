@@ -176,6 +176,95 @@ impl TuningRunResult {
         )
         .unwrap_or(i32::MAX)
     }
+
+    /// The seconds the training jobs this run launched are BILLED for: the sum of the spans
+    /// each child's own run covered, each rounded UP to whole seconds the way a training job
+    /// reports its own billable time (`DescribeTrainingJob$BillableTimeInSeconds`). A child
+    /// whose run reported no span contributes nothing.
+    #[must_use]
+    pub fn billable_time_in_seconds(&self) -> i32 {
+        self.children
+            .iter()
+            .filter_map(|child| {
+                Some(whole_seconds_between(
+                    child.training_start_time?,
+                    child.training_end_time?,
+                ))
+            })
+            .fold(0_i32, i32::saturating_add)
+    }
+}
+
+/// The span from `from` to `to` as the whole seconds AWS reports a runtime in: rounded UP,
+/// and zero for a pair that covers no span at all.
+#[must_use]
+pub fn whole_seconds_between(
+    from: ::aws_smithy_types::DateTime,
+    to: ::aws_smithy_types::DateTime,
+) -> i32 {
+    let nanos = (i128::from(to.secs()) - i128::from(from.secs())) * 1_000_000_000
+        + i128::from(to.subsec_nanos())
+        - i128::from(from.subsec_nanos());
+    let Ok(nanos) = u128::try_from(nanos) else {
+        return 0;
+    };
+    i32::try_from(nanos.div_ceil(1_000_000_000)).unwrap_or(i32::MAX)
+}
+
+/// The hyperparameter SageMaker INJECTS into a tuning job's static hyperparameters, so the
+/// training container of every child knows which metric it is being tuned on.
+///
+/// Recorded behaviour, which is where this hyperparameter is stated at all: the describe
+/// reports it among `StaticHyperParameters` for a definition whose create carried no such key,
+/// and its value is the objective's own `HyperParameterTuningJobObjective$MetricName` — "the
+/// name of the metric to use for the objective metric" — which is the metric the container has
+/// to emit.
+pub const TUNING_OBJECTIVE_METRIC_HYPER_PARAMETER: &str = "_tuning_objective_metric";
+
+/// Fill in what SageMaker itself resolves on a training-job definition when it ACCEPTS the
+/// tuning job, so the stored definition is the one the children run and every reader replays
+/// one resolution rather than defaulting again:
+///
+/// * `HyperParameterAlgorithmSpecification$MetricDefinitions` — "the metrics that the
+///   algorithm emits": the definition's own set when it states one, and otherwise the set the
+///   built-in algorithm its training image names publishes
+///   ([`super::builtin_image_metric_definitions`]), which is the same resolution each child
+///   gets ([`child_request`]);
+/// * `EnableNetworkIsolation`, `EnableInterContainerTrafficEncryption` and
+///   `EnableManagedSpotTraining` — each a Boolean the definition either asks for or does not,
+///   which the service states as `false` rather than by leaving the member unsaid;
+/// * [`TUNING_OBJECTIVE_METRIC_HYPER_PARAMETER`] — injected from the objective this definition
+///   is tuned by, which is its own `TuningObjective` when it carries one and the tuning
+///   configuration's otherwise. A definition that already names the key keeps its own value.
+pub fn materialise_tuning_job_definition(
+    definition: &mut HyperParameterTrainingJobDefinition,
+    config: &crate::ops::types::HyperParameterTuningJobConfig,
+) {
+    let specification = &mut definition.algorithm_specification;
+    if specification.metric_definitions.is_none() {
+        specification.metric_definitions = specification
+            .training_image
+            .as_deref()
+            .and_then(super::builtin_image_metric_definitions);
+    }
+    definition.enable_network_isolation =
+        Some(definition.enable_network_isolation.unwrap_or(false));
+    definition.enable_inter_container_traffic_encryption =
+        Some(definition.enable_inter_container_traffic_encryption.unwrap_or(false));
+    definition.enable_managed_spot_training =
+        Some(definition.enable_managed_spot_training.unwrap_or(false));
+    let objective_metric = definition
+        .tuning_objective
+        .as_ref()
+        .or(config.hyper_parameter_tuning_job_objective.as_ref())
+        .map(|objective| objective.metric_name.clone());
+    if let Some(metric_name) = objective_metric {
+        definition
+            .static_hyper_parameters
+            .get_or_insert_with(HashMap::new)
+            .entry(TUNING_OBJECTIVE_METRIC_HYPER_PARAMETER.to_string())
+            .or_insert(metric_name);
+    }
 }
 
 /// `TrainingJobStatusCounters` for a tuning job whose REPORTED run is `run`

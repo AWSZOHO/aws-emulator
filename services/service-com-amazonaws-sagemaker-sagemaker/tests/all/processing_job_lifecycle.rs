@@ -178,6 +178,27 @@ async fn minted_arn_names_the_signed_region_the_account_and_the_job_name() {
     }
 }
 
+/// Each entry of `listed`, a list of processing inputs or outputs, with the member the
+/// service resolves on it: `AppManaged` takes the default its doc states ("When `False`
+/// (default), input/output operations are managed by Amazon SageMaker") where the request
+/// named none, so a read reports the configuration the job RUNS with.
+fn with_app_managed(listed: Value) -> Value {
+    match listed {
+        Value::Array(entries) => Value::Array(
+            entries
+                .into_iter()
+                .map(|mut entry| {
+                    if entry.get("AppManaged").is_none() {
+                        entry["AppManaged"] = json!(false);
+                    }
+                    entry
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// RULE: `DescribeProcessingJob` replays every member `CreateProcessingJob` stored,
 /// present members and absent ones alike, and reports neither a start time nor an exit
 /// message, because nothing ran the job's container image.
@@ -297,11 +318,13 @@ async fn describe_replays_exactly_what_create_stored() {
         emulator.ok("CreateProcessingJob", &body).await;
         let described = emulator.ok("DescribeProcessingJob", &json!({ "ProcessingJobName": case })).await;
 
-        // Every member the request carried comes back byte-identical. `ProcessingResources`
-        // is checked by its own test: the service applies a documented default to it.
+        // Every member the request carried comes back byte-identical, except for the one
+        // the service RESOLVES on each input and output: `AppManaged` is reported with the
+        // default its doc states ("When `False` (default), input/output operations are
+        // managed by Amazon SageMaker") where the request named none.
+        // `ProcessingResources` is checked by its own test: the service applies a documented
+        // default to it.
         for member in [
-            "ProcessingInputs",
-            "ProcessingOutputConfig",
             "Environment",
             "NetworkConfig",
             "ExperimentConfig",
@@ -315,6 +338,28 @@ async fn describe_replays_exactly_what_create_stored() {
                 described.get(member)
             );
         }
+        assert_eq!(
+            described.get("ProcessingInputs"),
+            body.get("ProcessingInputs")
+                .map(|inputs| with_app_managed(inputs.clone()))
+                .as_ref(),
+            "case {case}: ProcessingInputs must replay what was stored, got {:?}",
+            described.get("ProcessingInputs")
+        );
+        assert_eq!(
+            described.get("ProcessingOutputConfig"),
+            body.get("ProcessingOutputConfig")
+                .map(|config| {
+                    let mut config = config.clone();
+                    if let Some(outputs) = config.get("Outputs") {
+                        config["Outputs"] = with_app_managed(outputs.clone());
+                    }
+                    config
+                })
+                .as_ref(),
+            "case {case}: ProcessingOutputConfig must replay what was stored, got {:?}",
+            described.get("ProcessingOutputConfig")
+        );
         assert_eq!(
             described.get("RoleArn").and_then(Value::as_str),
             Some(ROLE_ARN),

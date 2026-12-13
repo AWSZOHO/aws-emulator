@@ -178,6 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let aliases = input.aliases.unwrap_or_default();
 
+        // The reference the version RUNS: the base image resolved to the content digest the
+        // registry holding it reports, in the `registry/repository[@digest]` form a resolved
+        // image path takes — the repository the caller named, at the digest it resolved to, so
+        // a client can compare it against the repository it asked for. Resolved HERE, before
+        // the store is locked and once per version, so every later read replays one
+        // resolution.
+        let container_image = crate::state::image_at_digest(
+            &input.base_image,
+            &crate::state::resolved_image_digest(&*self.engine, ctx, &input.base_image),
+        );
+
         let mut store = state.lock();
 
         // A version only exists as a version OF an image, so an `ImageName` no image is
@@ -289,6 +300,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 version: next_version,
                 arn: arn.clone(),
                 base_image: input.base_image,
+                container_image,
                 client_token: input.client_token,
                 aliases,
                 // The model documents `NOT_PROVIDED` as "the maintainers did not provide
@@ -301,7 +313,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ml_framework: input.ml_framework,
                 programming_lang: input.programming_lang,
                 processor: input.processor,
-                horovod: input.horovod,
+                // "Indicates Horovod compatibility" (`Horovod`'s model doc): a create that
+                // declares none declares the version not compatible, which the service
+                // states as `false` rather than by leaving the flag unsaid.
+                horovod: Some(input.horovod.unwrap_or(false)),
                 release_notes: input.release_notes,
                 status: crate::state::IMAGE_STATUS_CREATING.to_string(),
                 failure_reason: None,

@@ -12,8 +12,9 @@
 //!
 //! * the CLASSIFICATION a job's image is reported with follows from the image the path names —
 //!   an image published as a built-in algorithm, out of a registry AWS publishes SageMaker's
-//!   containers from in that Region, is a first-party algorithm image, and an image whose
-//!   family nothing states is reported with no classification;
+//!   containers from in that Region, is a first-party algorithm image, one published as a
+//!   framework container out of such a registry is a framework image, and an image whose family
+//!   nothing states is reported with no classification;
 //! * the METRIC SET a job is reported with follows from the built-in algorithm the image names,
 //!   keyed by that algorithm: the linear models algorithm's quality, progress and throughput
 //!   metrics — one entry per metric per channel its container measures that metric on, each read
@@ -32,7 +33,7 @@ use crate::training_job_admission::training_body;
 // (`tests/all/training_job_algorithm_image_detail.rs`): both suites are modules of the same test
 // binary, so each is stated once.
 use crate::training_job_algorithm_image_detail::{
-    image_path, specification, FIRST_PARTY_ALGORITHM,
+    image_path, specification, FIRST_PARTY_ALGORITHM, FRAMEWORK,
 };
 
 /// The channels the linear models algorithm takes data on, in the names that algorithm's own
@@ -81,9 +82,9 @@ async fn job_on_image(emulator: &Emulator, name: &str, image: &str) -> Value {
 }
 
 /// RULE: the classification a job's image is reported with is a fact about the IMAGE the path
-/// names — a repository AWS publishes a built-in algorithm as, in a registry AWS publishes
-/// SageMaker's containers from in the Region the host names — so every other path is reported
-/// with no classification at all.
+/// names — which family of a registry AWS publishes SageMaker's containers from its repository
+/// belongs to: a built-in algorithm's own repository, or one of the framework families AWS
+/// publishes beside them — so every other path is reported with no classification at all.
 #[tokio::test]
 async fn the_image_classification_follows_the_image_the_path_names() {
     // Rows differ along what the rule generalises over: which published registry (and so which
@@ -133,7 +134,7 @@ async fn the_image_classification_follows_the_image_the_path_names() {
                 "{}:1.7-1",
                 image_path("246618743249", "us-west-2", "sagemaker-xgboost")
             ),
-            None,
+            Some(FRAMEWORK),
         ),
         (
             "a deep-learning container",
@@ -141,7 +142,7 @@ async fn the_image_classification_follows_the_image_the_path_names() {
                 "{}:2.1-cpu",
                 image_path("763104351884", "us-west-2", "pytorch-inference")
             ),
-            None,
+            Some(FRAMEWORK),
         ),
         (
             "the same algorithm repository in the caller's own registry",

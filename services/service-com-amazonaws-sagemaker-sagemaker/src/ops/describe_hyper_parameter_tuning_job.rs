@@ -116,6 +116,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The members this read answers with that the on-disk model does not declare, declared in
+// the module the generator does not write (`crate::state::types_local`), so a model
+// update's rewrite of `types/mod.rs` cannot drop them.
+#[allow(unused_imports)]
+use crate::state::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -172,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribeHyperParameterTuningJob<Eng>
 {
     type Input = DescribeHyperParameterTuningJobInput;
-    type Output = DescribeHyperParameterTuningJobOutput;
+    type Output = DescribeHyperParameterTuningJobRecordedOutput;
     type Error = DescribeHyperParameterTuningJobError;
 
     const NAME: &'static str = "DescribeHyperParameterTuningJob";
@@ -187,6 +192,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // ONE reading of the clock for this whole read: the transition the clock owes and the
+        // runtime the job has consumed are decided against the same instant.
+        let now = ::std::time::SystemTime::now();
 
         let mut store = state.lock();
         // The name is not case sensitive, so the lookup folds it the way the create did.
@@ -209,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The only write a reporting call makes: the transition the clock already owed.
         // It was due at the stored instant whether or not anybody described the job, so a
         // waiter terminates and no caller's read changes the outcome.
-        let settled = job.settle_status(::std::time::SystemTime::now());
+        let settled = job.settle_status(now);
 
         // What the job's run produced is reported once the clock has SETTLED the job: the
         // training jobs it launched are its own work, so until that work is over the counters
@@ -247,13 +256,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             warm_start_config: job.warm_start_config.clone(),
             autotune: job.autotune.clone(),
             failure_reason: job.failure_reason.clone(),
-            // Completion details report convergence an optimisation run detected, and
-            // consumed resources the runtime it spent; neither is measured here.
+            // Completion details report convergence an optimisation run detected; nothing
+            // here detects any.
             tuning_job_completion_details: None,
-            consumed_resources: None,
+            // "The total resources consumed by your hyperparameter tuning job": the wall
+            // clock the job has run for (`HyperParameterTuningJob::runtime_in_seconds`). The
+            // billable seconds are filled in below, through the member the on-disk model does
+            // not declare.
+            consumed_resources: Some(HyperParameterTuningJobConsumedResources {
+                runtime_in_seconds: Some(job.runtime_in_seconds(now)),
+            }),
         };
+        // The seconds the job's own WORK is billed for: the training jobs it launched, each
+        // for the span its run covered (`TuningRunResult::billable_time_in_seconds`). A job
+        // whose run the clock has not revealed yet has launched nothing to bill, which is
+        // zero rather than an absent value.
+        let billable_time_in_seconds = run
+            .as_ref()
+            .map_or(0, crate::state::TuningRunResult::billable_time_in_seconds);
         let arn = job.arn.clone();
         drop(store);
+
+        // The members this read answers with that the on-disk model does not declare
+        // (`crate::state::types_local::recorded_read_members` for how such a member reaches
+        // the wire). Each is read off the stored definition and the job's own run, never
+        // echoed from a request member.
+        let mut output = DescribeHyperParameterTuningJobRecordedOutput::new(output);
+        if let Some(consumed) = output.consumed_resources.as_mut() {
+            consumed.billable_time_in_seconds = Some(billable_time_in_seconds);
+        }
+        for definition in output
+            .training_job_definition
+            .iter_mut()
+            .chain(output.training_job_definitions.iter_mut().flatten())
+        {
+            recorded_definition_members(definition);
+        }
 
         if settled {
             // The transition is a state change, so it leaves the same record a create
@@ -261,5 +299,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::record_state_change(Self::NAME, &arn, ctx);
         }
         Ok(output)
+    }
+}
+
+/// Fill in the members a tuning job's training-job definition is reported with that the
+/// on-disk model does not declare, which are the SAME facts about the jobs it launches that
+/// `DescribeTrainingJob` reports for a job of its own:
+///
+/// * each channel's `EnableFFM` — whether it reads its data in FastFile mode, which is the
+///   mode the channel runs in (`crate::state::reads_in_fast_file_mode`);
+/// * the output configuration's `DisableModelUpload` and
+///   `RemoveJobNameFromS3OutputPath` — a launched job's run uploads the model it fitted to
+///   the location the configuration names, under `<S3OutputPath>/<TrainingJobName>/output/`,
+///   so neither the upload nor the job's name in the path is switched off;
+/// * the resource configuration's `UseReservedCapacity` — whether the launched jobs run on
+///   capacity reserved ahead of them, which is the configuration's own reading
+///   (`crate::state::runs_on_reserved_capacity`).
+fn recorded_definition_members(definition: &mut RecordedHyperParameterTrainingJobDefinition) {
+    let specification_mode = definition
+        .definition
+        .algorithm_specification
+        .training_input_mode
+        .clone();
+    for channel in definition.input_data_config.iter_mut().flatten() {
+        channel.enable_ffm = Some(crate::state::reads_in_fast_file_mode(
+            channel.modelled.input_mode.as_deref(),
+            Some(specification_mode.as_str()),
+        ));
+    }
+    definition.output_data_config.disable_model_upload = Some(false);
+    definition
+        .output_data_config
+        .remove_job_name_from_s3_output_path = Some(false);
+    if let Some(config) = definition.resource_config.as_mut() {
+        config.use_reserved_capacity = Some(crate::state::runs_on_reserved_capacity(
+            &config.modelled,
+        ));
     }
 }

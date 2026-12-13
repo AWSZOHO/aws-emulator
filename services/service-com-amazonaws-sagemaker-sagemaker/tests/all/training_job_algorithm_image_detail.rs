@@ -63,6 +63,10 @@ const PINNED_DIGEST: &str =
 /// classification rule (`tests/all/training_job_built_in_algorithm_image.rs`).
 pub(crate) const FIRST_PARTY_ALGORITHM: &str = "SageMaker1PAlgorithm";
 
+/// The `ImageType` a FRAMEWORK image AWS publishes is classified with (recorded behaviour),
+/// written out here for the same reason as [`FIRST_PARTY_ALGORITHM`] beside it.
+pub(crate) const FRAMEWORK: &str = "MLFramework";
+
 /// An image path into the Amazon ECR registry `registry` of `region`, which is the form
 /// `AlgorithmSpecification$TrainingImage` documents ("SageMaker supports both
 /// `registry/repository[:tag]` and `registry/repository[@digest]` image path formats").

@@ -364,10 +364,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let retrieved = &matching[start..end];
 
         let next_token = match retrieved.last() {
-            // A token only where a further page exists, so a paginating client stops. It
+            // The page is retrieved BEFORE `StatusEquals` filters it (see below), so the
+            // service does not look past the page it retrieved to see whether a further one
+            // holds anything: a retrieval that FILLED the page leaves the result set open and
+            // carries a token, and one that came back short of the page size reached the end
+            // of the result set and carries none. So a paginating client stops on the first
+            // short page, and walks the full result set exactly once either way. The token
             // names the last RETRIEVED job, not the last reported one, so the next page
             // resumes after everything this page already considered.
-            Some(last) if end < matching.len() => {
+            Some(last) if end - start == page_size => {
                 Some(crate::state::encode_page_token(&last.name))
             }
             _ => None,

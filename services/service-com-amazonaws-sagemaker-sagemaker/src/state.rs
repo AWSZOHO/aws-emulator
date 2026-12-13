@@ -259,7 +259,7 @@ pub use published_image_digest::published_image_digest;
 pub mod built_in_algorithm_image;
 pub use built_in_algorithm_image::{
     built_in_algorithm_repository, training_image_type, FIRST_PARTY_ALGORITHM_IMAGE_TYPE,
-    LINEAR_MODELS_REPOSITORY,
+    FRAMEWORK_IMAGE_TYPE, LINEAR_MODELS_REPOSITORY,
 };
 
 /// The IMAGE PULL slice: whether SageMaker can pull the container image a registration

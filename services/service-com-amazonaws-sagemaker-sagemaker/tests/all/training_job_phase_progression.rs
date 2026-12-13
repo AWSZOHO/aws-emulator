@@ -619,7 +619,10 @@ async fn an_accepted_job_advances_through_the_canonical_stages_of_its_work() {
             "case {case:?}: expected {artifact} to name an object Amazon S3 holds"
         );
         assert_eq!(
-            settled.get("FinalMetricDataList").is_some(),
+            settled
+                .get("FinalMetricDataList")
+                .and_then(Value::as_array)
+                .is_some_and(|measured| !measured.is_empty()),
             row.measured,
             "case {case:?}: a metric is reported for the channels the run measured one over \
              and for no others, got {settled}"

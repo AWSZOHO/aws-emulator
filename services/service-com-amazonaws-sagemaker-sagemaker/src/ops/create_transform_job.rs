@@ -389,10 +389,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 batch_strategy: input.batch_strategy,
                 environment: input.environment,
                 transform_input: with_input_defaults(input.transform_input),
-                transform_output: input.transform_output,
+                transform_output: with_output_defaults(input.transform_output),
                 data_capture_config: input.data_capture_config,
                 transform_resources: input.transform_resources,
-                data_processing: input.data_processing,
+                data_processing: with_data_processing_defaults(input.data_processing),
                 experiment_config: input.experiment_config.clone(),
                 tags: input.tags.unwrap_or_default(),
                 creation_time: now,
@@ -472,6 +472,54 @@ fn with_input_defaults(mut transform_input: TransformInput) -> TransformInput {
     );
     transform_input
 }
+
+/// The `TransformOutput` the job stores: the request's, with the member whose documented
+/// fallback is "no key of the caller's" materialised.
+///
+/// `TransformOutput$KmsKeyId` (@length 0..2048): "If you don't provide a KMS key ID,
+/// Amazon SageMaker uses the default KMS key for Amazon S3 for your role's account" — the
+/// job is encrypted under no customer managed key, which the service states as the empty
+/// value the member's own length constraint admits rather than by omitting the member.
+fn with_output_defaults(mut transform_output: TransformOutput) -> TransformOutput {
+    transform_output.kms_key_id = Some(transform_output.kms_key_id.unwrap_or_default());
+    transform_output
+}
+
+/// The `DataProcessing` the job runs with: the request's, with each member's documented
+/// default applied, and the whole structure materialised for a request that carried none —
+/// every transform job filters and joins its records some way, so the configuration exists
+/// whether or not the request stated it.
+///
+/// * `DataProcessing$InputFilter`: "If you want SageMaker to pass the entire input dataset
+///   to the algorithm, accept the default value `$`."
+/// * `DataProcessing$OutputFilter`: "If you want SageMaker to store the entire input
+///   dataset in the output file, leave the default value, `$`."
+/// * `DataProcessing$JoinSource`: "The default value is `None`, which specifies not to
+///   join the input with the transformed data" (see [`crate::state::DEFAULT_NONE`]).
+fn with_data_processing_defaults(requested: Option<DataProcessing>) -> Option<DataProcessing> {
+    let mut data_processing = requested.unwrap_or_default();
+    data_processing.input_filter = Some(
+        data_processing
+            .input_filter
+            .unwrap_or_else(|| WHOLE_DOCUMENT_JSON_PATH.to_string()),
+    );
+    data_processing.output_filter = Some(
+        data_processing
+            .output_filter
+            .unwrap_or_else(|| WHOLE_DOCUMENT_JSON_PATH.to_string()),
+    );
+    data_processing.join_source = Some(
+        data_processing
+            .join_source
+            .unwrap_or_else(|| crate::state::DEFAULT_NONE.to_string()),
+    );
+    Some(data_processing)
+}
+
+/// `InputFilter` and `OutputFilter` when the request leaves them unset: the JSONPath
+/// expression that selects the whole document, which both members' docs name as their
+/// default value (see [`with_data_processing_defaults`]).
+const WHOLE_DOCUMENT_JSON_PATH: &str = "$";
 
 /// `MaxPayloadInMB` as the service resolves it: the request's value, or the documented
 /// default when it is unset (see [`crate::state::DEFAULT_MAX_PAYLOAD_IN_MB`], which

@@ -1005,7 +1005,10 @@ async fn a_run_that_produced_nothing_reports_the_condition_that_stopped_it() {
             "case {case:?}: the reason must start with {prefix:?}, got {reason:?}"
         );
         assert!(
-            settled.get("FinalMetricDataList").is_none()
+            settled
+                .get("FinalMetricDataList")
+                .and_then(Value::as_array)
+                .is_some_and(|measured| measured.is_empty())
                 && emulator
                     .object_bytes(BUCKET, &artifact_key(&output, &job))
                     .await

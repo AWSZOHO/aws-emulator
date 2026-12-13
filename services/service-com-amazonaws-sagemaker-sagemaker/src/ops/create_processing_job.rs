@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
@@ -235,6 +235,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         validate_processing_inputs(input.processing_inputs.as_deref())?;
         validate_output_config(input.processing_output_config.as_ref())?;
         let processing_resources = resolve_resources(&input.processing_resources)?;
+        resolve_app_managed(
+            input.processing_inputs.as_deref_mut(),
+            input.processing_output_config.as_mut(),
+        );
 
         // The job's work READS the input data sources the request names, as the role it runs
         // as, so each of those locations is settled SYNCHRONOUSLY here: a location that names
@@ -632,6 +636,26 @@ fn validate_output_config(
         }
     }
     Ok(())
+}
+
+/// Materialise the documented default of the one member a processing job's inputs and
+/// outputs each declare with a default, so the stored job carries the configuration it
+/// RUNS with and every later read reports it rather than an absent member.
+///
+/// * `ProcessingInput$AppManaged`: "When `False` (default), input operations are managed
+///   by Amazon SageMaker."
+/// * `ProcessingOutput$AppManaged`: "When `False` (default), output operations are managed
+///   by Amazon SageMaker."
+fn resolve_app_managed(
+    inputs: Option<&mut [ProcessingInput]>,
+    output_config: Option<&mut ProcessingOutputConfig>,
+) {
+    for named in inputs.unwrap_or_default() {
+        named.app_managed = Some(named.app_managed.unwrap_or(false));
+    }
+    for output in output_config.into_iter().flat_map(|config| &mut config.outputs) {
+        output.app_managed = Some(output.app_managed.unwrap_or(false));
+    }
 }
 
 /// The cluster configuration the job runs with: the request's, with the documented

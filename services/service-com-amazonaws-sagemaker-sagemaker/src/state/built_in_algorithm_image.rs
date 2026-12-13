@@ -13,11 +13,12 @@
 //! classifies the same way for every account, in every Region and on every read.
 //!
 //! The classification is what a client reads to tell a first-party algorithm image from a
-//! container of the caller's own — the discriminator before trusting a built-in algorithm's
-//! metric names ([`super::builtin_algorithm_metrics`]), its hyperparameter contract or its
-//! artifact layout ([`super::training_algorithm`]). A container of the caller's own is
-//! classified by nothing here: no record states what the recorded service answers for one, so
-//! such a job is reported with NO classification rather than with a guessed one.
+//! framework container and from a container of the caller's own — the discriminator before
+//! trusting a built-in algorithm's metric names ([`super::builtin_algorithm_metrics`]), its
+//! hyperparameter contract or its artifact layout ([`super::training_algorithm`]). A container
+//! of the caller's own is classified by nothing here: no record states what the recorded service
+//! answers for one, so such a job is reported with NO classification rather than with a guessed
+//! one.
 //!
 //! # Which references name a built-in algorithm
 //!
@@ -108,11 +109,49 @@ pub fn built_in_algorithm_repository(image: &str) -> Option<&'static str> {
         .copied()
 }
 
+/// The `ImageType` a job launched from a FRAMEWORK image AWS publishes is reported with.
+///
+/// Recorded behaviour, like [`FIRST_PARTY_ALGORITHM_IMAGE_TYPE`] beside it: the value names the
+/// family the image belongs to — a machine-learning framework container — rather than anything
+/// about the job.
+pub const FRAMEWORK_IMAGE_TYPE: &str = "MLFramework";
+
+/// How the repositories of the frameworks SAGEMAKER ITSELF builds are named: `sagemaker-` and
+/// then the framework (`sagemaker-xgboost`, `sagemaker-scikit-learn`,
+/// `sagemaker-sparkml-serving`), which is the second of the three families AWS publishes from
+/// the registries [`super::aws_container_registry`] carries.
+const SAGEMAKER_FRAMEWORK_PREFIX: &str = "sagemaker-";
+
+/// How the repositories of the DEEP LEARNING CONTAINERS are named, the third family AWS
+/// publishes: the framework, then what the container is for (`pytorch-training`,
+/// `tensorflow-inference`, `huggingface-pytorch-inference`), optionally followed by the
+/// accelerator it is built for (`tensorflow-inference-graviton`, `pytorch-training-neuronx`).
+/// So a repository of that family carries one of these segments.
+const DEEP_LEARNING_CONTAINER_SEGMENTS: [&str; 2] = ["-training", "-inference"];
+
 /// The classification the image `image` is REPORTED with, and `None` for an image whose family
 /// nothing here states — a container of the caller's own included.
+///
+/// A registry AWS publishes SageMaker's containers from holds the three families this crate's
+/// registry table is built from ([`super::aws_container_registry`]). The classification follows
+/// from which of them the repository names: a built-in algorithm's own repository
+/// ([`built_in_algorithm_repository`]) is a first-party algorithm image, and the frameworks
+/// SageMaker builds itself and the Deep Learning Containers — named as
+/// [`SAGEMAKER_FRAMEWORK_PREFIX`] and [`DEEP_LEARNING_CONTAINER_SEGMENTS`] state — are framework
+/// images. A path into any other registry, and a repository of no published family, name an
+/// image whose family nothing states.
 #[must_use]
 pub fn training_image_type(image: &str) -> Option<&'static str> {
-    built_in_algorithm_repository(image).map(|_| FIRST_PARTY_ALGORITHM_IMAGE_TYPE)
+    let reference = super::aws_published_reference(image)?;
+    let repository = reference.repository_name.as_str();
+    if BUILT_IN_ALGORITHM_REPOSITORIES.contains(&repository) {
+        return Some(FIRST_PARTY_ALGORITHM_IMAGE_TYPE);
+    }
+    let framework = repository.starts_with(SAGEMAKER_FRAMEWORK_PREFIX)
+        || DEEP_LEARNING_CONTAINER_SEGMENTS
+            .iter()
+            .any(|segment| repository.contains(segment));
+    framework.then_some(FRAMEWORK_IMAGE_TYPE)
 }
 
 #[cfg(test)]
@@ -205,12 +244,86 @@ mod tests {
                 "case {case:?}: expected {image:?} to name the algorithm {algorithm:?}, got \
                  {named:?}"
             );
+            if algorithm.is_some() {
+                assert_eq!(
+                    training_image_type(image),
+                    Some(FIRST_PARTY_ALGORITHM_IMAGE_TYPE),
+                    "case {case:?}: a built-in algorithm's image is classified as the \
+                     first-party algorithm family"
+                );
+            }
+        }
+    }
+
+    /// RULE: a training image published in a registry AWS publishes SageMaker's containers
+    /// from is classified by WHICH family of that registry its repository names — the
+    /// built-in algorithm images by the algorithm's own repository, and every other
+    /// repository of such a registry (the frameworks SageMaker builds itself and the Deep
+    /// Learning Containers) as a framework image — while an image of any other registry is
+    /// classified as nothing.
+    #[test]
+    fn a_published_image_that_names_no_built_in_algorithm_is_a_framework_image() {
+        // Rows differ along which published family and Region the path names, how the
+        // framework repository is spelled (a SageMaker-built framework, a Deep Learning
+        // Container, an accelerator-suffixed one), and whose registry the host addresses.
+        let rows: [(&str, &str, Option<&str>); 10] = [
+            (
+                "a framework SageMaker builds itself",
+                "246618743249.dkr.ecr.us-west-2.amazonaws.com/sagemaker-xgboost:1.7-1",
+                Some(FRAMEWORK_IMAGE_TYPE),
+            ),
+            (
+                "another SageMaker-built framework, in another Region",
+                "683313688378.dkr.ecr.us-east-1.amazonaws.com/sagemaker-scikit-learn:1.2-1",
+                Some(FRAMEWORK_IMAGE_TYPE),
+            ),
+            (
+                "a Deep Learning Container",
+                "763104351884.dkr.ecr.us-west-2.amazonaws.com/pytorch-training:2.1-cpu",
+                Some(FRAMEWORK_IMAGE_TYPE),
+            ),
+            (
+                "a Deep Learning Container with an accelerator suffix",
+                "763104351884.dkr.ecr.eu-west-1.amazonaws.com/tensorflow-inference-graviton:2.14",
+                Some(FRAMEWORK_IMAGE_TYPE),
+            ),
+            (
+                "a framework pinned by digest rather than by tag",
+                "763104351884.dkr.ecr.us-east-1.amazonaws.com/huggingface-pytorch-training@sha256:abc",
+                Some(FRAMEWORK_IMAGE_TYPE),
+            ),
+            (
+                "a built-in algorithm published in the same kind of registry",
+                "433757028032.dkr.ecr.us-west-2.amazonaws.com/xgboost:1",
+                Some(FIRST_PARTY_ALGORITHM_IMAGE_TYPE),
+            ),
+            (
+                "a framework repository name in the caller's own registry",
+                "000000000000.dkr.ecr.us-west-2.amazonaws.com/sagemaker-xgboost:1.7-1",
+                None,
+            ),
+            (
+                "a published registry account inside another Region's host",
+                "246618743249.dkr.ecr.us-east-1.amazonaws.com/sagemaker-xgboost:1.7-1",
+                None,
+            ),
+            (
+                "a published repository of no family at all",
+                "433757028032.dkr.ecr.us-west-2.amazonaws.com/xgboostish:1",
+                None,
+            ),
+            (
+                "a registry that is no Amazon ECR registry",
+                "registry.example.com/pytorch-training:2.1-cpu",
+                None,
+            ),
+        ];
+        for (case, image, expected) in rows {
             let classified = training_image_type(image);
             assert_eq!(
-                classified,
-                algorithm.map(|_| FIRST_PARTY_ALGORITHM_IMAGE_TYPE),
-                "case {case:?}: a built-in algorithm's image, and only one, is classified as \
-                 the first-party algorithm family, got {classified:?}"
+                classified, expected,
+                "case {case:?}: expected {image:?} to be classified {expected:?}, got \
+                 {classified:?}"
             );
         }
     }
