@@ -37,7 +37,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{
-    assert_published_ebs, call, indexed, instance_type_member_number,
+    assert_published_ebs, call, core_counts_in_domains_of, indexed, instance_type_member_number,
     reported_instance_type_list, reported_instance_type_member, required_instance_type_member,
 };
 
@@ -69,8 +69,10 @@ async fn described(case: &str, router: &MultiServiceRouter, instance_type: &str)
 enum PublishedCores {
     /// Every count from one up to the size's own cores.
     EveryCount,
-    /// The size's own cores ALONE: it takes them all at once.
-    AllAtOnce,
+    /// Every count up to the cores of ONE of the memory domains the size's share of the host is
+    /// spread over, and the multiples of them above that: a wider size takes its cores a whole
+    /// domain at a time once the first is full.
+    InDomainsOf(i64),
 }
 
 /// The published facts of one size of the family.
@@ -139,7 +141,7 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (32.0, "dedicated"),
             network_performance: "Up to 12.5 Gigabit",
             vcpus: 16.0,
-            valid_cores: PublishedCores::AllAtOnce,
+            valid_cores: PublishedCores::InDomainsOf(2),
         },
         PublishedRow {
             instance_type: "c7a.8xlarge",
@@ -147,7 +149,7 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (32.0, "dedicated"),
             network_performance: "12.5 Gigabit",
             vcpus: 32.0,
-            valid_cores: PublishedCores::AllAtOnce,
+            valid_cores: PublishedCores::InDomainsOf(4),
         },
         PublishedRow {
             instance_type: "c7a.12xlarge",
@@ -155,7 +157,7 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (32.0, "dedicated"),
             network_performance: "18.75 Gigabit",
             vcpus: 48.0,
-            valid_cores: PublishedCores::AllAtOnce,
+            valid_cores: PublishedCores::InDomainsOf(6),
         },
         PublishedRow {
             instance_type: "c7a.16xlarge",
@@ -163,7 +165,7 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (48.0, "dedicated"),
             network_performance: "25 Gigabit",
             vcpus: 64.0,
-            valid_cores: PublishedCores::AllAtOnce,
+            valid_cores: PublishedCores::InDomainsOf(8),
         },
         PublishedRow {
             instance_type: "c7a.24xlarge",
@@ -171,7 +173,7 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (64.0, "dedicated"),
             network_performance: "37.5 Gigabit",
             vcpus: 96.0,
-            valid_cores: PublishedCores::AllAtOnce,
+            valid_cores: PublishedCores::InDomainsOf(12),
         },
         PublishedRow {
             instance_type: "c7a.32xlarge",
@@ -179,7 +181,7 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (88.0, "dedicated"),
             network_performance: "50 Gigabit",
             vcpus: 128.0,
-            valid_cores: PublishedCores::AllAtOnce,
+            valid_cores: PublishedCores::InDomainsOf(16),
         },
         PublishedRow {
             instance_type: "c7a.48xlarge",
@@ -187,7 +189,7 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (128.0, "dedicated"),
             network_performance: "50 Gigabit",
             vcpus: 192.0,
-            valid_cores: PublishedCores::AllAtOnce,
+            valid_cores: PublishedCores::InDomainsOf(24),
         },
         PublishedRow {
             instance_type: "c7a.metal-48xl",
@@ -268,7 +270,10 @@ async fn published_rows_are_served_per_instance_type() {
         let cores = row.vcpus as i64;
         let expected: Vec<String> = match row.valid_cores {
             PublishedCores::EveryCount => (1..=cores).map(|count| count.to_string()).collect(),
-            PublishedCores::AllAtOnce => vec![cores.to_string()],
+            PublishedCores::InDomainsOf(domain) => core_counts_in_domains_of(cores, domain)
+                .iter()
+                .map(|count| count.to_string())
+                .collect(),
         };
         let reported = reported_instance_type_list(case, &body, &["vCpuInfo", "validCores"]);
         assert_eq!(

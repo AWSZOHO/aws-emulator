@@ -29,16 +29,26 @@
 //! size holds, which is a whole device where the share is one and slices of every device where it
 //! is not — no function of the size, since a quarter of the host carries three 950 GB devices
 //! while a third of it carries one whole 3,800 GB one. Local data is what a reboot migration
-//! cannot carry over, so no size of the family is offered it, while the PTP hardware clock of
-//! this hardware generation is offered on every size.
+//! cannot carry over, so no size of the family is offered it, and CloudWatch action based
+//! recovery — which brings an instance up on another host, where that data is not — is offered on
+//! none of them either, while the PTP hardware clock of this hardware generation is offered on
+//! every size.
 //!
-//! The interfaces each size takes and the addresses each of those interfaces carries come from
-//! the published "IP addresses per network interface per instance type" table: the whole host
-//! takes [`WHOLE_HOST_NETWORK_INTERFACES`] interfaces of [`WHOLE_HOST_IPV4_PER_INTERFACE`]
-//! private IPv4 addresses, the sizes below it the counts their own rows carry, and the smallest
-//! size two interfaces. The "Network performance" column reads `Up to` its ceiling on the sizes
-//! below the family's dedicated share and the figure the size sustains from that share up, which
-//! is its own share of the host's 100 Gigabit.
+//! Everything about the NETWORK of a size of this family is the figure its sibling without the
+//! `d` publishes at the same size ([`super::newest_generation_graviton_rows`]), the two being one
+//! host read twice: the interfaces it takes and the private IPv4 addresses each of them carries
+//! from the published "IP addresses per network interface per instance type" table — the whole
+//! host taking [`WHOLE_HOST_NETWORK_INTERFACES`] interfaces of
+//! [`WHOLE_HOST_IPV4_PER_INTERFACE`] addresses and the smallest size two interfaces; the share of
+//! the host's [`NEWEST_GENERATION_GRAVITON_HOST_GBPS`] Gigabit it sustains and the ceiling it
+//! bursts to, which the "Network performance" column reads as `Up to` that ceiling below the
+//! host's dedicated share and as the sustained figure itself from that share up; and the ENA queue
+//! figures of that host's adapter — an interface given its own vCPUs' worth of queues up to the
+//! sixteen the adapter hands a size that SHARES the host and the
+//! [`NEWEST_GENERATION_GRAVITON_ENA_QUEUES`] of the whole adapter on the sizes that hold it, one
+//! card holding the queues its published interfaces are given together, one interface reaching at
+//! most the published ceiling of its size, and no card taking an interface beyond the ones its
+//! size publishes.
 
 use super::*;
 
@@ -50,8 +60,17 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .dedicated_ebs_attachments(32)
         .instance_store(1, 59)
         .network("Up to 15 Gigabit")
+        // The share of the host's bandwidth this size sustains under that ceiling: the figure
+        // its sibling without the `d` publishes at this size, the two being one host.
+        .network_bandwidth(0.52, 15.0)
         .interfaces(2)
-        .ipv4_per_interface(4)
+        // The published row of this size, which is the one its `large` carries: the two
+        // narrowest sizes of this hardware differ in the interfaces they attach, not in the
+        // addresses each one holds.
+        .ipv4_per_interface(20)
+        // Two interfaces of the ONE queue a one-vCPU guest's adapter hands each of them.
+        .ena_queue_limits(2, 1)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -65,7 +84,11 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .dedicated_ebs_attachments(32)
         .instance_store(1, 118)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(1.0, 15.0)
         .ipv4_per_interface(20)
+        .ena_queues(2)
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .ena_srd(false)
         .nitro_enclaves(true)
@@ -80,7 +103,11 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .dedicated_ebs_attachments(32)
         .instance_store(1, 237)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(2.1, 15.0)
         .ipv4_per_interface(30)
+        .ena_queues(4)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -93,8 +120,11 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .ebs(3_000, 12_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 474)
-        .network("Up to 20 Gigabit")
+        .network_bandwidth(4.25, 17.0)
         .ipv4_per_interface(30)
+        .ena_queues(8)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -107,8 +137,11 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .ebs(6_000, 24_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 950)
-        .network("Up to 20 Gigabit")
+        .network_bandwidth(8.5, 17.0)
         .ipv4_per_interface(50)
+        .ena_queues(8)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -121,8 +154,12 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .ebs(12_000, 48_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 1_900)
-        .network("Up to 25 Gigabit")
+        .network_bandwidth(17.0, 17.0)
+        .interfaces(10)
         .ipv4_per_interface(50)
+        .ena_queues(8)
+        .ena_queue_limits(128, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -136,8 +173,12 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         // A quarter of the host: half of each of its three devices.
         .instance_store(3, 950)
         .network("25 Gigabit")
+        .network_bandwidth(25.0, 25.0)
         .interfaces(12)
         .ipv4_per_interface(50)
+        .ena_queues(16)
+        .ena_queue_limits(192, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -150,9 +191,12 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .dedicated_ebs_attachments(48)
         // A third of the host: one of its three devices, whole.
         .instance_store(1, 3_800)
-        .network("33.33 Gigabit")
+        .network_bandwidth(34.0, 34.0)
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(16)
+        .ena_queue_limits(256, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         // The size takes its cores ALL at once, so the one count it publishes is its default.
         .cores_all_at_once()
@@ -168,8 +212,12 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         // Half the host: half of each of its three devices.
         .instance_store(3, 1_900)
         .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(16)
+        .ena_queue_limits(384, 128)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -229,8 +277,14 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .efa(1)
-        .auto_recovery(true)
+        // The host's own features rather than a hypervisor's: the ENA Express transport sits on
+        // its Nitro card whether or not a hypervisor sits under the guest, while the virtual
+        // trusted platform module and the move to another host on a user-initiated reboot — both
+        // of which the hypervisor provides — are not offered on a bare metal size, and neither is
+        // CloudWatch action based recovery, which no size of a family holding local data is
+        // offered.
         .ena_srd(true)
-        .nitro_tpm(true)
-        .host_features(true, true),
+        .auto_recovery(false)
+        .nitro_tpm(false)
+        .host_features(false, true),
 ];

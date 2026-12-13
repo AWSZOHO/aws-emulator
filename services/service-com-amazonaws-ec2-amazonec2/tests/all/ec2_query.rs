@@ -607,6 +607,21 @@ pub fn reported_instance_type_list(case: &str, body: &str, path: &[&str]) -> Vec
         .collect()
 }
 
+/// The core counts a size whose cores are spread over several memory domains publishes
+/// (`VCpuInfo$ValidCores`): every count up to the cores of ONE of its domains, and above that
+/// the multiples of them, up to the size's own `cores`.
+///
+/// Here, beside the rest of the plumbing every suite shares, because more than one suite reads
+/// that ladder — a suite that writes the filter itself drifts from the others. The suites that
+/// still spell a complex ladder of their own (`published_compute_complex_cores_and_adapter_forms`,
+/// `published_card_queue_core_and_attachment_facts`,
+/// `published_fpga_and_graphics_family_card_rows`) read the same shape and belong here too.
+pub fn core_counts_in_domains_of(cores: i64, domain_cores: i64) -> Vec<i64> {
+    (1..=cores)
+        .filter(|count| *count <= domain_cores || count % domain_cores == 0)
+        .collect()
+}
+
 /// The one reported instance type of a parsed body: the element that carries an
 /// `<instanceType>` of its own, so a member is never read out of a shape that merely shares
 /// its name.

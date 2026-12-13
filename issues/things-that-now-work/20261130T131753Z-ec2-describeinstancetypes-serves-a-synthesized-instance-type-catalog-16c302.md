@@ -96,6 +96,17 @@ Issue-Commit: 4b97d190e3c5ca5afa526c61a3e9414717223f2d
 
 # ec2 DescribeInstanceTypes serves a synthesized instance-type catalog instead of AWS's published attributes
 
+> _Resolution note (added when this report was moved): the catalog now carries the published
+> per-type figures for the families this report names — the c9gd rows the network figures of the
+> host they share with their sibling without the `d`, the c7a rows the whole published core-count
+> list of a size whose cores span the host's memory domains, and the c6gn rows their own EBS and
+> ENA queue figures — so 82 of the 83 recorded causes this report owns no longer diverge. ONE
+> member is left: `c9gd.medium`'s `networkInfo.networkCards.item.baselineBandwidthInGbps`, whose
+> recorded figure none of the three readings of the published column that the rest of the family's
+> figures support (0.52, the figure its sibling publishes at that size, 0.53 and 0.5) matches; the
+> row keeps its sibling's 0.52. Every other member of that row — its peak, its queue count, its
+> ceilings, its flexible-interface figure and the instance's own column — matches._
+
 > _Note: this issue was identified against the code base at commit `4b97d190e3c5ca5afa526c61a3e9414717223f2d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

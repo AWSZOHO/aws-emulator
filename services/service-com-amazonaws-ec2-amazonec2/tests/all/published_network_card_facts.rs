@@ -291,7 +291,7 @@ async fn a_published_row_serves_the_hardware_of_its_own_type() {
             attachment_limit: "dedicated",
             store: (1.0, 59.0),
             interfaces: 2.0,
-            addresses_per_interface: 4.0,
+            addresses_per_interface: 20.0,
             reboot_migration: "unsupported",
         },
         HardwareRow {
@@ -336,7 +336,9 @@ async fn a_published_row_serves_the_hardware_of_its_own_type() {
             store: (3.0, 3_800.0),
             interfaces: 24.0,
             addresses_per_interface: 64.0,
-            reboot_migration: "supported",
+            // The move to another host on a user-initiated reboot needs a hypervisor a bare
+            // metal size has none of, and it cannot carry local data over either.
+            reboot_migration: "unsupported",
         },
     ];
 

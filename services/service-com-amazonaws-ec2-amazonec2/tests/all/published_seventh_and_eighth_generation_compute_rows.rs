@@ -28,8 +28,9 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{
-    MEGABITS_PER_MEGABYTE, described_instance_type, elements, instance_type_member_number, owned,
-    reported_instance_type_list, reported_instance_type_member, required,
+    MEGABITS_PER_MEGABYTE, core_counts_in_domains_of, described_instance_type, elements,
+    instance_type_member_number, owned, reported_instance_type_list,
+    reported_instance_type_member, required,
 };
 
 /// The Region every call here is signed for; the catalog is the same in each.
@@ -296,20 +297,26 @@ async fn two_families_at_one_size_publish_different_cards() {
 
 /// Rule: the core counts a type can be configured with are the list published for THAT type —
 /// a ladder of two cores per socket upward on a size whose cores sit on two processor sockets,
-/// every count up to its default on a size that holds one socket, and the single count a size
-/// that takes its cores all at once publishes.
+/// every count up to its default on a size that holds one socket, and — on a size whose cores
+/// are spread over several memory domains — every count up to one domain's cores plus the
+/// multiples of them.
 #[tokio::test]
 async fn the_published_core_ladder_is_the_types_own() {
     let (router, _engine) = super::ec2_query::emulator();
 
     let two_socket_ladder = |cores: i64| (2..=cores / 2).map(|step| step * 2).collect::<Vec<_>>();
+    // The eight memory domains a size of the fourth generation AMD host spreads its cores over:
+    // every count up to one domain's own, then whole domains, read through the one ladder this
+    // crate's suites share.
+    let domain_ladder = |cores: i64| core_counts_in_domains_of(cores, cores / 8);
     for (instance_type, expected) in [
         ("c7i.48xlarge", two_socket_ladder(96)),
         ("c8g.48xlarge", two_socket_ladder(192)),
         ("c8gd.48xlarge", two_socket_ladder(192)),
         ("c7i.24xlarge", (1..=48).collect()),
         ("c8g.12xlarge", (1..=48).collect()),
-        ("c7a.48xlarge", vec![192]),
+        ("c7a.48xlarge", domain_ladder(192)),
+        ("c7a.12xlarge", domain_ladder(48)),
         ("c7gd.medium", vec![1]),
     ] {
         let case = instance_type;

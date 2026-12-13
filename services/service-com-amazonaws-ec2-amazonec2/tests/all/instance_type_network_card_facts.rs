@@ -304,7 +304,7 @@ async fn a_card_publishes_the_queue_ceilings_its_row_carries() {
         ),
         (
             "a type whose published queue count the catalog does not hold",
-            "c9gd.12xlarge",
+            "r7g.12xlarge",
             None,
         ),
         (

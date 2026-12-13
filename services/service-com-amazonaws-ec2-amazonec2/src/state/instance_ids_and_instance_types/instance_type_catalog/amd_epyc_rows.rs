@@ -265,8 +265,11 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // volumes up to the `12xlarge`, then 48, 64 and 88, and 128 on the size that holds the
     // whole host, while the bare metal size of the same width reports the 79 its host shares
     // between every device. Its published core counts are every count up to its own on a size
-    // of eight cores or fewer, and its default ALONE on each wider size, which takes its cores
-    // all at once — while the bare metal size, which IS the whole host, takes any count. The
+    // of eight cores or fewer; a wider size holds its cores in the EIGHT memory domains this
+    // host presents a guest, so the counts it publishes are every count up to the cores of one
+    // of its own domains and the multiples of them above that
+    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the bare metal size, which
+    // IS the whole host, takes any count. The
     // number of ENA queues cannot be changed on its adapter and it takes no interface
     // attachment from a secondary network, so no private address at all is available on one;
     // ENA Express is offered from the `12xlarge` up and on the bare metal size, the sizes
@@ -329,7 +332,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.4xlarge")
         .threads_per_core(1)
-        .cores_all_at_once()
+        .cores_in_complexes_of(2)
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
@@ -341,7 +344,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.8xlarge")
         .threads_per_core(1)
-        .cores_all_at_once()
+        .cores_in_complexes_of(4)
         .ebs(10_000, 40_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("12.5 Gigabit")
@@ -352,7 +355,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.12xlarge")
         .threads_per_core(1)
-        .cores_all_at_once()
+        .cores_in_complexes_of(6)
         .ebs(15_000, 60_000, 15_000, 60_000)
         .dedicated_ebs_attachments(32)
         .network("18.75 Gigabit")
@@ -362,7 +365,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.16xlarge")
         .threads_per_core(1)
-        .cores_all_at_once()
+        .cores_in_complexes_of(8)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .dedicated_ebs_attachments(48)
         .network("25 Gigabit")
@@ -372,7 +375,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.24xlarge")
         .threads_per_core(1)
-        .cores_all_at_once()
+        .cores_in_complexes_of(12)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .network("37.5 Gigabit")
@@ -382,7 +385,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.32xlarge")
         .threads_per_core(1)
-        .cores_all_at_once()
+        .cores_in_complexes_of(16)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .dedicated_ebs_attachments(88)
         .network("50 Gigabit")
@@ -393,7 +396,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.48xlarge")
         .threads_per_core(1)
-        .cores_all_at_once()
+        .cores_in_complexes_of(24)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")
