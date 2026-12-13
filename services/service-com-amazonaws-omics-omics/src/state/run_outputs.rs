@@ -109,19 +109,23 @@ fn owed_write(run: &super::Run) -> Option<OwedWrite> {
     })
 }
 
-/// Write each output object under `prefix` in `bucket`, and report what the store answered.
+/// Write each object under `prefix` in `bucket`, and report what the store answered.
 ///
-/// Each output carries the key it is stored under BENEATH that prefix
-/// ([`super::RUN_OUTPUTS_OBJECT_KEY`]), so the location a run reports and the keys its
-/// objects are at are stated in one place.
+/// Each object carries the key it is stored under BENEATH that prefix (a run's outputs under
+/// [`super::RUN_OUTPUTS_OBJECT_KEY`], an exported read set file under the name its own store
+/// addresses it by), so the location a record reports and the keys its objects are at are
+/// stated in one place.
 ///
 /// `Some(true)` when it took every object, `Some(false)` when it ANSWERED a refusal of one,
 /// and `None` when nothing answered the write at all.
 ///
 /// The write states no media type: an upload that declares none is stored under the object
-/// store's own default for an object with no stated type, which is what a read of a run's
-/// outputs reports, and this service states nothing of its own over it.
-async fn write_objects(
+/// store's own default for an object with no stated type, which is what a read of the written
+/// object reports, and this service states nothing of its own over it.
+///
+/// Shared with the other write this service owes a caller's bucket
+/// ([`super::deliver_owed_read_set_exports`]), so both are made the same way.
+pub(super) async fn write_objects(
     callback: &EmbeddedEmulator,
     region: &str,
     bucket: &str,
@@ -153,15 +157,16 @@ async fn write_objects(
                         bucket = %bucket,
                         key = %key,
                         code = %code,
-                        "a completed run's outputs were refused by the emulator's Amazon S3"
+                        "an object this service owed a caller's bucket was refused by the \
+                         emulator's Amazon S3"
                     );
                     return Some(false);
                 }
                 None => {
                     ::tracing::warn!(
                         bucket = %bucket,
-                        "nothing answered a completed run's output write: this emulator has no \
-                         Amazon S3 to store it in"
+                        "nothing answered a write this service owed a caller's bucket: this \
+                         emulator has no Amazon S3 to store it in"
                     );
                     return None;
                 }

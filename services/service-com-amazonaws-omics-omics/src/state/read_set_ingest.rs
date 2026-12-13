@@ -310,12 +310,28 @@ pub fn read_set_file_s3_uri(
     content: &[u8],
 ) -> String {
     let account_id = ::engine::emulator_account_id();
-    let source = part_source.to_lowercase();
-    let extension = source_file_extension(file_type, content);
+    let file = read_set_file_name(read_set_name, part_source, file_type, content);
     format!(
         "s3://{bucket_alias}/{account_id}/{SEQUENCE_STORE_ARN_RESOURCE_PREFIX}{sequence_store_id}\
-         {READ_SET_ARN_INFIX}{read_set_id}/{read_set_name}_{source}.{extension}"
+         {READ_SET_ARN_INFIX}{read_set_id}/{file}"
     )
+}
+
+/// The NAME of the object one read set file is stored as: the name the read set is
+/// addressed under, which source file it is, and the format's extension.
+///
+/// The last segment of [`read_set_file_s3_uri`], stated once because the same file carries
+/// the same name wherever it is addressed — inside the store's own access point, and
+/// beneath the destination a read set export job writes it to.
+pub fn read_set_file_name(
+    read_set_name: &str,
+    part_source: &str,
+    file_type: &str,
+    content: &[u8],
+) -> String {
+    let source = part_source.to_lowercase();
+    let extension = source_file_extension(file_type, content);
+    format!("{read_set_name}_{source}.{extension}")
 }
 
 /// The extension of the object one ingested source file was stored as: the lowercased

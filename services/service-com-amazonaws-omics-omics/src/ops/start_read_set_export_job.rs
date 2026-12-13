@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartReadSetExportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartReadSetExportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Exports read sets of a sequence store to a caller's own Amazon S3 location and PERSISTS
+//! both the job and the write it owes in [`crate::state`].
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartReadSetExportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What this handler does, in the order it does it:
+//!
+//! 1. makes every export write the clock has ALREADY made due, so a job an earlier call
+//!    finished has left its objects at its destination whatever is started now;
+//! 2. resolves the sequence store the path names — a job is held BY a store, so an id no
+//!    store carries is the modelled 404 — refuses a destination naming no Amazon S3 bucket,
+//!    and answers a replayed `clientToken` with the job the first call created, which is
+//!    what the token is documented for ("To ensure that jobs don't run multiple times");
+//! 3. stores the job in the modelled non-terminal `SUBMITTED`, one entry per read set the
+//!    request named, and answers from that record;
+//! 4. arms the clock, which is what moves the job to its terminal status, grades every read
+//!    set it named on whether the store still holds it
+//!    ([`crate::state::ComAmazonawsOmicsOmicsState::settle_read_set_exports`]) and makes the
+//!    destination owed the FILES of each exported read set — the bytes the store already
+//!    holds, written by [`crate::state::deliver_owed_read_set_exports`] — so nothing is
+//!    reported exported that this service does not hold the data of.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +182,235 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartReadSetExportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartReadSetExportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartReadSetExportJob"))
+        // Every string length and pattern on this input — the store id, the destination, the
+        // role ARN and each source's read set id — is a modelled constraint the centralized
+        // walk has already refused anything outside of, as is the 1..100 length the
+        // `sources` member carries. How many read sets the stored record may hold, and that
+        // it holds each one once, are restated at the growth site in `resolved` below, so
+        // the collection this handler grows is bounded by this service's own ceiling rather
+        // than by what the model happens to say.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            StartReadSetExportJobErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics sequence store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // The write an EARLIER export owes its destination, owed from the instant that job's
+        // completion fell due whether or not anybody polled. Made before this start is
+        // served, the way every operation of the run slice makes the write a completed run
+        // owes. The store is not held across the call into the service that owns the bucket.
+        crate::state::deliver_owed_read_set_exports(&*self.engine, ctx.callback()).await;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+        match resolved(&mut registry, &input) {
+            Ok(Some(job)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NoChange,
+                    Some(&job.id),
+                );
+                return Ok(job);
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    refused_as(&refusal),
+                    Some(&input.sequence_store_id),
+                );
+                return Err(refusal.into());
+            }
+        }
+
+        // The job is stored with the clock ALREADY armed, so a job this emulator holds is
+        // always one the clock owes its terminal status: there is no window in which a
+        // record exists that nothing will ever finish. Each read set the request named is
+        // stored in the modelled non-terminal item status; what became of it is settled by
+        // the transition that lands on the terminal status, never here.
+        let (key, id) = registry.next_read_set_export_job_id();
+        let job = crate::state::ReadSetExportJob {
+            id: id.clone(),
+            sequence_store_id: input.sequence_store_id.clone(),
+            destination: input.destination.clone(),
+            role_arn: input.role_arn.clone(),
+            status: crate::state::READ_SET_EXPORT_JOB_STATUS_SUBMITTED.to_string(),
+            status_message: None,
+            creation_time_ms: now_ms,
+            completion_time_ms: None,
+            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
+            region,
+            read_sets: crate::state::exported_read_set_ids(&input.sources)
+                .into_iter()
+                .map(|read_set_id| crate::state::ExportedReadSet {
+                    read_set_id,
+                    status: crate::state::READ_SET_EXPORT_ITEM_STATUS_NOT_STARTED.to_string(),
+                    status_message: None,
+                })
+                .collect(),
+            objects_delivered: false,
+        };
+        let response = reported(&job);
+        registry.read_set_export_jobs.insert(key, job);
+        // `clientToken` is optional, so only a request that presented one can be deduped;
+        // nothing is remembered for a request that carried none.
+        if let Some(token) = input.client_token {
+            registry.remember(
+                crate::state::IdempotencyScope::StartReadSetExportJob,
+                token,
+                key,
+            );
+        }
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::ReadSetExportJobStarted,
+            Some(&id),
+        );
+
+        Ok(response)
+    }
+}
+
+/// What the registry says about this start: `None` to go ahead, the job a replayed
+/// `clientToken` already started, or the modelled refusal.
+fn resolved(
+    registry: &mut crate::state::ComAmazonawsOmicsOmicsState,
+    input: &StartReadSetExportJobInput,
+) -> Result<Option<StartReadSetExportJobOutput>, StartReadSetExportJobErrorModeled> {
+    // A read set export job is held BY a sequence store, so there is no job collection to
+    // reach when the store the path names is not one this emulator holds.
+    if registry.sequence_store(&input.sequence_store_id).is_none() {
+        return Err(StartReadSetExportJobErrorModeled::ResourceNotFoundException(
+            ResourceNotFoundException {
+                message: crate::state::SEQUENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+            },
+        ));
+    }
+
+    // The destination is where this job's objects GO, so one that names no bucket Amazon S3
+    // holds a bucket under describes a write that cannot be made at all. The modelled
+    // pattern admits such a value, so the service states the rule itself rather than
+    // reporting a job as exported into nowhere.
+    if ::service_common::s3_uri::bucket_and_prefix(&input.destination).is_none() {
+        return Err(StartReadSetExportJobErrorModeled::ValidationException(
+            ValidationException {
+                message: format!(
+                    "destination {} does not name an Amazon S3 bucket",
+                    input.destination
+                ),
+            },
+        ));
+    }
+
+    // What the stored record may GROW to, stated here at the growth site: a job names read
+    // sets OF one store, so the ceiling is the most read sets a store may hold, and one
+    // past it is refused rather than stored — the same rule, and the same refusal, the
+    // import half applies to the collections its own start grows. A request naming none
+    // describes no export at all. The `sources` member's modelled 1..100 length already
+    // refuses both at the boundary; this is the service's own bound on the collection, so
+    // nothing here depends on the model carrying that length.
+    let named = crate::state::exported_read_set_ids(&input.sources);
+    if named.is_empty() {
+        return Err(StartReadSetExportJobErrorModeled::ValidationException(
+            ValidationException {
+                message: "sources must name at least one read set to export".to_string(),
+            },
+        ));
+    }
+    if named.len() > crate::state::MAX_READ_SETS {
+        return Err(
+            StartReadSetExportJobErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "sources names {} read sets, more than the {} this service accepts \
+                         for one export job",
+                        named.len(),
+                        crate::state::MAX_READ_SETS
+                    ),
+                },
+            ),
+        );
+    }
+
+    // A replayed `clientToken` answers with the job the first call started: same id, same
+    // status, same creation time, and no second export. It answers that way only for the
+    // STORE that job exports out of — a job is held by its store, so the same token
+    // presented for another store names no job of that store and starts one.
+    if let Some(token) = input.client_token.as_deref() {
+        if let Some(key) =
+            registry.replayed(crate::state::IdempotencyScope::StartReadSetExportJob, token)
+        {
+            let job = registry.read_set_export_jobs.get(&key).ok_or_else(|| {
+                StartReadSetExportJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the export job this clientToken started is no longer held"
+                            .to_string(),
+                    },
+                )
+            })?;
+            if job.sequence_store_id == input.sequence_store_id {
+                return Ok(Some(reported(job)));
+            }
+        }
+    }
+
+    // The collection a start grows is finite: one past its ceiling is refused rather than
+    // growing it, the way the service refuses one past its quota.
+    let jobs_held = registry
+        .read_set_export_jobs_for(&input.sequence_store_id)
+        .count();
+    if jobs_held >= crate::state::MAX_READ_SET_EXPORT_JOBS {
+        return Err(
+            StartReadSetExportJobErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "sequence store {} already holds the maximum of {} export jobs",
+                        input.sequence_store_id,
+                        crate::state::MAX_READ_SET_EXPORT_JOBS
+                    ),
+                },
+            ),
+        );
+    }
+    Ok(None)
+}
+
+/// The audit outcome one of [`resolved`]'s refusals is recorded under, so the record says
+/// which kind of answer the caller got.
+fn refused_as(refusal: &StartReadSetExportJobErrorModeled) -> crate::state::AuditOutcome {
+    match refusal {
+        StartReadSetExportJobErrorModeled::ResourceNotFoundException(_) => {
+            crate::state::AuditOutcome::NotFound
+        }
+        StartReadSetExportJobErrorModeled::ServiceQuotaExceededException(_) => {
+            crate::state::AuditOutcome::QuotaExceeded
+        }
+        StartReadSetExportJobErrorModeled::ValidationException(_) => {
+            crate::state::AuditOutcome::ValidationRefused
+        }
+        _ => crate::state::AuditOutcome::StoreUnavailable,
+    }
+}
+
+/// This operation's response for `job`, read from the stored record alone, so a fresh start
+/// and a replayed `clientToken` answer with exactly the same members.
+fn reported(job: &crate::state::ReadSetExportJob) -> StartReadSetExportJobOutput {
+    StartReadSetExportJobOutput {
+        id: job.id.clone(),
+        sequence_store_id: job.sequence_store_id.clone(),
+        destination: job.destination.clone(),
+        status: job.status.clone(),
+        creation_time: crate::state::timestamp(job.creation_time_ms),
     }
 }

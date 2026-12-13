@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetReadSetExportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetReadSetExportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports one read set export job from [`crate::state`], and makes the write that job's
+//! completion already owes its destination before it answers.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetReadSetExportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting-only: the one write is what the CLOCK already made due — the terminal status
+//! the job reached and the objects of every read set it exported — owed from the instant
+//! that completion fell due whether or not anybody polled, so a client that learns the
+//! export completed here finds those objects at the destination.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +162,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetReadSetExportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetReadSetExportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetReadSetExportJob"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            GetReadSetExportJobErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics sequence store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        state.lock().settle(now_ms);
+        // The objects an export that has reached its terminal status owes its destination,
+        // made HERE so they are in place before this read reports the job finished. The
+        // store is not held across the call into the service that owns the bucket.
+        crate::state::deliver_owed_read_set_exports(&*self.engine, ctx.callback()).await;
+
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        // A job is held BY a sequence store, so there is no job collection to reach when
+        // the store the path names is not one this emulator holds.
+        if registry.sequence_store(&input.sequence_store_id).is_none() {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.sequence_store_id),
+            );
+            return Err(GetReadSetExportJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::SEQUENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        let Some(job) = registry.read_set_export_job(&input.sequence_store_id, &input.id) else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Err(GetReadSetExportJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::READ_SET_EXPORT_JOB_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let response = GetReadSetExportJobOutput {
+            id: job.id.clone(),
+            sequence_store_id: job.sequence_store_id.clone(),
+            destination: job.destination.clone(),
+            status: job.status.clone(),
+            status_message: job.status_message.clone(),
+            creation_time: crate::state::timestamp(job.creation_time_ms),
+            // Only a job that has reached its terminal status has completed, so the member
+            // is absent for one the clock has not settled yet.
+            completion_time: job.completion_time_ms.map(crate::state::timestamp),
+            read_sets: job.read_sets_output(),
+        };
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::Reported,
+            Some(&input.id),
+        );
+
+        Ok(response)
     }
 }

@@ -14,7 +14,9 @@
 //! (`CreateMultipartReadSetUpload`) and the **parts** uploaded into it
 //! (`UploadReadSetPart` / `ListReadSetUploadParts`), and the **read set** that upload's
 //! completion forms (`CompleteMultipartReadSetUpload` / `GetReadSetMetadata` /
-//! `ListReadSets`), and the **reference store** that holds reference genomes
+//! `ListReadSets`), the **read set export job** that writes those read sets to a caller's
+//! own Amazon S3 location (`StartReadSetExportJob` / `GetReadSetExportJob`), and the
+//! **reference store** that holds reference genomes
 //! (`CreateReferenceStore` / `GetReferenceStore`). Each resource is stored exactly once, keyed by the numeric id
 //! the model's `^[0-9]+$` patterns describe (a version by its name, inside its
 //! workflow's record), so every operation reads and writes the one record.
@@ -30,9 +32,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     ActivateReadSetSourceItem, ContainerRegistryMap, DefinitionRepository,
-    DefinitionRepositoryDetails, ETag, FileInformation, ImportReadSetSourceItem,
-    ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access, ReferenceFiles, SequenceInformation,
-    SequenceStoreS3Access, ShareDetails, SourceFiles, SseConfig, WorkflowParameter,
+    DefinitionRepositoryDetails, ETag, ExportReadSet, ExportReadSetDetail, FileInformation,
+    ImportReadSetSourceItem, ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access,
+    ReferenceFiles, SequenceInformation, SequenceStoreS3Access, ShareDetails, SourceFiles,
+    SseConfig, WorkflowParameter,
 };
 
 /// What this service derives from the bytes of a read set it ingested: the per-file
@@ -53,6 +56,11 @@ pub use references::*;
 /// themselves.
 mod read_set_imports;
 pub use read_set_imports::*;
+
+/// The jobs that export a sequence store's read sets to a caller's own Amazon S3 location,
+/// and the write those exports owe it.
+mod read_set_exports;
+pub use read_set_exports::*;
 
 /// The jobs that activate the read sets a sequence store holds, and what each of their
 /// sources established.
@@ -1355,6 +1363,20 @@ impl ReadSet {
     pub fn name_output(&self) -> Option<String> {
         (!self.name.is_empty()).then(|| self.name.clone())
     }
+
+    /// The name this read set's FILES are addressed under: the name it carries, and its own
+    /// id for a read set that carries none, so every file of it still has one address.
+    ///
+    /// One rule for every place a file of this read set is addressed — its `s3Uri` inside
+    /// the store's access point, and the key an export writes it to — so one file has one
+    /// name wherever it appears ([`read_set_file_name`]).
+    pub fn addressed_as(&self) -> String {
+        if self.name.is_empty() {
+            self.id.clone()
+        } else {
+            self.name.clone()
+        }
+    }
 }
 
 /// One file of a read set: the content uploaded from one `ReadSetPartSource`, what
@@ -1907,6 +1929,7 @@ pub enum IdempotencyScope {
     CreateReferenceStore,
     StartReferenceImportJob,
     StartReadSetImportJob,
+    StartReadSetExportJob,
     StartReadSetActivationJob,
     CreateRunCache,
     CreateRunGroup,
@@ -1940,6 +1963,10 @@ pub struct ComAmazonawsOmicsOmicsState {
     /// reason. Each record names the sequence store it imports into, so one store's jobs
     /// are the records that name it.
     pub read_set_import_jobs: BTreeMap<u64, ReadSetImportJob>,
+    /// Every read set export job, keyed by its numeric id, in creation order for the same
+    /// reason. Each record names the sequence store it exports out of, so one store's jobs
+    /// are the records that name it.
+    pub read_set_export_jobs: BTreeMap<u64, ReadSetExportJob>,
     /// Every read set activation job, keyed by its numeric id, in creation order for the
     /// same reason. Each record names the sequence store whose read sets it activates, so
     /// one store's jobs are the records that name it.
@@ -1976,6 +2003,7 @@ pub struct ComAmazonawsOmicsOmicsState {
     next_reference_id: u64,
     next_reference_import_job_id: u64,
     next_read_set_import_job_id: u64,
+    next_read_set_export_job_id: u64,
     next_read_set_activation_job_id: u64,
     next_multipart_read_set_upload_id: u64,
     next_read_set_id: u64,
@@ -2013,6 +2041,11 @@ impl ComAmazonawsOmicsOmicsState {
         // imports, so a source naming a read set an import owed the same instant finds the
         // read set that import produced.
         self.settle_read_set_activations(now_ms);
+        // A read set export job reaches its terminal status under that rule too, which is
+        // where each read set it named is graded on whether the store still holds it. It
+        // settles AFTER the read sets themselves and after the imports and activations, so a
+        // job is graded on the read sets every other reader would report.
+        self.settle_read_set_exports(now_ms);
         // The batches settle LAST: a batch's own end state is read off the runs it submitted,
         // so it is graded on the statuses every other reader would report, and the runs this
         // settles INTO the store are settled as they are inserted.
@@ -2081,6 +2114,8 @@ impl ComAmazonawsOmicsOmicsState {
         self.read_sets
             .retain(|_, read_set| numeric_id(&read_set.sequence_store_id) != Some(key));
         self.read_set_import_jobs
+            .retain(|_, job| numeric_id(&job.sequence_store_id) != Some(key));
+        self.read_set_export_jobs
             .retain(|_, job| numeric_id(&job.sequence_store_id) != Some(key));
         self.read_set_activation_jobs
             .retain(|_, job| numeric_id(&job.sequence_store_id) != Some(key));
@@ -2468,6 +2503,9 @@ impl ComAmazonawsOmicsOmicsState {
             IdempotencyScope::StartReadSetImportJob => {
                 self.read_set_import_jobs.contains_key(&id)
             }
+            IdempotencyScope::StartReadSetExportJob => {
+                self.read_set_export_jobs.contains_key(&id)
+            }
             IdempotencyScope::StartReadSetActivationJob => {
                 self.read_set_activation_jobs.contains_key(&id)
             }
@@ -2495,6 +2533,7 @@ impl ComAmazonawsOmicsOmicsState {
             let reference_stores = &self.reference_stores;
             let reference_import_jobs = &self.reference_import_jobs;
             let read_set_import_jobs = &self.read_set_import_jobs;
+            let read_set_export_jobs = &self.read_set_export_jobs;
             let read_set_activation_jobs = &self.read_set_activation_jobs;
             let run_caches = &self.run_caches;
             let run_groups = &self.run_groups;
@@ -2509,6 +2548,9 @@ impl ComAmazonawsOmicsOmicsState {
                 }
                 IdempotencyScope::StartReadSetImportJob => {
                     read_set_import_jobs.contains_key(id)
+                }
+                IdempotencyScope::StartReadSetExportJob => {
+                    read_set_export_jobs.contains_key(id)
                 }
                 IdempotencyScope::StartReadSetActivationJob => {
                     read_set_activation_jobs.contains_key(id)
@@ -3067,6 +3109,10 @@ pub enum AuditOutcome {
     /// rule: the clock owes it the terminal status its sources establish, which is where
     /// each imported source becomes a read set of that store.
     ReadSetImportJobStarted,
+    /// A read set export job was minted and stored against a sequence store, under that
+    /// same rule: the clock owes it the terminal status its read sets establish, and the
+    /// destination the objects of every read set it exported.
+    ReadSetExportJobStarted,
     /// A read set activation job was minted and stored against a sequence store, under the
     /// same rule: the clock owes it the terminal status its sources establish, which is
     /// where each source leaves the read set it names readable.
@@ -3154,6 +3200,7 @@ impl AuditOutcome {
             Self::ReferenceStoreCreated => "reference-store-created",
             Self::ReferenceImportJobStarted => "reference-import-job-started",
             Self::ReadSetImportJobStarted => "read-set-import-job-started",
+            Self::ReadSetExportJobStarted => "read-set-export-job-started",
             Self::ReadSetActivationJobStarted => "read-set-activation-job-started",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
             Self::ReferenceStoreDeleted => "reference-store-deleted",
