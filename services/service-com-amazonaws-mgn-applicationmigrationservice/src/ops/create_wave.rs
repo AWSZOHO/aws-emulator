@@ -255,13 +255,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name.clone(),
             description: input.description.clone(),
             is_archived: false,
-            aggregated_status: crate::state::AggregatedStatus {
-                last_update_date_time: now.clone(),
-                // Nothing is migrating yet, and with no application in the wave there
-                // is no health to report.
-                health_status: None,
-                progress_status: Some(crate::state::PROGRESS_NOT_STARTED.to_string()),
-            },
+            // Nothing is migrating yet and no application in the wave reports a problem.
+            aggregated_status: crate::state::AggregatedStatus::fresh(now.clone()),
             // Nothing has started replicating for this wave.
             replication_started_date_time: None,
             creation_date_time: now.clone(),

@@ -261,13 +261,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name.clone(),
             description: input.description.clone(),
             is_archived: false,
-            aggregated_status: crate::state::AggregatedStatus {
-                last_update_date_time: now.clone(),
-                // Nothing is migrating yet, and with no source server there is no
-                // health to report.
-                health_status: None,
-                progress_status: Some(crate::state::PROGRESS_NOT_STARTED.to_string()),
-            },
+            // Nothing is migrating yet and no source server reports a problem.
+            aggregated_status: crate::state::AggregatedStatus::fresh(now.clone()),
             creation_date_time: now.clone(),
             last_modified_date_time: now,
             tags,

@@ -239,7 +239,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             connector_id,
             name: input.name.clone(),
             ssm_instance_id: input.ssm_instance_id.clone(),
-            ssm_command_config: input.ssm_command_config.clone(),
+            // The connector's effective output configuration: what the request named,
+            // and both outputs off when it named none — stored, so every read of the
+            // connector reports the configuration it runs commands under.
+            ssm_command_config: crate::state::effective_ssm_command_config(
+                input.ssm_command_config.as_ref(),
+            ),
             tags,
             account_id: account.clone(),
         };

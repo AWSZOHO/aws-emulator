@@ -1343,33 +1343,53 @@ impl Application {
 
 /// The stored half of `ApplicationAggregatedStatus`. `totalSourceServers` is NOT
 /// stored — see [`Application::aggregated_status_shape`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AggregatedStatus {
     pub last_update_date_time: String,
-    /// The health something reported for the source servers this status aggregates: one
-    /// of the model's `ApplicationHealthStatus` / `WaveHealthStatus` values (`HEALTHY`,
-    /// `LAGGING`, `ERROR`), or absent while nothing has reported a problem — which
-    /// [`AggregatedStatus::health_status_shape`] reports as `HEALTHY`.
-    pub health_status: Option<String>,
+    /// The health of the source servers this status aggregates: one of the model's
+    /// `ApplicationHealthStatus` / `WaveHealthStatus` values (`HEALTHY`, `LAGGING`,
+    /// `ERROR`).
+    ///
+    /// A VALUE and never an absence: a resource aggregating no unhealthy source server
+    /// is healthy rather than of unknown health, so the record carries a health from the
+    /// moment it is created and no read of it has a missing member to report.
+    pub health_status: String,
     /// One of the model's `ApplicationProgressStatus` values (`NOT_STARTED`,
     /// `IN_PROGRESS`, `COMPLETED`).
     pub progress_status: Option<String>,
 }
 
+/// A status nothing has reported anything about: healthy, since no source server it
+/// aggregates has reported a replication problem.
+impl Default for AggregatedStatus {
+    fn default() -> Self {
+        Self {
+            last_update_date_time: String::new(),
+            health_status: HEALTH_HEALTHY.to_string(),
+            progress_status: None,
+        }
+    }
+}
+
 impl AggregatedStatus {
-    /// The `healthStatus` member of the aggregated status, always present: the stored
-    /// health, and [`HEALTH_HEALTHY`] while nothing has reported a replication problem
-    /// for the source servers this status aggregates.
+    /// The aggregated status of a resource that has just been created: nothing has
+    /// started migrating, and no source server it aggregates has reported a replication
+    /// problem.
     ///
-    /// A resource aggregating no unhealthy source server is healthy rather than of
-    /// unknown health, so the member is reported on every read of the resource instead
-    /// of being left for the caller to guess.
+    /// The ONE place a fresh status is built, so no create path can leave a member of it
+    /// unset for a later read to drop.
+    pub fn fresh(last_update_date_time: String) -> Self {
+        Self {
+            last_update_date_time,
+            health_status: HEALTH_HEALTHY.to_string(),
+            progress_status: Some(PROGRESS_NOT_STARTED.to_string()),
+        }
+    }
+
+    /// The `healthStatus` member of the aggregated status, always present: the health
+    /// the record carries.
     pub fn health_status_shape(&self) -> Option<String> {
-        Some(
-            self.health_status
-                .clone()
-                .unwrap_or_else(|| HEALTH_HEALTHY.to_string()),
-        )
+        Some(self.health_status.clone())
     }
 }
 

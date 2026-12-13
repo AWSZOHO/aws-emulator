@@ -681,13 +681,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             name: name.to_string(),
             description: description.map(str::to_string),
             is_archived: false,
-            aggregated_status: AggregatedStatus {
-                last_update_date_time: at.to_string(),
-                // Nothing is migrating yet, and with no application in the wave there is no
-                // health to report — exactly what `CreateWave` records.
-                health_status: None,
-                progress_status: Some(PROGRESS_NOT_STARTED.to_string()),
-            },
+            // Nothing is migrating yet and no application in the wave reports a
+            // replication problem — exactly what `CreateWave` records.
+            aggregated_status: AggregatedStatus::fresh(at.to_string()),
             replication_started_date_time: None,
             creation_date_time: at.to_string(),
             last_modified_date_time: at.to_string(),
@@ -772,11 +768,8 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             name: name.to_string(),
             description: description.map(str::to_string),
             is_archived: false,
-            aggregated_status: AggregatedStatus {
-                last_update_date_time: at.to_string(),
-                health_status: None,
-                progress_status: Some(PROGRESS_NOT_STARTED.to_string()),
-            },
+            // As `CreateApplication` records it: nothing migrating, nothing unhealthy.
+            aggregated_status: AggregatedStatus::fresh(at.to_string()),
             creation_date_time: at.to_string(),
             last_modified_date_time: at.to_string(),
             tags: BTreeMap::new(),

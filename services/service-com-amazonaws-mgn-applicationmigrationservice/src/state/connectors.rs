@@ -34,8 +34,15 @@ pub struct Connector {
     /// The SSM instance the connector runs commands on, in the model's `SsmInstanceID`
     /// form (`i-` or `mi-` followed by 17 `[0-9a-zA-Z]` characters).
     pub ssm_instance_id: String,
-    /// The request's `ssmCommandConfig`, or absent when it named none.
-    pub ssm_command_config: Option<ConnectorSsmCommandConfig>,
+    /// The connector's EFFECTIVE SSM output configuration: what the request named, and
+    /// [`default_ssm_command_config`] when it named none.
+    ///
+    /// A value and never an absence: the structure's `s3OutputEnabled` and
+    /// `cloudWatchOutputEnabled` are both `@required`, so a connector always HAS an
+    /// output configuration — a create that named none left it with both outputs off,
+    /// which is a configuration rather than the absence of one. Storing the effective
+    /// one keeps every read of the connector reporting it.
+    pub ssm_command_config: ConnectorSsmCommandConfig,
     pub tags: BTreeMap<String, String>,
     /// The account the connector lives in, so one account's connectors are never
     /// another's to read.
@@ -48,20 +55,10 @@ impl Connector {
         tags_map_shape(&self.tags)
     }
 
-    /// The `ssmCommandConfig` member, always present: the configuration the create
-    /// stored, and the defaulted one ([`default_ssm_command_config`]) when it named
-    /// none.
-    ///
-    /// The structure's `s3OutputEnabled` and `cloudWatchOutputEnabled` are both
-    /// `@required`, so a connector always HAS an effective SSM output configuration — a
-    /// create that named none left it with both outputs off, which is a configuration
-    /// rather than the absence of one.
+    /// The `ssmCommandConfig` member, always present: the connector's effective SSM
+    /// output configuration — see [`Connector::ssm_command_config`].
     pub fn ssm_command_config_shape(&self) -> Option<ConnectorSsmCommandConfig> {
-        Some(
-            self.ssm_command_config
-                .clone()
-                .unwrap_or_else(default_ssm_command_config),
-        )
+        Some(self.ssm_command_config.clone())
     }
 
     /// This connector as the model's `Connector` structure — the output shape
@@ -81,6 +78,10 @@ impl Connector {
     /// for: the operation is `@idempotent` and models no idempotency token, so a repeat
     /// of a request every member of which matches a stored connector is a replay of that
     /// connector rather than a second one.
+    ///
+    /// The request's command configuration is compared as the EFFECTIVE one it asks for,
+    /// so a request naming none asks for the same connector as one naming both flags
+    /// off.
     pub fn matches_request(
         &self,
         name: &str,
@@ -91,7 +92,10 @@ impl Connector {
         self.name == name
             && self.ssm_instance_id == ssm_instance_id
             && self.tags == *tags
-            && same_ssm_command_config(self.ssm_command_config.as_ref(), ssm_command_config)
+            && same_ssm_command_config(
+                &self.ssm_command_config,
+                &effective_ssm_command_config(ssm_command_config),
+            )
     }
 }
 
@@ -106,22 +110,27 @@ pub fn default_ssm_command_config() -> ConnectorSsmCommandConfig {
     }
 }
 
+/// The configuration a request asks for: the one it named, and
+/// [`default_ssm_command_config`] when it named none. The ONE place the default is
+/// applied, so a connector is stored with the configuration every read of it reports.
+pub fn effective_ssm_command_config(
+    requested: Option<&ConnectorSsmCommandConfig>,
+) -> ConnectorSsmCommandConfig {
+    requested
+        .cloned()
+        .unwrap_or_else(default_ssm_command_config)
+}
+
 /// Whether two `ssmCommandConfig` members are the same configuration — the generated
 /// shape carries no equality impl, so the comparison is over its members.
 fn same_ssm_command_config(
-    stored: Option<&ConnectorSsmCommandConfig>,
-    wanted: Option<&ConnectorSsmCommandConfig>,
+    stored: &ConnectorSsmCommandConfig,
+    wanted: &ConnectorSsmCommandConfig,
 ) -> bool {
-    match (stored, wanted) {
-        (None, None) => true,
-        (Some(stored), Some(wanted)) => {
-            stored.s3_output_enabled == wanted.s3_output_enabled
-                && stored.output_s3_bucket_name == wanted.output_s3_bucket_name
-                && stored.cloud_watch_output_enabled == wanted.cloud_watch_output_enabled
-                && stored.cloud_watch_log_group_name == wanted.cloud_watch_log_group_name
-        }
-        _ => false,
-    }
+    stored.s3_output_enabled == wanted.s3_output_enabled
+        && stored.output_s3_bucket_name == wanted.output_s3_bucket_name
+        && stored.cloud_watch_output_enabled == wanted.cloud_watch_output_enabled
+        && stored.cloud_watch_log_group_name == wanted.cloud_watch_log_group_name
 }
 
 impl ComAmazonawsMgnApplicationmigrationserviceState {
