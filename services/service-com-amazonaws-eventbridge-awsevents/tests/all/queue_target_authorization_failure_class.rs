@@ -8,8 +8,8 @@
 //! target's `DeadLetterConfig` queue received.
 //!
 //! The RULE asserted here: a delivery fails when the documents in force over the
-//! target do not authorize the call, and the class EventBridge reports for it is the
-//! class of the CODE the target's service answered under.
+//! target do not authorize the call, and the class EventBridge reports for it follows
+//! what those documents SAID about the call.
 //! For a queue target the authorizing document is the queue's own `Policy` alone
 //! ("for Lambda functions, Amazon SNS topics and Amazon SQS queues, EventBridge
 //! relies on resource-based policies", `PutTargets`), and a grant scoped by
@@ -20,10 +20,14 @@
 //! because it does not disclose a queue it will not let the caller write to: it
 //! answers `QueueDoesNotExist` (HTTP 400, `awsQueryError` code
 //! `AWS.SimpleQueueService.NonExistentQueue`) under the fixed sentence that states the
-//! absence and the want of access without saying which holds. That is a NOT-FOUND code,
-//! so the class is the RESOURCE one (`NO_RESOURCE`) — as it is for a target the delivery
-//! could not address at all, which comes back under that same code with that service's
-//! other sentence. The SENTENCE is what states which of the two the delivery was told,
+//! absence and the want of access without saying which holds. ONE answer, so the class
+//! beside it is what tells the failures apart: a document that admits this service's send
+//! NOWHERE establishes neither the queue nor the caller, so such a delivery is the RESOURCE
+//! class (`NO_RESOURCE`) that answer's own code belongs to — as a target the delivery
+//! could not address at all is, under that same code with that service's
+//! other sentence — while a document that GRANTS this service's send on that queue and
+//! reaches only other deliveries named both, so what this delivery lacks is a permission
+//! (`NO_PERMISSIONS`). The SENTENCE is what states which of the two the delivery was told,
 //! and this suite asserts the refused queue was there throughout.
 //!
 //! `ERROR_CODE`/`ERROR_MESSAGE` are message attributes EventBridge adds to a
@@ -54,7 +58,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_RESOURCE, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -138,15 +142,15 @@ fn attribute(message: &Value, name: &str) -> String {
 }
 
 /// Assert the dead letter `message` reports the withheld send on `queue_arn` by the
-/// rule `rule`: the class of the code that service answered under, and beside it that
+/// rule `rule` under the class `class`, and beside it that
 /// service's answer for a queue it will not disclose, whose id is the only part of the
 /// sentence that varies at all.
-fn assert_withheld(case: &str, message: &Value, queue_arn: &str, rule: &str) {
-    let class = attribute(message, ERROR_CODE_ATTRIBUTE);
+fn assert_withheld(case: &str, message: &Value, queue_arn: &str, rule: &str, class: &str) {
+    let reported_class = attribute(message, ERROR_CODE_ATTRIBUTE);
     assert_eq!(
-        class, NO_RESOURCE,
-        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_RESOURCE:?}, got \
-         {class:?} in {message:?}"
+        reported_class, class,
+        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {class:?}, got \
+         {reported_class:?} in {message:?}"
     );
     let head = withheld_answer_head();
     let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
@@ -196,9 +200,10 @@ async fn write_policy(emulator: &Emulator, case: &str, url: &str, policy: &str) 
 
 /// A grant is read FOR THE RULE being invoked: of two rules matching one event, the
 /// one its target queue's `aws:SourceArn` names is delivered, and the one whose queue
-/// names only the other rule is dead-lettered under the answer that service gave.
+/// names only the other rule is dead-lettered under the class of a grant that reached
+/// other deliveries.
 #[tokio::test]
-async fn a_grant_scoped_to_another_rule_dead_letters_under_that_services_answer() {
+async fn a_grant_scoped_to_another_rule_dead_letters_under_the_permission_class() {
     let case = "two rules matching one event, one queue scoped to the other rule";
     let emulator = emulator();
     let (dead_letter_url, dead_letter_arn) = given_queue(&emulator, "scoped-dlq").await;
@@ -248,7 +253,16 @@ async fn a_grant_scoped_to_another_rule_dead_letters_under_that_services_answer(
         1,
         "case {case:?}: expected exactly one dead letter, got {parked:?}"
     );
-    assert_withheld(case, &parked[0], &misscoped_arn, MISSCOPED_RULE);
+    // The grant NAMES this service's send on this very queue and reaches only the other
+    // rule's deliveries, so the document established the queue and the caller: the class
+    // names the permission this rule's delivery lacks.
+    assert_withheld(
+        case,
+        &parked[0],
+        &misscoped_arn,
+        MISSCOPED_RULE,
+        NO_PERMISSIONS,
+    );
 
     // The repair: granting THIS rule the send makes the same queue receive the next
     // event, so the queue was there and addressed correctly all along.
@@ -316,6 +330,10 @@ struct Row {
     /// Whether the row's queue is THERE and only withheld the send, which is what the
     /// answer declines to disclose and the repair leg then proves.
     withheld: bool,
+    /// The class the dead letter carries, for a row whose queue withheld the send: the
+    /// permission one where the queue's own document GRANTS this send and reaches only other
+    /// deliveries, the resource one where it admits the send nowhere.
+    class: &'static str,
     repairable: bool,
 }
 
@@ -323,40 +341,46 @@ struct Row {
 const TABLE_RULE: &str = "withheld-then-granted";
 
 /// Every form of withholding earns that service's own answer for a queue it will not
-/// disclose, in the resource class, and the queue it refused receives the next event
-/// once the grant is written — while a queue that is not THERE carries that service's
-/// other sentence under the same class.
+/// disclose, and the queue it refused receives the next event
+/// once the grant is written — under the class of what the document said about the call,
+/// while a queue that is not THERE carries that service's
+/// other sentence in the resource class.
 #[tokio::test]
-async fn the_withholding_class_is_the_answered_one_and_the_queue_is_still_there() {
+async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there() {
     let rows = [
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
             withheld: true,
+            class: NO_RESOURCE,
             repairable: true,
         },
         Row {
             case: "a queue whose grant is scoped by aws:SourceArn to another rule",
             setup: Setup::Queue(Some(granting_another_rule)),
             withheld: true,
+            class: NO_PERMISSIONS,
             repairable: true,
         },
         Row {
             case: "a queue granting the send to another service principal",
             setup: Setup::Queue(Some(granting_another_principal)),
             withheld: true,
+            class: NO_RESOURCE,
             repairable: true,
         },
         Row {
             case: "a queue granting this service another action",
             setup: Setup::Queue(Some(granting_another_action)),
             withheld: true,
+            class: NO_RESOURCE,
             repairable: true,
         },
         Row {
             case: "a queue ARN no queue was created for",
             setup: Setup::NeverCreated,
             withheld: false,
+            class: NO_RESOURCE,
             repairable: false,
         },
     ];
@@ -417,7 +441,7 @@ async fn the_withholding_class_is_the_answered_one_and_the_queue_is_still_there(
         );
         let message = &parked[0];
         if row.withheld {
-            assert_withheld(case, message, &target_arn, TABLE_RULE);
+            assert_withheld(case, message, &target_arn, TABLE_RULE, row.class);
         } else {
             let class = attribute(message, ERROR_CODE_ATTRIBUTE);
             assert_eq!(

@@ -22,7 +22,11 @@
 //! states the absence and the want of access without saying which holds. That is a
 //! NOT-FOUND code, so the class read off it is the RESOURCE one (`NO_RESOURCE`), the same
 //! class a queue ARN nothing was created for earns; what tells the two apart is the
-//! SENTENCE, because that service words an absence it is sure of differently.
+//! SENTENCE, because that service words an absence it is sure of differently. The one row
+//! whose document GRANTS this service the send and withheld only this rule's deliveries
+//! through a condition on the grant is the PERMISSION class (`NO_PERMISSIONS`) under that
+//! same answer: that document named the queue and the caller, so what the delivery lacks is
+//! a permission.
 //!
 //! The table spans the class rather than the one case the defect was found on: its rows
 //! differ along the FORM the withholding takes (no document at all, a document with no
@@ -42,7 +46,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_RESOURCE, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -218,7 +222,10 @@ async fn a_queue_policy_refusal_is_dead_lettered_under_the_answer_that_service_g
         Row {
             case: "a queue whose grant is scoped by aws:SourceArn to another rule",
             setup: Setup::Queue(Some(granting_another_rule)),
-            class: NO_RESOURCE,
+            // The document GRANTS this service the send on this queue and withheld only this
+            // rule's deliveries: it named the queue and the caller, so the class names the
+            // permission the delivery lacks rather than a resource. The answer is the same one.
+            class: NO_PERMISSIONS,
             sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
         },
         Row {

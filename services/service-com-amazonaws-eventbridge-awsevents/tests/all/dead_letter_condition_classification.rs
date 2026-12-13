@@ -14,9 +14,12 @@
 //! `tests/all/dead_letter_error_code.rs` spans over the two steps of a role-governed
 //! handover) and of an answer given under an authorization code; `NO_RESOURCE` is the
 //! class of every answer given under a target service's NOT-FOUND code — a target the
-//! delivery could not address at all, and a queue whose own document withheld the send,
-//! which Amazon SQS answers under that same not-found code because it does not disclose
-//! a queue it will not let the caller write to; an answer neither of those codes places
+//! delivery could not address at all, and a queue whose own document admits the send
+//! NOWHERE, which Amazon SQS answers under that same not-found code because it does not
+//! disclose a queue it will not let the caller write to. A queue whose document GRANTS that
+//! send and withheld only this rule's deliveries through a condition on the grant is the
+//! permission class instead: that document named the queue and the caller, so what is missing
+//! is a permission. An answer neither of those codes places
 //! is read off the STATUS it was answered with — a client status is the target refusing
 //! the call, which another attempt would not change, so it is `INVALID_PARAMETER`, and
 //! every other unsuccessful answer is a failure of the attempt and stays `UNKNOWN`. The
@@ -278,7 +281,10 @@ async fn the_dead_letter_condition_classifies_why_the_delivery_failed() {
         Row {
             case: "a queue whose policy is scoped by aws:SourceArn to another rule",
             target: Target::QueueGrantingAnotherRule,
-            condition: Some(NO_RESOURCE),
+            // That document GRANTS this service the send on this queue and withheld only
+            // this rule's deliveries, so it named the queue and the caller: what the
+            // delivery lacks is a permission, not a resource.
+            condition: Some(NO_PERMISSIONS),
         },
         Row {
             case: "a queue ARN no queue was created for",

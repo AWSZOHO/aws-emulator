@@ -21,8 +21,10 @@
 //! under the fixed sentence "The specified queue does not exist or you do not have
 //! access to it.", which names neither the principal, nor the action, nor the queue.
 //! A queue that is NOT THERE is answered under that same code with that service's
-//! OTHER sentence ("The specified queue does not exist."). One code, so one class — the
-//! RESOURCE one — and what tells the two answers apart is the SENTENCE each carries.
+//! OTHER sentence ("The specified queue does not exist."). One code, and what tells the
+//! answers apart is the SENTENCE each carries — while the CLASS beside it says which
+//! failure it was, the permission one where the queue's own document granted this send and
+//! reached only other deliveries and the resource one otherwise.
 //!
 //! The first table spans the class rather than the one case the defect was found on:
 //! its rows differ along the FORM the withholding takes (no document at all, a
@@ -48,7 +50,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_RESOURCE, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -177,6 +179,10 @@ enum Answer {
     /// The answer for a queue that is there and did not authorize the send, which
     /// that service gives without disclosing the queue.
     Withheld,
+    /// That same answer, for a queue whose own document GRANTS this service the send and
+    /// reaches only other deliveries — one sentence, and the CLASS is what tells the two
+    /// apart, because such a document named the queue and the caller.
+    WithheldByAScopedGrant,
     /// The answer for a queue that is not there, which that service words its own way
     /// under the same code.
     Absent,
@@ -187,15 +193,18 @@ impl Answer {
     /// reasons apart — the code being one for both.
     fn sentence(self) -> &'static str {
         match self {
-            Self::Withheld => QUEUE_NOT_DISCLOSED_SENTENCE,
+            Self::Withheld | Self::WithheldByAScopedGrant => QUEUE_NOT_DISCLOSED_SENTENCE,
             Self::Absent => QUEUE_ABSENT_SENTENCE,
         }
     }
 
-    /// The class EventBridge dead-letters that delivery under: the class of the code
-    /// that service answered with, which is its not-found one for both.
+    /// The class EventBridge dead-letters that delivery under: the permission one where the
+    /// queue's own document granted this send and reached only other deliveries, and the
+    /// resource one where the document admits the send nowhere or the queue is not there at
+    /// all — the code that service answered with being one for every row.
     fn class(self) -> &'static str {
         match self {
+            Self::WithheldByAScopedGrant => NO_PERMISSIONS,
             Self::Withheld | Self::Absent => NO_RESOURCE,
         }
     }
@@ -271,7 +280,7 @@ async fn a_withheld_queue_delivery_reports_the_answer_that_service_gave() {
         Row {
             case: "a queue whose grant is scoped by aws:SourceArn to another rule",
             setup: Setup::Queue(Some(granting_another_rule)),
-            answer: Answer::Withheld,
+            answer: Answer::WithheldByAScopedGrant,
         },
         Row {
             case: "a queue granting this service another action",
@@ -339,7 +348,7 @@ async fn a_withheld_queue_delivery_reports_the_answer_that_service_gave() {
             row.answer.sentence()
         );
         match row.answer {
-            Answer::Withheld => {
+            Answer::Withheld | Answer::WithheldByAScopedGrant => {
                 let head = answer_head();
                 let request_id = answered_request_id(&reported, &head).unwrap_or_else(|| {
                     panic!(

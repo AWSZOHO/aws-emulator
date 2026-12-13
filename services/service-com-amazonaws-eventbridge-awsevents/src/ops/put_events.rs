@@ -3621,155 +3621,6 @@ where
     }
 }
 
-/// The CONDITION EventBridge reports for a delivery the target's service refused
-/// with the error code `code`.
-///
-/// The rule the service follows: the condition on the invocation log and on the
-/// dead letter's `ERROR_CODE` is EventBridge's OWN classification of why the
-/// delivery failed, never the target service's error code — that answer is what
-/// the `ERROR_MESSAGE` beside it carries, in full. A target that was not there to
-/// take the event is [`crate::state::NO_RESOURCE`], one that refused the
-/// identity the call was made as is [`crate::state::NO_PERMISSIONS`], and a
-/// failure of any other kind is [`crate::state::UNKNOWN_CONDITION`] — the
-/// condition for a refusal the code alone does not place, which an ANSWER's own
-/// status narrows further ([`answered_condition`]).
-///
-/// So a consumer of a dead-letter queue keys its alarms off the same few
-/// conditions whichever service the target lives in, which is exactly what it
-/// cannot do if the code varies with the target's vendor.
-fn delivery_condition(code: &str) -> &'static str {
-    if TARGET_RESOURCE_ABSENT_CODES.contains(&code) {
-        return crate::state::NO_RESOURCE;
-    }
-    if TARGET_ACCESS_DENIED_CODES.contains(&code) {
-        return crate::state::NO_PERMISSIONS;
-    }
-    crate::state::UNKNOWN_CONDITION
-}
-
-/// What a dead letter reports for a delivery the target's own service ANSWERED, as
-/// the two message attributes that carry it: the sentence that service worded for
-/// the refusal, inside the metadata block its answer carries, and the CLASS this
-/// service puts that answer in.
-///
-/// Both halves are built from the ONE answer, and its error `code` is read exactly
-/// once: the message states it through the tree's single rendering of a caught
-/// service exception
-/// (`::service_common::relayed_refusal::caught_exception_message`) and the class
-/// comes from that same value through the one classifier ([`delivery_condition`]).
-/// So a dead letter's `ERROR_CODE` and `ERROR_MESSAGE` cannot name two different
-/// failures — no site may word one of them while naming the class of the other —
-/// whichever service answered and whatever it answered. A refusal THIS service
-/// decides instead of reading off an answer (a role's documents, an event bus's
-/// policy, an HTTP endpoint's status) carries no such block and names its own
-/// condition.
-///
-/// The request id is MINTED here and nowhere else: it identifies the ONE refused
-/// call, so it is drawn fresh rather than derived from the event or the target,
-/// which is what makes two refused deliveries distinguishable in a dead-letter
-/// queue. It comes from the tree's one mint of an AWS request id
-/// (`::service_common::query_error_envelope::new_request_id`).
-fn answered_refusal(reason: &str, service: &str, status: u16, code: &str) -> (String, String) {
-    let request_id = ::service_common::query_error_envelope::new_request_id();
-    answered_refusal_of(reason, service, status, code, &request_id)
-}
-
-/// [`answered_refusal`] for a caller that HOLDS the answer's own request id — one it read off
-/// the answer the called service gave ([`::service_common::relayed_refusal::answered_request_id`])
-/// — rather than minting one for it: the id in the dead letter's message is then the id of the
-/// call that was actually refused.
-fn answered_refusal_of(
-    reason: &str,
-    service: &str,
-    status: u16,
-    code: &str,
-    request_id: &str,
-) -> (String, String) {
-    (
-        answered_condition(code, status).to_string(),
-        ::service_common::relayed_refusal::caught_exception_message(
-            "",
-            "",
-            reason,
-            ::service_common::relayed_refusal::CaughtCall {
-                service,
-                status,
-                code,
-                request_id,
-            },
-        ),
-    )
-}
-
-/// The CONDITION EventBridge reports for a delivery the target's service ANSWERED:
-/// [`delivery_condition`] refined by the one fact an answer carries that a bare
-/// error code does not — the STATUS it was answered with.
-///
-/// An answer the classification places by its code keeps that class. One it does
-/// not place is read off the status: a CLIENT status is the target refusing the
-/// CALL, which another attempt would not change, so it is the class EventBridge
-/// does not retry ([`crate::state::INVALID_PARAMETER`] — "the call was made and
-/// the target rejected what it was handed"), while every other unsuccessful answer
-/// is a failure of the ATTEMPT and stays [`crate::state::UNKNOWN_CONDITION`]. It is
-/// the same reading the answer of an api destination's endpoint gets, where "a 4xx
-/// response is not retried" and is dead-lettered under the first of those
-/// conditions while every other non-2xx answer is retried and dead-lettered under
-/// the second ([`api_destination::endpoint_refused`]).
-fn answered_condition(code: &str, status: u16) -> &'static str {
-    let placed = delivery_condition(code);
-    if placed == crate::state::UNKNOWN_CONDITION && api_destination::endpoint_refused(status) {
-        return crate::state::INVALID_PARAMETER;
-    }
-    placed
-}
-
-/// Every error code a target's service answers for a RESOURCE THAT IS NOT THERE,
-/// as each of those services publishes one: the `awsQueryError` code or the error
-/// shape's own name, for the services a target of this service can live in.
-///
-/// Source: each target service's own model —
-/// `smithy_query(query="operation", operation="SendMessage"|"Invoke"|"Publish"|
-/// "StartExecution"|"PutRecord"|"StartPipelineExecution"|"PutLogEvents")` names
-/// the shapes, and `query="shape"` carries the `awsQueryError` code of each.
-const TARGET_RESOURCE_ABSENT_CODES: [&str; 9] = [
-    // Amazon SQS: `QueueDoesNotExist`, whose query code is the prefixed one.
-    "AWS.SimpleQueueService.NonExistentQueue",
-    "QueueDoesNotExist",
-    // AWS Lambda, Amazon Kinesis, CloudWatch Logs and Amazon SNS all name the
-    // absent resource with one of these two.
-    "ResourceNotFoundException",
-    "NotFound",
-    // AWS Step Functions.
-    "StateMachineDoesNotExist",
-    // AWS Glue.
-    "EntityNotFoundException",
-    // AWS CodePipeline.
-    "PipelineNotFoundException",
-    // Amazon SNS's `NotFoundException` under its shape name.
-    "NotFoundException",
-    // Amazon ECS, whose `RunTask` answers this for a cluster the account holds
-    // none of (`smithy_query(query="operation", operation="RunTask")` of that
-    // service names `ClusterNotFoundException`).
-    "ClusterNotFoundException",
-];
-
-/// Every error code a target's service answers when it refuses the IDENTITY the
-/// invocation was made as, from the same models: an authorization failure, or one
-/// the key the target is encrypted under decided — which a service relays under a
-/// code of its own (`KMS.AccessDeniedException` is Amazon SQS's for the second,
-/// `KMSAccessDenied` Amazon SNS's).
-const TARGET_ACCESS_DENIED_CODES: [&str; 9] = [
-    "AccessDenied",
-    "AccessDeniedException",
-    "AuthorizationError",
-    "AuthorizationErrorException",
-    "NotAuthorized",
-    "KmsAccessDenied",
-    "KMSAccessDenied",
-    "KMSAccessDeniedException",
-    "KMS.AccessDeniedException",
-];
-
 /// What ONE delivery's invocation SPENT, reported by the invocation that spent
 /// it.
 ///
@@ -3827,14 +3678,19 @@ const STRING_ATTRIBUTE_TYPE: &str = "String";
 /// A refusal is the delivery FAILING rather than one nobody attempted, so it is
 /// dead-lettered and counted on `FailedInvocations` like any other failed
 /// invocation (see [`deliver`]), carrying the ANSWER the refusing service gave —
-/// the queue's own for the policy and the key's for the encryption — and the
-/// class read off that answer's error code ([`answered_refusal`]), which is the
-/// one classification every answered refusal of a delivery is placed by. Amazon
-/// SQS does not disclose a queue whose documents withhold the send, so its answer
-/// carries that service's not-found code and the delivery is reported as the
-/// RESOURCE class ([`crate::state::NO_RESOURCE`]), while the key's refusal comes
-/// back as its `KMS.AccessDeniedException` and is reported as the PERMISSION one
-/// ([`crate::state::NO_PERMISSIONS`]).
+/// the queue's own for the policy and the key's for the encryption — and, for the
+/// key, the class read off that answer's error code ([`answered_refusal`]): its
+/// `KMS.AccessDeniedException` is an authorization answer, so that delivery is the
+/// PERMISSION class ([`crate::state::NO_PERMISSIONS`]). Amazon SQS does not
+/// disclose a queue whose documents withhold the send, so its answer carries that
+/// service's not-found code, and the class of a POLICY refusal is read off what
+/// that document said about the call rather than off that one answer
+/// ([`crate::state::target_grant_withheld_by_condition`]): a document that admits
+/// this service's send on the queue nowhere establishes neither the queue nor the
+/// caller, so the delivery is reported as the RESOURCE class
+/// ([`crate::state::NO_RESOURCE`]) that answer names, while one that GRANTS that
+/// send and withheld only this delivery through a condition on the grant is the
+/// PERMISSION class ([`scoped_grant_refusal`]).
 ///
 /// The attributes are read through the queue's own `GetQueueAttributes`, so what
 /// decides a delivery is what a client's last write left on the queue — a policy
@@ -3874,19 +3730,45 @@ fn queue_delivery_refusal(
             "an EventBridge delivery was withheld: the queue's own policy does not allow this \
              service to send it a message"
         );
-        // Both halves of what the dead letter reports come from the ONE answer
-        // Amazon SQS gave the send ([`answered_refusal`]): the sentence states
-        // that answer in full, and the class is the one this service's single
-        // classifier puts that answer's own error code in.
-        let (code, message) = answered_refusal(
-            crate::state::SQS_QUEUE_UNDISCLOSED_MESSAGE,
-            crate::state::SQS_SERVICE_NAME,
-            crate::state::SQS_QUEUE_UNDISCLOSED_STATUS,
-            crate::state::SQS_QUEUE_UNDISCLOSED_CODE,
-        );
+        // The sentence is the ONE answer Amazon SQS gave the send, which discloses
+        // nothing about the queue. The class is read off what the queue's document
+        // said about this call: a document that grants this send and scoped the
+        // grant past this delivery established the queue and the caller, so the
+        // class names the permission; one that admits the send nowhere establishes
+        // neither, and the class is the one that answer's own code belongs to.
+        let (code, message) = if withheld_by_a_scoped_grant(&attributes.policy, &attempt, handover) {
+            scoped_grant_refusal(
+                crate::state::SQS_QUEUE_UNDISCLOSED_MESSAGE,
+                crate::state::SQS_SERVICE_NAME,
+                crate::state::SQS_QUEUE_UNDISCLOSED_STATUS,
+                crate::state::SQS_QUEUE_UNDISCLOSED_CODE,
+            )
+        } else {
+            answered_refusal(
+                crate::state::SQS_QUEUE_UNDISCLOSED_MESSAGE,
+                crate::state::SQS_SERVICE_NAME,
+                crate::state::SQS_QUEUE_UNDISCLOSED_STATUS,
+                crate::state::SQS_QUEUE_UNDISCLOSED_CODE,
+            )
+        };
         return Some(crate::state::InvocationOutcome::Failed { code, message });
     }
     queue_key_refusal(kms, attributes, region, resource, handover)
+}
+
+/// Whether the target's own document `policy` GRANTS this service the call the
+/// `attempt` describes and withheld THIS delivery only through a condition on that
+/// grant ([`crate::state::target_grant_withheld_by_condition`]) — the question that
+/// tells the two shapes of a withheld delivery apart, asked of a target carrying no
+/// document at all (`None`) as well, which grants nothing and so answers `false`.
+fn withheld_by_a_scoped_grant(
+    policy: &Option<String>,
+    attempt: &crate::state::DeliveryAttempt<'_>,
+    handover: &Handover<'_>,
+) -> bool {
+    policy.as_deref().is_some_and(|policy| {
+        crate::state::target_grant_withheld_by_condition(policy, attempt, handover.rule_arn)
+    })
 }
 
 /// Why the key the queue `queue_arn` names is encrypted with does not let this
@@ -4261,8 +4143,8 @@ const SNS_AUTHORIZATION_ERROR_STATUS: u16 = 403;
 /// ([`crate::state::NO_PERMISSIONS`]) rather than the resource — where a queue's
 /// policy refusal, which Amazon SQS answers under its own not-found code
 /// ([`crate::state::SQS_QUEUE_UNDISCLOSED_CODE`]), is read off that code as the
-/// RESOURCE class: the class follows the ANSWER the delivery got, never this
-/// service's own guess at why the answering service refused.
+/// RESOURCE class unless the queue's document granted the send and scoped the grant
+/// past this delivery ([`queue_delivery_refusal`]).
 fn topic_publish_refusal(topic_arn: &str) -> (String, String) {
     answered_refusal(
         &::service_common::iam_authorization::not_authorized_by_resource_policy(
@@ -4991,3 +4873,14 @@ mod tests;
 /// api-destination module above gives.
 #[path = "put_events/target_kind.rs"]
 mod target_kind;
+/// WHICH class a failed delivery is dead-lettered under: the classification of a
+/// refusal this service WITHHELD by reading the documents in force over the target,
+/// and of one the target's own service ANSWERED.
+///
+/// The `#[path]` is what points the child at `ops/put_events/`, for the reason the
+/// api-destination module above gives.
+#[path = "put_events/refusal_class.rs"]
+mod refusal_class;
+// The items it holds are this module's own, for the reason the api-destination
+// glob above gives.
+use refusal_class::*;

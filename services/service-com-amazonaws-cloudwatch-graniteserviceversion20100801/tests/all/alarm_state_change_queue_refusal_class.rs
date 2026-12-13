@@ -78,8 +78,10 @@ const ERROR_CODE_ATTRIBUTE: &str = "ERROR_CODE";
 const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 
 /// The classes EventBridge reports a refused delivery under, stated here in the test rather than
-/// read from any implementation: the permission one for an answer given under an authorization
-/// code, the resource one for an answer given under a not-found code.
+/// read from any implementation: the resource one, which Amazon SQS's not-found answer is all
+/// there is to go on for a document admitting this service's send nowhere, and the permission one
+/// for a document that GRANTS that send and reaches only other deliveries, as well as for a
+/// refusal the target's service answers under an authorization code.
 const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 const NO_RESOURCE: &str = "NO_RESOURCE";
 
@@ -689,7 +691,10 @@ async fn an_alarm_transition_a_queue_target_withholds_is_classed_by_that_service
             },
             encrypted: false,
             answer: Answer::QueueNotDisclosed,
-            class: NO_RESOURCE,
+            // That document GRANTS this service the send on this queue and reaches only
+            // another rule's deliveries, so it named the queue and the caller: the class
+            // names the permission this delivery lacks rather than the resource.
+            class: NO_PERMISSIONS,
         },
         Row {
             case: "a queue granting the send, its messages sealed under a key admitting nobody",

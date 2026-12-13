@@ -10,12 +10,16 @@
 //! attributes a dead letter carries come from that ONE answer — `ERROR_MESSAGE` states it in
 //! full, metadata block included, and `ERROR_CODE` names the class the error CODE inside that
 //! block belongs to. So the pair can never name two different failures, and the class does not
-//! depend on what this service guessed the answering service meant.
+//! depend on what this service guessed the answering service meant. The one exception is the
+//! delivery whose target's own document GRANTED this service the call and reached only other
+//! deliveries: that document named the target, so the class names the permission the delivery
+//! lacks while the answer beside it is the same one.
 //!
 //! Each row therefore asserts the LINK rather than a remembered pair: the code is read back out
 //! of the reported answer and classified by this suite's own table of what each target service
 //! publishes for an absent resource and for a refused identity, and the class beside it has to
-//! be the one that table gives. The rows span the services a target lives in (Amazon SQS,
+//! be the one that table gives — except where the row's own document granted the call, where it
+//! has to be the permission class. The rows span the services a target lives in (Amazon SQS,
 //! Amazon SNS), the FORM the refusal takes (no document at all, an explicit `Deny` beside a
 //! grant, a grant scoped by `aws:SourceArn` to another rule, the document Amazon SNS generates
 //! for a topic's owner) and whether the target is there at all — and one control row whose
@@ -173,6 +177,10 @@ struct Row {
     case: &'static str,
     setup: Setup,
     class: Option<&'static str>,
+    /// Whether the row's own document GRANTED this service the call and withheld only this
+    /// delivery through a condition on the grant — the one shape whose class is not the one
+    /// the answered code belongs to.
+    granted: bool,
 }
 
 /// A topic called `name` on the document Amazon SNS generates for its owner; answers its ARN.
@@ -227,31 +235,37 @@ async fn the_dead_letter_class_is_the_class_of_the_answers_own_code() {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
             class: Some(NO_RESOURCE),
+            granted: false,
         },
         Row {
             case: "a queue whose policy denies the send beside granting it",
             setup: Setup::Queue(Some(granting_then_denying)),
             class: Some(NO_RESOURCE),
+            granted: false,
         },
         Row {
             case: "a queue whose grant is scoped by aws:SourceArn to another rule",
             setup: Setup::Queue(Some(granting_another_rule)),
-            class: Some(NO_RESOURCE),
+            class: Some(NO_PERMISSIONS),
+            granted: true,
         },
         Row {
             case: "a queue ARN no queue was created for",
             setup: Setup::NeverCreated,
             class: Some(NO_RESOURCE),
+            granted: false,
         },
         Row {
             case: "a topic on the document Amazon SNS generates for its owner",
             setup: Setup::TopicGrantingNothing,
             class: Some(NO_PERMISSIONS),
+            granted: false,
         },
         Row {
             case: "a queue whose policy grants this service the send",
             setup: Setup::Queue(Some(granting_events)),
             class: None,
+            granted: false,
         },
     ];
 
@@ -316,10 +330,16 @@ async fn the_dead_letter_class_is_the_class_of_the_answers_own_code() {
         });
         let class = attribute(message, ERROR_CODE_ATTRIBUTE);
         // The class is the one THAT code belongs to: the pair comes from one answer, so the
-        // class cannot be read off anything the reported answer does not state.
+        // class cannot be read off anything the reported answer does not state — unless the
+        // target's own document granted the call, where what it granted is what the class is
+        // about.
+        let expected_for_the_answer = if row.granted {
+            NO_PERMISSIONS
+        } else {
+            class_of(code)
+        };
         assert_eq!(
-            class,
-            class_of(code),
+            class, expected_for_the_answer,
             "case {case:?}: expected the class of the answered code {code:?}, got {class:?} in \
              {message:?}"
         );

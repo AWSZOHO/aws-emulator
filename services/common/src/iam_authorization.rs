@@ -558,6 +558,44 @@ pub fn resource_outcome_prepared(document: &PreparedDocument, request: &Request<
     )
 }
 
+/// Whether a statement of the resource-based `document` that is ABOUT `request` — its
+/// `Principal`, `Action` and `Resource` elements all cover it — grants that request only `when`
+/// a `Condition` holds, and that clause is decidably FALSE for what the request carries.
+///
+/// In one sentence: "was it a CONDITION on a grant of THIS very call that withheld it, rather
+/// than there being no grant about the call at all?" — the question a caller asks once
+/// [`resource_decision`] has already refused, because the two say different things about the
+/// resource: a document carrying a grant of this principal's call on this resource NAMES the
+/// caller and the call, and only scopes them more narrowly than this request, while a document
+/// with no such grant says nothing about either.
+///
+/// The resource twin of [`identity_grant_withheld_by_condition_key`], asked without naming a
+/// key — the question is whether a clause withheld the grant, not which key it tested — and it
+/// keeps that family's `Allow`-only rule: an explicit `Deny` is attributable on its own, and is
+/// not a grant this request failed to satisfy. Three things are required of ONE statement:
+///
+/// 1. it is an `Allow` whose `Principal`, `Action` and `Resource` elements all cover the
+///    request ([`covers`], read as a resource document's, where a statement names a
+///    `Principal`) — a grant of another call, or to another principal, or over another
+///    resource, withheld nothing on a condition;
+/// 2. its `Condition` is decidably FALSE for this request ([`conditions_hold`], the same clause
+///    reading the decision itself used — so a pattern, a set qualifier, a negated operator and
+///    an `IfExists` spelling are each decided the one way). A statement carrying no `Condition`
+///    at all, or one this evaluator cannot decide, is not what withheld the grant, so it
+///    answers `false`.
+#[must_use]
+pub fn resource_grant_withheld_by_condition(document: &str, request: &Request<'_>) -> bool {
+    let prepared = PreparedDocument::read(document);
+    statements(&prepared).into_iter().any(|statement| {
+        statement["Effect"]
+            .as_str()
+            .unwrap_or_default()
+            .eq_ignore_ascii_case("Allow")
+            && covers(statement, request, Flavor::Resource) == Some(true)
+            && conditions_hold(statement, request, &mut RequiredKeys::unreported()) == Some(false)
+    })
+}
+
 /// The condition keys the policy `documents` TEST, `request` carries no value for, and whose
 /// absence does not itself settle the clause testing them — over every statement of theirs,
 /// identity-based or resource-based alike.
@@ -3998,6 +4036,113 @@ mod tests {
             assert_eq!(
                 named, expected,
                 "case {case:?}: expected {expected:?}, got {named:?}"
+            );
+        }
+    }
+
+    /// RULE: a grant of a resource-based document WITHHELD a request through a `Condition`
+    /// exactly when one `Allow` statement covers that request — its action, principal and
+    /// resource elements all name it — and its `Condition` is decidably FALSE for what the
+    /// request carries. A document with no such grant withheld nothing on a condition, and
+    /// neither did a grant that covers the request and holds, nor one whose clause this
+    /// evaluator cannot decide, nor a `Deny`.
+    #[test]
+    fn a_resource_grant_is_withheld_by_a_condition_only_where_one_covering_allow_failed_it() {
+        let writer = "arn:aws:iam::000000000000:role/writer";
+        let queue = "arn:aws:sqs:us-east-1:000000000000:orders";
+        let other_queue = "arn:aws:sqs:us-east-1:000000000000:invoices";
+        // (case, the statements of the resource-based document, whether a condition on a
+        // covering grant is what withheld `sqs:SendMessage` by this principal on `queue`)
+        let rows: [(&str, &str, bool); 10] = [
+            ("no statement at all", "", false),
+            (
+                "an unconditioned grant of the call",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\"}",
+                false,
+            ),
+            (
+                "a grant of the call the request's value fails",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"210987654321\"}}}",
+                true,
+            ),
+            (
+                "the same grant under a pattern operator",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\",\
+                 \"Condition\":{\"StringLike\":{\"aws:SourceAccount\":\"9*\"}}}",
+                true,
+            ),
+            (
+                "the same grant asking the key be ABSENT, which the request carries",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\",\
+                 \"Condition\":{\"Null\":{\"aws:SourceAccount\":\"true\"}}}",
+                true,
+            ),
+            (
+                "a grant of the call whose clause the request SATISFIES",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"000000000000\"}}}",
+                false,
+            ),
+            (
+                "a failing clause on a grant of ANOTHER action",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:ReceiveMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"210987654321\"}}}",
+                false,
+            ),
+            (
+                "a failing clause on a grant to ANOTHER principal",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/reader\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"210987654321\"}}}",
+                false,
+            ),
+            (
+                "a failing clause on a grant over ANOTHER resource",
+                "{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:invoices\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"210987654321\"}}}",
+                false,
+            ),
+            (
+                "a failing clause on a DENY of the call",
+                "{\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\"arn:aws:iam::000000000000:role/writer\"},\
+                 \"Action\":\"sqs:SendMessage\",\"Resource\":\"arn:aws:sqs:us-east-1:000000000000:orders\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"210987654321\"}}}",
+                false,
+            ),
+        ];
+        let principals = vec![writer.to_string()];
+        let context = vec![("aws:SourceAccount".to_string(), "000000000000".to_string())];
+        let published = ["aws:SourceAccount"];
+        for (case, text, expected) in rows {
+            let document = identity(text);
+            let request = Request::new("sqs:SendMessage", queue, &principals)
+                .with_context(&context)
+                .with_published_keys(&published);
+            let withheld = resource_grant_withheld_by_condition(&document, &request);
+            assert_eq!(
+                withheld, expected,
+                "case {case:?}: expected a condition to have withheld the grant = {expected}, \
+                 got {withheld}"
+            );
+            // The question is about THIS request: the one document whose failing grant names
+            // the OTHER queue answers for that queue's own call and for no other.
+            let elsewhere = Request::new("sqs:SendMessage", other_queue, &principals)
+                .with_context(&context)
+                .with_published_keys(&published);
+            let withheld_elsewhere = resource_grant_withheld_by_condition(&document, &elsewhere);
+            assert_eq!(
+                withheld_elsewhere,
+                text.contains(other_queue),
+                "case {case:?}: expected the answer for another resource to follow that \
+                 resource's own grants, got {withheld_elsewhere}"
             );
         }
     }

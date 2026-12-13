@@ -8,7 +8,7 @@
 //!
 //! The RULE asserted here: a dead letter's two attributes come from one failed
 //! delivery — the `ERROR_MESSAGE` is the refusal the target's own service answered, in
-//! full, and the `ERROR_CODE` is the class that answer's own error CODE belongs to.
+//! full, and the `ERROR_CODE` is the class of what that failure WAS.
 //! For a queue target the send is authorized by the queue's own resource policy
 //! alone ("for Lambda functions,
 //! Amazon SNS topics and Amazon SQS queues, EventBridge relies on resource-based
@@ -20,9 +20,12 @@
 //! `QueueDoesNotExist`, HTTP 400 under `AWS.SimpleQueueService.NonExistentQueue`
 //! (`smithy_query(query="shape", shape="QueueDoesNotExist",
 //! model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`),
-//! each under its own sentence. ONE code, so ONE class — the RESOURCE one that code
-//! belongs to — while the SENTENCE inside the answer is what tells the two situations
-//! apart, and neither attribute is read off the other.
+//! each under its own sentence. ONE code, so the class beside it is what tells the two
+//! failures apart: a document that admits this service's send NOWHERE establishes neither
+//! the queue nor the caller, so the delivery is the RESOURCE class that code belongs to,
+//! while one that GRANTS that send and reaches only other deliveries named both, so what
+//! this delivery lacks is a permission. The SENTENCE inside the answer is what tells the
+//! two situations apart, and neither attribute is read off the other.
 //!
 //! The table spans that rule rather than one case: its rows differ along the FORM a
 //! refusal takes (no document at all, an explicit `Deny`, a grant scoped by
@@ -42,7 +45,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_RESOURCE, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -219,7 +222,7 @@ async fn given_target(
 }
 
 /// Every form a failed delivery to a queue target takes reports the answer that
-/// service gave, with the class of that answer's own code beside it.
+/// service gave, with the class of what the failure was beside it.
 #[tokio::test]
 async fn a_dead_letters_class_and_message_come_from_one_answer() {
     let rows = [
@@ -242,14 +245,17 @@ async fn a_dead_letters_class_and_message_come_from_one_answer() {
             setup: Setup::Queue(Some(granting_another_rule)),
             code: QUEUE_NOT_DISCLOSED_CODE,
             sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
-            class: NO_RESOURCE,
+            // The document GRANTS this send on this queue and reaches only another rule's
+            // deliveries, so it named the queue and the caller: the class names the
+            // permission, under the one answer that service gives either way.
+            class: NO_PERMISSIONS,
         },
         Row {
             case: "a queue whose grant is scoped by aws:SourceAccount to another account",
             setup: Setup::Queue(Some(granting_another_account)),
             code: QUEUE_NOT_DISCLOSED_CODE,
             sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
-            class: NO_RESOURCE,
+            class: NO_PERMISSIONS,
         },
         Row {
             case: "a queue granting this service another action",

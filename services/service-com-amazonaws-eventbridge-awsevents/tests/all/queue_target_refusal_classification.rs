@@ -10,17 +10,21 @@
 //! destination queue's own resource policy is what authorizes the delivery
 //! (`PutTargets`: "for Lambda functions, Amazon SNS topics and Amazon SQS queues,
 //! EventBridge relies on resource-based policies"), and the dead letter's
-//! `ERROR_CODE` is the class of the CODE the target's own service answered the delivery
-//! under. Amazon SQS does not disclose a queue it will not let the caller write to — it
+//! `ERROR_CODE` is the class of WHAT the delivery's failure was. Amazon SQS does not
+//! disclose a queue it will not let the caller write to — it
 //! models no authorization failure on `SendMessage` at all
 //! (`smithy_query(query="operation",
 //! operation="SendMessage",
 //! model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
 //! and answers a send no document in force over the queue permits under its own
 //! not-found code, the code it answers an absent queue under too, with a different
-//! SENTENCE for each. So both land in the resource class (`NO_RESOURCE`), and each row
+//! SENTENCE for each. The class beside that one answer is what tells the failures apart: a
+//! document admitting this service's send NOWHERE establishes neither the queue nor the
+//! caller, so the delivery is the resource class (`NO_RESOURCE`) that code belongs to, while
+//! one that GRANTS that send and reaches only other deliveries named both, so what this
+//! delivery lacks is a permission (`NO_PERMISSIONS`). Each row
 //! states the sentence its answer must carry beside the class, so the two kinds of
-//! answer stay told apart by what that service said.
+//! answer stay told apart by what that service said as well.
 //!
 //! The table spans both kinds rather than one case: the rows differ along the FORM
 //! the withholding takes (no document at all, a document with no statement, an
@@ -47,7 +51,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_RESOURCE, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -231,7 +235,7 @@ fn attribute(message: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// The dead-letter `ERROR_CODE` is the class of the code the answering service used, over
+/// The dead-letter `ERROR_CODE` is the class of what the delivery's failure was, over
 /// every form a withheld delivery and an absent target take — and the sentence beside it
 /// is the one the target service worded for its own answer.
 #[tokio::test]
@@ -258,13 +262,16 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
         Row {
             case: "a queue whose grant is scoped by aws:SourceArn to another rule",
             setup: Setup::Queue(Some(granting_another_rule)),
-            class: NO_RESOURCE,
+            // That document GRANTS this send on this queue and reaches only another rule's
+            // deliveries, so it named the queue and the caller: the class names the
+            // permission, under the one answer that service gives either way.
+            class: NO_PERMISSIONS,
             sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
         },
         Row {
             case: "a queue whose grant is scoped by aws:SourceAccount to another account",
             setup: Setup::Queue(Some(granting_another_account)),
-            class: NO_RESOURCE,
+            class: NO_PERMISSIONS,
             sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
         },
         Row {

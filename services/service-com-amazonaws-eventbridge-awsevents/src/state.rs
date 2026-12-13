@@ -930,9 +930,18 @@ pub const FAILED_TO_ASSUME_ROLE: &str = "FAILED_TO_ASSUME_ROLE";
 /// not a verdict this service reaches: a service that answered its AUTHORIZATION
 /// code refused the call on a target that is there, which is this class, while
 /// [`NO_RESOURCE`] is the class of every answer given under a service's NOT-FOUND
-/// code — including Amazon SQS's refusal of a send the queue's own document
-/// withheld, which that service answers without disclosing the queue
+/// code — including Amazon SQS's refusal of a send the queue's document does not
+/// admit at all, which that service answers without disclosing the queue
 /// ([`SQS_QUEUE_UNDISCLOSED_CODE`]).
+///
+/// One withheld delivery is this class whatever the target's service answered,
+/// because its own document established the target: a document carrying a grant of
+/// THIS service's THIS call on THAT resource which withholds only this delivery
+/// through a `Condition` on the grant
+/// ([`target_grant_withheld_by_condition`]) — a grant scoped by
+/// [`SOURCE_ARN_CONDITION_KEY`] to another rule, for one. It names the principal,
+/// the call and the resource, so what the delivery lacks is a permission for the
+/// rule making it rather than a resource.
 pub const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 
 /// The condition EventBridge reports for a delivery that failed for a reason its
@@ -2826,19 +2835,72 @@ fn target_invocation_condition_context(rule_arn: &str) -> Vec<(String, String)> 
 /// EventBridge reports for a delivery it could not make is the answer that
 /// service gave it, which is one refusal however the document withheld the call
 /// (see [`SQS_QUEUE_UNDISCLOSED_MESSAGE`], the sentence Amazon SQS answers both
-/// of them with).
+/// of them with). What the document DID say about the call still decides the CLASS
+/// of the refusal, which is a fact about the document rather than about the answer
+/// ([`target_grant_withheld_by_condition`]).
 pub fn target_policy_decision(
     policy: &str,
     attempt: &DeliveryAttempt<'_>,
     rule_arn: &str,
 ) -> ::service_common::iam_authorization::Decision {
+    target_invocation_request(attempt, rule_arn, |request| {
+        ::service_common::iam_authorization::resource_decision(policy, request)
+    })
+}
+
+/// Whether the TARGET's document `policy` GRANTS this service the very call the
+/// invocation `attempt` describes and withheld THIS delivery only through a
+/// `Condition` on that grant
+/// ([`::service_common::iam_authorization::resource_grant_withheld_by_condition`]).
+///
+/// The question tells the two shapes of a withheld delivery apart, which is what
+/// decides the CLASS EventBridge dead-letters it under
+/// (`crate::ops::put_events`'s `queue_delivery_refusal`), because the two say
+/// different things about the target:
+///
+/// * a document that admits this service's call on that resource NOWHERE — none at
+///   all, a grant of another action, to another principal, over another resource,
+///   or an explicit `Deny` — says nothing about this service or this call, which is
+///   also the position of a target that is not there at all;
+/// * a document carrying an `Allow` of THIS principal's THIS call on THIS resource
+///   names both, and scopes them more narrowly than this delivery — a grant
+///   conditioned on `aws:SourceArn` authorizes the deliveries of the rule it names
+///   and no other ([`SOURCE_ARN_CONDITION_KEY`]) — so what the delivery lacks is a
+///   permission for the rule making it, and nothing else.
+///
+/// A caller asks it only once [`target_policy_decision`] has refused, and over the
+/// SAME request that decision was reached from ([`target_invocation_request`]), so
+/// the two cannot be answered about different calls.
+pub fn target_grant_withheld_by_condition(
+    policy: &str,
+    attempt: &DeliveryAttempt<'_>,
+    rule_arn: &str,
+) -> bool {
+    target_invocation_request(attempt, rule_arn, |request| {
+        ::service_common::iam_authorization::resource_grant_withheld_by_condition(policy, request)
+    })
+}
+
+/// The REQUEST one invocation of a rule's target makes, handed to `ask`: the call
+/// the attempt describes, made as this service's own principal, carrying the keys
+/// such a grant is scoped by ([`target_invocation_condition_context`]).
+///
+/// Built in one place because every question asked of a target's document is asked
+/// about this one request — what it decides and what withheld it — and a request
+/// borrows the principal list and the context it carries, so the two are held here
+/// for as long as the question takes.
+fn target_invocation_request<T>(
+    attempt: &DeliveryAttempt<'_>,
+    rule_arn: &str,
+    ask: impl FnOnce(&::service_common::iam_authorization::Request<'_>) -> T,
+) -> T {
     let (action, resource) = (attempt.action, attempt.resource);
     let principals = [SERVICE_PRINCIPAL.to_string()];
     let context = target_invocation_condition_context(rule_arn);
     let request = ::service_common::iam_authorization::Request::new(action, resource, &principals)
         .with_context(&context)
         .with_published_keys(&TARGET_INVOCATION_CONDITION_KEYS);
-    ::service_common::iam_authorization::resource_decision(policy, &request)
+    ask(&request)
 }
 
 /// The condition EventBridge reports for a delivery the target's service answered
@@ -2851,12 +2913,16 @@ pub fn target_policy_decision(
 /// reached about why that service refused: ONE answer fills the condition and the
 /// sentence beside it, so the two can never name two different failures.
 ///
-/// So a send Amazon SQS refused because no document in force over the queue
-/// permits it is this class, not the permission one: that service does not
-/// disclose a queue it will not let the caller write to, and answers under its own
+/// So a send Amazon SQS refused because no document in force over the queue admits
+/// this service's send on it AT ALL is this class, not the permission one: that
+/// service does not disclose a queue it will not let the caller write to, and
+/// answers under its own
 /// not-found code ([`SQS_QUEUE_UNDISCLOSED_CODE`]) — which is what the delivery
 /// saw and so what the dead letter reports, both in the `ERROR_MESSAGE` carrying
-/// that answer and in the condition read off its code. A refusal THIS service
+/// that answer and in the condition read off its code. A document that DOES admit
+/// that send and withheld this delivery through a `Condition` on the grant is the
+/// permission class instead, for the reason [`NO_PERMISSIONS`] gives. A refusal
+/// THIS service
 /// decides instead of reading off an answer (a role's documents, an event bus's
 /// policy, an HTTP endpoint's status) names its own condition, which for a
 /// withheld call is the permission one.

@@ -17,8 +17,10 @@
 //! (`smithy_query(query="operation",
 //! operation="SendMessage",
 //! model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
-//! — and EventBridge reports it beside the class that answer's own code belongs to, the
-//! resource one (`NO_RESOURCE`), the answer's own fixed text stating the absence
+//! — and EventBridge reports it beside the class of what withheld the send, the resource one
+//! (`NO_RESOURCE`) where the queue's document admits that send nowhere and the permission one
+//! (`NO_PERMISSIONS`) where it grants that send and reached only other deliveries, the
+//! answer's own fixed text stating the absence
 //! and the want of access without saying which holds. Such an
 //! answer is the
 //! same however often it is asked for, so nothing retries the handover: ONE attempt
@@ -50,7 +52,7 @@ use service_com_amazonaws_eventbridge_awsevents::state::retry_bounds::{
 };
 use service_com_amazonaws_eventbridge_awsevents::state::{
     rule_arn, DEFAULT_EVENT_BUS_NAME, FAILED_INVOCATIONS_METRIC, INVOCATIONS_SENT_TO_DLQ_METRIC,
-    INVOCATION_ATTEMPTS_METRIC, NO_RESOURCE, SERVICE_PRINCIPAL,
+    INVOCATION_ATTEMPTS_METRIC, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
     SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
 };
 
@@ -134,11 +136,13 @@ fn granting_another_action(queue_arn: &str) -> String {
 
 /// One row: the case, the `RetryPolicy` the target carries (`None` for a target
 /// configuring none), the document its queue carries (`None` for a queue carrying
-/// none), and whether that document admits the send.
+/// none), the class a withheld delivery is dead-lettered under, and whether that document
+/// admits the send.
 struct Row {
     case: &'static str,
     retry: Option<Value>,
     policy: Option<fn(&str) -> String>,
+    class: &'static str,
     admits: bool,
 }
 
@@ -183,12 +187,14 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
             case: "a target configuring no RetryPolicy, on a queue carrying no document",
             retry: None,
             policy: None,
+            class: NO_RESOURCE,
             admits: false,
         },
         Row {
             case: "both retry bounds at their published minima",
             retry: Some(json!({ "MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 60 })),
             policy: None,
+            class: NO_RESOURCE,
             admits: false,
         },
         Row {
@@ -198,6 +204,7 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
                 "MaximumEventAgeInSeconds": 86_400,
             })),
             policy: Some(granting_then_denying),
+            class: NO_RESOURCE,
             admits: false,
         },
         Row {
@@ -207,6 +214,7 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
                 "MaximumEventAgeInSeconds": 86_399,
             })),
             policy: Some(granting_then_denying),
+            class: NO_RESOURCE,
             admits: false,
         },
         Row {
@@ -214,12 +222,16 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
                    another rule",
             retry: Some(json!({ "MaximumRetryAttempts": 1 })),
             policy: Some(granting_another_rule),
+            // That document GRANTS this send on this queue and reaches only another rule's
+            // deliveries, so the class names the permission rather than the resource.
+            class: NO_PERMISSIONS,
             admits: false,
         },
         Row {
             case: "an age bound alone, the allowance defaulted, over a grant of another action",
             retry: Some(json!({ "MaximumEventAgeInSeconds": 3_600 })),
             policy: Some(granting_another_action),
+            class: NO_RESOURCE,
             admits: false,
         },
         Row {
@@ -229,6 +241,7 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
                 "MaximumEventAgeInSeconds": 86_400,
             })),
             policy: Some(granting_events),
+            class: NO_RESOURCE,
             admits: true,
         },
     ];
@@ -293,13 +306,16 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
             "case {case:?}: expected exactly one dead letter, got {parked:?}"
         );
         let message = &parked[0];
-        // The class is the one that answer's own code belongs to: that service answered
-        // its not-found code, so the delivery is reported as the resource class.
+        // The class is the one what WITHHELD the send puts it in: a document admitting this
+        // service's send nowhere leaves that service's not-found answer the only thing to
+        // classify, so the delivery is the resource class, while a grant that reached only
+        // other deliveries named the queue and makes it the permission one.
         let class = attribute(message, ERROR_CODE_ATTRIBUTE);
         assert_eq!(
-            class, NO_RESOURCE,
-            "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_RESOURCE:?}, \
-             got {class:?} in {message:?}"
+            class, row.class,
+            "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {:?}, \
+             got {class:?} in {message:?}",
+            row.class
         );
         // The sentence beside it is that service's own answer, in full: its fixed text
         // inside the metadata block of the one refused call, whose id is the only part

@@ -76,9 +76,12 @@ const TARGET_ARN_ATTRIBUTE: &str = "TARGET_ARN";
 const ERROR_CODE_ATTRIBUTE: &str = "ERROR_CODE";
 const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 
-/// EventBridge's class for a delivery answered under a target service's not-found code,
-/// which is what Amazon SQS answers a send it will not disclose the queue for.
+/// EventBridge's classes for a delivery a queue's own documents withheld: the resource one,
+/// which Amazon SQS's not-found answer is all there is to go on for a document admitting this
+/// service's send nowhere, and the permission one for a document that GRANTS that send and
+/// reaches only other deliveries.
 const NO_RESOURCE: &str = "NO_RESOURCE";
+const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 
 /// The fixed sentence Amazon SQS answers a send the documents in force over the queue do not
 /// permit — RECORDED, and written out here rather than read from any implementation, so a
@@ -151,6 +154,20 @@ enum Document {
     DenyBesideGrant,
     /// A grant of the send to this service.
     Grants,
+}
+
+impl Document {
+    /// The class a delivery this document withheld is dead-lettered under: the permission one
+    /// where the document GRANTS this service's send on that queue and reaches only another
+    /// rule's deliveries — it named the queue and the caller, so what is missing is a
+    /// permission — and the resource one where it admits that send nowhere, which is all the
+    /// answer alone can say.
+    fn class(self) -> &'static str {
+        match self {
+            Self::ScopedToAnotherRule => NO_PERMISSIONS,
+            Self::None | Self::DenyBesideGrant | Self::Grants => NO_RESOURCE,
+        }
+    }
 }
 
 /// One row: the object change its event comes from, what its target queue's document does
@@ -542,7 +559,7 @@ fn assert_is_the_object_event(
 /// to be one answer of [`ANSWER_CLASSES`], with the status that answer carries, and
 /// `ERROR_CODE` has to be the class of that code. So a letter whose halves belong to
 /// different failures fails here however plausible each half is on its own.
-fn assert_withheld_class(case: &str, message: &Value) {
+fn assert_withheld_class(case: &str, message: &Value, class: &str) {
     let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
     let named: Vec<&AnswerClass> = ANSWER_CLASSES
         .iter()
@@ -560,13 +577,16 @@ fn assert_withheld_class(case: &str, message: &Value) {
         answer.status,
         answer.code
     );
-    let class = attribute(message, ERROR_CODE_ATTRIBUTE);
+    let reported_class = attribute(message, ERROR_CODE_ATTRIBUTE);
     // A send the queue's own documents withheld reads that service's own fixed sentence
-    // under its not-found code, so the class beside it is the resource one.
+    // under its not-found code, while the class beside it names what the failure WAS: a
+    // document that granted this send and reached only other deliveries named the queue, so
+    // that delivery lacks a permission; one that admits the send nowhere leaves the answer
+    // alone.
     assert_eq!(
-        class, NO_RESOURCE,
-        "case {case:?}: expected the class of the answer that service gave a send the queue's \
-         documents withheld, got {class:?} with {reported:?}"
+        reported_class, class,
+        "case {case:?}: expected the class {class:?} for a send the queue's \
+         documents withheld, got {reported_class:?} with {reported:?}"
     );
     assert!(
         reported.contains(QUEUE_NOT_DISCLOSED_SENTENCE),
@@ -750,7 +770,7 @@ async fn a_withheld_object_event_delivery_carries_the_answering_services_class()
             "case {case:?}: expected the dead letter to name the rule and the target of the \
              failed delivery, got {letter:?}"
         );
-        assert_withheld_class(case, letter);
+        assert_withheld_class(case, letter, row.document.class());
         // Nothing was enqueued on the target the send was withheld from.
         let leaked = quiet(&router, case, &target_url).await;
         assert!(
@@ -809,7 +829,7 @@ async fn a_granted_policy_delivers_the_next_object_event_to_the_same_queue() {
         bucket,
         withheld_key,
     );
-    assert_withheld_class(case, &dead_lettered[0]);
+    assert_withheld_class(case, &dead_lettered[0], Document::None.class());
     let leaked = quiet(&router, case, &target_url).await;
     assert!(
         leaked.is_empty(),

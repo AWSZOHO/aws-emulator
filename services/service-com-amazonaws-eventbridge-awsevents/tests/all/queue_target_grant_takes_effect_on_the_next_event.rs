@@ -20,7 +20,10 @@
 //! shape="QueueDoesNotExist", model_path=...)`), carrying the fixed sentence that states the
 //! absence and the want of access without saying which holds — so the dead letter carries that
 //! answer verbatim in `ERROR_MESSAGE`, with only the id of the ONE refused call varying, and
-//! beside it the class that answer's own code belongs to, the resource one (`NO_RESOURCE`).
+//! beside it the class of what the failure was: the resource one (`NO_RESOURCE`) where the
+//! document admits this service's send nowhere, and the permission one (`NO_PERMISSIONS`)
+//! where it GRANTS that send and reaches only other deliveries, which names the queue and the
+//! caller.
 //! Nothing of the refused send appears in that answer: not the queue, not the principal, not
 //! the action, and no authorization status or code that service does not answer on this call.
 //! A grant written onto the SAME queue afterwards then makes the NEXT matching event deliver
@@ -50,7 +53,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_RESOURCE, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -177,12 +180,16 @@ fn granting_every_resource(_queue_arn: &str) -> String {
     document(json!([grant(SEND_MESSAGE, EVERY_RESOURCE, None)]))
 }
 
-/// One row: how the queue withholds the first delivery, and the document written onto it
-/// afterwards that admits the next one.
+/// One row: how the queue withholds the first delivery, the class that withholding is
+/// dead-lettered under, and the document written onto it afterwards that admits the next one.
 struct Row {
     case: &'static str,
     /// The document the queue carries for the first publication, or none at all.
     withholding: Option<fn(&str) -> String>,
+    /// The class the withheld delivery's dead letter carries: the permission one where that
+    /// document GRANTS this send on this queue and reaches only other deliveries, the
+    /// resource one where it admits the send nowhere.
+    class: &'static str,
     /// The document written onto the same queue before the second publication.
     restoring: fn(&str) -> String,
 }
@@ -285,21 +292,25 @@ async fn a_queue_grant_written_after_a_withheld_delivery_admits_the_next_event()
         Row {
             case: "no document at all, then an unconditioned grant",
             withholding: None,
+            class: NO_RESOURCE,
             restoring: granting_events,
         },
         Row {
             case: "an explicit deny of the send, then a grant scoped to the publishing rule",
             withholding: Some(denying_the_send),
+            class: NO_RESOURCE,
             restoring: granting_this_rule,
         },
         Row {
             case: "a grant scoped to another rule, then one spelled in the console's casing",
             withholding: Some(granting_another_rule),
+            class: NO_PERMISSIONS,
             restoring: granting_console_cased,
         },
         Row {
             case: "a grant to another principal, then one naming every resource",
             withholding: Some(granting_another_principal),
+            class: NO_RESOURCE,
             restoring: granting_every_resource,
         },
     ];
@@ -347,10 +358,10 @@ async fn a_queue_grant_written_after_a_withheld_delivery_admits_the_next_event()
         );
         let class = attribute(&parked[0], ERROR_CODE_ATTRIBUTE);
         assert_eq!(
-            class, NO_RESOURCE,
-            "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_RESOURCE:?}, \
+            class, row.class,
+            "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {:?}, \
              got {class:?} in {:?}",
-            parked[0]
+            row.class, parked[0]
         );
         let named_rule = attribute(&parked[0], RULE_ARN_ATTRIBUTE);
         assert_eq!(

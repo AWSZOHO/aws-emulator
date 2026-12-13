@@ -101,9 +101,11 @@ const RETRY_ATTEMPTS_ATTRIBUTE: &str = "RETRY_ATTEMPTS";
 const EXHAUSTED_RETRY_CONDITION_ATTRIBUTE: &str = "EXHAUSTED_RETRY_CONDITION";
 
 /// The classes EventBridge reports for a refused delivery — written out here rather than read
-/// from any implementation, so a wrong class cannot make this suite pass. Which one a delivery
-/// the target's service ANSWERED lands in is the class of that answer's own error code: the
-/// resource one for a not-found code, the permission one for an authorization code.
+/// from any implementation, so a wrong class cannot make this suite pass. The resource one is
+/// for a delivery whose document establishes neither the queue nor the caller, under the
+/// not-found code that service answers such a send with; the permission one for a delivery the
+/// deployed document GRANTED and scoped to other deliveries, and for one its service answered
+/// under an authorization code.
 const NO_RESOURCE: &str = "NO_RESOURCE";
 const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 
@@ -377,8 +379,13 @@ enum Expected {
     /// The send is admitted: the envelope arrives on the target queue and nothing is parked.
     Delivered,
     /// Amazon SQS refuses the send without disclosing the queue, so the dead letter carries
-    /// that answer and the class its not-found code belongs to.
+    /// that answer and the class its not-found code belongs to — the deployed document admits
+    /// this service's send nowhere, so it establishes neither the queue nor the caller.
     Undisclosed,
+    /// That same answer, where the deployed document GRANTS this service's send on that queue
+    /// and scoped the grant to other deliveries: it named the queue and the caller, so the
+    /// class names the permission this rule's delivery lacks.
+    WithheldByAScopedGrant,
     /// Amazon SQS relays the refusal the queue's KEY decided, so the dead letter carries the
     /// nested answer and the class its authorization code belongs to.
     KeyWithheld,
@@ -390,7 +397,7 @@ impl Expected {
         match self {
             Self::Delivered => "",
             Self::Undisclosed => NO_RESOURCE,
-            Self::KeyWithheld => NO_PERMISSIONS,
+            Self::WithheldByAScopedGrant | Self::KeyWithheld => NO_PERMISSIONS,
         }
     }
 }
@@ -471,7 +478,7 @@ fn withholding_rows() -> Vec<Row> {
                 )]
             },
             encrypted: false,
-            expected: Expected::Undisclosed,
+            expected: Expected::WithheldByAScopedGrant,
         },
         Row {
             case: "a deployed grant of another action of the same service",
@@ -887,7 +894,7 @@ async fn check(row: &Row) {
     // The answer beside that class, which is the one the target's own service gave.
     let reported = attribute(parked, ERROR_MESSAGE_ATTRIBUTE);
     match row.expected {
-        Expected::Undisclosed => {
+        Expected::Undisclosed | Expected::WithheldByAScopedGrant => {
             // Fixed text in its entirety but for the id of the ONE refused call.
             let head = format!(
                 "{QUEUE_NOT_DISCLOSED_SENTENCE} (Service: {SQS_SERVICE_NAME}; Status Code: \
@@ -960,9 +967,12 @@ async fn check(row: &Row) {
         "case {case:?}: a withheld send enqueues nothing on the target, got {withheld:?}"
     );
 
-    if row.expected == Expected::Undisclosed {
-        // The class names the ANSWER the delivery got, not a reading of whether the queue is
-        // there: the client's own write reaches the very queue that answer refused to disclose.
+    if matches!(
+        row.expected,
+        Expected::Undisclosed | Expected::WithheldByAScopedGrant
+    ) {
+        // The answer names no absence it is sure of, and the queue really is there: the
+        // client's own write reaches the very queue that answer refused to disclose.
         let written = format!("a client's own write to {target_arn}");
         sqs(
             &router,
