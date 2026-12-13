@@ -44,3 +44,21 @@ Cause 1 (any of the three classes reproduces it):
 2. Send a signed GET to <stage-url>/library (the parent has no method). Expect exactly 404 with body `{"message":"No method found matching route library for http method GET."}`; observe the same document followed by a newline.
 3. For the 500 classes: put a method with a CUSTOM (TOKEN or REQUEST) Lambda authorizer whose function raises an exception (or returns a policy the gateway cannot use, or a context map with a nested map value) and invoke the method with a token that passes the identity-validation expression. Expect exactly 500 with body `{"message":null}`; observe `{"message":null}\n`.
 4. Compare the response body byte-for-byte (and its Content-Length) with the expected document.
+
+## Resolution
+Coverage only — there is no code change, because the trailing newline no longer has a producer.
+The data plane renders every refusal through one writer
+(`src/service/invoke/gateway_refusal.rs::refusal_rendering`, either the response type's own
+default template via `default_refusal_body`/`serialized_envelope` or a developer's customization
+via `rendered_gateway_template`) and sends it through `src/service/invoke.rs::response_with`,
+which sets `content-length` to the body's own length and appends nothing after the rendered
+document; no write in the invoke pipeline adds a byte to it. What was missing was the check: the
+`RESOURCE_NOT_FOUND` 404 of this report — the only one of its three classes whose sentence has
+variable parts (the route and the verb, both taken from the request) — was asserted only through
+the PARSED `message` member, so an appended byte would have failed no test, and no test asserted
+the declared `content-length` of a refusal at all. Pinned now by
+`tests/all/gateway_response_wire_rendering.rs::every_served_gateway_response_body_ends_at_the_rendered_document`,
+whose rows span the refusal classes (404 missing method, 403 unplaceable route, 500 undecided
+authorizer, 401 absent identity source), both renderings (the default template and a
+`PutGatewayResponse` customization) and several routes and verbs, asserting each whole body
+verbatim and the content-length of the document alone.

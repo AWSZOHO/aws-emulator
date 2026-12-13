@@ -20,7 +20,10 @@
 //! * a developer's own response template is served as written, over the forms a template
 //!   takes — including one whose own text ends with a line terminator, which is carried as
 //!   written, so the serializer neither appends a terminator nor strips one the template
-//!   states.
+//!   states;
+//! * a served gateway response ENDS at the rendered document for every refusal class the
+//!   stage renders a body for, whatever the sentence takes from the REQUEST — the route and
+//!   the verb of the class that names what was looked for — under both renderings.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -32,6 +35,9 @@ use crate::rest_api_lifecycle::{create_api, resource_under, Gateway};
 use crate::stage_edge_admission::invoke_bytes;
 use crate::stage_internal_error_class::{
     authorizer, not_a_function_uri, IDENTITY_HEADER, IDENTITY_VALUE,
+};
+use crate::stage_invoke_identity_policy::{
+    allow, credential, given_policy, given_session, Entity, SESSION_KEY_ID,
 };
 use crate::stage_request_validation::{create_validator, order_schema, create_model};
 
@@ -489,5 +495,252 @@ async fn a_customized_gateway_responses_template_is_served_as_written() {
             answered.text()
         );
         assert_framed(case.name, &answered, case.expected);
+    }
+}
+
+/// The Region the invoke host names and the api is created in, which is the Region of the
+/// method ARN a grant has to name ([`invoke_bytes`] addresses that host).
+const REGION: &str = "us-east-1";
+
+/// The `application/json` template the second api below customizes the not-found response
+/// type with: one member of its own, carrying the refusal's message in the unquoted spelling
+/// the response type's own default template uses — so the rendered document is this template
+/// with the sentence substituted into it and nothing else.
+const CUSTOM_TEMPLATE: &str = r#"{"refused":$context.error.messageString}"#;
+
+/// One row of the framing table below: the request, and the whole answer the rule owes it.
+struct Framing {
+    name: &'static str,
+    /// Whether the request goes to the api that CUSTOMIZED its not-found response type,
+    /// whose body the same writer renders from that template rather than from the response
+    /// type's own default.
+    customized: bool,
+    /// The path WITHIN the stage the request addresses, with no leading separator — which is
+    /// also the route the not-found sentence names.
+    route: &'static str,
+    /// The verb it uses, which is the method the not-found sentence names.
+    verb: &'static str,
+    /// Whether it carries a SigV4 credential: a route the deployment holds a resource for is
+    /// authorized before a method is resolved, so only a signed call is told what is missing.
+    signed: bool,
+    /// Headers it carries beside that credential.
+    extra: &'static [(&'static str, &'static str)],
+    /// The status the refusal is answered with.
+    status: u16,
+    /// The body VERBATIM — the whole document the rule owes, and nothing else.
+    body: String,
+}
+
+/// The sentence a route the deployment holds a resource for but serves no method of is
+/// refused with: fixed text but for the ROUTE and the VERB, both taken from the request.
+fn no_method_sentence(route: &str, verb: &str) -> String {
+    format!("No method found matching route {route} for http method {verb}.")
+}
+
+/// That sentence as the response type's OWN default template renders it.
+fn no_method_body(route: &str, verb: &str) -> String {
+    format!(r#"{{"message":"{}"}}"#, no_method_sentence(route, verb))
+}
+
+/// The same sentence as [`CUSTOM_TEMPLATE`] renders it.
+fn customized_body(route: &str, verb: &str) -> String {
+    format!(r#"{{"refused":"{}"}}"#, no_method_sentence(route, verb))
+}
+
+/// One api carrying a methodless parent, an item under it with ONE verb, a methodless
+/// resource deeper still and a `CUSTOM`-authorized method whose authorizer names a Lambda
+/// invocation path nothing here serves — deployed to [`STAGE`], and with its not-found
+/// response type customized when `customized` is set.
+async fn framing_api(gateway: &Gateway, name: &str, customized: bool) -> String {
+    let (api, root) = create_api(gateway, name).await;
+    let parent = resource_under(gateway, &api, &root, "library").await;
+    let item = resource_under(gateway, &api, &parent, "one").await;
+    put_method(
+        gateway,
+        &api,
+        &item,
+        "GET",
+        json!({ "authorizationType": "NONE" }),
+    )
+    .await;
+    put_integration(
+        gateway,
+        &api,
+        &item,
+        "GET",
+        json!({
+            "type": "MOCK",
+            "requestTemplates": { JSON: r#"{"statusCode": 200}"# },
+        }),
+    )
+    .await;
+    method_response(gateway, &api, &item, "GET", "200", json!({})).await;
+    integration_response(
+        gateway,
+        &api,
+        &item,
+        "GET",
+        "200",
+        json!({ "responseTemplates": { JSON: r#"{"integration":"ran"}"# } }),
+    )
+    .await;
+    // One more resource under the item, carrying no method of its own: the deepest route a
+    // row addresses.
+    resource_under(gateway, &api, &item, "pages").await;
+    // A `CUSTOM`-authorized route whose authorizer names no function to invoke, stood up
+    // through the one helper the sibling tables use for it.
+    gated_route(gateway, &api, &root, "gated", "TOKEN").await;
+    if customized {
+        customize(
+            gateway,
+            &api,
+            "RESOURCE_NOT_FOUND",
+            json!({ "responseTemplates": { JSON: CUSTOM_TEMPLATE } }),
+        )
+        .await;
+    }
+    deploy(gateway, &api, STAGE).await;
+    api
+}
+
+/// RULE: the body a gateway response is served with is the rendered document and NOTHING
+/// after it — no line terminator — and the length it announces is that document's own, for
+/// every refusal class the stage renders a body for, whatever parts of the sentence come from
+/// the request.
+///
+/// What these rows add to the two tables above is the class whose sentence HAS variable parts
+/// — the route and the verb looked for, read off the request — under both renderings, which no
+/// other case asserts byte for byte. They span: the refusal class and status (404 for a route
+/// the stage holds a resource but no method for, 401 for a call whose identity source is
+/// absent, 500 for a call its authorizer produced no decision for), the SHAPE of the rendered
+/// message (a sentence built from the request, a fixed sentence, and the JSON literal `null`
+/// of a class the gateway sets no message for), which RENDERING produced the body (the
+/// response type's own default template and a developer's customization of it), and — across
+/// the not-found rows — the route's depth and the verb asked of it.
+#[tokio::test]
+async fn every_served_gateway_response_body_ends_at_the_rendered_document() {
+    let gateway = Gateway::new();
+    let plain = framing_api(&gateway, "gateway-response-framing", false).await;
+    let customized = framing_api(&gateway, "gateway-response-framing-customized", true).await;
+
+    // The principal a signed row speaks for, and a grant covering every method of the
+    // account's apis — so a route the stage holds no method for is answered what was looked
+    // for rather than an authorization refusal.
+    given_session(&gateway);
+    given_policy(
+        &gateway,
+        Entity::Role,
+        Some(&allow(
+            "execute-api:Invoke",
+            &format!(
+                "arn:aws:execute-api:{REGION}:{account}:*",
+                account = ::engine::emulator_account_id(),
+            ),
+        )),
+    );
+    let scope = credential(SESSION_KEY_ID);
+
+    let rows: Vec<Framing> = vec![
+        Framing {
+            name: "the methodless parent of a served item",
+            customized: false,
+            route: "library",
+            verb: "GET",
+            signed: true,
+            extra: &[],
+            status: 404,
+            body: no_method_body("library", "GET"),
+        },
+        Framing {
+            name: "a verb the served resource does not define",
+            customized: false,
+            route: "library/one",
+            verb: "DELETE",
+            signed: true,
+            extra: &[],
+            status: 404,
+            body: no_method_body("library/one", "DELETE"),
+        },
+        Framing {
+            name: "a methodless resource deeper under it",
+            customized: false,
+            route: "library/one/pages",
+            verb: "POST",
+            signed: true,
+            extra: &[],
+            status: 404,
+            body: no_method_body("library/one/pages", "POST"),
+        },
+        Framing {
+            name: "a call whose identity source is absent",
+            customized: false,
+            route: "gated",
+            verb: "GET",
+            signed: false,
+            extra: &[],
+            status: 401,
+            body: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Framing {
+            // The same writer, rendering the developer's template instead of the response
+            // type's own: the body is that template with the sentence substituted, and
+            // nothing after it either.
+            name: "the customized not-found response type",
+            customized: true,
+            route: "library",
+            verb: "GET",
+            signed: true,
+            extra: &[],
+            status: 404,
+            body: customized_body("library", "GET"),
+        },
+        Framing {
+            name: "the customized not-found response type, deeper and another verb",
+            customized: true,
+            route: "library/one/pages",
+            verb: "POST",
+            signed: true,
+            extra: &[],
+            status: 404,
+            body: customized_body("library/one/pages", "POST"),
+        },
+        Framing {
+            // A class that api customized nothing for keeps the default rendering, under the
+            // same rule: the customization of one response type reaches no other.
+            name: "a class the customized api left alone",
+            customized: true,
+            route: "gated",
+            verb: "GET",
+            signed: false,
+            extra: &[(IDENTITY_HEADER, IDENTITY_VALUE)],
+            status: 500,
+            body: r#"{"message":null}"#.to_string(),
+        },
+    ];
+
+    for row in &rows {
+        let api = if row.customized { &customized } else { &plain };
+        let mut headers: Vec<(&str, &str)> = row.extra.to_vec();
+        if row.signed {
+            headers.push(("authorization", scope.as_str()));
+        }
+        let answered = invoke_bytes(
+            &gateway,
+            api,
+            row.verb,
+            &format!("/{STAGE}/{}", row.route),
+            &headers,
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(
+            answered.status, row.status,
+            "case {:?}: expected {}, got {} with {:?}",
+            row.name,
+            row.status,
+            answered.status,
+            answered.text()
+        );
+        assert_framed(row.name, &answered, &row.body);
     }
 }
