@@ -562,6 +562,176 @@ async fn a_copy_of_a_missing_resource_is_refused_by_its_level() {
     }
 }
 
+/// Which EXISTING level of the path a request substitutes for the job's own, for the rows
+/// of [`a_copy_reads_the_job_of_the_path_it_names`].
+#[derive(Debug, Clone, Copy)]
+enum Substituted {
+    /// Another queue of the job's own farm.
+    SiblingOfTheOwnQueue,
+    /// Another farm, and a queue of that farm.
+    AnotherFarmEntirely,
+    /// Another farm, with the job's OWN queue id — which that farm does not hold.
+    TheOwnQueueUnderAnotherFarm,
+}
+
+/// A job is reached only through the farm and the queue it was created under: a copy naming
+/// another path that EXISTS is the 404 of the level that path does not hold, and nothing is
+/// written — while the very same job copies fine through its own path.
+#[tokio::test]
+async fn a_copy_reads_the_job_of_the_path_it_names() {
+    // Rows differ along WHICH existing level the request substitutes for the job's own, which
+    // is what decides the level the refusal names.
+    let cases: [(&str, Substituted, &str); 3] = [
+        (
+            "a sibling queue of the job's own farm",
+            Substituted::SiblingOfTheOwnQueue,
+            "job",
+        ),
+        (
+            "another farm and a queue of it",
+            Substituted::AnotherFarmEntirely,
+            "job",
+        ),
+        (
+            "the job's own queue under another farm",
+            Substituted::TheOwnQueueUnderAnotherFarm,
+            "queue",
+        ),
+    ];
+
+    for (case, substituted, resource_type) in cases {
+        let emulator = Emulator::with_object_store();
+        let bucket = "deadline-scoped";
+        let (farm_id, queue_id) = arranged(&emulator, case, bucket).await;
+        let sibling_queue = emulator.queue(&farm_id, "copy-sibling-queue").await;
+        let other_farm = emulator.farm("copy-other-farm").await;
+        let other_queue = emulator.queue(&other_farm, "copy-other-queue").await;
+        let template = parameterised_json("Scoped");
+        let job_id =
+            job_from_template(&emulator, case, &farm_id, &queue_id, &template, "JSON").await;
+
+        let (farm, queue, resource_id) = match substituted {
+            Substituted::SiblingOfTheOwnQueue => (&farm_id, &sibling_queue, &job_id),
+            Substituted::AnotherFarmEntirely => (&other_farm, &other_queue, &job_id),
+            Substituted::TheOwnQueueUnderAnotherFarm => (&other_farm, &queue_id, &queue_id),
+        };
+
+        let (status, body) = copy(&emulator, farm, queue, &job_id, bucket, "never-written").await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected the 404 for a job the named path does not hold, got \
+             {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the modeled 404, got {body}"
+        );
+        assert_eq!(
+            string_at(&body, "resourceType"),
+            resource_type,
+            "case {case:?}: expected the level the named path does not hold, got {body}"
+        );
+        assert_eq!(
+            string_at(&body, "resourceId"),
+            *resource_id,
+            "case {case:?}: expected the id the request named, got {body}"
+        );
+
+        let (status, _, _) = get_object(&emulator, bucket, "never-written").await;
+        assert_eq!(status, 404, "case {case:?}: a refused copy writes no object");
+
+        // The job itself is copyable: what each row refused is the PATH, and the refusal cost
+        // the job's own template nothing.
+        let (status, body) = copy(&emulator, &farm_id, &queue_id, &job_id, bucket, "own-path").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CopyJobTemplate through the job's own path expected 200, got \
+             {status} with {body}"
+        );
+        let (status, _, served) = get_object(&emulator, bucket, "own-path").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetObject of the copied template expected 200, got {status}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&served),
+            template,
+            "case {case:?}: expected the stored template byte for byte"
+        );
+    }
+}
+
+/// The language this operation reports is the stored document's own, read off the job —
+/// never guessed from the destination the request named.
+///
+/// Where [`a_copied_job_template_is_served_back_byte_for_byte`] drives destinations whose
+/// names AGREE with the document's language, every row here names one that disagrees with
+/// it, so a reading taken from the key rather than from the job shows up as a mismatch.
+#[tokio::test]
+async fn the_reported_language_is_the_stored_documents_own() {
+    // Rows differ along how the destination key's name DISAGREES with the language of the
+    // document copied into it, including a key naming no language at all. The values are the
+    // two the model allows (`smithy_query(query="shape",shape="JobTemplateType")` reports
+    // `[JSON, YAML]`).
+    let cases: [(&str, String, &str, &str); 4] = [
+        (
+            "a YAML document at a .json key",
+            parameterised_yaml("Misnamed"),
+            "YAML",
+            "templates/misnamed.json",
+        ),
+        (
+            "a JSON document at a .yaml key",
+            parameterised_json("Misnamed"),
+            "JSON",
+            "templates/misnamed.yaml",
+        ),
+        (
+            "a YAML document at a key naming no language",
+            parameterised_yaml("Misnamed"),
+            "YAML",
+            "misnamed",
+        ),
+        (
+            "a JSON document at a .yml key",
+            parameterised_json("Misnamed"),
+            "JSON",
+            "misnamed.yml",
+        ),
+    ];
+
+    for (case, template, template_type, key) in cases {
+        let emulator = Emulator::with_object_store();
+        let bucket = "deadline-misnamed";
+        let (farm_id, queue_id) = arranged(&emulator, case, bucket).await;
+        let job_id =
+            job_from_template(&emulator, case, &farm_id, &queue_id, &template, template_type).await;
+
+        let (status, body) = copy(&emulator, &farm_id, &queue_id, &job_id, bucket, key).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CopyJobTemplate expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            string_at(&body, "templateType"),
+            template_type,
+            "case {case:?}: expected the language the stored document is written in, got {body}"
+        );
+
+        let (status, _, served) = get_object(&emulator, bucket, key).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetObject of the copied template expected 200, got {status}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&served),
+            template,
+            "case {case:?}: expected the stored template byte for byte"
+        );
+    }
+}
+
 /// A copy into a bucket the object store does not hold is refused with the member that
 /// carried the destination named — not reported as a copy that happened.
 #[tokio::test]
