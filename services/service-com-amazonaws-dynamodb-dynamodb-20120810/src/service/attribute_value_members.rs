@@ -256,9 +256,17 @@ enum Carried {
 
 impl Carried {
     /// The first defect among the values `held` carries.
+    ///
+    /// A member the body carries as a bare `null` is a member the body does not STATE, exactly
+    /// as the reader of the body takes one ([`super::request_layer`]), so a structure member
+    /// filled with `null` carries no value for this walk to find anything wrong with: what
+    /// the request then lacks is that member, which the handler holding the member's own rule
+    /// answers. A `null` filling a POSITION inside a container — the value of a map entry, an
+    /// element of a list — is a position the request filled with no value at all, which is the
+    /// fact this walk states ([`NULL_ATTRIBUTE_VALUE_MESSAGE`]).
     fn defect(self, held: &Value) -> Option<String> {
         match self {
-            Self::OneValue => value_defect(held),
+            Self::OneValue => (!held.is_null()).then(|| value_defect(held)).flatten(),
             Self::MapOfValues => held.as_object()?.values().find_map(value_defect),
             Self::ListOfValues => held.as_array()?.iter().find_map(value_defect),
             Self::ListOfMaps => held.as_array()?.iter().find_map(|carried| {

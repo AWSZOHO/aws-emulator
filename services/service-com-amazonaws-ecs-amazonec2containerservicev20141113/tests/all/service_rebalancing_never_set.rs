@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What an UPDATE that names no `availabilityZoneRebalancing` leaves a service whose value no
-//! request ever set.
+//! What an UPDATE that names no `availabilityZoneRebalancing` leaves a service with, whatever
+//! else that update carries.
 //!
-//! RULE: `availabilityZoneRebalancing` is a value a REQUEST sets on a service. An update that
-//! names none defaults to the value a request set, and a service no request ever set one on
-//! is resolved as the member's own documentation says
+//! RULE: `availabilityZoneRebalancing` changes only when a request names a value. An update
+//! that names none defaults to the value the service reports, as the member's own
+//! documentation says
 //! (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`):
 //!
 //! > "For update service requests, when no value is specified for
@@ -13,18 +13,19 @@
 //! > AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! The create's own default ("when no value is specified ... Amazon ECS defaults the value to
-//! ENABLED") is the value the created service is REPORTED with, not a value set on it: it is
-//! the service that "never had an AvailabilityZoneRebalancing value set" the closing sentence
-//! is about, so the first update that names none leaves such a service `DISABLED`, while a
-//! service a request SET keeps exactly what it was set to.
+//! The CREATE resolves a value for every service it makes ("when no value is specified ...
+//! Amazon ECS defaults the value to ENABLED"), so a service of this API date always HAS one
+//! and the closing sentence describes a service no create here leaves behind: the first
+//! sentence is the whole rule, and the value the create resolved is kept exactly as a value a
+//! request stated is.
 //!
 //! The rows span what the rule generalises over: whether the create set a value and which of
 //! the two the enum declares (`smithy_query(query="shape",
 //! shape="AvailabilityZoneRebalancing")` = [ENABLED, DISABLED]), and WHICH member the update
 //! carries instead of rebalancing — a count, a forced redeployment, a grace period, the
-//! deployment parameters — because what the update leaves depends on what the service was set
-//! to, not on what else the update asks for. Every row's service lives in the one cluster and
+//! deployment parameters — because what the update leaves is the value the service reports,
+//! not something it recomputes from what else the update asks for. Every row's service lives
+//! in the one cluster and
 //! is read back through a single `DescribeServices` naming all of them, so a value reported
 //! from anything but that service's own record cannot pass.
 //!
@@ -53,7 +54,7 @@ const FAMILY: &str = "rebalanceneversetfamily";
 struct Row {
     case: &'static str,
     /// The `availabilityZoneRebalancing` the CREATE names, or `None` when it names none — the
-    /// service it leaves is one that never had the value set.
+    /// service it leaves reports the create's own default.
     created_with: Option<&'static str>,
     /// The members the UPDATE carries; it never names rebalancing.
     update_carries: fn() -> Value,
@@ -91,28 +92,28 @@ const ROWS: &[Row] = &[
         created_with: None,
         update_carries: desired_count,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that set no value, re-rolled by the update",
         created_with: None,
         update_carries: force_new_deployment,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that set no value, given a grace period by the update",
         created_with: None,
         update_carries: grace_period,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that set no value, re-configured by the update",
         created_with: None,
         update_carries: deployment_configuration,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that SET the on position, scaled by the update",
@@ -182,11 +183,10 @@ fn reported_for(records: &[(String, String)], name: &str, case: &str) -> String 
         .unwrap_or_else(|| panic!("case {case:?}: no record for {name:?} in {records:?}"))
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value a request SET
-/// on the service, and the off position where no request ever set one — whatever else that
-/// update carries, and for every service independently.
+/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value the service
+/// reports — whatever else that update carries, and for every service independently.
 #[tokio::test]
-async fn an_update_resolves_a_service_that_never_had_rebalancing_set() {
+async fn an_update_that_names_none_keeps_the_value_the_service_reports() {
     let router = service();
     let setup = "setup";
     create_cluster(&router, CLUSTER, setup).await;
@@ -266,8 +266,7 @@ async fn an_update_resolves_a_service_that_never_had_rebalancing_set() {
         );
     }
 
-    // Once an update has resolved the value, the service HAS it: a further update that names
-    // none defaults to that value and changes nothing.
+    // Once an update has kept the value, a further update that names none keeps it again.
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let name = service_name(index);

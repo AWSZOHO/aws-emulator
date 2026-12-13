@@ -12,13 +12,14 @@
 //! over:
 //!
 //! * a `DurableExecutionArn` is ONE composite identifier of this endpoint, so an ARN naming a
-//!   Region this endpoint does not serve, or one whose execution name, function name, version
-//!   or execution id is outside the value this endpoint could have for that part, is refused
+//!   Region this endpoint does not serve is refused
 //!   `400 InvalidParameterValueException` / `Invalid durable execution arn: '<value>'` before
 //!   any lookup; a well-formed one whose
 //!   FUNCTION this account does not hold at the version it names reports the missing function
 //!   with the whole sentence this API date gives it ([`FUNCTION_NOT_FOUND`]); and only a
-//!   handle whose function resolves reports the missing EXECUTION;
+//!   handle whose function resolves reports the missing EXECUTION — whatever WIDTH the
+//!   execution name, function name, version and execution id it carries happen to have, since
+//!   the member's `@pattern` bounds none of them by width;
 //! * a `CheckpointToken` is opaque, so a value outside the form this service mints identifies
 //!   no checkpoint state of any execution and is refused as the token it is not — before the
 //!   `DurableExecutionArn` beside it is resolved;
@@ -34,8 +35,8 @@
 //!   request sent, while the kinds AWS answers with its canonical sentence keep it.
 //!
 //! The rows differ along what each rule generalises over: which part of the composite
-//! identifier names nothing, the Region token an ARN carries, the value a part is at or past
-//! for that part, the operation driven (every one
+//! identifier names nothing, the Region token an ARN carries, the width a part carries for
+//! that part, the operation driven (every one
 //! addressed by a `DurableExecutionArn`, all three tag operations, both alias writes), the
 //! width of the token sent, the kind of qualifier (an alias name, a published version, the
 //! unpublished version), the documented `FunctionName` form it is carried in, whether the
@@ -327,21 +328,20 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             arn: other_id,
             unresolvable: Unresolvable::Execution,
         },
-        // The BOUNDS each part of the composite identifier is read against: the maximum the
-        // execution's own name member declares, the documented limit on a bare function name,
-        // the version numbers this service counts versions in, and the form an execution id is
-        // minted in. Each is paired with a value INSIDE the bound, which is looked up and
-        // reports the resource that is really missing. (A value past the maximum the WHOLE
-        // member declares is refused by the boundary walk ahead of every one of these.)
+        // The FORM each free part of the composite identifier may carry is the member's own
+        // `@pattern`, walked by the framework ahead of every handler, and it bounds none of
+        // the free parts by WIDTH. So a part of that form is looked UP however wide it is —
+        // the widths the values this service mints happen to have are no part of the
+        // identifier's grammar — and what is reported is the resource that is really missing.
         IdentifierRow {
-            case: "an execution name at the maximum its own member declares",
+            case: "an execution name at the maximum its own name shape declares",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(64))),
             unresolvable: Unresolvable::Execution,
         },
         IdentifierRow {
-            case: "an execution name one character past that maximum",
+            case: "an execution name wider than that maximum",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(65))),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Execution,
         },
         IdentifierRow {
             case: "a function name at the documented limit on a bare name",
@@ -349,9 +349,9 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             unresolvable: Unresolvable::Function,
         },
         IdentifierRow {
-            case: "a function name one character past that limit",
+            case: "a function name wider than that limit",
             arn: handle.replace(function, &"f".repeat(65)),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Function,
         },
         IdentifierRow {
             case: "the highest version number this service counts versions in",
@@ -359,29 +359,29 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             unresolvable: Unresolvable::Function,
         },
         IdentifierRow {
-            case: "a version number one past that highest one",
+            case: "a run of digits past every version number this service counts in",
             arn: handle.replace(":$LATEST/", ":18446744073709551616/"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Function,
         },
         IdentifierRow {
             case: "a run of digits far past any version number",
             arn: handle.replace(":$LATEST/", &format!(":{}/", "9".repeat(100))),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Function,
         },
         IdentifierRow {
-            case: "an execution id one character short of the minted form",
+            case: "an execution id narrower than the form this service mints",
             arn: under_id(&"a".repeat(31)),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Execution,
         },
         IdentifierRow {
-            case: "an execution id one character longer than the minted form",
+            case: "an execution id wider than the form this service mints",
             arn: under_id(&"a".repeat(33)),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Execution,
         },
         IdentifierRow {
             case: "an execution id carrying a glyph the minted form never does",
             arn: under_id("0123456789ABCDEF0123456789abcdef"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Execution,
         },
     ];
 

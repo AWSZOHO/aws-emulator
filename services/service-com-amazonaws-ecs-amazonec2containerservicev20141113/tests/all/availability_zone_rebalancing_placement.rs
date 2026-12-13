@@ -6,17 +6,16 @@
 //! create service requests, when no value is specified for AvailabilityZoneRebalancing,
 //! Amazon ECS defaults the value to ENABLED" — so every service a create that names no value
 //! leaves behind is REPORTED `ENABLED`, wherever its tasks are placed. `DISABLED` is the
-//! value of a service whose own request stated it. What a request SET is what every later
-//! read reports and what an update that names none keeps ("For update service requests, when
+//! value of a service whose own request stated it. The create resolves a value for every
+//! service it makes, so that value is the service's from then on: what every later read
+//! reports and what an update that names none keeps ("For update service requests, when
 //! no value is specified ... Amazon ECS defaults to the existing service's
-//! AvailabilityZoneRebalancing value") — while a create's default is no value SET on the
-//! service, so the first update that names none resolves it as the member's closing sentence
-//! says ("If the service never had an AvailabilityZoneRebalancing value set, Amazon ECS
-//! treats this as DISABLED"), wherever the service is placed.
+//! AvailabilityZoneRebalancing value"), wherever the service is placed.
 //!
-//! The rows differ along WHERE the service is placed, which is exactly what neither of those
-//! defaults depends on: a launch type the create names (the one Amazon ECS places itself and
-//! the one it places on the cluster's own capacity), a capacity provider strategy
+//! The rows differ along WHERE the service is placed, which is exactly what neither the
+//! create's default nor the update's depends on: a launch type the create names (the one
+//! Amazon ECS places itself and the one it places on the cluster's own capacity), a capacity
+//! provider strategy
 //! naming each of the two predefined Fargate providers, a strategy naming a provider over an
 //! Auto Scaling group of the account, the cluster's own default strategy where the create
 //! names neither, and a create that names nothing at all on a cluster that has no default
@@ -196,10 +195,8 @@ async fn create_and_assert(
     );
 
     // "For update service requests, when no value is specified ... Amazon ECS defaults
-    // to the existing service's AvailabilityZoneRebalancing value. If the service never
-    // had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED":
-    // an unrelated update keeps a value the service was SET to, and resolves one its
-    // create only defaulted.
+    // to the existing service's AvailabilityZoneRebalancing value": an unrelated update
+    // keeps whatever the service reports, the create's own default included.
     let updated = ok(
         router,
         "UpdateService",
@@ -297,15 +294,14 @@ async fn a_create_that_names_no_rebalancing_enables_it_wherever_the_service_is_p
 
     for (index, row) in rows.iter().enumerate() {
         // A create that names NO value: the member's documented create default, whatever
-        // this row's placement is — and an update that names none resolves it to the value
-        // the member's closing sentence gives a service that never had one SET.
+        // this row's placement is — and an update that names none keeps it.
         create_and_assert(
             &router,
             row,
             &format!("rebalance{index}"),
             None,
             ENABLED,
-            DISABLED,
+            ENABLED,
         )
         .await;
         // And a create that NAMES the other value of the enum keeps that one, so the row
@@ -319,8 +315,8 @@ async fn a_create_that_names_no_rebalancing_enables_it_wherever_the_service_is_p
             DISABLED,
         )
         .await;
-        // A create that NAMES the create default sets it, so the update keeps it: that is
-        // what tells a value the service was SET to from one it merely reports.
+        // A create that NAMES the create default is answered with it too, so a row cannot
+        // pass by reporting one constant for every service.
         create_and_assert(
             &router,
             row,

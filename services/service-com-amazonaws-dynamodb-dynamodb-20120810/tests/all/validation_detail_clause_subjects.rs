@@ -18,8 +18,9 @@
 //!    position alone, with nothing of the schema that carried it, so a table's own primary key
 //!    and a secondary index's key are refused in the same words; and a schema that names one
 //!    attribute in two elements is refused for the repeat, by the roles the two elements claim;
-//! 4. a `Key`-shaped member whose element carries the NULL datatype states no key value, which
-//!    AWS words as the null value it is wherever such a member stands;
+//! 4. a `Key`-shaped member's element is held to the datatype the key schema declares for it, so
+//!    an element of any other datatype — the union's own NULL included — is turned down by that
+//!    schema wherever such a member stands;
 //! 5. a number a PartiQL statement SPELLS is reported by its PATH inside the value of the
 //!    attribute it belongs to — `root`, dotted through the members containing it and indexed
 //!    through the collections — while a text that surface's own reader cannot state at all is no
@@ -441,14 +442,14 @@ async fn a_key_schema_refusal_names_the_position_and_not_the_schema() {
 // 4. A key element carrying the NULL datatype names no key of the schema
 // ===========================================================================
 
-/// RULE: a `Key`-shaped member whose element carries the NULL datatype states no key value at
-/// all — the schema declares a datatype for every key element it has and NULL is none of them, so
-/// there is nothing for an item to be addressed by — and AWS words it as the null attribute value
-/// it is, ahead of any comparison with the key schema, wherever such a member stands.
+/// RULE: an element of a `Key`-shaped member is held to the DATATYPE the key schema declares
+/// for it, so an element of any other datatype — the union's own NULL included, which no key
+/// schema declares — is turned down by that schema with its one mismatch sentence, wherever
+/// such a member stands.
 #[tokio::test]
-async fn a_key_element_of_the_null_datatype_is_refused_as_the_null_value_it_is() {
+async fn a_key_element_of_the_null_datatype_does_not_match_the_schema() {
     let router = seeded().await;
-    const NULL_VALUE: &str = "The supplied Item contains a null AttributeValue";
+    const SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
     // Each row: the case, the operation, and the request whose key carries a NULL element —
     // in the partition key, in the sort key, and inside each surface that names a key.
@@ -480,14 +481,14 @@ async fn a_key_element_of_the_null_datatype_is_refused_as_the_null_value_it_is()
     for (case, operation, request) in rows {
         let stated = refusal(&router, case, operation, request).await;
         assert_eq!(
-            stated, NULL_VALUE,
-            "case {case:?}: expected the null-attribute-value sentence, got {stated:?}"
+            stated, SCHEMA_MISMATCH,
+            "case {case:?}: expected the key-schema mismatch sentence, got {stated:?}"
         );
     }
 
-    // The CONTRAST: a key element of a datatype the schema DOES declare for some key, standing
-    // where another is declared, is the key-schema mismatch it is — so the rows above are about
-    // the NULL datatype naming no value and not about any wrong type.
+    // The NEIGHBOUR: a key element of another datatype the schema DOES declare for some key,
+    // standing where another is declared, earns the same sentence — so the rows above are
+    // about the datatype a key element carries and not about the NULL datatype in particular.
     let mistyped = refusal(
         &router,
         "a key element of a declared datatype the schema does not declare there",
@@ -496,7 +497,7 @@ async fn a_key_element_of_the_null_datatype_is_refused_as_the_null_value_it_is()
     )
     .await;
     assert_eq!(
-        mistyped, "The provided key element does not match the schema",
+        mistyped, SCHEMA_MISMATCH,
         "case a mistyped key element: expected the key-schema mismatch sentence, got {mistyped:?}"
     );
 

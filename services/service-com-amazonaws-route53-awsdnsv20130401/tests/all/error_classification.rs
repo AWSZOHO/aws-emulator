@@ -143,15 +143,15 @@ async fn a_request_outside_the_models_rules_is_refused_as_invalid_input() {
             body: String::new(),
             member: "startContinentCode",
         },
-        // `ListHostedZonesByName$HostedZoneId` targets `ResourceId`, len 0..32 — another
-        // identifier of the same type, stated at the same field as the delegation set id
-        // above.
+        // `ListHostedZonesByName$HostedZoneId` targets `ResourceId`, len 0..32 — a
+        // CONTINUATION POSITION rather than the resource the request acts on, so its clause
+        // keeps the path the framework walked to it.
         BadRequest {
             case: "a hostedzoneid past its length maximum".to_string(),
             method: "GET",
             uri: format!("/2013-04-01/hostedzonesbyname?hostedzoneid={}", filler(33)),
             body: String::new(),
-            member: "resourceId",
+            member: "hostedZoneId",
         },
         // A required member the request leaves out is the same class of refusal to a
         // caller, and it travels in the BODY rather than the query string.

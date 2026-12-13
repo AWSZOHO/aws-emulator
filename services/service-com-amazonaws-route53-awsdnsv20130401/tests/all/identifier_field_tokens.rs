@@ -10,12 +10,13 @@
 //! <requirement>`. The envelope, the echoed value and the requirement are the framework's;
 //! what this suite pins is the FIELD token, which belongs to the type:
 //!
-//! * `resourceId` for every member targeting `ResourceId`, `TrafficPolicyId` or
-//!   `TrafficPolicyInstanceId`;
+//! * `resourceId` for every member that ADDRESSES a resource of type `ResourceId`,
+//!   `TrafficPolicyId` or `TrafficPolicyInstanceId`;
 //! * `queryLoggingConfigId` for a member targeting `QueryLoggingConfigId`;
 //! * `id` for the CIDR collection's `UUID`;
 //! * the framework's own path for every member of another type (a health check's id, a page
-//!   marker), which already is the field the API spells.
+//!   marker) and for a listing's CONTINUATION POSITION, whichever type it is spelled in,
+//!   which already is the field the API spells.
 //!
 //! The rows differ along what the rule generalises over: the identifier type, the member
 //! name the model gives it (`Id`, `HostedZoneId`, `CollectionId`, `DelegationSetId`, a
@@ -163,7 +164,7 @@ async fn an_identifier_is_refused_at_the_field_its_type_is_stated_at() {
             uri: format!("/2013-04-01/trafficpolicyinstances?hostedzoneid={long_resource_id}"),
             body: String::new(),
             value: long_resource_id.clone(),
-            field: "resourceId",
+            field: "hostedZoneIdMarker",
             requirement: over_length(32),
         },
         // `TrafficPolicyId` and `TrafficPolicyInstanceId` are reported at the same field as
@@ -195,7 +196,7 @@ async fn an_identifier_is_refused_at_the_field_its_type_is_stated_at() {
             uri: format!("/2013-04-01/trafficpolicies?trafficpolicyid={long_policy_id}"),
             body: String::new(),
             value: long_policy_id.clone(),
-            field: "resourceId",
+            field: "trafficPolicyIdMarker",
             requirement: over_length(36),
         },
         Row {
@@ -284,6 +285,26 @@ async fn an_identifier_is_refused_at_the_field_its_type_is_stated_at() {
             value: long_marker.clone(),
             field: "marker",
             requirement: over_length(64),
+        },
+        Row {
+            case: "a hosted zone id a listing resumes at, which addresses nothing",
+            method: "GET",
+            uri: format!("/2013-04-01/hostedzonesbyname?hostedzoneid={long_resource_id}"),
+            body: String::new(),
+            value: long_resource_id.clone(),
+            field: "hostedZoneId",
+            requirement: over_length(32),
+        },
+        Row {
+            case: "a change id a listing resumes after, which addresses nothing",
+            method: "GET",
+            uri: format!(
+                "/2013-04-01/hostedzone/Z1/changebatches?startafterchangeid={long_resource_id}"
+            ),
+            body: String::new(),
+            value: long_resource_id.clone(),
+            field: "startAfterChangeId",
+            requirement: over_length(32),
         },
     ];
 

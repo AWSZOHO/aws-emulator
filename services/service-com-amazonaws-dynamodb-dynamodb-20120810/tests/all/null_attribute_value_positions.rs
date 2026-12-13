@@ -4,15 +4,19 @@
 //! with a bare JSON `null`, driven end to end over the wire.
 //!
 //! RULE under test: an `AttributeValue` is a union of ten datatypes exactly one of which is set
-//! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`), so a position
-//! the request filled with `null` carries no value at all and the request is refused 400
-//! `ValidationException` with AWS's fixed sentence for that class — `The supplied Item contains a
-//! null AttributeValue` — WHEREVER such a position stands: the item a write stores, the key a read
+//! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`), so a POSITION
+//! inside a container the request filled with `null` — the value of a map entry, an element of a
+//! list — carries no value at all and the request is refused 400 `ValidationException` with AWS's
+//! fixed sentence for that class — `The supplied Item contains a null AttributeValue` — WHEREVER
+//! such a position stands: the item a write stores, the key a read
 //! or a write addresses, the keys of a batched read, the values nested inside a map or a list, and
 //! the elements of a batched or transactional request alike. It is a DIFFERENT fact from a value
 //! that names none of the ten (`Supplied AttributeValue is empty, …`), so the two sentences are
 //! read side by side here, and the member that states a defect of its value behind a sentence of
-//! its own states this one behind that sentence too.
+//! its own states this one behind that sentence too. A `null` standing where a STRUCTURE MEMBER
+//! stands is a different fact again: a member a body carries as `null` is a member that body does
+//! not state, so what the request lacks is the member, answered by the rule that member belongs
+//! to.
 //!
 //! The rows span what the rule generalises over: WHICH member the position stands under, the
 //! operation carrying it, the depth the `null` sits at (the position itself, inside a map, inside
@@ -38,6 +42,26 @@ const NULL_VALUE: &str = "The supplied Item contains a null AttributeValue";
 const EMPTY_VALUE: &str =
     "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes";
 
+/// The envelope this service states a request-validation clause inside.
+const ENVELOPE: &str = "1 validation error detected: ";
+
+/// The clause every refusal of a parameter value opens with.
+const INVALID: &str = "One or more parameter values were invalid";
+
+/// The rows of [`positions`] whose position is a structure MEMBER rather than a position
+/// inside a container: a `null` there is the member the request does not state, so those rows
+/// are asserted by [`member_positions`] instead.
+const MEMBER_POSITION_CASES: [&str; 1] = ["the value a legacy attribute update writes"];
+
+/// AWS's one sentence for a `Key`-shaped member that is no key of the schema it was read
+/// against — an element of a datatype that schema declares for no key element included.
+const SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
+
+/// The row of [`key_positions`] whose member names a key on a TRANSACTIONAL surface, where a
+/// defect the table's own schema decided is reported as the element's cancellation rather than
+/// as a refusal of the call.
+const TRANSACTIONAL_KEY_CASE: &str = "the key a transactional get addresses";
+
 /// The one stored item, so every row runs against a table that holds something.
 fn stored_item() -> Value {
     json!({"pk": {"S": "k1"}, "note": {"S": "hello"}})
@@ -56,8 +80,9 @@ async fn seeded() -> MultiServiceRouter {
     router
 }
 
-/// Every request that stands `value` in one `AttributeValue` position, by the operation that
-/// carries it and the member the position stands under.
+/// Every request that stands `value` in one `AttributeValue` POSITION INSIDE A CONTAINER — the
+/// value of a map entry or an element of a list — by the operation that carries it and the
+/// member the position stands under.
 fn positions(value: &Value) -> Vec<(String, &'static str, Value)> {
     vec![
         (
@@ -143,11 +168,65 @@ fn positions(value: &Value) -> Vec<(String, &'static str, Value)> {
     ]
 }
 
+/// Every request that stands `value` at a structure MEMBER whose target is an
+/// `AttributeValue`, with the whole message the request earns when that member is the one
+/// the request does not state.
+///
+/// Those members are the two legacy structures that carry one
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValueUpdate,\
+/// com.amazonaws.dynamodb#ExpectedAttributeValue")` declare `Value`, neither of them
+/// required), so what each request lacks is answered by the rule that member belongs to.
+fn member_positions(value: &Value) -> Vec<(String, &'static str, Value, String)> {
+    vec![
+        (
+            "the value a legacy attribute update writes".to_string(),
+            "UpdateItem",
+            json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}},
+                   "AttributeUpdates": {"note": {"Action": "PUT", "Value": value}}}),
+            format!(
+                "{ENVELOPE}{INVALID}: Only DELETE action is allowed when no attribute value is \
+                 specified"
+            ),
+        ),
+        (
+            "the value a legacy attribute update adds".to_string(),
+            "UpdateItem",
+            json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}},
+                   "AttributeUpdates": {"note": {"Action": "ADD", "Value": value}}}),
+            format!(
+                "{ENVELOPE}{INVALID}: Only DELETE action is allowed when no attribute value is \
+                 specified"
+            ),
+        ),
+        (
+            "the value a legacy expectation states nothing beside".to_string(),
+            "DeleteItem",
+            json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}},
+                   "Expected": {"guard": {"Value": value}}}),
+            format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
+                 guard"
+            ),
+        ),
+        (
+            "the value a legacy expectation of existence needs".to_string(),
+            "PutItem",
+            json!({"TableName": TABLE, "Item": stored_item(),
+                   "Expected": {"guard": {"Exists": true, "Value": value}}}),
+            format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
+                 guard"
+            ),
+        ),
+    ]
+}
+
 /// The rows of [`positions`] whose position is a KEY ELEMENT — a member that addresses an item —
 /// rather than an attribute of an item or an operand of a condition.
 ///
 /// A key element is held to one rule more than an attribute is: nothing can be addressed by a
-/// value that is not one, so the NULL datatype is refused there and admitted everywhere else.
+/// value that is not one, so the NULL datatype is held to the key schema there and admitted
+/// everywhere else.
 fn key_positions(value: &Value) -> Vec<(String, &'static str, Value)> {
     let rows: Vec<(String, &'static str, Value)> = positions(value)
         .into_iter()
@@ -201,6 +280,9 @@ async fn a_null_standing_where_a_value_stands_is_refused_wherever_it_stands() {
     let router = seeded().await;
 
     for (case, operation, request) in positions(&Value::Null) {
+        if MEMBER_POSITION_CASES.contains(&case.as_str()) {
+            continue;
+        }
         let stated = crate::probe::refusal(&router, &case, operation, request).await;
         assert_eq!(
             stated, NULL_VALUE,
@@ -245,6 +327,79 @@ async fn a_member_that_envelopes_a_value_defect_envelopes_the_null_too() {
             stated, expected,
             "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_null_at_a_structure_member_is_the_member_the_request_does_not_state() {
+    let router = seeded().await;
+
+    // The BOUNDARY of the rule above: a `null` is the whole value only where a POSITION of a
+    // container stands. A `null` standing at a structure MEMBER is a member the body does not
+    // state, so the request is answered by that member's own rule — which names the member and
+    // the attribute the entry was keyed by, not the null the caller wrote.
+    for (case, operation, request, expected) in member_positions(&Value::Null) {
+        let stated = crate::probe::refusal(&router, &case, operation, request).await;
+        assert_eq!(
+            stated, expected,
+            "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
+        );
+    }
+
+    // And a request that states the member as `null` is answered exactly as one that leaves it
+    // out: the two bodies are the same request.
+    for ((case, operation, request, expected), (_, _, left_out, _)) in
+        member_positions(&Value::Null)
+            .into_iter()
+            .zip(member_positions_without_the_member())
+    {
+        let stated = crate::probe::refusal(&router, &case, operation, request).await;
+        let omitted = crate::probe::refusal(&router, &case, operation, left_out).await;
+        assert_eq!(
+            (stated.as_str(), omitted.as_str()),
+            (expected.as_str(), expected.as_str()),
+            "case {case:?} ({operation}): a member stated null must answer as one left out, got \
+             {stated:?} and {omitted:?}"
+        );
+    }
+
+    // Nothing was written: the seeded item stands as it was.
+    let read = ok(
+        &router,
+        "GetItem",
+        json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}}, "ConsistentRead": true}),
+    )
+    .await;
+    assert_eq!(
+        read["Item"],
+        stored_item(),
+        "case the seeded item: a refused request must change nothing, got {read}"
+    );
+}
+
+/// The same requests as [`member_positions`] with the `Value` member left out of the body
+/// altogether, so a row can show that stating it as `null` is the same request.
+fn member_positions_without_the_member() -> Vec<(String, &'static str, Value, String)> {
+    member_positions(&Value::Null)
+        .into_iter()
+        .map(|(case, operation, mut request, expected)| {
+            strip_value_members(&mut request);
+            (case, operation, request, expected)
+        })
+        .collect()
+}
+
+/// Remove every `Value` member a body states, wherever it nests.
+fn strip_value_members(node: &mut Value) {
+    match node {
+        Value::Object(members) => {
+            members.remove("Value");
+            for held in members.values_mut() {
+                strip_value_members(held);
+            }
+        }
+        Value::Array(elements) => elements.iter_mut().for_each(strip_value_members),
+        _ => {}
     }
 }
 
@@ -301,20 +456,34 @@ async fn a_datatype_stated_null_is_a_datatype_the_value_does_not_state() {
 }
 
 #[tokio::test]
-async fn a_key_element_of_the_null_datatype_earns_the_same_sentence() {
+async fn a_key_element_of_the_null_datatype_is_held_to_the_key_schema() {
     let router = seeded().await;
 
     // The OTHER way a position that must address an item carries no value: the union's own NULL
     // datatype ("An attribute of type Null", `AttributeValue$NULL`) standing as a KEY element.
-    // Nothing can be addressed by it and nothing of the schema can be compared against it, so
-    // every member that names a key earns the same sentence as a bare `null` — ahead of the
-    // key-schema comparison, which a key element of a real but wrong type earns.
+    // It IS one of the ten datatypes, so the value is read and then held to the datatype the
+    // key schema declares for that element — which declares NULL for none — exactly as a key
+    // element of any other wrong type is, and the SCHEMA is what turns it down.
     let typed_null = json!({"NULL": true});
     for (case, operation, request) in key_positions(&typed_null) {
+        if case == TRANSACTIONAL_KEY_CASE {
+            // A defect the TABLE's schema decided cancels the element that carried it on a
+            // transactional surface, which is where that surface reports the sentence.
+            let (status, answered) = call(&router, operation, request).await;
+            let reported = answered["CancellationReasons"][0]["Message"].as_str();
+            assert_eq!(
+                (status, reported),
+                (400, Some(SCHEMA_MISMATCH)),
+                "case {case:?} ({operation}): expected the element cancelled with \
+                 {SCHEMA_MISMATCH:?}, got {status} with {answered}"
+            );
+            continue;
+        }
         let stated = crate::probe::refusal(&router, &case, operation, request).await;
         assert_eq!(
-            stated, NULL_VALUE,
-            "case {case:?} ({operation}): expected the message {NULL_VALUE:?}, got {stated:?}"
+            stated, SCHEMA_MISMATCH,
+            "case {case:?} ({operation}): expected the message {SCHEMA_MISMATCH:?}, got \
+             {stated:?}"
         );
     }
 

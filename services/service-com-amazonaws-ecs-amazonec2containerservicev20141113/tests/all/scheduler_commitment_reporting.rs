@@ -316,12 +316,13 @@ struct RebalancingRow {
 /// existing service's AvailabilityZoneRebalancing value. If the service never had an
 /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The create
 /// default carries no condition on it, so a create that names no value is answered ENABLED
-/// wherever its tasks are placed; a value a REQUEST set is the service's own from then on,
-/// which an update that names none defaults to, and a service whose value was never set is
-/// resolved by its first such update as the closing sentence says. The rows span which of
+/// wherever its tasks are placed; the create resolves a value for every service it makes, so
+/// the closing sentence describes a service this API date never leaves behind and an update
+/// that names no value keeps what the service reports. The rows span which of
 /// the two calls names a value, each value of the enum
 /// (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED,
-/// DISABLED]), and where the service is placed — which neither default depends on.
+/// DISABLED]), and where the service is placed — which the update's default does not depend
+/// on.
 #[tokio::test]
 async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_update() {
     let rows: [RebalancingRow; 7] = [
@@ -331,7 +332,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "DISABLED",
+            expect_updated: "ENABLED",
         },
         RebalancingRow {
             case: "neither call names a value, on Fargate",
@@ -339,7 +340,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "DISABLED",
+            expect_updated: "ENABLED",
         },
         RebalancingRow {
             case: "the create sets it and the update names none",
@@ -451,8 +452,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             "case {case:?}: the read must report what the update left, got {read}"
         );
         // A SECOND update that names nothing changes nothing either: the value a service
-        // was SET to — this update's own resolution included — is the one the next update
-        // defaults to, however many updates it has seen.
+        // reports is the one the next update defaults to, however many updates it has seen.
         let repeated = ok(
             &router,
             "UpdateService",

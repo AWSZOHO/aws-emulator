@@ -5,9 +5,9 @@
 //! The framework's constraint walk states a clause at the path it walked to the offending
 //! value, which for a top-level member is that member's name in lowerCamel
 //! (`aws_smithy_schema_server::constraints::path::member`) — `id` for `DeleteHostedZone`'s
-//! label, `collectionId` for `ListCidrLocations`'. Route 53 states a clause about an
-//! identifier at the validation field its own request validator declares for the
-//! IDENTIFIER TYPE the member targets instead: `resourceId` for a member targeting
+//! label, `collectionId` for `ListCidrLocations`'. Route 53 states a clause about a member
+//! that ADDRESSES a resource at the validation field its own request validator declares for
+//! the IDENTIFIER TYPE the member targets instead: `resourceId` for a member targeting
 //! `ResourceId`, `TrafficPolicyId` or `TrafficPolicyInstanceId`, `queryLoggingConfigId` for
 //! one targeting `QueryLoggingConfigId`, and `id` for the CIDR collection's `UUID`
 //! (`smithy_query(query="shape",shape="ResourceId,TrafficPolicyId,\
@@ -16,6 +16,11 @@
 //! value arrived in a path label or in the query string — and it is NOT the lowerCamel of
 //! the member, of the shape, or of anything else the message carries: a client that maps
 //! the token back to an input field has to read the one the service publishes.
+//!
+//! A listing's CONTINUATION POSITION is not such a member. A marker says where the next page
+//! resumes rather than which resource the request acts on, so a clause about one is stated at
+//! the marker's own name — the path the framework walked to it — however the identifier type
+//! it happens to be spelled in is reported elsewhere.
 //!
 //! Which identifier type each member targets is the MODEL's
 //! ([`IDENTIFIER_MEMBERS`], read off
@@ -66,16 +71,21 @@ const IDENTIFIER_FIELDS: &[(&str, &str)] = &[
     (CIDR_COLLECTION_UUID, "id"),
 ];
 
-/// Every TOP-LEVEL input member of this service that targets one of the identifier types
-/// above, by the operation that declares it: `(operation, &[(member path, identifier
-/// type)])`.
+/// Every TOP-LEVEL input member of this service that ADDRESSES a resource of one of the
+/// identifier types above, by the operation that declares it: `(operation, &[(member path,
+/// identifier type)])`.
 ///
 /// The member path is the member's name as a clause spells it (lowerCamel), and the type is
 /// the shape that member targets, both read off the model
 /// (`smithy_query(query="operation",operation="<operation>")`). The list is the model's
-/// answer to "which members are identifiers", so an operation whose input declares none —
+/// answer to "which members address a resource", so an operation whose input declares none —
 /// every operation addressed by a health check's id, a health check source's id, a change
-/// id, a name or a page marker of another type — is absent.
+/// id, a name or a page marker of another type — is absent, and so is a member that is a
+/// listing's CONTINUATION POSITION (`ListTrafficPolicies$TrafficPolicyIdMarker`,
+/// `ListTrafficPolicyInstances$HostedZoneIdMarker`,
+/// `ListTrafficPolicyInstancesByPolicy$HostedZoneIdMarker`,
+/// `ListHostedZoneChangeBatches$StartAfterChangeId`, `ListHostedZonesByName$HostedZoneId`),
+/// for the reason the module header gives.
 const IDENTIFIER_MEMBERS: &[(&str, &[(&str, &str)])] = &[
     ("ActivateKeySigningKey", &[("hostedZoneId", RESOURCE_ID)]),
     ("AssociateVPCWithHostedZone", &[("hostedZoneId", RESOURCE_ID)]),
@@ -145,13 +155,9 @@ const IDENTIFIER_MEMBERS: &[(&str, &[(&str, &str)])] = &[
     ("ListCidrLocations", &[("collectionId", CIDR_COLLECTION_UUID)]),
     (
         "ListHostedZoneChangeBatches",
-        &[
-            ("hostedZoneId", RESOURCE_ID),
-            ("startAfterChangeId", RESOURCE_ID),
-        ],
+        &[("hostedZoneId", RESOURCE_ID)],
     ),
     ("ListHostedZones", &[("delegationSetId", RESOURCE_ID)]),
-    ("ListHostedZonesByName", &[("hostedZoneId", RESOURCE_ID)]),
     ("ListQueryLoggingConfigs", &[("hostedZoneId", RESOURCE_ID)]),
     ("ListResourceRecordSetChanges", &[("hostedZoneId", RESOURCE_ID)]),
     (
@@ -160,23 +166,12 @@ const IDENTIFIER_MEMBERS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("ListResourceRecordSets", &[("hostedZoneId", RESOURCE_ID)]),
     (
-        "ListTrafficPolicies",
-        &[("trafficPolicyIdMarker", TRAFFIC_POLICY_ID)],
-    ),
-    (
-        "ListTrafficPolicyInstances",
-        &[("hostedZoneIdMarker", RESOURCE_ID)],
-    ),
-    (
         "ListTrafficPolicyInstancesByHostedZone",
         &[("hostedZoneId", RESOURCE_ID)],
     ),
     (
         "ListTrafficPolicyInstancesByPolicy",
-        &[
-            ("trafficPolicyId", TRAFFIC_POLICY_ID),
-            ("hostedZoneIdMarker", RESOURCE_ID),
-        ],
+        &[("trafficPolicyId", TRAFFIC_POLICY_ID)],
     ),
     ("ListTrafficPolicyVersions", &[("id", TRAFFIC_POLICY_ID)]),
     (
@@ -345,6 +340,12 @@ mod tests {
                 "resourceId",
             ),
             (
+                "a traffic policy id a listing filters by, beside a marker",
+                "ListTrafficPolicyInstancesByPolicy",
+                "trafficPolicyId",
+                "resourceId",
+            ),
+            (
                 "a traffic policy instance id",
                 "DeleteTrafficPolicyInstance",
                 "id",
@@ -389,14 +390,43 @@ mod tests {
         }
     }
 
-    /// A member that is no identifier of this model, an operation that declares none, and a
-    /// refusal with no operation in scope all keep the framework's own path.
+    /// A member that is no identifier of this model, a listing's continuation position, an
+    /// operation that declares none, and a refusal with no operation in scope all keep the
+    /// framework's own path.
+    ///
+    /// The marker rows differ along what the rule generalises over: the identifier type the
+    /// marker is spelled in, whether its name ends in `Marker`, and the operation it resumes.
     #[tokio::test]
     async fn everything_else_keeps_the_frameworks_path() {
         // (case, the operation in scope, the member path the walk states)
         let rows: &[(&str, Option<&str>, &str)] = &[
             ("a health check's own id", Some("DeleteHealthCheck"), "healthCheckId"),
             ("a page marker", Some("ListHostedZones"), "marker"),
+            (
+                "a traffic policy id marker",
+                Some("ListTrafficPolicies"),
+                "trafficPolicyIdMarker",
+            ),
+            (
+                "a hosted zone id marker",
+                Some("ListTrafficPolicyInstances"),
+                "hostedZoneIdMarker",
+            ),
+            (
+                "a hosted zone id marker beside an addressing member",
+                Some("ListTrafficPolicyInstancesByPolicy"),
+                "hostedZoneIdMarker",
+            ),
+            (
+                "a change id a listing resumes after",
+                Some("ListHostedZoneChangeBatches"),
+                "startAfterChangeId",
+            ),
+            (
+                "a hosted zone id a listing resumes at",
+                Some("ListHostedZonesByName"),
+                "hostedZoneId",
+            ),
             ("a record type", Some("ListResourceRecordSets"), "startRecordType"),
             (
                 "an identifier reached below a member",

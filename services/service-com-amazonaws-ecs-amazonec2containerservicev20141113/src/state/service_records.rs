@@ -99,20 +99,12 @@ pub struct ServiceRecord {
     /// service's AvailabilityZoneRebalancing value. If the service never had an
     /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
     ///
-    /// The create's default is the value the created service is REPORTED with; whether the
-    /// service was ever given a value of its own is [`Self::availability_zone_rebalancing_set`],
-    /// which is what the update defaults to.
+    /// The create resolves this once, so the value the created service is reported with IS the
+    /// service's `AvailabilityZoneRebalancing` from then on: the closing sentence of the doc
+    /// describes a service that never had one, which no create of this API leaves behind, and
+    /// an update that names no value defaults to what the service has
+    /// ([`az_rebalancing_after_update`]).
     pub availability_zone_rebalancing: String,
-    /// Whether a REQUEST ever named this service's `availabilityZoneRebalancing` — the
-    /// condition the update's own default turns on.
-    ///
-    /// The member's doc closes with a service the create's default does not produce: "If the
-    /// service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
-    /// DISABLED" — so a create that names no value leaves a service with none set, and the
-    /// first update that names none resolves it as that sentence says
-    /// ([`az_rebalancing_after_update`]). Only a value a request STATED is a value an update
-    /// that names none defaults to.
-    pub availability_zone_rebalancing_set: bool,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].

@@ -12,21 +12,19 @@
 //! > to the existing service's AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! So an update that names no value keeps the value a REQUEST set on the service — its own
-//! create's, or an earlier update's — and resolves a service no request ever named the member
-//! on to `DISABLED`, which is what the closing sentence is about: the create's default is the
-//! value the created service is REPORTED with, not a value the service was given, so it is
-//! not an existing value for an update to default to. An update that names a value sets it,
-//! whatever the service carried, and once a value is set a further update that names none
-//! changes nothing.
+//! So an update that names no value keeps the value the service reports — its own create's
+//! resolution included, since the create resolves one for every service it makes, which is
+//! why the closing sentence describes a service this API date never leaves behind. An update
+//! that names a value sets it, whatever the service carried, and a further update that names
+//! none changes nothing.
 //!
 //! The rows span what the rule generalises over: which call names the member (neither, the
 //! create only, the update only, both), each value of the enum
 //! (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED, DISABLED])
 //! on each of those calls, and the member the update carries instead when it names no
 //! rebalancing (an unrelated scaling member, and an update that carries nothing but the
-//! service it addresses) — because what an update that names none leaves is decided by what
-//! the service was SET to, whatever else the update asks for.
+//! service it addresses) — because what an update that names none leaves is the value the
+//! service reports, whatever else the update asks for.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
 //! a client uses, so a value not computed from the stored record cannot pass.
@@ -66,12 +64,12 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "neither call names the member: the update resolves a service never given one",
+        case: "neither call names the member: the update keeps the create's own default",
         created_with: None,
         updated_with: None,
         update_also: None,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "neither call names the member, the update carrying a desired count",
@@ -79,7 +77,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "the create SETS the create default, so the update keeps it",
@@ -156,9 +154,8 @@ fn reported(document: &Value, case: &str) -> String {
     string(document, "availabilityZoneRebalancing", case)
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` keeps the value a REQUEST set
-/// on the service, and resolves a service that never had one set to `DISABLED`; the value it
-/// leaves is what every later read reports.
+/// RULE: an update that names no `availabilityZoneRebalancing` keeps the value the service
+/// reports; the value it leaves is what every later read reports.
 #[tokio::test]
 async fn an_update_that_names_no_rebalancing_keeps_the_value_the_service_carries() {
     let router = service();

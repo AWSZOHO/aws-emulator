@@ -2958,9 +2958,7 @@ pub fn default_az_rebalancing(
 /// "For create service requests, when no value is specified for AvailabilityZoneRebalancing,
 /// Amazon ECS defaults the value to ENABLED" — a default the CREATE resolves for the record
 /// it writes, so every view of the service renders the same value and none substitutes a
-/// default of its own. It is the value the service is REPORTED with, not a value the service
-/// was given: only a request SETS the member
-/// ([`ServiceRecord::availability_zone_rebalancing_set`]), which is what the next update
+/// default of its own. It is the value the service HAS from then on, which the next update
 /// defaults to ([`az_rebalancing_after_update`]).
 pub fn created_az_rebalancing(
     requested: Option<&str>,
@@ -2973,30 +2971,19 @@ pub fn created_az_rebalancing(
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value a request already SET on the service, else the value the member's
-/// doc gives a service that was never given one.
+/// named, else the value the service already has.
 ///
-/// The member's own doc states the update case in two sentences that are both about this
-/// call: "For update service requests, when no value is specified for
-/// AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
-/// AvailabilityZoneRebalancing value. If the service never had an
-/// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The second
-/// sentence is the one that tells the create's own default apart from a value the service
-/// HAS: a create that named no value leaves a service that never had one
-/// ([`ServiceRecord::availability_zone_rebalancing_set`]), and this call resolves such a
-/// service as that sentence says. A value a request stated — on the create or on an earlier
-/// update — is the existing value the first sentence defaults to, and an update that names
-/// none leaves it exactly as it was.
-pub fn az_rebalancing_after_update(
-    requested: Option<&str>,
-    stored: &str,
-    stored_was_set: bool,
-) -> String {
-    match requested {
-        Some(value) => value.to_string(),
-        None if stored_was_set => stored.to_string(),
-        None => AZ_REBALANCING_DISABLED.to_string(),
-    }
+/// The member's own doc states the update case in two sentences: "For update service requests,
+/// when no value is specified for AvailabilityZoneRebalancing, Amazon ECS defaults to the
+/// existing service's AvailabilityZoneRebalancing value. If the service never had an
+/// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The CREATE
+/// resolves a value for every service it makes ([`created_az_rebalancing`]), so a service
+/// served by this API date always HAS one — the closing sentence is about a service that never
+/// did — and the first sentence is therefore the whole rule here: an update that names no
+/// value leaves the service reporting exactly what it reported before, however many updates it
+/// has seen.
+pub fn az_rebalancing_after_update(requested: Option<&str>, stored: &str) -> String {
+    requested.unwrap_or(stored).to_string()
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request
