@@ -7,7 +7,10 @@
 //! report ("1 validation error detected: Value '<value>' at '<member>' failed to satisfy
 //! constraint: …"), which is what nearly every member takes, or its own sentence for the few
 //! members whose rule it explains in its own words. Each test below pins which of the two a
-//! class of member takes, over a table of inputs spanning that class.
+//! class of member takes, over a table of inputs spanning that class — including the two
+//! members whose sentence follows the OPERATION rather than the member, and the one
+//! enumerated type whose admissible set is the SERVICE's rather than the bundled model
+//! snapshot's.
 //!
 //! Two of the tests are about the generic report's ORDER rather than its words: the order an
 //! enumerated type's value set is listed in, and the order the clauses of one member are
@@ -17,9 +20,13 @@
 //! [`crate::harness`].
 
 use serde_json::{json, Value};
+use service_common::validation_message::hashed_enum_order;
+use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::types::DIMENSION_VALUES;
+use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::dimension_keys;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::{
-    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL,
-    MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
+    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GRANULARITY_REFUSAL,
+    GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL,
+    TAG_CHARACTER_SET_REFUSAL,
 };
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
     invalid_time_period_date, INVALID_NEXT_TOKEN_REFUSAL,
@@ -114,6 +121,12 @@ fn enum_requirement(value_set: &[&str]) -> String {
     )
 }
 
+/// The operations that word the granularity rule in the SERVICE's own sentence, from their
+/// recorded refusals: the report of cost and usage as such. Every other request carrying the
+/// same member keeps the generic constraint report, which is what its own recorded refusals
+/// show.
+const GRANULARITY_STATED_BY: &[&str] = &["GetCostAndUsage"];
+
 /// One clause of the generic constraint report: the rejected value, the member path and the
 /// requirement that value failed.
 fn clause(value: &str, path: &str, requirement: &str) -> String {
@@ -131,16 +144,18 @@ fn report(clauses: &[String]) -> String {
 }
 
 /// RULE: a value outside the modelled `Granularity` enum is refused 400
-/// `ValidationException` with the GENERIC constraint report — the rejected value, the
-/// member path and the enum's value set, stated in the order the service reports that enum
-/// in — and not with a sentence of the service's own.
+/// `ValidationException` with the sentence its OPERATION states — the service's own fixed
+/// sentence, which names neither the value nor a member path, where the operation words that
+/// rule itself, and the GENERIC constraint report (the rejected value, the member path and
+/// the enum's value set in the order the service reports that enum in) for every other
+/// operation carrying the member.
 ///
 /// The table spans the class twice over: along the operation (every input that carries a
-/// `Granularity`, required or optional) and along the rejected value (a plausible period
-/// name, a wrong case, a near miss, the empty string, a padded admissible value, a
-/// lower-cased one and a non-word).
+/// `Granularity`, required or optional, on both sides of the rule) and along the rejected
+/// value (a plausible period name, a wrong case, a near miss, the empty string, a padded
+/// admissible value, a lower-cased one and a non-word).
 #[tokio::test]
-async fn an_unsupported_granularity_takes_the_generic_constraint_report() {
+async fn an_unsupported_granularity_takes_the_sentence_its_operation_states() {
     let rejected = [
         ("a plausible period the service does not support", "WEEKLY"),
         ("another unsupported period", "ANNUAL"),
@@ -167,11 +182,15 @@ async fn an_unsupported_granularity_takes_the_generic_constraint_report() {
                 "case {label:?} ({operation} Granularity={granularity:?}): expected a 400 \
                  ValidationException, got {status}: {body}"
             );
+            let expected = if GRANULARITY_STATED_BY.contains(operation) {
+                GRANULARITY_REFUSAL.to_string()
+            } else {
+                one_violation_report(granularity, "granularity", &stated)
+            };
             assert_eq!(
-                message,
-                one_violation_report(granularity, "granularity", &stated),
-                "case {label:?} ({operation} Granularity={granularity:?}): expected the \
-                 generic constraint report, got {message:?}"
+                message, expected,
+                "case {label:?} ({operation} Granularity={granularity:?}): expected \
+                 {expected:?}, got {message:?}"
             );
         }
     }
@@ -191,9 +210,9 @@ async fn every_modelled_granularity_passes_the_boundary() {
                 .await;
             let message = error_message(&body);
             assert!(
-                !message.contains("enum value set"),
+                !message.contains("enum value set") && message != GRANULARITY_REFUSAL,
                 "case {operation:?} (Granularity={granularity:?}): a modelled granularity \
-                 must not fail the enum-set validator, got {status}: {body}"
+                 must not be refused by either sentence, got {status}: {body}"
             );
         }
 
@@ -1505,6 +1524,159 @@ async fn a_member_inside_a_structure_element_keeps_its_own_path() {
             (400, "ValidationException", expected),
             "case {label:?}: got {status}: {answered}"
         );
+    }
+}
+
+/// A request carrying `key` as a dimension key, for each member position a key can arrive
+/// at: the operation to call, the member path a clause about it is stated at, and the body.
+///
+/// The positions span the surface rather than one operation: a filter's own `Dimensions`,
+/// the same filter nested inside an `And` (an expression nests, so a key can sit at any
+/// depth), the dimension a request names in its own right, and the specification an anomaly
+/// monitor watches — which is an `Expression` too, on an operation that is implemented and
+/// so goes on to serve the request.
+fn dimension_key_positions(key: &str) -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            "GetCostAndUsageWithResources",
+            "filter.dimensions.key",
+            json!({
+                "TimePeriod": time_period(),
+                "Granularity": "DAILY",
+                "Filter": {"Dimensions": {"Key": key, "Values": ["i-0123456789abcdef0"]}},
+            }),
+        ),
+        (
+            "GetCostAndUsage",
+            "filter.dimensions.key",
+            json!({
+                "TimePeriod": time_period(),
+                "Granularity": "MONTHLY",
+                "Metrics": ["UnblendedCost"],
+                "Filter": {"Dimensions": {"Key": key, "Values": ["Amazon Elastic Compute Cloud"]}},
+            }),
+        ),
+        (
+            "GetCostAndUsage",
+            "filter.and.2.member.dimensions.key",
+            json!({
+                "TimePeriod": time_period(),
+                "Granularity": "MONTHLY",
+                "Metrics": ["UnblendedCost"],
+                "Filter": {"And": [
+                    {"Dimensions": {"Key": "SERVICE", "Values": ["Amazon Simple Storage Service"]}},
+                    {"Dimensions": {"Key": key, "Values": ["us-east-1"]}},
+                ]},
+            }),
+        ),
+        (
+            "GetDimensionValues",
+            "dimension",
+            json!({"TimePeriod": time_period(), "Dimension": key}),
+        ),
+        (
+            "GetTags",
+            "filter.dimensions.key",
+            json!({
+                "TimePeriod": time_period(),
+                "Filter": {"Dimensions": {"Key": key, "Values": ["Amazon Route 53"]}},
+            }),
+        ),
+        (
+            "CreateAnomalyMonitor",
+            "anomalyMonitor.monitorSpecification.dimensions.key",
+            json!({"AnomalyMonitor": {
+                "MonitorName": "probe",
+                "MonitorType": "CUSTOM",
+                "MonitorSpecification": {"Dimensions": {"Key": key, "Values": ["123456789012"]}},
+            }}),
+        ),
+    ]
+}
+
+/// The `Dimension` values this service admits beyond the ones the bundled model snapshot
+/// declares: the set it is judged against
+/// (`service::dimension_keys::ADMITTED_VALUES`) less the snapshot's enum
+/// (`smithy_query(query="shape", shape="Dimension")`, generated as
+/// `ops::types::DIMENSION_VALUES`).
+fn values_the_snapshot_lags() -> Vec<&'static str> {
+    dimension_keys::ADMITTED_VALUES
+        .iter()
+        .copied()
+        .filter(|admitted| !DIMENSION_VALUES.contains(admitted))
+        .collect()
+}
+
+/// RULE: a dimension key is admitted against the value set the SERVICE accepts — which is
+/// wider than the bundled model snapshot's declaration — and a key outside that set is
+/// refused 400 `ValidationException` with the generic constraint report listing that SAME
+/// set, at the position the key arrived at.
+///
+/// The table spans the member position a key can arrive at ([`dimension_key_positions`]) and
+/// the rejected value (a plausible-looking key, an admissible value in the wrong case, a
+/// near miss, the empty string).
+#[tokio::test]
+async fn a_dimension_key_outside_the_admitted_set_is_refused_over_that_whole_set() {
+    let rejected = [
+        ("a plausible key the service does not take", "NOT_A_DIMENSION"),
+        ("an admissible value in the wrong case", "service"),
+        ("a near miss on an admissible value", "LINKED_ACCOUNTS"),
+        ("the empty string", ""),
+    ];
+    // The admitted set as a refusal LISTS it: the one shared derivation this service hands
+    // every enumerated value set through.
+    let stated = enum_requirement(&hashed_enum_order(dimension_keys::ADMITTED_VALUES));
+
+    let emulator = Emulator::start();
+    for (label, key) in rejected {
+        for (operation, path, body) in dimension_key_positions(key) {
+            let (status, answered) = emulator.call(operation, &body).await;
+            let message = error_message(&answered);
+            assert_eq!(
+                (status, error_code(&answered).as_str(), message.as_str()),
+                (
+                    400,
+                    "ValidationException",
+                    one_violation_report(key, path, &stated).as_str()
+                ),
+                "case {label:?} ({operation} at {path}, Key={key:?}): got {status}: {answered}"
+            );
+            // The set a clause advertises is the set the request was judged against, so
+            // every value this service admits appears in it.
+            for admitted in dimension_keys::ADMITTED_VALUES {
+                assert!(
+                    message.contains(admitted),
+                    "case {label:?} ({operation} at {path}): the advertised set omits \
+                     {admitted}, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE (the other half): every value the service admits passes the boundary at every one of
+/// those positions — including the eight the bundled snapshot does not declare, which is the
+/// difference this rule is about.
+#[tokio::test]
+async fn every_admitted_dimension_key_passes_the_boundary() {
+    let lagged = values_the_snapshot_lags();
+    assert_eq!(
+        lagged.len(),
+        8,
+        "case the values the snapshot lags: expected eight, got {lagged:?}"
+    );
+
+    let emulator = Emulator::start();
+    for key in dimension_keys::ADMITTED_VALUES {
+        for (operation, path, body) in dimension_key_positions(key) {
+            let (status, answered) = emulator.call(operation, &body).await;
+            let message = error_message(&answered);
+            assert!(
+                !message.contains("enum value set") && !message.contains(path),
+                "case {key:?} ({operation} at {path}): an admitted dimension key must not be \
+                 refused, got {status}: {answered}"
+            );
+        }
     }
 }
 

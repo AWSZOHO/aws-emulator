@@ -77,6 +77,12 @@ use std::sync::Arc;
 /// not part of how the service claims and routes a request.
 mod refusal_wording;
 
+/// The dimension keys this service admits, and the refusal a key outside them earns. Kept
+/// in its own module because the SET is the service's own data rather than the model
+/// snapshot's, and the judgement runs over the request's own leaves instead of over the
+/// violations the boundary walk found.
+pub mod dimension_keys;
+
 /// The request-DESERIALIZATION layer `override_operation` runs in front of every
 /// operation: a value the modelled member it is bound to cannot be READ from is the
 /// protocol's serialization failure rather than a constraint refusal, so it is answered
@@ -89,8 +95,9 @@ mod unreadable_values;
 mod served_operation;
 
 pub use refusal_wording::{
-    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL,
-    MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
+    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GRANULARITY_REFUSAL,
+    GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL,
+    TAG_CHARACTER_SET_REFUSAL,
 };
 
 /// The `com-amazonaws-costexplorer-awsinsightsindexservice` emulated service: the generated [`ServiceDefinition`] plus
@@ -222,30 +229,64 @@ impl<O> StatedPerOperation<O> {
 }
 
 /// This service's answer to every modelled constraint `req` breaks, for the operation `O`:
-/// the violations the framework's own walk finds, and the wording [`refusal_wording`] gives
-/// them. `None` when the request breaks none — and for a failure that is NOT a refusal (a
+/// the violations the framework's own walk finds, the one judgement that walk no longer
+/// makes ([`dimension_keys`]), and the wording [`refusal_wording`] gives them. `None` when
+/// the request breaks none — and for a failure that is NOT a refusal (a
 /// body the codec cannot read at all, a member of the wrong type), which the framework's own
 /// walk answers in its own envelope.
 ///
 /// The collecting half is the tree's shared one,
-/// `service_common::validation::refusing_violations_with_mapped_echoes`: one read of the
-/// request yields the framework's own violations (the protocol's deserializer for an absent
-/// `@required` member, `constraints::validate` over the built input), each paired with how a
-/// clause can state the value it is about, plus the request's own lists — the value a clause
-/// stated at a list member needs and no violation carries. Nothing is re-checked here, and
+/// `service_common::validation::refusing_violations_with_mapped_echoes_and_leaves`: ONE read
+/// of the request yields the framework's own violations (the protocol's deserializer for an
+/// absent `@required` member, `constraints::validate` over the built input), each paired with
+/// how a clause can state the value it is about, plus the request's own lists — the value a
+/// clause stated at a list member needs and no violation carries — and its own leaves, the
+/// value a member this service judges itself carried. Nothing is re-checked here, and
 /// no second copy of that walk lives in this crate: both halves are bounded where those
 /// bounds are stated.
+///
+/// Only the READ is about the operation: everything done with what it yields is
+/// [`stated_from_the_request`], one body for all of this service's operations rather than one
+/// per operation, because the one integration-test binary of this workspace links every
+/// service crate at once and its compiled code has to stay inside the link budget.
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let (echoed, lists) =
-        ::service_common::validation::refusing_violations_with_mapped_echoes::<O>(protocol, req);
+    let (echoed, lists, leaves) =
+        ::service_common::validation::refusing_violations_with_mapped_echoes_and_leaves::<O>(
+            protocol, req,
+        );
+    stated_from_the_request(echoed, &lists, &leaves, O::INPUT_SCHEMA, O::NAME)
+}
+
+/// [`stated_refusal`] over what one read of the request yielded: the violations with their
+/// echoes, the collections a clause may quote, and the request's own leaves — none of which
+/// is about the TYPE that carried the request, so this is compiled once for this service
+/// rather than once per operation.
+fn stated_from_the_request(
+    mut echoed: Vec<(Violation, ::service_common::validation::SubmittedEcho)>,
+    lists: &std::collections::HashMap<String, String>,
+    leaves: &[(String, String)],
+    input_schema: &'static aws_smithy_schema::Schema,
+    operation: &'static str,
+) -> Option<(Vec<Violation>, Refused)> {
+    // The one judgement the boundary walk no longer makes: a dimension key is admitted
+    // against the set this SERVICE accepts rather than the set this model revision declares
+    // ([`dimension_keys`], whose members carry `skip_validation`). Stated as the same
+    // out-of-set violation the walk would have raised, so the clause, the member path and
+    // the envelope are the shared ones and a key refused here reads exactly like any other
+    // enumerated value refused at the boundary. The leaves it judges come from the SAME read
+    // the violations did, so this service reads a request once; what the walk already found
+    // is what it has left of the bound every refusal of this tree is held to, so one refusal
+    // states no more clauses than the walk itself stops at.
+    let room = ::service_common::validation::MAX_VIOLATIONS.saturating_sub(echoed.len());
+    echoed.extend(dimension_keys::violations_in(leaves, room));
     let violations: Vec<Violation> = echoed
         .iter()
         .map(|(violation, _)| violation.clone())
         .collect();
-    let stated = refusal_wording::request_refusal(echoed, &lists, O::INPUT_SCHEMA, O::NAME)?;
+    let stated = refusal_wording::request_refusal(echoed, lists, input_schema, operation)?;
     Some((violations, stated))
 }
 

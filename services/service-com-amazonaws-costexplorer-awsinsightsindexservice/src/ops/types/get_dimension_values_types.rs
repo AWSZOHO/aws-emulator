@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-costexplorer-awsinsightsindexservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.costexplorer#GetDimensionValuesRequest")]
+// `Dimension` is the other member that targets the service's dimension type, whose
+// admissible set is WIDER than this model revision's (`crate::service::dimension_keys`).
+// `skip_validation` drops only this member's constraint traits — not its `@required`, which
+// the deserializer enforces — so the SERVICE judges the value against the set it admits;
+// every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.costexplorer#GetDimensionValuesRequest",
+    skip_validation = ["Dimension"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetDimensionValuesInput {
     pub search_string: Option<String>,

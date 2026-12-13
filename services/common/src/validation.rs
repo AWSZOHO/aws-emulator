@@ -194,6 +194,31 @@ use aws_smithy_schema_server::constraints::{self, path, Violation, ViolationKind
 use aws_smithy_types::{BigDecimal, BigInteger, DateTime, Document};
 use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol};
 
+/// The ONE collecting walk of this module, reached with NO forwarding function between an
+/// entry point and the walk itself: the violations that refuse one request before the
+/// operation `$operation`'s handler runs, with `$echoes` deciding whether each value echo is
+/// restored.
+///
+/// Why a macro rather than a generic function: a function generic in the operation is a body
+/// PER OPERATION of every service that reaches it, and the one integration-test binary of
+/// this workspace links every service crate at once, unoptimised, where nothing is inlined
+/// away — so each hop between an entry point and the walk costs that binary a body per
+/// operation, several thousand of them, for nothing but forwarding four arguments. This
+/// expands at the call site instead, leaving the chain at the entry point, the read and the
+/// walk. [`violations_in`] is the same expansion as a function, for the one caller outside
+/// this module.
+macro_rules! walked {
+    ($operation:ty, $protocol:expr, $req:expr, $echoes:expr $(,)?) => {
+        refusing_or_unreadable::<<$operation as Operation>::Input>(
+            $protocol,
+            $req,
+            <$operation as Operation>::INPUT_SCHEMA,
+            $echoes,
+        )
+        .unwrap_or_default()
+    };
+}
+
 /// The greatest number of violations one refusal states.
 ///
 /// The framework's constraint walk stops collecting at this many
@@ -223,7 +248,7 @@ pub fn refusing_violations_quoting_up_to<O: Operation>(
     req: &RtRequest,
     max_echo: usize,
 ) -> Vec<Violation> {
-    violations_in::<O>(protocol, req, Echoes::SubmittedUpTo(max_echo)).violations
+    walked!(O, protocol, req, Echoes::SubmittedUpTo(max_echo)).violations
 }
 
 /// Every violation that refuses `req` before `O`'s handler runs — a `@required` member
@@ -245,7 +270,7 @@ pub fn refusing_violations<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
-    violations_in::<O>(protocol, req, Echoes::Submitted).violations
+    walked!(O, protocol, req, Echoes::Submitted).violations
 }
 
 /// As [`refusing_violations`], and with it every list of SCALAR elements the request
@@ -266,7 +291,7 @@ pub fn refusing_violations_with_lists<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> (Vec<Violation>, HashMap<String, String>) {
-    let refusing = violations_in::<O>(protocol, req, Echoes::SubmittedWithLists);
+    let refusing = walked!(O, protocol, req, Echoes::SubmittedWithLists);
     (refusing.violations, refusing.lists)
 }
 
@@ -285,7 +310,7 @@ pub fn refusing_violations_with_lists_quoting_up_to<O: Operation>(
     req: &RtRequest,
     max_echo: usize,
 ) -> (Vec<Violation>, HashMap<String, String>) {
-    let refusing = violations_in::<O>(protocol, req, Echoes::SubmittedWithListsUpTo(max_echo));
+    let refusing = walked!(O, protocol, req, Echoes::SubmittedWithListsUpTo(max_echo));
     (refusing.violations, refusing.lists)
 }
 
@@ -301,7 +326,7 @@ pub fn refusing_violations_restoring_withheld<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
-    violations_in::<O>(protocol, req, Echoes::Withheld).violations
+    walked!(O, protocol, req, Echoes::Withheld).violations
 }
 
 /// What one collecting walk found: the violations, and the COLLECTIONS a clause can quote
@@ -361,7 +386,7 @@ pub fn refusing_violations_with_echoes<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(protocol, req, Echoes::Renderings);
+    let refusing = walked!(O, protocol, req, Echoes::Renderings);
     echoed(refusing)
 }
 
@@ -385,7 +410,7 @@ pub fn refusing_violations_with_echoes_over<O: Operation>(
     req: &RtRequest,
     max_positions: usize,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(protocol, req, Echoes::RenderingsOver(max_positions));
+    let refusing = walked!(O, protocol, req, Echoes::RenderingsOver(max_positions));
     echoed(refusing)
 }
 
@@ -414,8 +439,49 @@ pub fn refusing_violations_with_mapped_echoes<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
-    let refusing = violations_in::<O>(protocol, req, Echoes::MappedRenderings);
+    let refusing = walked!(O, protocol, req, Echoes::MappedRenderings);
     echoed_with_collections(refusing)
+}
+
+/// What ONE read of a request yields a service that judges a member of its own: every
+/// violation the walk found paired with how a clause can state the value it is about, the
+/// collections a clause may quote keyed by the member path they are stated at, and the
+/// request's own string leaves keyed the same way.
+pub type RefusingWithLeaves = (
+    Vec<(Violation, SubmittedEcho)>,
+    HashMap<String, String>,
+    Vec<(String, String)>,
+);
+
+/// [`refusing_violations_with_mapped_echoes`] and the request's own string LEAVES, from the
+/// ONE read of the request the violations come from.
+///
+/// What it is for: a service whose own validation layer judges a member the boundary walk no
+/// longer does — a member whose admissible set is the SERVICE's rather than the model
+/// snapshot's, so the generated schema carries no constraint for it (`skip_validation`) —
+/// needs the value that member carried even where the walk found no violation about it at
+/// all. [`submitted_request_leaves`] answers that from a read of its own, which
+/// monomorphises the input type's deserializer at a SECOND call site per operation; this
+/// reads the request once and hands both halves back, so a service pays one read and one
+/// instantiation however many of its members it judges itself.
+///
+/// Everything each half states is unchanged: the violations, their echoes and the lists are
+/// [`refusing_violations_with_mapped_echoes`]'s, and the leaves are [`submitted_leaves`]'s,
+/// under every bound those two state. A body the codec cannot read at all yields no leaves,
+/// exactly as it yields no violations about a member.
+#[must_use]
+pub fn refusing_violations_with_mapped_echoes_and_leaves<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> RefusingWithLeaves {
+    let (refusing, leaves) = refusing_and_leaves_of_input::<O::Input>(
+        protocol,
+        req,
+        O::INPUT_SCHEMA,
+        Echoes::MappedRenderings,
+    );
+    let (echoed, lists) = echoed_with_collections(refusing);
+    (echoed, lists, leaves)
 }
 
 /// [`refusing_violations_with_mapped_echoes`], with the renderings the service states for a
@@ -435,7 +501,8 @@ pub fn refusing_violations_with_mapped_echoes_printing<O: Operation>(
     structures: PrintedStructures,
     instants: InstantRendering,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::MappedRenderingsPrinting(structures, instants),
@@ -462,7 +529,7 @@ pub fn refusing_violations_with_mapped_echoes_over<O: Operation>(
     req: &RtRequest,
     max_positions: usize,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
-    let refusing = violations_in::<O>(protocol, req, Echoes::MappedRenderingsOver(max_positions));
+    let refusing = walked!(O, protocol, req, Echoes::MappedRenderingsOver(max_positions));
     echoed_with_collections(refusing)
 }
 
@@ -496,7 +563,7 @@ pub fn refusing_violations_with_declared_echoes_over<O: Operation>(
     req: &RtRequest,
     max_positions: usize,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(protocol, req, Echoes::DeclaredRenderingsOver(max_positions));
+    let refusing = walked!(O, protocol, req, Echoes::DeclaredRenderingsOver(max_positions));
     echoed(refusing)
 }
 
@@ -523,7 +590,8 @@ pub fn refusing_violations_with_declared_echoes_quoting_up_to<O: Operation>(
     max_positions: usize,
     max_echo: usize,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::DeclaredRenderingsQuotingUpTo(max_positions, max_echo),
@@ -555,7 +623,8 @@ pub fn refusing_violations_with_declared_echoes_rendering_up_to<O: Operation>(
     max_positions: usize,
     max_render: usize,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::DeclaredRenderingsRenderingUpTo(max_positions, max_render),
@@ -621,7 +690,8 @@ pub fn refusing_violations_with_declared_and_mapped_echoes_rendering_up_to<O: Op
     max_positions: usize,
     max_render: usize,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::DeclaredMappedRenderingsRenderingUpTo(max_positions, max_render),
@@ -652,7 +722,8 @@ pub fn refusing_violations_with_printed_echoes_over<O: Operation>(
     max_positions: usize,
     printed: PrintedMembers,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::PrintedRenderingsOver(max_positions, printed),
@@ -691,7 +762,8 @@ pub fn refusing_violations_with_printed_echoes_redacting_over<O: Operation>(
     max_positions: usize,
     printed: PrintedMembers,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::PrintedRenderingsRedactingOver(max_positions, printed),
@@ -717,7 +789,8 @@ pub fn refusing_violations_with_printed_mapped_echoes_redacting_over<O: Operatio
     max_positions: usize,
     printed: PrintedMembers,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::PrintedMappedRenderingsRedactingOver(max_positions, printed),
@@ -770,7 +843,8 @@ pub fn refusing_violations_with_shaped_echoes_over<O: Operation>(
     max_positions: usize,
     shapes: DeclaringShapes,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    let refusing = violations_in::<O>(
+    let refusing = walked!(
+        O,
         protocol,
         req,
         Echoes::ShapedRenderingsOver(max_positions, shapes),
@@ -1065,20 +1139,27 @@ pub(crate) enum MapForm {
     Entries,
 }
 
-/// The ONE collecting walk this crate performs: every violation that refuses `req` before
-/// `O`'s handler runs, with `echoes` deciding whether each value echo is restored.
+/// The ONE collecting walk this crate performs, as a function: every violation that refuses
+/// `req` before `O`'s handler runs, with `echoes` deciding whether each value echo is
+/// restored.
 ///
 /// Both classes come from the framework's own machinery (the protocol's deserializer and
 /// `constraints::validate` over the built input), so no caller of this can find a different
 /// set of violations from the walk that follows it. What is then DONE with them — which
 /// members they are narrowed to, which envelope, which error code, which prose — belongs to
 /// the caller.
+///
+/// The same expansion as [`walked!`], which the entry points of this module use instead: a
+/// forwarding function generic in the operation is a body per operation of every service that
+/// reaches it, and that is what the macro exists to save. This one is kept for
+/// [`crate::front_door`], the one caller outside this module, which needs a path rather than
+/// a macro.
 pub(crate) fn violations_in<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     echoes: Echoes,
 ) -> Refusing {
-    violations_of_input::<O::Input>(protocol, req, O::INPUT_SCHEMA, echoes)
+    walked!(O, protocol, req, echoes)
 }
 
 /// [`violations_in`] for an operation the framework holds no [`Operation`] impl of: the
@@ -1214,6 +1295,44 @@ fn refusing_of_unread(unread: SerdeError) -> Result<Refusing, SerdeError> {
         }),
         unreadable => Err(unreadable),
     }
+}
+
+/// [`violations_of_input`] and the built input's own LEAVES, from one read.
+///
+/// Split the way [`refusing_or_unreadable`] is split, and for the same reason: only the READ
+/// is about the input TYPE, so this body is the whole of what a second read would have
+/// monomorphised again, and everything it reaches is compiled once for every operation of
+/// every service.
+fn refusing_and_leaves_of_input<T: DeserializableStruct + SerializableStruct>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &Schema,
+    echoes: Echoes,
+) -> (Refusing, Vec<(String, String)>) {
+    let mut deserializer = match prepared_input_reader(protocol, req, schema) {
+        Ok(deserializer) => deserializer,
+        Err(stated) => return (stated.unwrap_or_default(), Vec::new()),
+    };
+    let read = <T as DeserializableStruct>::deserialize(&mut *deserializer);
+    drop(deserializer);
+    match read {
+        Ok(built) => refusing_and_leaves_of_built_input(&built, schema, echoes),
+        Err(unread) => (refusing_of_unread(unread).unwrap_or_default(), Vec::new()),
+    }
+}
+
+/// [`refusing_of_built_input`] and [`submitted_leaves`] over ONE built input: the two halves
+/// a service judging a member of its own needs, neither of them about the type that carried
+/// the request, so this is one body for every operation of every service.
+fn refusing_and_leaves_of_built_input(
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+    echoes: Echoes,
+) -> (Refusing, Vec<(String, String)>) {
+    (
+        refusing_of_built_input(input, schema, echoes),
+        submitted_leaves(input, schema),
+    )
 }
 
 /// Every violation of ONE built input, with `echoes` deciding which value echo each clause

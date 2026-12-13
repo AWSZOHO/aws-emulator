@@ -37,7 +37,16 @@ pub struct Expression {
     pub product_attributes: Option<ProductAttributeValues>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.costexplorer#DimensionValues")]
+// `Key` is the member whose admissible set is WIDER than the snapshot's: the live service
+// accepts eight dimension keys this model revision does not declare
+// (`crate::service::dimension_keys`). `skip_validation` drops only this member's constraint
+// traits, so the SERVICE judges it against the set it admits and refuses a value outside
+// that set with the same constraint report the boundary walk would have rendered; every
+// other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.costexplorer#DimensionValues",
+    skip_validation = ["Key"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DimensionValues {
     pub key: Option<String>,

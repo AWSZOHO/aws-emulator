@@ -56,11 +56,14 @@ use service_common::validation_message::{
 use smithy_server_runtime::{Refusal, Refused};
 use std::collections::HashMap;
 
-use super::served_operation::{ENUM_MEMBERS_STATED_BY, PAGE_SIZE_STATED_BY};
+use super::served_operation::{
+    ENUM_MEMBERS_STATED_BY, GRANULARITY_STATED_BY, PAGE_SIZE_STATED_BY,
+};
 use crate::ops::get_dimension_values::{ADMISSIBLE_CONTEXTS, CONTEXT_REJECTION_MESSAGE};
 use crate::ops::types::{
-    ACCOUNT_SCOPE_VALUES, GROUP_DEFINITION_TYPE_VALUES, LOOKBACK_PERIOD_IN_DAYS_VALUES,
-    OFFERING_CLASS_VALUES, PAYMENT_OPTION_VALUES, TERM_IN_YEARS_VALUES,
+    ACCOUNT_SCOPE_VALUES, GRANULARITY_VALUES, GROUP_DEFINITION_TYPE_VALUES,
+    LOOKBACK_PERIOD_IN_DAYS_VALUES, OFFERING_CLASS_VALUES, PAYMENT_OPTION_VALUES,
+    TERM_IN_YEARS_VALUES,
 };
 use crate::state::invalid_time_period_date;
 
@@ -150,6 +153,21 @@ pub const BILLING_VIEW_ARN_REFUSAL: &str = "Billing View Arn type not supported 
 /// report: this sentence is about the KIND of ARN.
 const BILLING_VIEW_ARN_PATTERN: &str =
     r"^arn:aws[a-z-]*:(billing)::[0-9]{12}:billingview/[-a-zA-Z0-9/:_+=.-@]{1,43}$";
+
+/// What Cost Explorer answers a cost and usage report whose granularity it does not
+/// support.
+///
+/// Wholly FIXED text: it names neither the rejected value nor a member path, and it spells
+/// the admissible periods out in the service's own words rather than as a value set, so
+/// every rejected granularity reads the same. WHICH operations state it is
+/// [`GRANULARITY_STATED_BY`]'s, asked by whoever knows the operation ([`request_refusal`]);
+/// every other report whose granularity is refused keeps the front door's generic constraint
+/// report.
+pub const GRANULARITY_REFUSAL: &str = "Granularity can only be MONTHLY, DAILY or HOURLY";
+
+/// The validation path of the granularity member whose refusal takes
+/// [`GRANULARITY_REFUSAL`] (`Granularity`, lowerCamel as every path segment is).
+const GRANULARITY_PATH: &str = "granularity";
 
 /// The enum shapes whose refusal an operation that weighs its own members words as "Invalid
 /// <Member>. Supported value(s): …" — the recommendation purchase request's own enum members
@@ -295,6 +313,17 @@ fn service_sentence(violation: &Violation) -> Option<String> {
 /// The validation path of `GetDimensionValuesRequest$Context`.
 const CONTEXT_PATH: &str = "context";
 
+/// Whether `violation` is a granularity outside the set the `Granularity` enum declares —
+/// the third refusal whose sentence follows the OPERATION the request named rather than the
+/// member it is about (see `super::served_operation`'s [`GRANULARITY_STATED_BY`]).
+fn unsupported_granularity(violation: &Violation) -> bool {
+    violation.path == GRANULARITY_PATH
+        && matches!(
+            &violation.kind,
+            ViolationKind::EnumValue(checked) if same_values(GRANULARITY_VALUES, checked)
+        )
+}
+
 /// Whether `violation` is a `PageSize` outside the range `RecommendationsPageSize` declares
 /// — one of the two refusals whose sentence follows the OPERATION the request named rather
 /// than the member it is about (see `super::served_operation`'s [`PAGE_SIZE_STATED_BY`]).
@@ -420,9 +449,9 @@ fn same_values(expected: &[&str], checked: &[String]) -> bool {
 ///   count, which is not a value any caller sent.
 ///
 /// `operation` is the operation the request named, which this path knows and
-/// [`service_refusal`] does not: it decides the two sentences that follow the operation
-/// rather than the member (`super::served_operation`'s [`PAGE_SIZE_STATED_BY`] and
-/// [`ENUM_MEMBERS_STATED_BY`]).
+/// [`service_refusal`] does not: it decides the three sentences that follow the operation
+/// rather than the member (`super::served_operation`'s [`PAGE_SIZE_STATED_BY`],
+/// [`ENUM_MEMBERS_STATED_BY`] and [`GRANULARITY_STATED_BY`]).
 ///
 /// Every other clause, the member paths, the requirements and the envelope stay the
 /// framework's, the clauses are stated in this service's own order
@@ -438,7 +467,7 @@ pub fn request_refusal(
         return None;
     }
     let sentence = echoed.iter().find_map(|(violation, _)| {
-        // The two sentences an operation of its own states belong to the operations that
+        // The three sentences an operation of its own states belong to the operations that
         // state them; for every other operation those members' refusals are the framework's
         // own report.
         if recommendations_page_size(violation) && !PAGE_SIZE_STATED_BY.contains(&operation) {
@@ -446,6 +475,11 @@ pub fn request_refusal(
         }
         if service_listed_enum(violation) && !ENUM_MEMBERS_STATED_BY.contains(&operation) {
             return None;
+        }
+        if unsupported_granularity(violation) {
+            return GRANULARITY_STATED_BY
+                .contains(&operation)
+                .then(|| GRANULARITY_REFUSAL.to_string());
         }
         service_sentence(violation)
     });
