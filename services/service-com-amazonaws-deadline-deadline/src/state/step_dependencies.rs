@@ -12,6 +12,8 @@
 //! `ListStepConsumers`) and the counts a step summary carries (`dependencyCounts`) are
 //! three views of this one graph.
 
+use std::time::SystemTime;
+
 use super::{Job, Step, TASK_RUN_STATUS_SUCCEEDED};
 use crate::ops::types::DependencyCounts;
 
@@ -115,6 +117,82 @@ impl Job {
             DEPENDENCY_STATUS_UNRESOLVED
         }
     }
+
+    /// Cancel the work of this job that can never run because a step it waits for has ended
+    /// without succeeding, as the service doing it at `at`.
+    ///
+    /// An edge is resolved only by a step whose run ran to completion (see
+    /// [`Job::resolution_status`]), so a step whose run has ENDED any other way never
+    /// resolves the edges into the steps that declared it: those steps can never start, and
+    /// the service cancels the run they are still waiting for rather than leaving them
+    /// waiting for a wait that is over. The cancellation follows the edges in ONE direction
+    /// — from a step to its consumers, and on to THEIR consumers — so the steps the ended
+    /// step itself waited for, and every step not downstream of it, are left exactly as they
+    /// are, and so is every task whose own run already ended
+    /// ([`Step::cancel_runnable_tasks`]).
+    ///
+    /// Answers whether anything moved, so a job whose graph owes nothing is not re-settled.
+    pub(super) fn cancel_work_blocked_by_ended_steps(&mut self, at: SystemTime) -> bool {
+        let mut moved = false;
+        // Cancelling a step's run makes that step one more step whose run ended without
+        // succeeding, so the steps waiting for IT are reached by the next pass: the sweep
+        // repeats until a pass moves nothing, which walks the graph to any depth and stops
+        // on a cycle, where every step has already been cancelled once.
+        loop {
+            let blocked = self.steps_blocked_by_ended_dependencies();
+            let mut pass_moved = false;
+            for step_id in blocked {
+                if let Some(step) = self.step_mut(&step_id) {
+                    pass_moved |= step.cancel_runnable_tasks(super::SERVICE_PRINCIPAL, at);
+                }
+            }
+            if !pass_moved {
+                return moved;
+            }
+            moved = true;
+        }
+    }
+
+    /// The steps of this job that wait for a step whose run has ended without succeeding, by
+    /// step id.
+    ///
+    /// An edge names the step it waits for by NAME, as the job's template declared it, so a
+    /// step is blocked when one of the names it declared is carried by a step of this job
+    /// whose run is over and did not succeed.
+    fn steps_blocked_by_ended_dependencies(&self) -> Vec<String> {
+        let ended: Vec<&str> = self
+            .steps
+            .iter()
+            .filter(|step| run_ended_without_succeeding(&step.run_status(&self.task_run_status)))
+            .map(|step| step.name.as_str())
+            .collect();
+        if ended.is_empty() {
+            return Vec::new();
+        }
+        self.steps
+            .iter()
+            .filter(|step| {
+                step.dependencies
+                    .iter()
+                    .any(|name| ended.contains(&name.as_str()))
+            })
+            .map(|step| step.step_id.clone())
+            .collect()
+    }
+}
+
+/// Whether a run reporting `status` is over and did not succeed.
+///
+/// The two ends a run of a step's tasks reaches other than completion
+/// (`smithy_query(query="shape", shape="TaskRunStatus")`): the run was cancelled, or it
+/// failed. Both are over, so the wait an edge into that step describes can never be
+/// resolved; every other status is a run that has not ended yet, and the step it belongs to
+/// can still resolve its edges.
+fn run_ended_without_succeeding(status: &str) -> bool {
+    matches!(
+        status,
+        super::TASK_RUN_STATUS_CANCELED | super::TASK_RUN_STATUS_FAILED
+    )
 }
 
 /// How many of `edges` are resolved.

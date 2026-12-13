@@ -351,6 +351,46 @@ impl Step {
         self.stamp_update(by, at);
     }
 
+    /// Cancel every task of this step whose run can still happen, as the service doing it at
+    /// `at` on behalf of `by`, and record it on the step.
+    ///
+    /// What the service owes the work it will never be able to start: a task that has not
+    /// finished can no longer run, so it carries [`TASK_RUN_STATUS_CANCELED`] and dates the
+    /// change, while a task whose run already ended — however it ended — and one nothing can
+    /// ever run ([`super::TASK_RUN_STATUS_NOT_COMPATIBLE`]) are left with the outcome they
+    /// carry and counted as SKIPPED. That is the difference from
+    /// [`Self::apply_task_run_status`], which moves every task an update CAN move because a
+    /// caller asked for exactly that.
+    ///
+    /// Answers whether anything moved, so a step with no run left to cancel records no
+    /// update at all.
+    pub fn cancel_runnable_tasks(&mut self, by: &str, at: SystemTime) -> bool {
+        let mut updated = 0usize;
+        let mut skipped = 0usize;
+        for task in &mut self.tasks {
+            if task.terminal() || task.run_status == super::TASK_RUN_STATUS_NOT_COMPATIBLE {
+                skipped += 1;
+            } else {
+                task.record_run_status(TASK_RUN_STATUS_CANCELED, by, at);
+                updated += 1;
+            }
+        }
+        if updated == 0 {
+            return false;
+        }
+        // Nothing can fail to update: a move this store makes to a task it holds always
+        // lands, so a task the cancellation did not move is one it skipped.
+        self.lifecycle_status = STEP_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
+        self.lifecycle_status_message = Some(tasks_updated_message(
+            TASK_RUN_STATUS_CANCELED,
+            updated,
+            0,
+            skipped,
+        ));
+        self.stamp_update(by, at);
+        true
+    }
+
     /// Date and attribute a change to this step or to one of its tasks.
     ///
     /// Every path that changes a task goes through here as well as through the task, so what
@@ -690,7 +730,14 @@ impl Job {
     /// Called where a task's status changed — a worker reporting what it did with one — so
     /// every reader of the job reports the run the tasks are actually in. A job that holds
     /// no task keeps the status its creation settled it to: there is nothing to aggregate.
+    ///
+    /// A step whose run has just ended without succeeding never resolves the edges into the
+    /// steps that wait for it, so the work those steps hold can never run: it is cancelled
+    /// here, before the job's own run status is read off its tasks, so what the job reports
+    /// is the run its tasks are left in (see
+    /// [`Job::cancel_work_blocked_by_ended_steps`](Self::cancel_work_blocked_by_ended_steps)).
     pub fn settle_run_status_from_tasks(&mut self) {
+        self.cancel_work_blocked_by_ended_steps(SystemTime::now());
         let tasks: Vec<&Task> = self.tasks().collect();
         let Some(aggregate) = aggregate_run_status(&tasks) else {
             return;
