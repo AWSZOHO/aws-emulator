@@ -91,3 +91,114 @@ impl BoundaryCreateProcurementPortalPreferenceInput {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ::aws_smithy_schema_server::constraints::{validate, ViolationKind};
+
+    use super::*;
+
+    /// Every portal this service serves, in the order this declaration states them: the
+    /// declaration order of the `ProcurementPortalName` enum this request is declared from
+    /// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`). Which
+    /// SET that is, is checked below against the crate's own
+    /// [`PROCUREMENT_PORTAL_NAME_VALUES`], so the two cannot drift; the order is this
+    /// list's own, because a value set carries no order.
+    const SERVED_PORTALS: &[&str] = &["ZIP", "SAP_BUSINESS_NETWORK", "JAGGAER", "COUPA"];
+
+    /// The path the constraint walk states this request's portal member at: the
+    /// lowerCamelCase form of the modelled member name.
+    const WIRE_MEMBER: &str = "procurementPortalName";
+
+    /// This request naming `portal`, with every other member well formed, so what a row
+    /// turns on is the portal alone.
+    fn request(portal: &str) -> BoundaryCreateProcurementPortalPreferenceInput {
+        BoundaryCreateProcurementPortalPreferenceInput {
+            procurement_portal_name: portal.to_string(),
+            buyer_domain: "NetworkID".to_string(),
+            buyer_identifier: "AN01234567890".to_string(),
+            supplier_domain: "NetworkID".to_string(),
+            supplier_identifier: "AN09876543210".to_string(),
+            einvoice_delivery_enabled: false,
+            purchase_order_retrieval_enabled: true,
+            ..Default::default()
+        }
+    }
+
+    /// The value set the walk advertises as a violation's own requirement.
+    fn served_value_set() -> ViolationKind {
+        ViolationKind::EnumValue(
+            SERVED_PORTALS
+                .iter()
+                .map(|portal| (*portal).to_string())
+                .collect(),
+        )
+    }
+
+    /// The value set the boundary request ADMITS is the served set and nothing besides:
+    /// every served portal passes the walk this declaration's schema drives, and a value
+    /// outside the set is one violation on the portal member whose requirement carries that
+    /// same set in the order declared here. The rows span the FORM a value outside the set
+    /// takes: one the model SNAPSHOT declares and this service does not serve, a portal
+    /// product no model declares, a served value in another case, a served value with a
+    /// suffix, and the empty string.
+    ///
+    /// This is the request SCHEMA's own walk — the one
+    /// `CreateProcurementPortalPreference::INPUT_SCHEMA` points at — so what it pins is
+    /// which value set this declaration carries and which member a refusal names. How that
+    /// violation is then WORDED, and that the same set governs the portal catalog and the
+    /// `PortalIdentifier` resolution, is driven over the wire by
+    /// `tests/all/portal_value_set_advertised.rs`,
+    /// `tests/all/aws_supported_procurement_portals.rs` and
+    /// `tests/all/portal_set_governs_every_portal_surface.rs`.
+    #[test]
+    fn the_boundary_request_admits_exactly_the_served_portals() {
+        // The set this list states is the set the crate serves everywhere else, whatever
+        // order each holds it in.
+        let mut stated: Vec<&str> = SERVED_PORTALS.to_vec();
+        stated.sort_unstable();
+        let mut served: Vec<&str> = PROCUREMENT_PORTAL_NAME_VALUES.to_vec();
+        served.sort_unstable();
+        assert_eq!(
+            stated, served,
+            "expected the rows below to span the served set, got {stated:?}"
+        );
+
+        for portal in SERVED_PORTALS {
+            let violations = validate(
+                &request(portal),
+                BOUNDARY_CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA,
+            );
+            assert!(
+                violations.is_empty(),
+                "case {portal:?}: expected a served portal to pass the request walk, got \
+                 {violations:?}"
+            );
+        }
+
+        for rejected in ["CUSTOM", "ARIBA", "coupa", "ZIP_SANDBOX", ""] {
+            let violations = validate(
+                &request(rejected),
+                BOUNDARY_CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA,
+            );
+            assert_eq!(
+                violations.len(),
+                1,
+                "case {rejected:?}: expected the portal member to be the one member \
+                 refused, got {violations:?}"
+            );
+            assert_eq!(
+                violations[0].path, WIRE_MEMBER,
+                "case {rejected:?}: expected the violation at {WIRE_MEMBER}, got \
+                 {violations:?}"
+            );
+            assert_eq!(
+                violations[0].kind,
+                served_value_set(),
+                "case {rejected:?}: expected the served value set as the requirement, got \
+                 {:?}",
+                violations[0].kind
+            );
+        }
+    }
+}

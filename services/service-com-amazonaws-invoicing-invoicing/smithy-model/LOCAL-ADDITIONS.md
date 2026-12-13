@@ -55,6 +55,13 @@ each restated as the snapshot spells it.
 The overlay restates this request as the snapshot binds it, so a member the snapshot stops
 marking `@required` (`Contacts`) stops being required here as well.
 
+The declaration's own `#[cfg(test)]` test pins the set at the REQUEST BOUNDARY: the
+constraint walk over the schema this request carries admits every served portal and refuses
+every value outside the set — the one the snapshot declares and this service does not serve
+among them — on the portal member alone, with that same set, in the order declared here, as
+the requirement the violation carries. How the refusal is then WORDED is driven over the
+wire by the suites below.
+
 `tests/all/aws_supported_procurement_portals.rs` pins the served set on the wire — every
 portal the create accepts and reads back, a value outside the set (including the one the
 snapshot declares and the service does not serve) refused with the whole set listed in
