@@ -214,12 +214,12 @@ const ROWS: &[Row] = &[
             ("NodeType", "ra3.xlplus"),
             ("AutomatedSnapshotRetentionPeriod", "7"),
             ("PreferredMaintenanceWindow", "wed:04:00-wed:04:30"),
-            // The declared `Port` is in this list: the port a cluster publishes
-            // is the one it is CONFIGURED to accept connections on, which is the
-            // value the template declared.
-            // `crate::cloudformation_redshift_stack_outputs` pins what the stack
-            // then publishes for it.
-            ("Port", "5555"),
+            // The declared `Port` is NOT in this list: it is the port the cluster is
+            // CONFIGURED to accept connections on, while `Cluster$Endpoint` reports the
+            // socket the cluster's database is really served on — the pair a client dials.
+            // `crate::cloudformation_redshift_stack_outputs` pins what the stack publishes
+            // for that endpoint, and the configuration's own rule is the Redshift crate's
+            // `tests/all/cluster_configured_port.rs`.
         ],
     },
 ];

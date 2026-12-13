@@ -330,13 +330,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     if let Some(port) = input.port {
                         record.workgroup.port = Some(port);
-                        // The endpoint reports the port the workgroup listens on, so it
-                        // moves with it — and the plane serving that workgroup's wire
-                        // records the published address again, so what a client dials after
-                        // the change is what answers.
-                        if let Some(endpoint) = record.workgroup.endpoint.as_mut() {
-                            endpoint.port = Some(port);
-                        }
+                        // The port the workgroup is CONFIGURED on moved, so the plane
+                        // serving its wire records that address again — what a client of
+                        // this emulator dials after the change is what answers. The
+                        // endpoint the workgroup publishes is the socket its wire is served
+                        // on, which this change does not move, so it stays as it is.
                         if let Some(plane) = record.endpoint_plane.as_ref() {
                             plane.publish_on(u16::try_from(port).ok());
                         }

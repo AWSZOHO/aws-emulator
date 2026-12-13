@@ -643,21 +643,21 @@ pub fn usage_limit_amount_not_positive(amount: i64) -> String {
 /// behind, which is what a workgroup created with no subnet has.
 ///
 /// `Endpoint$address` is "the DNS address of the VPC endpoint" and `Endpoint$port` "the port
-/// that Amazon Redshift Serverless listens on". The ADDRESS is therefore the host this
-/// emulator serves that workgroup's SQL wire on ([`workgroup_data_plane`]) — the one address a
-/// client reaching this machine can use — and never a host name derived from the workgroup's
-/// own name, which this emulator does not answer at. The PORT is the port the workgroup
-/// listens on, which is the workgroup's own `port` ("the custom port to use when connecting to
-/// a workgroup", default 5439): the port a client completes the published host with, and the
-/// address the plane records as a second one it answers at.
+/// that Amazon Redshift Serverless listens on" — the pair a client DIALS. Both are therefore
+/// the ones this emulator SERVES that workgroup's SQL wire at
+/// ([`workgroup_data_plane`]): the host and the port the core bound its listener on, which is
+/// the one address a client reaching this machine can use, and never a host name derived from
+/// the workgroup's own name or a port nothing is bound on. The workgroup's own `port` ("the
+/// custom port to use when connecting to a workgroup", default 5439) is a property of its
+/// configuration, reported as `Workgroup$port` and recorded as a second address the plane
+/// answers at for a client of this emulator.
 pub fn workgroup_endpoint(
     served: &workgroup_data_plane::ServedEndpoint,
-    port: i32,
     managed: Option<VpcEndpoint>,
 ) -> Endpoint {
     Endpoint {
         address: Some(served.address.clone()),
-        port: Some(port),
+        port: Some(served.port),
         vpc_endpoints: Some(reported_vpc_endpoints(managed)),
     }
 }

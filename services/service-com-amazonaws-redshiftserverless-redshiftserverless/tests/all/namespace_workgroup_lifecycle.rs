@@ -313,15 +313,15 @@ async fn the_namespace_and_workgroup_lifecycle_is_served_from_state() {
         "CreateWorkgroup: port defaults to 5439, got {:?}",
         created_workgroup["port"]
     );
-    // The endpoint names the host this emulator SERVES the workgroup on, and the port the
-    // workgroup listens on.
+    // The endpoint names the host and port this emulator SERVES the workgroup on, which is
+    // the pair a client dials; the workgroup's own `port` is its configuration, asserted
+    // just above.
     let created_address = endpoint_address_served_here("CreateWorkgroup", &created_workgroup);
-    assert_eq!(
-        at(&created_workgroup, "endpoint.port"),
-        &created_workgroup["port"],
-        "CreateWorkgroup: endpoint.port is the port the workgroup listens on {:?}, got {:?}",
-        created_workgroup["port"],
-        at(&created_workgroup, "endpoint.port")
+    let created_port = at(&created_workgroup, "endpoint.port").clone();
+    assert!(
+        created_port.as_i64().is_some_and(|port| port > 0),
+        "CreateWorkgroup: endpoint.port is the port this emulator serves the workgroup on, got \
+         {created_port:?}"
     );
 
     // GetWorkgroup reports the stored record. `status` is excluded only because the
@@ -393,8 +393,9 @@ async fn the_namespace_and_workgroup_lifecycle_is_served_from_state() {
     );
     assert_eq!(
         at(&body["workgroup"], "endpoint.port"),
-        &json!(8191),
-        "GetWorkgroup after update: the endpoint follows the port, got {:?}",
+        &created_port,
+        "GetWorkgroup after update: the endpoint stays on the socket serving the workgroup, got \
+         {:?}",
         at(&body["workgroup"], "endpoint.port")
     );
     // The address is unchanged: this emulator serves the workgroup where it did.
@@ -718,13 +719,13 @@ async fn a_created_workgroup_stores_each_members_value_and_the_documented_defaul
                 "case {case:?}: {member} expected {want:?}, got {:?}", created[*member]
             );
         }
-        // The endpoint is derived, never supplied: the host this emulator serves the
-        // workgroup on, and the effective port.
-        assert_eq!(
-            at(&created, "endpoint.port"),
-            &created["port"],
-            "case {case:?}: endpoint.port must equal port {:?}, got {:?}",
-            created["port"],
+        // The endpoint is derived, never supplied: the host and port this emulator serves
+        // the workgroup on, which is the pair a client dials. The workgroup's own `port`
+        // is its configuration, asserted above among the members.
+        assert!(
+            at(&created, "endpoint.port").as_i64().is_some_and(|port| port > 0),
+            "case {case:?}: endpoint.port must be the port this emulator serves the workgroup \
+             on, got {:?}",
             at(&created, "endpoint.port")
         );
         let _ = endpoint_address_served_here(case, &created);

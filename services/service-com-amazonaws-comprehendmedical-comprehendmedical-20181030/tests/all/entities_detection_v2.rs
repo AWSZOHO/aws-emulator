@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// Wait out a transition the clock owes a job.
+/// Wait out a transition the clock owes a job, between two looks of a poll.
 ///
 /// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio
 /// without its `time` feature (see the root manifest), and each test awaits nothing
@@ -25,6 +25,14 @@ use smithy_server_runtime::MultiServiceRouter;
 fn wait(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
 }
+
+/// How long a poll keeps looking for a status the clock owes a job before the test gives up.
+/// Far above every span this emulator owes a job, so what each poll waits on is the
+/// CONDITION rather than a span of the host's own speed.
+const STATUS_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between two looks at a job.
+const POLL_INTERVAL_MILLIS: u64 = 20;
 
 /// The `X-Amz-Target` prefix from the service's wire protocol.
 const TARGET_PREFIX: &str = "ComprehendMedical_20181030";
@@ -105,6 +113,33 @@ async fn describe_job(router: &MultiServiceRouter, job_id: &str) -> Value {
         "describe {job_id}: expected 200, got {status} {answer}"
     );
     answer["ComprehendMedicalAsyncJobProperties"].clone()
+}
+
+/// The `SubmitTime` the service recorded for `job_id`.
+async fn submit_time(router: &MultiServiceRouter, job_id: &str) -> f64 {
+    let described = describe_job(router, job_id).await;
+    described["SubmitTime"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {job_id:?}: a job reports its SubmitTime, got {described}"))
+}
+
+/// Poll `job_id` until it reports `wanted`, and answer the description it reported then.
+///
+/// The CONDITION is what is waited on: every look asks the service what status the job is
+/// in, under a deadline far above the spans this emulator owes it.
+async fn described_in(router: &MultiServiceRouter, job_id: &str, wanted: &str) -> Value {
+    let deadline = std::time::Instant::now() + STATUS_DEADLINE;
+    loop {
+        let described = describe_job(router, job_id).await;
+        if described["JobStatus"].as_str() == Some(wanted) {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {job_id:?}: the job never reported {wanted}, last {described}"
+        );
+        wait(POLL_INTERVAL_MILLIS);
+    }
 }
 
 /// The synchronous detection calls that are machine-learning inference over clinical
@@ -386,8 +421,7 @@ async fn a_started_job_progresses_on_the_clock() {
         "case {job_id:?}: a running job has no EndTime, got {fresh}"
     );
 
-    wait(900);
-    let settled = describe_job(&router, &job_id).await;
+    let settled = described_in(&router, &job_id, "FAILED").await;
     assert_eq!(
         settled["JobStatus"].as_str(),
         Some("FAILED"),
@@ -436,8 +470,7 @@ async fn stopping_a_job_is_observed_by_a_later_describe() {
         "case {job_id:?}: a stop is requested before it takes effect, got {stopping}"
     );
 
-    wait(600);
-    let stopped = describe_job(&router, &job_id).await;
+    let stopped = described_in(&router, &job_id, "STOPPED").await;
     assert_eq!(
         stopped["JobStatus"].as_str(),
         Some("STOPPED"),
@@ -450,7 +483,6 @@ async fn stopping_a_job_is_observed_by_a_later_describe() {
 
     // Stopping a job that already finished is refused, and leaves its terminal status
     // alone. The refusal itself is table-tested in `tests/all/refusal_messages.rs`.
-    wait(50);
     let (status, answer) = call(
         &router,
         "StopEntitiesDetectionV2Job",
@@ -555,13 +587,25 @@ async fn listing_jobs_pages_through_every_job_for_any_page_size() {
 async fn listing_jobs_honours_every_filter_member() {
     let router = router();
     let alpha = start_job(&router, vec![("JobName", json!("demo-alpha"))]).await;
-    wait(50);
-    let midpoint = now_secs();
-    wait(50);
     let beta = start_job(&router, vec![("JobName", json!("demo-beta"))]).await;
 
-    // Both jobs reach their terminal status on the clock, so a status filter is stable.
-    wait(900);
+    // The instant between the two submissions, taken from the submissions themselves rather
+    // than from a wait: the two jobs were submitted at different instants, so the midpoint of
+    // those instants is after the first and before the second whatever the host's speed.
+    let submitted_alpha = submit_time(&router, &alpha).await;
+    let submitted_beta = submit_time(&router, &beta).await;
+    assert!(
+        submitted_alpha < submitted_beta,
+        "setup: the two jobs must carry different submit instants, got {submitted_alpha} and \
+         {submitted_beta}"
+    );
+    let midpoint = (submitted_alpha + submitted_beta) / 2.0;
+
+    // Both jobs reach their terminal status on the clock, so a status filter is stable: each
+    // one is WAITED ON rather than slept for.
+    for job_id in [&alpha, &beta] {
+        described_in(&router, job_id, "FAILED").await;
+    }
 
     let cases: Vec<(&str, Value, Vec<String>)> = vec![
         (

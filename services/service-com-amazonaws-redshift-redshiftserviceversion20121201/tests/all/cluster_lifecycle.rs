@@ -2600,16 +2600,18 @@ async fn a_rename_re_keys_the_cluster_and_keeps_its_namespace() {
     );
     // A rename leaves the cluster's data plane exactly where it is — the
     // namespace a session is served under is the cluster's identity, not its
-    // name — so the ADDRESS it publishes does not move. The `Port` this call
-    // named is a change to the cluster's CONFIGURATION, which is the port
-    // `Endpoint$Port` reports ("the port that the database engine is listening
-    // on") and what a snapshot of the cluster records, so the published port
-    // moves onto it.
+    // name — so the PAIR it publishes does not move: that pair is the socket
+    // this emulator serves the cluster's database on. The `Port` this call named
+    // is a change to the cluster's CONFIGURATION, which is what a snapshot of
+    // the cluster records, asserted below.
     assert_eq!(
         (now.text("Address"), now.text("Port")),
-        (Some(original_address.clone()), Some("5555".to_string())),
-        "case rename: expected the cluster still served at {original_address} and published on \
-         the port this call configured, got {:?}:{:?} (it was on {original_port})",
+        (
+            Some(original_address.clone()),
+            Some(original_port.clone())
+        ),
+        "case rename: expected the cluster still served at {original_address}:{original_port}, \
+         got {:?}:{:?}",
         now.text("Address"),
         now.text("Port")
     );

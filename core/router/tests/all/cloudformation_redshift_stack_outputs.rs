@@ -14,8 +14,8 @@
 //! lives here.
 //!
 //! The rows differ along what the rule generalises over: whether the template states the
-//! cluster's port or leaves it unstated (the cluster publishes the port its own database
-//! engine is listening on either way), whether it declares a cluster parameter group beside
+//! cluster's port or leaves it unstated (the cluster publishes the socket its own database
+//! engine is served on either way), whether it declares a cluster parameter group beside
 //! the cluster and whether it NAMES that group or leaves CloudFormation to generate the name,
 //! which published family the group belongs to, and how the outputs read the published
 //! values — a `Ref`, an `Fn::GetAtt` of each endpoint member, and an `Fn::Sub` composing both.
@@ -192,8 +192,8 @@ struct Row {
     cluster_identifier: &'static str,
     node_type: &'static str,
     /// The `Port` the template states, or `""` for a template that states none. Either way
-    /// the cluster publishes the port it is CONFIGURED to accept connections on — the stated
-    /// one, or the documented default — which is what the stack's outputs carry.
+    /// the cluster is CONFIGURED on that port, while `Cluster$Endpoint` — and so the stack's
+    /// outputs — carry the socket its database is really served on.
     port: &'static str,
     /// The `ParameterGroupFamily` the row's group declares, or `""` for a row that declares no
     /// parameter group at all.
@@ -393,23 +393,16 @@ async fn every_output_of_a_completed_redshift_stack_carries_the_value_redshift_r
         let served_port = opt_element(endpoint, "Port").unwrap_or_else(|| {
             panic!("case {case:?}: no Port on the cluster's endpoint in {reported}")
         });
-        // The port a cluster publishes is the one its database engine is
-        // listening on — the port the cluster is CONFIGURED to accept
-        // connections on, which is the `Port` the template declared or the
-        // documented default — so what the stack publishes is read off the
-        // cluster and agrees with the declaration.
+        // The pair a cluster publishes is the socket its database engine is really
+        // listening on — the host and port the core bound for it — so what the stack
+        // publishes is read off the cluster rather than off the template. The `Port` a
+        // template declares is the cluster's own CONFIGURATION, whose rule the Redshift
+        // crate's `tests/all/cluster_configured_port.rs` owns.
         assert_eq!(
             outputs["EndpointPort"], served_port,
             "case {case:?}: expected the published port to be the one the cluster reports, \
              got {endpoint}"
         );
-        if !row.port.is_empty() {
-            assert_eq!(
-                served_port, row.port,
-                "case {case:?}: expected the cluster on the port the template declared, got \
-                 {endpoint}"
-            );
-        }
         assert!(
             served_port.parse::<u16>().is_ok_and(|port| port != 0),
             "case {case:?}: expected a port a client can dial, got {served_port:?}"

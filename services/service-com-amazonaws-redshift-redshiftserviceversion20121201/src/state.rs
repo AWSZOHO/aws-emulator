@@ -2911,37 +2911,39 @@ impl StoredCluster {
     /// A cluster whose endpoint is not OPEN yet publishes none either: there is
     /// nothing to announce until the listener that answers for it exists.
     ///
-    /// WHAT IS PUBLISHED. `Endpoint$Port` is "the port that the database engine
-    /// is listening on", and the engine a client reaches is the one the cluster
-    /// was CONFIGURED for: the `Port` of the write that allocated or last changed
-    /// the cluster, or [`DEFAULT_PORT`] when no write named one. So the port
-    /// reported here is that configuration ([`StoredCluster::endpoint`]) — a
-    /// property of the cluster, stable across reads and across runs and the same
-    /// value a snapshot of the cluster (`Snapshot$Port`) and a managed VPC
-    /// endpoint of it (`EndpointAccess$Port`) report — and never the port this
-    /// process happened to bind. `Endpoint$Address` is "the DNS address of the
-    /// cluster", which is not a value this emulator can mint: it is the host its
-    /// data plane answers at, which the core picks when the listener is opened.
+    /// WHAT IS PUBLISHED. `Endpoint$Address` is "the DNS address of the cluster"
+    /// and `Endpoint$Port` is "the port that the database engine is listening
+    /// on" — the pair a client DIALS to open a session on the database. So both
+    /// halves are the ones this cluster's data plane really answers at: the host
+    /// the core bound its listener on and the port the core assigned it. Neither
+    /// is a value this emulator can mint, because the core owns the socket, the
+    /// bind interface and the port range: a pair carrying the port the cluster
+    /// was CONFIGURED on would be an address no client could connect to, which
+    /// is what this member exists for. The configuration is still what the
+    /// cluster reports wherever the port is a PROPERTY of the cluster rather
+    /// than somewhere to connect — the port a snapshot of it records
+    /// (`Snapshot$Port`) and the port a managed VPC endpoint of it answers on
+    /// (`EndpointAccess$Port`) — and it is also recorded as an address this
+    /// plane answers at for an IN-PROCESS client of this emulator
+    /// ([`ClusterEndpointPlane::publish_on`]), so such a client reaches the
+    /// cluster at its configured port too.
     ///
-    /// WHAT ANSWERS THERE. The pair published is recorded as an address this
-    /// cluster's own wire serves ([`ClusterEndpointPlane::publish_on`]), so a
-    /// client of this emulator that reads the pair out of the control plane
-    /// reaches this cluster's database at exactly it; the port the core assigned
-    /// keeps answering beside it. Two clusters configured on one port share that
-    /// one address, as two servers on one host and port would, and the one
-    /// published there last is the one it reaches.
+    /// WHAT ANSWERS THERE. The pair published is the listener's own, so a client
+    /// of this emulator that reads it out of the control plane reaches this
+    /// cluster's database at exactly it, from this process or another.
     pub fn publish_endpoint(&mut self) {
         let Some(plane) = self.endpoint_plane.as_ref() else {
             return;
         };
         let served = plane.endpoint();
-        // The cluster's configured port, which is what it publishes. A record
-        // whose write named none carries the documented default.
-        let port = self.endpoint.port.unwrap_or(DEFAULT_PORT);
-        plane.publish_on(u16::try_from(port).ok());
+        // The cluster's configured port, which an in-process client may dial it
+        // at as well. A record whose write named none carries the documented
+        // default.
+        let configured = self.endpoint.port.unwrap_or(DEFAULT_PORT);
+        plane.publish_on(u16::try_from(configured).ok());
         self.cluster.endpoint = Some(Endpoint {
             address: Some(served.address.clone()),
-            port: Some(port),
+            port: Some(served.port),
             // The VPC interface endpoint the cluster is reached through is the
             // cluster's own ([`cluster_endpoint`]) and not the listener's.
             vpc_endpoints: self.endpoint.vpc_endpoints.clone(),

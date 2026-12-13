@@ -24,13 +24,20 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The `X-Amz-Target` prefix from the service's wire protocol.
 const TARGET_PREFIX: &str = "ComprehendMedical_20181030";
 
-/// Wait out a transition the clock owes a job.
+/// Wait out a transition the clock owes a job, between two looks of a poll.
 ///
 /// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio
 /// without its `time` feature, and each test awaits nothing else while it waits.
 fn wait(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
 }
+
+/// How long a poll keeps looking for a status the clock owes a job before the test gives up:
+/// far above every span this emulator owes a job, so what is waited on is the CONDITION.
+const STATUS_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between two looks at a job.
+const POLL_INTERVAL_MILLIS: u64 = 20;
 
 /// Wall clock in epoch seconds, for the submit-time filter bounds.
 fn now_secs() -> f64 {
@@ -121,6 +128,21 @@ fn listed_ids(answer: &Value) -> Vec<String> {
         .iter()
         .map(|job| job["JobId"].as_str().unwrap_or_default().to_string())
         .collect()
+}
+
+/// The `SubmitTime` the list reports for `job_id`.
+async fn listed_submit_time(router: &MultiServiceRouter, job_id: &str) -> f64 {
+    let answer = list_phi_jobs(router, "the submit instant of one job", &json!({})).await;
+    answer["ComprehendMedicalAsyncJobPropertiesList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .find(|job| job["JobId"].as_str() == Some(job_id))
+        .and_then(|job| job["SubmitTime"].as_f64())
+        .unwrap_or_else(|| {
+            panic!("case {job_id:?}: the list must report its SubmitTime, got {answer}")
+        })
 }
 
 /// A started PHI job is reported by the list with exactly what the start call was given,
@@ -293,9 +315,6 @@ async fn listing_phi_jobs_honours_every_filter_member_and_its_documented_order()
         vec![("JobName", json!("phi-alpha"))],
     )
     .await;
-    wait(50);
-    let midpoint = now_secs();
-    wait(50);
     let beta = start_job(
         &router,
         "StartPHIDetectionJob",
@@ -303,8 +322,38 @@ async fn listing_phi_jobs_honours_every_filter_member_and_its_documented_order()
     )
     .await;
 
-    // Both jobs reach their terminal status on the clock, so a status filter is stable.
-    wait(900);
+    // The instant between the two submissions, taken from the submissions themselves rather
+    // than from a wait: the two jobs were submitted at different instants, so the midpoint of
+    // those instants is after the first and before the second whatever the host's speed.
+    let submitted_alpha = listed_submit_time(&router, &alpha).await;
+    let submitted_beta = listed_submit_time(&router, &beta).await;
+    assert!(
+        submitted_alpha < submitted_beta,
+        "setup: the two jobs must carry different submit instants, got {submitted_alpha} and \
+         {submitted_beta}"
+    );
+    let midpoint = (submitted_alpha + submitted_beta) / 2.0;
+
+    // Both jobs reach their terminal status on the clock, so a status filter is stable: that
+    // status is WAITED ON rather than slept for.
+    let deadline = std::time::Instant::now() + STATUS_DEADLINE;
+    loop {
+        let answer = list_phi_jobs(
+            &router,
+            "the terminal status both jobs reach",
+            &json!({"Filter": {"JobStatus": "FAILED"}}),
+        )
+        .await;
+        let listed = listed_ids(&answer);
+        if listed.len() == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "setup: both jobs must reach their terminal status, got {listed:?}"
+        );
+        wait(POLL_INTERVAL_MILLIS);
+    }
     let later = now_secs();
 
     let cases: Vec<(&str, Value, Vec<String>)> = vec![

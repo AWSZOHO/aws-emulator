@@ -632,7 +632,7 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
     );
 
     // Past the provisioning span the cluster serves, and the endpoint it now
-    // publishes carries the port it is configured on.
+    // publishes is the socket it is served on.
     emulator.advance_clock(state::PROVISIONING_SPAN);
     let described = emulator
         .call(
@@ -643,12 +643,8 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
     let published = endpoint_of("serving", &described);
     assert_eq!(
         published,
-        (
-            address.clone(),
-            u16::try_from(state::DEFAULT_PORT).expect("the documented default fits")
-        ),
-        "case serving: expected the cluster to publish the host it is served at and the port it \
-         is configured on"
+        (address.clone(), port),
+        "case serving: expected the cluster to publish the socket it is served on"
     );
     // A client that takes the published pair from the control plane opens a
     // session there.

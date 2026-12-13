@@ -39,18 +39,22 @@ pub const ASYNC_JOB_MODEL_VERSION: &str = "2.0.0";
 /// How long after `StartEntitiesDetectionV2Job` a job leaves `SUBMITTED`.
 ///
 /// A started job is reported in a non-terminal status, so the move out of it is a
-/// transition the clock owes rather than something a caller triggers. The span is
-/// deliberately non-zero: a caller that describes or stops the job straight after
-/// starting it still observes `SUBMITTED`.
-pub const JOB_SUBMITTED_SPAN_SECS: f64 = 0.3;
+/// transition the clock owes rather than something a caller triggers. AWS publishes no
+/// span for it — a real analysis job runs for minutes — so this is the emulator's own
+/// choice, and it is a span a CLIENT can act inside: a caller that describes the job, or
+/// asks it to stop, over the round trips that follow its start still finds the job
+/// running rather than already finished. A fraction of a second is not such a span, since
+/// a client's own next call can take longer than that.
+pub const JOB_SUBMITTED_SPAN_SECS: f64 = 3.0;
 
-/// How long a job stays `IN_PROGRESS` before the clock owes its terminal status.
-pub const JOB_RUNNING_SPAN_SECS: f64 = 0.3;
+/// How long a job stays `IN_PROGRESS` before the clock owes its terminal status; chosen as
+/// [`JOB_SUBMITTED_SPAN_SECS`] is, so a job a caller has seen running can still be stopped.
+pub const JOB_RUNNING_SPAN_SECS: f64 = 3.0;
 
 /// How long after `StopEntitiesDetectionV2Job` a job leaves `STOP_REQUESTED` for
-/// `STOPPED`. Non-zero for the same reason as [`JOB_SUBMITTED_SPAN_SECS`]: a caller
-/// that describes the job straight after asking for the stop sees `STOP_REQUESTED`.
-pub const JOB_STOPPING_SPAN_SECS: f64 = 0.3;
+/// `STOPPED`. Chosen for the same reason as [`JOB_SUBMITTED_SPAN_SECS`]: a caller
+/// that describes the job after asking for the stop sees `STOP_REQUESTED`.
+pub const JOB_STOPPING_SPAN_SECS: f64 = 3.0;
 
 /// How long job metadata is kept before it is dropped, which is what the modelled
 /// `ExpirationTime` reports: "The date and time that job metadata is deleted from the
@@ -778,4 +782,199 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsComprehendmedicalComprehendmedical20181030State>)
+}
+
+#[cfg(test)]
+mod job_clock_tests {
+    use super::*;
+
+    /// The instant every job below is submitted at, as epoch seconds: a synthetic clock, so
+    /// each row places the job at an exact point of its lifecycle and nothing waits.
+    const SUBMITTED_AT: f64 = 1_700_000_000.0;
+
+    /// The least time a client needs to make its next call against this emulator and have
+    /// that call still find the job it just started running.
+    ///
+    /// A round trip of a signed client call — building the request, signing it, the hop and
+    /// the answer — is comfortably inside a second, so a job whose whole run is shorter than
+    /// this would be finished before any caller could describe or stop it.
+    const A_CLIENTS_NEXT_CALL_SECS: f64 = 1.0;
+
+    /// One submitted job whose run is still in flight, so what the clock reveals is the
+    /// status alone.
+    fn given_job() -> AsyncJob {
+        AsyncJob::submitted(
+            "00000000000000000000000000000001".to_string(),
+            SUBMITTED_AT,
+            JobSubmission {
+                job_name: Some("a-started-job".to_string()),
+                input_data_config: InputDataConfig {
+                    s3_bucket: "input-documents".to_string(),
+                    s3_key: Some("notes/".to_string()),
+                },
+                output_data_config: OutputDataConfig {
+                    s3_bucket: "analysed-documents".to_string(),
+                    s3_key: Some("notes/".to_string()),
+                },
+                language_code: "en".to_string(),
+                data_access_role_arn: "arn:aws:iam::123456789012:role/CMBatchRole".to_string(),
+                kms_key: None,
+                client_request_token: None,
+            },
+            JobRun::InFlight,
+        )
+    }
+
+    /// RULE: a started job is reported in a non-terminal status for a span a CLIENT can act
+    /// inside — it leaves `SUBMITTED` for `IN_PROGRESS` only once that span is over, and
+    /// reaches no terminal status before the run's own span is over too.
+    #[test]
+    fn a_started_job_is_running_for_a_span_a_client_can_act_inside() {
+        let terminal_at = JOB_SUBMITTED_SPAN_SECS + JOB_RUNNING_SPAN_SECS;
+        assert!(
+            JOB_SUBMITTED_SPAN_SECS >= A_CLIENTS_NEXT_CALL_SECS
+                && terminal_at >= 2.0 * A_CLIENTS_NEXT_CALL_SECS,
+            "a started job must still be running when a client's next call arrives: got \
+             {JOB_SUBMITTED_SPAN_SECS}s in SUBMITTED and {terminal_at}s to a terminal status, \
+             against a round trip of about {A_CLIENTS_NEXT_CALL_SECS}s"
+        );
+
+        // (case, how long after the start the job is read, the status the clock owes then).
+        // The rows differ along where in the lifecycle the look falls: the instant of the
+        // start, inside each span, at each span's own boundary, and well past the end.
+        let rows: &[(&str, f64, JobStatus)] = &[
+            ("the instant the job was started", 0.0, JobStatus::Submitted),
+            (
+                "one client round trip after the start",
+                A_CLIENTS_NEXT_CALL_SECS,
+                JobStatus::Submitted,
+            ),
+            (
+                "a hair before the submitted span is over",
+                JOB_SUBMITTED_SPAN_SECS - 0.001,
+                JobStatus::Submitted,
+            ),
+            (
+                "the instant the submitted span is over",
+                JOB_SUBMITTED_SPAN_SECS,
+                JobStatus::InProgress,
+            ),
+            (
+                "a hair before the run's span is over",
+                terminal_at - 0.001,
+                JobStatus::InProgress,
+            ),
+            // The run of this job reports nothing, so no terminal status is revealed even
+            // once its span is over: what the clock owes is the move out of SUBMITTED.
+            (
+                "the instant the run's span is over, with the run still in flight",
+                terminal_at,
+                JobStatus::InProgress,
+            ),
+            (
+                "long past every span",
+                terminal_at + 3_600.0,
+                JobStatus::InProgress,
+            ),
+        ];
+        for (case, after, expected) in rows {
+            let mut job = given_job();
+            job.advance(SUBMITTED_AT + after);
+            assert_eq!(
+                job.job_status, *expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                job.job_status
+            );
+        }
+    }
+
+    /// RULE: a stop asked for while the job is still running is ACCEPTED — at the instant of
+    /// the start, after a client's next call, and up to the instant before the run settles —
+    /// and a job that has reached a terminal status is refused as already terminal.
+    #[test]
+    fn a_stop_is_accepted_while_the_job_is_still_running_and_refused_once_it_is_not() {
+        let terminal_at = JOB_SUBMITTED_SPAN_SECS + JOB_RUNNING_SPAN_SECS;
+        // (case, how long after the start the stop is asked for)
+        let accepted: &[(&str, f64)] = &[
+            ("a stop asked for at the instant of the start", 0.0),
+            (
+                "a stop asked for one client round trip after the start",
+                A_CLIENTS_NEXT_CALL_SECS,
+            ),
+            (
+                "a stop asked for while the job is in progress",
+                JOB_SUBMITTED_SPAN_SECS,
+            ),
+            ("a stop asked for a hair before the run settles", terminal_at - 0.001),
+        ];
+        for (case, after) in accepted {
+            let mut job = given_job();
+            let now = SUBMITTED_AT + after;
+            job.advance(now);
+            assert_eq!(
+                job.request_stop(now),
+                Ok(()),
+                "case {case:?}: a running job must take the stop, got {:?}",
+                job.job_status
+            );
+            assert_eq!(
+                job.job_status,
+                JobStatus::StopRequested,
+                "case {case:?}: a job asked to stop reports STOP_REQUESTED, got {:?}",
+                job.job_status
+            );
+            // And the job is STOPPED only once the span that shutdown is owed over is done,
+            // so a caller that looks straight after asking still sees the request.
+            let mut stopping = job.clone();
+            stopping.advance(now + JOB_STOPPING_SPAN_SECS - 0.001);
+            assert_eq!(
+                stopping.job_status,
+                JobStatus::StopRequested,
+                "case {case:?}: the stop is still under way, got {:?}",
+                stopping.job_status
+            );
+            job.advance(now + JOB_STOPPING_SPAN_SECS);
+            assert_eq!(
+                job.job_status,
+                JobStatus::Stopped,
+                "case {case:?}: the stop settles once its span is over, got {:?}",
+                job.job_status
+            );
+            // A second stop of the job that has now stopped is the refusal this service
+            // states for a job with nothing left to stop.
+            assert_eq!(
+                job.request_stop(now + JOB_STOPPING_SPAN_SECS),
+                Err(JobAlreadyTerminal),
+                "case {case:?}: a stopped job has nothing left to stop"
+            );
+        }
+
+        // Every terminal status refuses the stop, whichever outcome put the job in it.
+        for (case, outcome) in [
+            (
+                "a job that completed",
+                JobRunOutcome::completed("notes/Manifest.json".to_string()),
+            ),
+            (
+                "a job that failed",
+                JobRunOutcome::failed("the run could not be carried out"),
+            ),
+        ] {
+            let mut job = given_job();
+            job.run = JobRun::Reported(outcome);
+            let now = SUBMITTED_AT + terminal_at;
+            job.advance(now);
+            assert!(
+                job.job_status.is_terminal(),
+                "case {case:?}: the run's outcome must be revealed once its span is over, got \
+                 {:?}",
+                job.job_status
+            );
+            assert_eq!(
+                job.request_stop(now),
+                Err(JobAlreadyTerminal),
+                "case {case:?}: a finished job has nothing left to stop"
+            );
+        }
+    }
 }

@@ -5,18 +5,18 @@
 //! nothing but the protocol's own bytes over it.
 //!
 //! The rule under test: **a serving cluster's database answers a PostgreSQL
-//! session over a real socket on the host it publishes in `Cluster$Endpoint` —
+//! session over a real socket at the pair it publishes in `Cluster$Endpoint` —
 //! with the cluster's admin credential and with a `GetClusterCredentials` mint —
-//! while the endpoint it publishes carries the port the cluster is CONFIGURED
+//! because that pair is the socket this emulator serves the cluster's data plane
 //! on; a cluster that is not serving publishes no endpoint at all, and the
 //! socket of a deleted cluster stops answering.** `Endpoint$Address` is "The DNS
 //! address of the Cluster" and `Endpoint$Port` "The port that the database
-//! engine is listening on" (`smithy_query(query="shape", shape="Endpoint")`), and
-//! the engine a client reaches is the one the cluster was configured for — so
-//! the published port is the cluster's own configuration
-//! (`CreateCluster$Port`, "Default: 5439"), whose whole rule
-//! [`crate::cluster_configured_port`] owns, while the core owns the port range
-//! the listeners IT binds live in.
+//! engine is listening on" (`smithy_query(query="shape", shape="Endpoint")`) —
+//! the pair a client DIALS — and the core owns the interface and the port range
+//! the listeners it binds live in, so the published pair is the listener's own.
+//! The port the cluster is CONFIGURED on (`CreateCluster$Port`, "Default: 5439")
+//! is a property of its configuration, whose whole rule
+//! [`crate::cluster_configured_port`] owns.
 //!
 //! Where the sibling suite [`crate::cluster_engine_endpoint`] is about WHAT the
 //! session answers, this one is about the engine being reachable over a socket
@@ -53,8 +53,8 @@ struct Row {
     params: Vec<(&'static str, &'static str)>,
     transport: Transport,
     database: &'static str,
-    /// The port the row's create configures, which is the port the cluster must
-    /// publish.
+    /// The port the row's create configures, which the cluster keeps as its own
+    /// configuration while it publishes the socket it is served on.
     port: u16,
 }
 
@@ -102,8 +102,8 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: a serving cluster publishes the host it is served at and the port it is
-/// configured on, and its database answers a plain TCP session on that host —
+/// RULE: a serving cluster publishes the socket this emulator serves it at, and
+/// its database answers a plain TCP session on exactly that pair —
 /// round-tripping SQL under the cluster's admin credential.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cluster_database_accepts_a_tcp_session_on_the_host_the_control_plane_published() {
@@ -111,24 +111,25 @@ async fn the_cluster_database_accepts_a_tcp_session_on_the_host_the_control_plan
     for row in rows() {
         let case = row.case;
         let described = available_cluster(&emulator, row.identifier, &row.params).await;
-        // What the control plane answered with: the host the cluster is served
-        // at, and the port it is configured on.
+        // What the control plane answered with: the pair a client dials.
         let (address, port) = endpoint_of(case, &described);
-        assert_eq!(
-            port, row.port,
-            "case {case}: expected the cluster to publish the port it is configured on ({}), got \
-             {port}",
-            row.port
-        );
 
-        // Where the core bound this cluster's listener: the same host, and the
-        // port the core assigned, which is the socket a client outside this
-        // process opens.
+        // Where the core bound this cluster's listener: the socket a client
+        // outside this process opens, which is what the control plane published.
         let (served_address, served_port) = served_endpoint(&emulator, row.identifier);
         assert_eq!(
-            address, served_address,
-            "case {case}: expected the cluster to publish the host it is served at \
-             ({served_address}), got {address}"
+            (address.as_str(), port),
+            (served_address.as_str(), served_port),
+            "case {case}: expected the cluster to publish the socket it is served on \
+             ({served_address}:{served_port}), got {address}:{port}"
+        );
+        // The port the cluster is CONFIGURED on answers beside it, for a client of
+        // this emulator that dials the cluster's own configuration.
+        assert!(
+            crate::cluster_engine_endpoint::published_plane(&emulator, &address, row.port)
+                .is_some(),
+            "case {case}: expected the configured {address}:{} to be an address that answers",
+            row.port
         );
 
         // A bare TCP connect completes — the step every one of these clients
@@ -355,15 +356,12 @@ async fn no_endpoint_is_published_that_is_not_served() {
         )
         .await;
     let (address, port) = endpoint_of("available", &described);
-    assert_eq!(
-        port,
-        u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
-        "case available: expected the cluster to publish its configured port, got {port}"
-    );
     let (served_address, served_port) = served_endpoint(&emulator, "dialable-lifecycle");
     assert_eq!(
-        address, served_address,
-        "case available: expected the published host to be the one it is served at, got {address}"
+        (address.as_str(), port),
+        (served_address.as_str(), served_port),
+        "case available: expected the published pair to be the socket it is served on \
+         ({served_address}:{served_port}), got {address}:{port}"
     );
     let probe = TcpStream::connect(("127.0.0.1", served_port)).await;
     assert!(

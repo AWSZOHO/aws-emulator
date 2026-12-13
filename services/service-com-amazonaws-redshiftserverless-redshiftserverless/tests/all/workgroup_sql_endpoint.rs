@@ -291,9 +291,9 @@ async fn a_workgroup_publishes_the_endpoint_this_emulator_serves_it_on() {
         )
         .await;
 
-        // 1. What the endpoint PUBLISHES: the host of the listener the create opened —
-        //    never a public AWS DNS name this emulator does not answer at — and the port
-        //    the workgroup listens on.
+        // 1. What the endpoint PUBLISHES: the host and port of the listener the create
+        //    opened — never a public AWS DNS name this emulator does not answer at, and
+        //    never a port nothing is bound on — because the pair is what a client dials.
         let address = at(&workgroup, "endpoint.address")
             .as_str()
             .unwrap_or_default()
@@ -313,11 +313,18 @@ async fn a_workgroup_publishes_the_endpoint_this_emulator_serves_it_on() {
             "case {case}: the endpoint must name a host this emulator answers on, got {address}"
         );
         assert_eq!(
-            at(&workgroup, "endpoint.port"),
-            &json!(row.published_port),
-            "case {case}: expected the port the workgroup listens on ({}), got {:?}",
+            port, served_port,
+            "case {case}: expected the port this emulator serves the workgroup on \
+             ({served_port}), got {port}"
+        );
+        // The port the workgroup is CONFIGURED on is its own member, and it answers beside
+        // the published pair for a client of this emulator.
+        assert_eq!(
+            workgroup["port"],
+            json!(row.published_port),
+            "case {case}: expected the workgroup to report the port it listens on ({}), got {:?}",
             row.published_port,
-            at(&workgroup, "endpoint.port")
+            workgroup["port"]
         );
 
         // 2. Every reader of the workgroup reports that same endpoint: it is STORED.
@@ -760,9 +767,9 @@ async fn each_workgroup_serves_its_own_endpoint_and_a_delete_closes_it() {
     );
 }
 
-/// RULE: a change to the port a workgroup listens on moves what it publishes AND the
-/// address that answers for it — the workgroup is reached at the pair it reports now, and
-/// at nothing it used to report.
+/// RULE: a change to the port a workgroup listens on moves what ANSWERS for it — the
+/// workgroup is reached at the configured pair it reports now and at nothing it used to
+/// report — while the endpoint it publishes stays the socket this emulator serves it on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
     // The rows span the documented ranges a port may move between: `Workgroup$port` —
@@ -785,6 +792,7 @@ async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
             .as_str()
             .unwrap_or_default()
             .to_string();
+        let published = at(&workgroup, "endpoint.port").clone();
         let before = u16::try_from(created_port).expect("a documented port fits");
         assert!(
             published_plane(&emulator, &address, before).is_some(),
@@ -799,10 +807,15 @@ async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
             )
             .await;
         assert_eq!(
+            updated["workgroup"]["port"],
+            json!(updated_port),
+            "case {case}: the workgroup must report the port it listens on now, got {:?}",
+            updated["workgroup"]["port"]
+        );
+        assert_eq!(
             at(&updated["workgroup"], "endpoint.port"),
-            &json!(updated_port),
-            "case {case}: the endpoint must report the port the workgroup listens on now, got \
-             {:?}",
+            &published,
+            "case {case}: the socket serving the workgroup is unchanged, got {:?}",
             at(&updated["workgroup"], "endpoint.port")
         );
         assert_eq!(
@@ -812,15 +825,15 @@ async fn a_port_change_moves_the_published_endpoint_and_what_answers_on_it() {
             at(&updated["workgroup"], "endpoint.address")
         );
 
-        // The pair it publishes NOW answers, and the one it published before does not. An
-        // update leaves the workgroup MODIFYING for a moment, and only an available
+        // The configured pair it reports NOW answers, and the one it reported before does
+        // not. An update leaves the workgroup MODIFYING for a moment, and only an available
         // workgroup admits a session.
         let after = u16::try_from(updated_port).expect("a documented port fits");
         let settled = wait_until_available(&emulator, case, "wire-moved-wg").await;
         assert_eq!(
             at(&settled, "endpoint.port"),
-            &json!(updated_port),
-            "case {case}: GetWorkgroup must report the moved endpoint, got {:?}",
+            &published,
+            "case {case}: GetWorkgroup must report the socket it is served on, got {:?}",
             at(&settled, "endpoint.port")
         );
         let mut session = postgres_login(

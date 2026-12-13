@@ -24,13 +24,20 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The `X-Amz-Target` prefix from the service's wire protocol.
 const TARGET_PREFIX: &str = "ComprehendMedical_20181030";
 
-/// Wait out a transition the clock owes a job.
+/// Wait out a transition the clock owes a job, between two looks of a poll.
 ///
 /// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio
 /// without its `time` feature, and each test awaits nothing else while it waits.
 fn wait(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
 }
+
+/// How long a poll keeps looking for a status the clock owes a job before the test gives up:
+/// far above every span this emulator owes a job, so what is waited on is the CONDITION.
+const STATUS_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between two looks at a job.
+const POLL_INTERVAL_MILLIS: u64 = 20;
 
 /// A router carrying only this service, over its own engine, so each test observes
 /// exactly the jobs it created.
@@ -89,6 +96,25 @@ async fn describe_phi_job(router: &MultiServiceRouter, job_id: &str) -> Value {
         "case {job_id:?}: describing a started PHI job must answer 200, got {status} {answer}"
     );
     answer["ComprehendMedicalAsyncJobProperties"].clone()
+}
+
+/// Poll `job_id` until it reports `wanted`, and answer the description it reported then.
+///
+/// The CONDITION is what is waited on: every look asks the service what status the job is
+/// in, under a deadline far above the spans this emulator owes it.
+async fn described_in(router: &MultiServiceRouter, job_id: &str, wanted: &str) -> Value {
+    let deadline = std::time::Instant::now() + STATUS_DEADLINE;
+    loop {
+        let described = describe_phi_job(router, job_id).await;
+        if described["JobStatus"].as_str() == Some(wanted) {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {job_id:?}: the job never reported {wanted}, last {described}"
+        );
+        wait(POLL_INTERVAL_MILLIS);
+    }
 }
 
 /// A start body with everything the model requires, plus whatever `extra` adds.
@@ -338,8 +364,7 @@ async fn describing_a_phi_job_reports_the_status_the_clock_owes_it() {
         "case a repeated describe: the expiration time never changes, got {again} after {fresh}"
     );
 
-    wait(900);
-    let settled = describe_phi_job(&router, &job_id).await;
+    let settled = described_in(&router, &job_id, "FAILED").await;
     assert_eq!(
         settled["JobStatus"].as_str(),
         Some("FAILED"),
@@ -361,7 +386,6 @@ async fn describing_a_phi_job_reports_the_status_the_clock_owes_it() {
     );
 
     // A terminal status is terminal: a later describe reports exactly the same record.
-    wait(100);
     let still = describe_phi_job(&router, &job_id).await;
     assert_eq!(
         still, settled,

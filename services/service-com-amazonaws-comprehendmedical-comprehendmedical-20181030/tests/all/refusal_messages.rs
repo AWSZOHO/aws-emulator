@@ -59,7 +59,7 @@ const ALREADY_TERMINAL: &str = "Job is already in terminal state.";
 /// A well-formed data-access role ARN, inside `IamRoleArn`'s length and pattern.
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/CMRole";
 
-/// Wait out a transition the clock owes a job.
+/// Wait out a transition the clock owes a job, between two looks of a poll.
 ///
 /// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio
 /// without its `time` feature (see the root manifest), and each test awaits nothing else
@@ -67,6 +67,13 @@ const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/CMRole";
 fn wait(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
 }
+
+/// How many looks a poll takes for a status the clock owes, and how long it waits between
+/// two of them: a deadline far above every span this emulator owes a job, so what is waited
+/// on is the CONDITION rather than a span of the host's own speed.
+const POLL_LOOKS: u32 = 3_000;
+/// See [`POLL_LOOKS`].
+const POLL_INTERVAL_MILLIS: u64 = 20;
 
 /// A router carrying only this service, over its own engine, so each test observes
 /// exactly the jobs it created.
@@ -374,11 +381,11 @@ async fn every_modelled_error_reports_its_sentence_in_the_message_member() {
     );
     // Wait for the stop the clock owes, so the next stop of that job is the
     // already-terminal refusal rather than a second accepted stop.
-    for _ in 0..600 {
+    for _ in 0..POLL_LOOKS {
         if describe_job(&router, &terminal).await["JobStatus"].as_str() == Some("STOPPED") {
             break;
         }
-        wait(50);
+        wait(POLL_INTERVAL_MILLIS);
     }
 
     // (case, operation, body, the code expected, the whole sentence expected)
@@ -1029,8 +1036,22 @@ async fn stopping_a_job_in_a_terminal_status_is_refused() {
     }
 
     // Both transitions are due on the clock: the stop's move to STOPPED, and the started
-    // job's own move to its terminal status.
-    wait(900);
+    // job's own move to its terminal status. Each is WAITED ON rather than slept for.
+    for (job_id, wanted) in [(&failed, "FAILED"), (&stopped, "STOPPED")] {
+        let mut reported = None;
+        for _ in 0..POLL_LOOKS {
+            let described = describe_job(&router, job_id).await;
+            if described["JobStatus"].as_str() == Some(wanted) {
+                reported = Some(described);
+                break;
+            }
+            wait(POLL_INTERVAL_MILLIS);
+        }
+        assert!(
+            reported.is_some(),
+            "case {job_id:?}: the job never reported {wanted}"
+        );
+    }
 
     for (case, job_id, expected_status) in [
         ("a job the clock finished", &failed, "FAILED"),
