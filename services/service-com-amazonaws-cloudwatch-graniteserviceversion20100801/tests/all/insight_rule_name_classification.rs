@@ -119,11 +119,12 @@ struct IllegalName {
 
 /// The ways one entry can miss the grammar a rule name is built from — at most 128 characters
 /// of letters, digits, dashes, underscores and dots, opening and closing on a letter or a digit
-/// — each row a different one: no characters at all, one character more than the maximum, and
-/// four bytes outside the admitted set (the two control bytes either side of printable ASCII,
-/// the tab a client's own input can carry, and a character above ASCII). The SPACE and the
-/// punctuation the model's pattern admits and the grammar does not have a table of their own in
-/// `insight_rule_name_grammar.rs`.
+/// — each row a different one: no characters at all, one character more than the maximum
+/// (which the grammar bounds its own middle by, so such a name is described by the expression
+/// like any other value outside it), and four bytes outside the admitted set (the two control
+/// bytes either side of printable ASCII, the tab a client's own input can carry, and a
+/// character above ASCII). The SPACE and the punctuation the model's pattern admits and the
+/// grammar does not have a table of their own in `insight_rule_name_grammar.rs`.
 fn illegal_names() -> Vec<IllegalName> {
     let pattern = r"[A-Za-z0-9][A-Za-z0-9\-\_\.]{0,126}[A-Za-z0-9]";
     let outside_the_pattern = |case: &'static str, value: String| IllegalName {
@@ -137,11 +138,7 @@ fn illegal_names() -> Vec<IllegalName> {
             value: String::new(),
             fault: "RuleName cannot be an empty string.".to_string(),
         },
-        IllegalName {
-            case: "one character more than the maximum",
-            value: "n".repeat(129),
-            fault: "RuleName cannot be longer than 128 characters.".to_string(),
-        },
+        outside_the_pattern("one character more than the maximum", "n".repeat(129)),
         outside_the_pattern("a control byte below the span", "\u{1}bad-rule".to_string()),
         outside_the_pattern("the delete byte above the span", "bad\u{7f}".to_string()),
         outside_the_pattern("a tab inside the name", "bad\trule".to_string()),

@@ -176,6 +176,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 /// [`StatingTheSubmittedCollection`], keyed by its operation shape name — the routing key
 /// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
 ///
+/// What that wrapper states is the VALUE half of a constraint clause as the REQUEST carried it:
+/// the collection where the framework's walk summarised one, and the whole value where that
+/// walk elided one ([`submitted_collection_refusal`]).
+///
 /// A macro rather than a loop because each operation is its own TYPE: the wrapper reads the
 /// request through the wrapped operation's own input schema, which only a type can name.
 macro_rules! stating_the_submitted_collection {
@@ -438,21 +442,30 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 ),
             ),
         );
-        // Every operation whose model declares NONE of this service's parameter faults and
-        // whose input carries a collection the model bounds or whose ELEMENTS it constrains:
-        // such an operation refuses a collection over that maximum, and a constraint one of a
-        // collection's elements broke, in the request-validation class — quoting the collection
-        // the request carried and stating the element shape's whole set at the collection
-        // member ([`submitted_collection_refusal`], which holds that rule). The operations left
-        // out of this list are the ones it cannot reach — either their model declares a
-        // parameter fault, so a collection over its cap is one of THOSE
-        // ([`collection_cap_refusal`], which the seam behind this list words), or their input
-        // declares no such collection at all, so there is no collection to refuse.
+        // Every operation whose own refusals are NOT recorded naming one of this service's
+        // parameter faults and whose input carries a collection the model bounds or whose
+        // ELEMENTS it constrains: such an operation refuses a collection over that maximum, and
+        // a constraint one of a collection's elements broke, in the request-validation class —
+        // quoting the collection the request carried and stating the element shape's whole set
+        // at the collection member ([`submitted_collection_refusal`], which holds that rule).
+        // That class is a property of the OPERATION as its recordings show it rather than of
+        // the error list its model declares: the anomaly-detector LISTING declares the
+        // parameter faults and is still recorded answering the request-validation class for its
+        // id list over the modelled maximum, so it is served here. The operations left out of
+        // this list are the ones it cannot reach — either they are mounted above with a policy
+        // that words their own parameter fault, so a collection over its cap is one of THOSE
+        // ([`collection_cap_refusal`], which that policy and the seam behind this list word),
+        // or their input declares no such collection at all, so there is no collection to
+        // refuse. The anomaly-detector WRITE and DELETE are of the first kind: what each of
+        // them submits is a METRIC's dimension set, whose cap this service enforces beyond the
+        // model as the per-metric dimension maximum and states in the parameter fault, which is
+        // the recorded class for a dimension collection.
         stating_the_submitted_collection!(
             overridden,
             engine,
             delete_alarms::DeleteAlarms,
             describe_alarm_history::DescribeAlarmHistory,
+            describe_anomaly_detectors::DescribeAnomalyDetectors,
             disable_alarm_actions::DisableAlarmActions,
             enable_alarm_actions::EnableAlarmActions,
             put_alarm_mute_rule::PutAlarmMuteRule,
@@ -473,6 +486,27 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             engine,
             describe_alarms::DescribeAlarms,
             describe_alarms_for_metric::DescribeAlarmsForMetric,
+        );
+        // The two DATASET operations this issue's recordings reach carry no bounded collection
+        // at all; they are served through the same wrapper for its OTHER half: a clause about a
+        // value the framework's walk ELIDED quotes the value the request carried in full, which
+        // is what AWS's own clause quotes — the dataset identifier past its modelled maximum is
+        // the recorded case. The STATE SWITCH is mounted with them for that same half, its own
+        // state reason being the other recorded case.
+        //
+        // What a clause quotes is a property of the CLAUSE rather than of any one operation, so
+        // the wrapper holds for every operation; WHICH operations are served through it is
+        // bounded by what the release can link, because the wrapper reads the request through
+        // each operation's own input schema and so is a distinct type per operation. The
+        // operations mounted here and above are the ones whose refusals are recorded, which is
+        // where the rule is pinned; an operation this file mounts with a policy of its own is
+        // left to that policy, where this layer would otherwise answer ahead of it.
+        stating_the_submitted_collection!(
+            overridden,
+            engine,
+            disassociate_dataset_kms_key::DisassociateDatasetKmsKey,
+            get_dataset::GetDataset,
+            set_alarm_state::SetAlarmState,
         );
         Self {
             metered: the_way_every_operation_is_served(Arc::clone(&engine), TheModelledOperation),
@@ -904,6 +938,17 @@ fn missing_required_member_refusal(
 /// so quoted with the run that end admits) are the recorded cases, and a member modelled with
 /// a pattern later is stated the same way without another line here. The CHECK always runs
 /// the model's pattern as written; only this rendering decides the ends.
+///
+/// The other thing this states is the ORDER a member's clauses are stated in, for a request
+/// that broke a `@pattern` AND something else on the SAME member: the EXPRESSION the value had
+/// to match first, then that member's other requirements
+/// ([`service_common::validation_message::in_pattern_first_order`], the shared derivation of
+/// that order), with the members themselves left where the walk found them. The expression is
+/// the shape of the value and every other requirement is a bound on it, which is the order this
+/// service is recorded stating the two clauses of an over-long value that is also of the wrong
+/// form in — the dataset identifier past its maximum is the recorded case. Only the order is
+/// this service's; each clause, its member path and its requirement stay the shared renderer's
+/// and the framework's.
 fn unanchored_pattern_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -916,8 +961,14 @@ fn unanchored_pattern_refusal(refusal: &Refusal) -> Option<Refused> {
     }) {
         return None;
     }
+    let stated = Refusal::Invalid(
+        service_common::validation_message::in_pattern_first_order(violations)
+            .into_iter()
+            .cloned()
+            .collect(),
+    );
     service_common::validation_message::aws_validation_refusal_with(
-        refusal,
+        &stated,
         published_pattern::quoted_pattern,
     )
 }
@@ -1505,17 +1556,122 @@ fn judgement(
         })
 }
 
-/// How this service words a boundary refusal when no OPERATION states one of its own: the two
-/// classes it restates, in order — the ones CloudWatch answers as one of its own PARAMETER
-/// faults ([`parameter_fault`]), then a value that broke a modelled `@pattern`, whose
+/// How this service words a boundary refusal when no OPERATION states one of its own: the
+/// four classes it restates, in order — the ones CloudWatch answers as one of its own
+/// PARAMETER faults ([`parameter_fault`]), then an alarm NAME over the one length an alarm's
+/// name may carry, which CloudWatch states in a sentence of its own
+/// ([`alarm_name_length_refusal`]), then a Contributor Insights rule NAME or STATE, which it
+/// judges as a parameter VALUE against its own grammar and set
+/// ([`insight_rule_value_refusal`]), then a value that broke a modelled `@pattern`, whose
 /// requirement AWS quotes as the expression the WHOLE value must satisfy
-/// ([`unanchored_pattern_refusal`], which keeps the framework's own class). Everything else
-/// keeps the framework's code and wording.
+/// ([`unanchored_pattern_refusal`]) — the alarm name and the pattern keeping the framework's
+/// own class. Everything else keeps the framework's code and wording.
 ///
 /// ONE chain, so the refusal `Service::override_refusal` answers with and the one a wrapper in
 /// this file words ahead of the framework's sequence cannot drift apart.
 fn the_service_wide_wording(refusal: &Refusal) -> Option<Refused> {
-    parameter_fault(refusal).or_else(|| unanchored_pattern_refusal(refusal))
+    parameter_fault(refusal)
+        .or_else(|| alarm_name_length_refusal(refusal))
+        .or_else(|| insight_rule_value_refusal(refusal))
+        .or_else(|| unanchored_pattern_refusal(refusal))
+}
+
+/// The refusal of a Contributor Insights rule NAME outside the grammar this service holds a
+/// rule under, or of a rule STATE outside the two a rule may be in — or `None` when nothing in
+/// `refusal` is one.
+///
+/// CloudWatch judges both members as parameter VALUES rather than as the shape of the request:
+/// the name against a grammar NARROWER than the constraints its member declares
+/// ([`crate::state::insight_rule_name_refusal`], the one predicate every operation that judges
+/// a rule name shares, handler and boundary alike) and the state against the two-value set its
+/// member expresses only as a bounded string
+/// ([`crate::state::insight_rule_state_refusal`]) — so a value either judgement rejects is
+/// answered with the parameter-value fault those operations declare
+/// ([`PARAMETER_VALUE`]) naming the grammar or the set, where the walk would state whichever of
+/// the member's `@length` and `@pattern` the value happened to break and leave a caller that
+/// repaired one of them refused again for the other.
+///
+/// Keyed on the member and the VALUE the violation carries — so it holds for every member
+/// spelled that way, at any depth, of every operation that takes one: the rule a write creates
+/// and the rule a report is read for are the recorded cases. A member the request supplied EMPTY
+/// keeps the missing-parameter class every unsupplied parameter of this service is answered in
+/// ([`empty_required_value_refusal`], which the chain above asks first), and a `RuleNames` ENTRY
+/// of a batch operation is not refused at all: that is a per-entry outcome of the batch
+/// ([`is_unenforced_constraint`]).
+fn insight_rule_value_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    violations.iter().find_map(|violation| {
+        let submitted = violation.value.as_deref().filter(|value| !value.is_empty())?;
+        let message = match violation.path.split('.').next_back() {
+            Some("ruleName") => crate::state::insight_rule_name_refusal(submitted),
+            Some("ruleState") => crate::state::insight_rule_state_refusal(submitted),
+            _ => None,
+        }?;
+        Some(Refused {
+            code: PARAMETER_VALUE.shape_name.to_string(),
+            message,
+        })
+    })
+}
+
+/// The refusal of an alarm NAME longer than an alarm's name may be, or `None` when nothing in
+/// `refusal` is one.
+///
+/// CloudWatch states that one length in a sentence OF ITS OWN
+/// ([`crate::state::alarm_name_too_long_message`]) rather than in the constraint clause the
+/// request-validation layer in front of the service would have written: the whole sentence is
+/// fixed text naming the bound, and the name the caller sent is not echoed back — so a client
+/// that classifies a bad alarm name by the message it was refused with matches it, and a name
+/// a caller must not see in a log does not travel back in the refusal.
+///
+/// The CLASS stays the request-validation layer's ([`VALIDATION`]), which is the class this
+/// length is recorded refused under; only the sentence is this service's.
+///
+/// Keyed on the CLASS of violation and the member — a maximum length broken by a value at a
+/// member that carries an alarm's name ([`is_alarm_name`]) — so it holds for every such member
+/// of every operation, at any depth: the one name a state switch forces is the recorded case,
+/// and the names an alarm delete, an alarm read, an action switch and a mute rule's targets
+/// list are stated the same way, whether the name arrived as a member of its own or as an
+/// element of a list of them.
+fn alarm_name_length_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    violations.iter().find_map(|violation| {
+        let aws_smithy_schema_server::ViolationKind::MaxLength(_) = violation.kind else {
+            return None;
+        };
+        is_alarm_name(&violation.path).then(|| Refused {
+            code: VALIDATION.shape_name.to_string(),
+            message: crate::state::alarm_name_too_long_message(),
+        })
+    })
+}
+
+/// Whether `path` points at a member carrying an ALARM's NAME: the member an operation names
+/// one alarm by, an ELEMENT of a list it names several by, or the member a read names the alarm
+/// whose children or parents it asks for — at whatever depth the walk reports it, which is the
+/// last segment of the path it builds.
+///
+/// Keyed on the member's own SPELLING, which is what a violation carries: every member spelled
+/// one of these ways names an alarm, and every one of them is bounded at the one length an
+/// alarm's name may carry — the `AlarmName` shape's own
+/// (`smithy_query(query="shape",shape="AlarmName")`), and the mute-rule listing's filter targets
+/// `Name`, which declares the same 1..255 (`smithy_query(query="shape",shape="Name")`). A
+/// member spelled this way that carried some OTHER bound would state a bound it does not have,
+/// so a member added under one of these names has to target one of those two shapes.
+///
+/// An alarm name PREFIX is not an alarm name: it targets a shape of its own
+/// (`DescribeAlarmsInput$AlarmNamePrefix`) and names no alarm, so a prefix over its own bound
+/// keeps the clause the layer in front of the service writes.
+fn is_alarm_name(path: &str) -> bool {
+    let named = service_common::validation::list_of_element(path).unwrap_or(path);
+    matches!(
+        named.split('.').next_back(),
+        Some("alarmName" | "alarmNames" | "childrenOfAlarmName" | "parentsOfAlarmName")
+    )
 }
 
 /// One modelled operation, served so that this service's own PARAMETER-VALUE rules are

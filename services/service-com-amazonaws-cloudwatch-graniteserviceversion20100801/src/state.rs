@@ -881,6 +881,23 @@ pub fn collection_too_large_message(collection: &str, cap: usize) -> String {
     format!("The collection {collection} must not have a size greater than {cap}.")
 }
 
+/// How long an alarm's NAME may be: the modelled maximum of `AlarmName`, the shape every
+/// member that carries an alarm's name targets (`@length 1..255`,
+/// `smithy_query(query="shape",shape="AlarmName")`).
+pub const MAX_ALARM_NAME_LEN: usize = 255;
+
+/// How CloudWatch states a request carrying an alarm NAME longer than an alarm's name may be:
+/// one sentence naming that bound, and nothing of the name that broke it.
+///
+/// The whole sentence is fixed text — a request carrying several names is refused with it as
+/// much as one carrying a single name, which is why it reads "Each" — so the name the caller
+/// sent is NOT echoed back, where the request-validation layer in front of the service would
+/// have quoted it inside its own constraint clause. The bound is the member's own
+/// ([`MAX_ALARM_NAME_LEN`]) rather than a number written here.
+pub fn alarm_name_too_long_message() -> String {
+    format!("Each alarm name must be at most {MAX_ALARM_NAME_LEN} characters long")
+}
+
 /// How CloudWatch states a request carrying two members that cannot be served together.
 pub fn mutually_exclusive_message(first: &str, second: &str) -> String {
     format!(

@@ -323,24 +323,35 @@ pub const EMPTY_INSIGHT_RULE_NAME: &str = "RuleName cannot be an empty string.";
 /// The legality of a rule name is ONE grammar — at most 128 characters, opening and closing on
 /// a letter or a digit, with letters, digits, dashes, underscores and dots between them
 /// ([`INSIGHT_RULE_NAME_PATTERN`]) — so a value outside it is not a name this service could
-/// hold a rule under, whichever member carried it and whichever operation was called. Each of
-/// the three ways a value misses that grammar is stated as the class it is: no characters at
-/// all ([`EMPTY_INSIGHT_RULE_NAME`]), more characters than a name may carry, and a value the
-/// grammar does not admit — the last quoting the expression a client re-validates against,
-/// which is what locates the repair.
+/// hold a rule under, whichever member carried it and whichever operation was called.
+///
+/// A value outside that grammar is described by the EXPRESSION it had to match, whichever way
+/// it misses it: too many characters is one of the ways, because the grammar bounds its own
+/// middle and so states the length as well, and CloudWatch is recorded attributing such a name
+/// to the expression rather than to a bare length bound — which is also what locates the
+/// repair, since a name shortened to the bound can still carry a character the grammar does not
+/// admit. The one fault stated otherwise is a value with NO characters
+/// ([`EMPTY_INSIGHT_RULE_NAME`]): there is no value to quote an expression against.
+///
+/// What the sentence QUOTES is bounded by this crate rather than by the request: the value is
+/// echoed through the one shared rendering of a quoted value
+/// (`service_common::validation::quoted_echo_up_to`) at the ceiling every clause of this
+/// emulator quotes one at (`service_common::validation::MAX_RESTORED_ECHO`), so a caller cannot
+/// make the message it is answered with as long as the value it sent. Every value the member
+/// could carry — its modelled maximum is 128 characters — is far inside that ceiling and is
+/// quoted whole.
 #[must_use]
 pub fn insight_rule_name_fault(rule_name: &str) -> Option<String> {
     if rule_name.is_empty() {
         return Some(EMPTY_INSIGHT_RULE_NAME.to_string());
     }
-    if rule_name.chars().count() > MAX_INSIGHT_RULE_NAME_LEN {
-        return Some(format!(
-            "RuleName cannot be longer than {MAX_INSIGHT_RULE_NAME_LEN} characters."
-        ));
-    }
     if !is_insight_rule_name(rule_name) {
         return Some(format!(
-            "RuleName \"{rule_name}\" does not match the pattern: {}",
+            "RuleName \"{}\" does not match the pattern: {}",
+            ::service_common::validation::quoted_echo_up_to(
+                rule_name,
+                ::service_common::validation::MAX_RESTORED_ECHO
+            ),
             ::service_common::validation::unanchored(INSIGHT_RULE_NAME_PATTERN)
         ));
     }
@@ -354,17 +365,25 @@ pub fn insight_rule_name_fault(rule_name: &str) -> Option<String> {
 ///
 /// A value of fewer than two characters matches no such expression: the grammar names a first
 /// and a last character, so the shortest name there is carries both.
+///
+/// Walked rather than collected, and counted only as far as the bound: a value past that bound
+/// is outside the grammar whatever the rest of it holds, so neither the count nor the character
+/// walk behind it is sized by what the caller sent.
 fn is_insight_rule_name(rule_name: &str) -> bool {
-    let characters: Vec<char> = rule_name.chars().collect();
-    let [first, between @ .., last] = characters.as_slice() else {
+    let mut characters = rule_name.chars();
+    let (Some(first), Some(last)) = (characters.next(), characters.next_back()) else {
         return false;
     };
+    let between = characters.as_str();
+    let inside_the_bound = between
+        .chars()
+        .take(MAX_INSIGHT_RULE_NAME_LEN - 1)
+        .count()
+        <= MAX_INSIGHT_RULE_NAME_LEN - 2;
     first.is_ascii_alphanumeric()
         && last.is_ascii_alphanumeric()
-        && between.len() <= MAX_INSIGHT_RULE_NAME_LEN - 2
-        && between
-            .iter()
-            .all(|character| is_insight_rule_name_character(*character))
+        && inside_the_bound
+        && between.chars().all(is_insight_rule_name_character)
 }
 
 /// Whether `character` is one the middle of that grammar admits: a letter, a digit, a dash, an
@@ -426,6 +445,35 @@ fn unknown_insight_rule_failure(rule_name: &str) -> PartialFailure {
 /// array carrying no entry names nothing to act on, which this service refuses as a bad value
 /// for `RuleNames` rather than as a change it applied to nothing.
 pub const EMPTY_RULE_NAMES: &str = "EMPTY_RULE_NAMES: RuleNames cannot be an empty array.";
+
+/// How CloudWatch refuses a value that is not one of the two STATES a Contributor Insights rule
+/// may be in, or `None` when the value is one of them.
+///
+/// "The state of the rule. Valid values are ENABLED and DISABLED."
+/// (`PutInsightRuleInput$RuleState`) — a two-value set the model expresses only as a bounded
+/// string, so the value is judged here, in the coded form this service's Contributor Insights
+/// refusals state a condition in ([`EMPTY_RULE_NAMES`]): the condition's own code, then fixed
+/// text naming the two states a rule may be in and nothing of the value that was sent — which
+/// is the whole repair, since the set is what the caller has to choose from.
+///
+/// Keyed on the VALUE alone, so a value of any length and any characters earns the same
+/// sentence: it is this set the value is not in, whichever way it misses it.
+#[must_use]
+pub fn insight_rule_state_refusal(rule_state: &str) -> Option<String> {
+    let known = [INSIGHT_RULE_ENABLED, INSIGHT_RULE_DISABLED];
+    if known.contains(&rule_state) {
+        return None;
+    }
+    Some(format!(
+        "{INVALID_INSIGHT_RULE_STATE_FAILURE_CODE}: RuleState must be one of \
+         ({INSIGHT_RULE_ENABLED}|{INSIGHT_RULE_DISABLED})."
+    ))
+}
+
+/// The code such a refusal carries: which member of the request the service found unusable,
+/// beside the codes a rule NAME and a rule BODY are refused under
+/// ([`INVALID_INSIGHT_RULE_NAME_FAILURE_CODE`]).
+const INVALID_INSIGHT_RULE_STATE_FAILURE_CODE: &str = "INVALID_STATE";
 
 /// How CloudWatch refuses a `NextToken` a Contributor Insights listing was given that it cannot
 /// page from, when the value is no pagination token at all.

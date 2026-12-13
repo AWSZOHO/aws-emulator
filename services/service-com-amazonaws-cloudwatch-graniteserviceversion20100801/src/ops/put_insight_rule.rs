@@ -274,24 +274,18 @@ fn invalid_parameter_value(message: String) -> PutInsightRuleError {
 ///
 /// "The state of the rule. Valid values are ENABLED and DISABLED."
 /// (`PutInsightRuleInput$RuleState`) — a two-value set the model expresses only as a 1..32
-/// string, so any other value is refused here.
+/// string, so any other value is refused by the one judgement this service states that set in
+/// (`crate::state::insight_rule_state_refusal`), which the service's own refusal seam shares:
+/// a value the MODEL does not admit either is refused with the same sentence there, before this
+/// handler runs (`crate::service`).
 fn rule_state_of(rule_state: Option<&str>) -> Result<String, PutInsightRuleError> {
     let Some(requested) = rule_state else {
         return Ok(crate::state::INSIGHT_RULE_ENABLED.to_string());
     };
-    for valid in [
-        crate::state::INSIGHT_RULE_ENABLED,
-        crate::state::INSIGHT_RULE_DISABLED,
-    ] {
-        if requested == valid {
-            return Ok(valid.to_string());
-        }
+    match crate::state::insight_rule_state_refusal(requested) {
+        None => Ok(requested.to_string()),
+        Some(message) => Err(invalid_parameter_value(message)),
     }
-    Err(invalid_parameter_value(format!(
-        "The value {requested} for parameter RuleState is not valid: valid values are {} and {}",
-        crate::state::INSIGHT_RULE_ENABLED,
-        crate::state::INSIGHT_RULE_DISABLED
-    )))
 }
 
 /// Refuse a `RuleName` that is not a Contributor Insights rule name.
@@ -302,6 +296,10 @@ fn rule_state_of(rule_state: Option<&str>) -> Result<String, PutInsightRuleError
 /// value outside that syntax names a rule this service can hold none under, so the write is
 /// refused as the bad parameter value it is rather than stored under a name the batch
 /// operations would then report back as unusable.
+///
+/// The same judgement words the refusal of a name the MODEL does not admit either, at this
+/// service's own refusal seam and so before this handler runs (`crate::service`), so a name of
+/// 129 characters and one of 13 that carries a space are refused with one sentence.
 fn validate_rule_name(rule_name: &str) -> Result<(), PutInsightRuleError> {
     match crate::state::insight_rule_name_refusal(rule_name) {
         None => Ok(()),

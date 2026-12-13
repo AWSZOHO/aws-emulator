@@ -149,22 +149,20 @@ fn names_with_a_space() -> Vec<IllegalName> {
 }
 
 /// Every way one value misses the grammar: each placement of a character outside it
-/// ([`names_with_a_space`]), two bytes outside printable ASCII, a value with no characters at
-/// all, and one character more than the 128 the length allows.
+/// ([`names_with_a_space`]), two bytes outside printable ASCII, one character more than the 128
+/// the grammar's own middle bounds it by — described by the expression, like every other value
+/// outside it — and a value with no characters at all, which has no value to quote an
+/// expression against.
 fn illegal_names() -> Vec<IllegalName> {
     let mut names = names_with_a_space();
     names.extend([
         outside_the_grammar("a control byte below the span", "\u{1}bad-rule"),
         outside_the_grammar("a character above ASCII", "règle"),
+        outside_the_grammar("one character more than the maximum", &"n".repeat(129)),
         IllegalName {
             case: "no characters at all",
             value: String::new(),
             fault: "RuleName cannot be an empty string.".to_string(),
-        },
-        IllegalName {
-            case: "one character more than the maximum",
-            value: "n".repeat(129),
-            fault: "RuleName cannot be longer than 128 characters.".to_string(),
         },
     ]);
     names

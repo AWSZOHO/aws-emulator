@@ -22,23 +22,15 @@
 //! to mention is a single row.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The region every request here is signed for.
-const REGION: &str = "us-east-1";
-
-/// CloudWatch Logs' `X-Amz-Target` prefix and the signing name its credential scope carries.
-const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
-const LOGS_SIGNING_NAME: &str = "logs";
-
-/// CloudWatch's `X-Amz-Target` prefix and signing name (`sigv4Name: monitoring`).
-const CLOUDWATCH_TARGET_PREFIX: &str = "GraniteServiceVersion20100801";
-const CLOUDWATCH_SIGNING_NAME: &str = "monitoring";
+// The router both services are mounted on, and the two per-service calls, are the ONE wire
+// every suite that drives CloudWatch Logs beside CloudWatch reaches them through
+// (`crate::logs_and_cloudwatch_wire`).
+use crate::logs_and_cloudwatch_wire::{build_router, cloudwatch, logs};
 
 /// The `StandardUnit` value CloudWatch reports for observations whose publisher declared no unit
 /// of its own, as the model's `StandardUnit` enumeration spells it.
@@ -56,101 +48,6 @@ const STATISTICS: [&str; 4] = ["SampleCount", "Sum", "Minimum", "Maximum"];
 /// customer identifier, one distinct pair per document, standing for the high-cardinality
 /// properties an Embedded Metric Format producer puts in its logs.
 const UNDECLARED_MEMBERS: [&str; 2] = ["requestId", "customerId"];
-
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router.register_service(
-        service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
-            engine,
-        ),
-    );
-    router
-}
-
-/// The SigV4 header a request carries, naming the signing name the router routes on.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
-         SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
-    )
-}
-
-/// Call one operation of either service over its awsJson wire.
-async fn call(
-    router: &MultiServiceRouter,
-    signing_name: &str,
-    target_prefix: &str,
-    content_type: &str,
-    operation: &str,
-    request: &Value,
-) -> (u16, Value) {
-    let http_request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
-        .header("content-type", content_type)
-        .header("x-amz-target", format!("{target_prefix}.{operation}"))
-        .header("authorization", authorization(signing_name))
-        .body(Bytes::from(
-            serde_json::to_vec(request).expect("the request serializes"),
-        ))
-        .expect("a well-formed request");
-    let response = router.dispatch(http_request).await;
-    let status = response.status().as_u16();
-    let parsed = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, parsed)
-}
-
-/// Call one CloudWatch Logs operation, requiring it to succeed.
-async fn logs(router: &MultiServiceRouter, case: &str, operation: &str, request: &Value) -> Value {
-    let (status, parsed) = call(
-        router,
-        LOGS_SIGNING_NAME,
-        LOGS_TARGET_PREFIX,
-        "application/x-amz-json-1.1",
-        operation,
-        request,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from logs {operation}, got {status} with body {parsed}"
-    );
-    parsed
-}
-
-/// Call one CloudWatch operation, requiring it to succeed.
-async fn cloudwatch(
-    router: &MultiServiceRouter,
-    case: &str,
-    operation: &str,
-    request: &Value,
-) -> Value {
-    let (status, parsed) = call(
-        router,
-        CLOUDWATCH_SIGNING_NAME,
-        CLOUDWATCH_TARGET_PREFIX,
-        "application/x-amz-json-1.0",
-        operation,
-        request,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from CloudWatch {operation}, got {status} with body \
-         {parsed}"
-    );
-    parsed
-}
 
 /// Epoch milliseconds, the unit a CloudWatch Logs timestamp and an EMF `Timestamp` carry.
 fn now_ms() -> i64 {

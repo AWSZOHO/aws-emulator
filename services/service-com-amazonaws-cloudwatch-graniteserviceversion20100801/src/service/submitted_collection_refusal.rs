@@ -2,28 +2,42 @@
 
 //! How this service refuses a COLLECTION the model does not admit — one carrying more entries
 //! than the maximum its own member declares, and one whose ELEMENTS broke a constraint of their
-//! own shape — on the operations whose model declares none of this service's parameter faults.
+//! own shape — on the operations whose own refusals are not recorded naming one of this service's
+//! parameter faults.
 //!
 //! Which CLASS a boundary refusal carries is a property of the OPERATION — the rule the rest of
-//! [`super`] words its refusals by. An operation whose model declares this service's parameter
-//! faults answers one of THEM, naming the collection and the cap it broke
-//! (`super::collection_cap_refusal`); an operation that declares none keeps the class of the
+//! [`super`] words its refusals by. An operation recorded answering one of this service's
+//! parameter faults answers THAT, naming the collection and the cap it broke
+//! (`super::collection_cap_refusal`); every other operation keeps the class of the
 //! request-validation layer in front of the service
 //! (`super::query_compatible_errors::VALIDATION`) — the class the framework's own constraint
 //! walk already answers, and the one a handler-side precondition of this service is refused
 //! under (`crate::scaffolded::Scaffolded::validation_error`) — so a client branches on one
-//! class whichever layer refused its request.
+//! class whichever layer refused its request. What a model DECLARES does not decide it: the
+//! anomaly-detector listing declares the parameter faults and is recorded answering the
+//! request-validation class for its id list over the modelled maximum, so it is one of the
+//! operations mounted with this wrapper.
 //!
-//! What this layer adds to that class is the VALUE half of the clause. The framework's walk
-//! length-checks a collection AT THE MEMBER and has no rendering for a list or a map, so it
-//! stores its own summary of one (`<n> items`): text no caller sent and none can repair
-//! against, where AWS quotes the collection the request carried. That collection is read back
-//! out of the request by the one shared collector that renders a submitted value
-//! (`service_common::validation::refusing_violations_with_mapped_echoes`, which owns every bound
-//! on what one clause may quote) and restored into the clause by the one shared rule for it
-//! (`service_common::validation_message::quoting_the_submitted_collection`). Only that half is
+//! What this layer adds to that class is the VALUE half of the clause, which AWS states as the
+//! value the REQUEST carried and the framework's walk states as its own rendering of one. Two
+//! renderings differ from the caller's:
+//!
+//! * the walk length-checks a collection AT THE MEMBER and has no rendering for a list or a map,
+//!   so it stores its own summary of one (`<n> items`): text no caller sent and none can repair
+//!   against, where AWS quotes the collection the request carried
+//!   (`service_common::validation_message::quoting_the_submitted_collection`);
+//! * the walk ELIDES a long value into the clause at a ceiling of its own — a prefix plus
+//!   `... [<n> bytes]` — which is wire text AWS never emits: an AWS clause quotes the value the
+//!   request carried however long it was
+//!   (`service_common::validation_message::quoting_the_whole_submitted_value`).
+//!
+//! Both are read back out of the request by the one shared collector that renders a submitted
+//! value (`service_common::validation::refusing_violations_with_mapped_echoes`, which owns every
+//! bound on what one clause may quote) and restored by those shared rules. Only that half is
 //! this layer's: the envelope, the clauses, the requirements and the member paths are the
-//! shared renderer's and the framework's, so this and the walk behind it cannot drift.
+//! shared renderer's and the framework's, so this and the walk behind it cannot drift — and a
+//! refusal this service words ITSELF over those violations is still worded by the one chain that
+//! words every such refusal (`super::the_service_wide_wording`), over the restored values.
 //!
 //! The other difference is WHERE a constraint one of a collection's ELEMENTS broke is stated.
 //! The framework checks an element's own shape per element and reports it AT that element
@@ -38,10 +52,12 @@
 //!
 //! The clause needs the REQUEST, and `Service::override_refusal` is handed the violations alone
 //! — so the wording lives in a wrapper round the operation, the one place the request is still
-//! in hand. It holds for every collection of every operation it is mounted on, at any depth:
-//! the alarm names a mute rule targets is the recorded case, and the actions an alarm writer
-//! takes, the names an alarm read or a state switch lists and the dimensions a metric's alarms
-//! are looked up by are the same rule.
+//! in hand. It holds for every collection and every value of every operation it is mounted on,
+//! at any depth: the alarm names a mute rule targets is the recorded case for the collection,
+//! and the actions an alarm writer takes, the names an alarm read or a state switch lists and
+//! the dimensions a metric's alarms are looked up by are the same rule; the dataset identifier
+//! a dataset operation names is the recorded case for the whole value, and an alarm's
+//! description, a resource ARN and every other value of those operations are the same rule.
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{Violation, ViolationKind};
@@ -93,7 +109,7 @@ where
                     service_common::validation::refusing_violations_with_mapped_echoes::<O>(
                         protocol, req,
                     );
-                collection_refusal(&refusing, &lists, O::INPUT_SCHEMA)
+                submitted_value_refusal(&refusing, &lists, O::INPUT_SCHEMA)
                     .and_then(|refused| super::refusal_response(protocol, &refused))
             };
             match refused {
@@ -110,9 +126,10 @@ where
     }
 }
 
-/// The refusal of a request whose COLLECTION the model does not admit — one carrying more
-/// entries than its member's modelled maximum, or one whose ELEMENTS broke a constraint of
-/// their own shape — or `None` when nothing in `refusing` is one.
+/// The refusal of a request whose values the model does not admit, stated with the VALUE half
+/// AWS states — the COLLECTION the request carried where the walk summarised one, and the WHOLE
+/// value where the walk elided one — or `None` when neither half differs from the walk's own
+/// text, which leaves the request to the sequence behind this layer.
 ///
 /// Every violation this service ENFORCES is stated, in the shared renderer's envelope, with the
 /// collection each clause is about quoted as the request carried it (`lists`, the collections
@@ -122,7 +139,14 @@ where
 /// (`super::is_unenforced_constraint`) is left out of the clauses, so a refusal never states a
 /// requirement this service does not apply, and a request whose only violations are those is
 /// left to the sequence behind this layer.
-fn collection_refusal(
+///
+/// WHICH wording a refusal takes is not decided here: a refusal this service words itself for
+/// the class of one of its violations is worded by the one chain that words every such refusal
+/// (`super::the_service_wide_wording`), over the SAME restored violations, so a value restored
+/// here cannot change the class or the sentence a request earns. Only a refusal that chain
+/// states nothing for takes the shared renderer's envelope below — except where a COLLECTION is
+/// what the clause is about, which is the half this layer owns and the chain cannot state.
+fn submitted_value_refusal(
     refusing: &[(Violation, SubmittedEcho)],
     lists: &HashMap<String, String>,
     input_schema: &'static Schema,
@@ -131,22 +155,26 @@ fn collection_refusal(
         .iter()
         .filter(|(violation, _)| !super::is_unenforced_constraint(violation))
         .collect();
-    if !enforced.iter().any(|(violation, _)| {
+    let about_a_collection = enforced.iter().any(|(violation, _)| {
         is_collection_maximum(violation) || is_a_stated_element(violation, input_schema)
-    }) {
+    });
+    let restored: Vec<Violation> = enforced
+        .iter()
+        .map(|(violation, echo)| as_the_request_carried_it(violation, echo))
+        .collect();
+    let restored_a_value = enforced
+        .iter()
+        .zip(&restored)
+        .any(|((violation, _), stated)| stated.value != violation.value);
+    if !about_a_collection && !restored_a_value {
         return None;
     }
-    let stated = Refusal::Invalid(
-        enforced
-            .into_iter()
-            .map(|(violation, echo)| {
-                service_common::validation_message::quoting_the_submitted_collection(
-                    violation.clone(),
-                    echo.clone(),
-                )
-            })
-            .collect(),
-    );
+    let stated = Refusal::Invalid(restored);
+    if !about_a_collection {
+        if let Some(reworded) = super::the_service_wide_wording(&stated) {
+            return Some(reworded);
+        }
+    }
     // The whole envelope, the grouping and every clause are the shared renderer's; only the
     // CLASS, the quoted collection and the value set an element clause enumerates are this
     // layer's. The `@pattern` rendering is the one dialect this service states a pattern
@@ -162,6 +190,32 @@ fn collection_refusal(
         code: super::query_compatible_errors::VALIDATION.shape_name.to_string(),
         message,
     })
+}
+
+/// `violation` with the value half of its clause stated as the REQUEST carried it: the
+/// collection where the walk summarised one, and the whole value where the walk elided one.
+///
+/// Both restorations are the shared rules' ([the module docs](self)); applied in that order
+/// because they answer different renderings of the walk's and neither can undo the other — a
+/// summary is not an elision of the submitted collection, and an elided scalar has no summary.
+/// A violation whose stored value is already the caller's own bytes is returned unchanged,
+/// which is what makes the restoration detectable by the caller above.
+///
+/// A value the walk WITHHELD is left withheld: a member the model marks `@sensitive` is one
+/// this service never puts on the wire, so its clause states the member and the requirement and
+/// no value at all — which is what the walk already wrote, and restoring it would disclose.
+fn as_the_request_carried_it(violation: &Violation, echo: &SubmittedEcho) -> Violation {
+    let quoting_the_collection = service_common::validation_message::quoting_the_submitted_collection(
+        violation.clone(),
+        echo.clone(),
+    );
+    if quoting_the_collection.sensitive {
+        return quoting_the_collection;
+    }
+    service_common::validation_message::quoting_the_whole_submitted_value(
+        quoting_the_collection,
+        echo,
+    )
 }
 
 /// Whether `violation` is an ELEMENT of a collection this layer states the element shape's set
