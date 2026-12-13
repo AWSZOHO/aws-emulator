@@ -1552,3 +1552,245 @@ async fn authorization_is_decided_before_the_input_schema_refuses_the_request() 
         }
     }
 }
+
+/// How the store came to resolve a presented token to NO session — the dimension the rule
+/// below generalises over, and the one the store's housekeeping moves along on its own.
+///
+/// The first two are the SAME token in the two states the store's housekeeping puts it in,
+/// which is what makes them a pair: the entry a token was minted against is held until some
+/// call that stores a session reclaims it, and which call that is belongs to other clients'
+/// traffic.
+#[derive(Clone, Copy, Debug)]
+enum Unresolved {
+    /// Its own lifetime has run out while the entry it was minted against is still held.
+    ExpiredEntryHeld,
+    /// Its own lifetime has run out and another caller's mint has since reclaimed the entry.
+    ExpiredEntryReclaimed,
+    /// The entry was given up while the token's lifetime was still running, which is what the
+    /// store does at its cap, leaving nothing behind that has run out.
+    GivenUpWhileLive,
+    /// A value this store never minted at all.
+    NeverMinted,
+}
+
+/// One row of the table about a poll whose token the store does not resolve: how it came to
+/// be unresolved, and the modelled `InvalidParameterProblem` a caller past the gate is told —
+/// which is a property of the TOKEN, so the two expired rows owe one and the same answer.
+struct UnresolvedRow {
+    case: &'static str,
+    unresolved: Unresolved,
+    problem: &'static str,
+}
+
+const UNRESOLVED_ROWS: &[UnresolvedRow] = &[
+    UnresolvedRow {
+        case: "an expired token whose entry the store still holds",
+        unresolved: Unresolved::ExpiredEntryHeld,
+        problem: "Expired",
+    },
+    UnresolvedRow {
+        case: "the same expired token once another caller's mint has reclaimed its entry",
+        unresolved: Unresolved::ExpiredEntryReclaimed,
+        problem: "Expired",
+    },
+    UnresolvedRow {
+        case: "a token whose entry was given up while its lifetime was still running",
+        unresolved: Unresolved::GivenUpWhileLive,
+        problem: "Corrupted",
+    },
+    UnresolvedRow {
+        case: "a token this service never minted",
+        unresolved: Unresolved::NeverMinted,
+        problem: "Corrupted",
+    },
+];
+
+/// Move the instant `token` stops being usable into the past, leaving the entry it is keyed
+/// by in the store.
+///
+/// A token's lifetime is a day long and the passage of time is the one input no operation
+/// takes, so the stored instant is moved rather than waited for.
+fn expire_token(aws: &Emulator, token: &str) {
+    let state = aws
+        .engine
+        .state::<ComAmazonawsAppconfigdataAppconfigdataState>();
+    let mut store = state.lock();
+    let session = store
+        .sessions
+        .get_mut(token)
+        .unwrap_or_else(|| panic!("the session is still stored under {token:?}"));
+    session.expires_at = SystemTime::now() - Duration::from_secs(60);
+}
+
+/// Drop the entry `token` is keyed by, remembering nothing about it — what the store does to
+/// the entries it gives up at its cap.
+fn give_up_entry(aws: &Emulator, token: &str) {
+    let state = aws
+        .engine
+        .state::<ComAmazonawsAppconfigdataAppconfigdataState>();
+    assert!(
+        state.lock().sessions.remove(token).is_some(),
+        "the session is still stored under {token:?}"
+    );
+}
+
+/// Whether the store still HOLDS an entry keyed by `token`, whatever that token is worth.
+fn entry_is_held(aws: &Emulator, token: &str) -> bool {
+    aws.engine
+        .state::<ComAmazonawsAppconfigdataAppconfigdataState>()
+        .lock()
+        .session(token)
+        .is_some()
+}
+
+/// RULE: the resource a poll's authorization decision is taken against comes from the store's
+/// OWN verdict about the presented token — a configuration only for a token that resolves to a
+/// session it may still be served from, and every resource for one the store does not resolve —
+/// never from whether an entry keyed by that token happens still to be held. So what a token
+/// earns is a property of the token: the answer to one unusable token is the same before and
+/// after other clients' traffic has swept its entry, and no refusal names the configuration an
+/// unusable token was once over.
+///
+/// The rows span how the store came to resolve the token to nothing ([`Unresolved`]), and each
+/// is asked under two callers: one holding a grant of this action scoped to ANOTHER
+/// configuration — which, being judged against every resource, is past the gate and reaches
+/// the modelled token verdict — and one holding no statement at all, which is refused with
+/// IAM's own sentence naming every resource rather than the configuration behind the token.
+#[tokio::test]
+async fn an_unresolved_tokens_answer_does_not_depend_on_the_stores_housekeeping() {
+    let aws = Emulator::new();
+    let deployed = deploy(&aws).await;
+    // A second configuration profile of the same application: the one the scoped grant below is
+    // about, which is never the configuration the sessions here are started over.
+    let created = aws
+        .appconfig(
+            "CreateConfigurationProfile",
+            &format!(
+                "/applications/{}/configurationprofiles",
+                deployed.application
+            ),
+            "application/json",
+            br#"{"Name":"flags-elsewhere","LocationUri":"hosted","Type":"AWS.Freeform"}"#,
+        )
+        .await;
+    let elsewhere = configuration_arn(
+        &deployed.application,
+        &deployed.environment,
+        &minted(&created, "CreateConfigurationProfile"),
+    );
+
+    let permitted = assumed_role(
+        &aws,
+        "appconfig-unresolved-permitted",
+        &[statement("Allow", &["appconfig:*"], "*")],
+    )
+    .await;
+    let scoped_elsewhere = assumed_role(
+        &aws,
+        "appconfig-unresolved-scoped",
+        &[statement(
+            "Allow",
+            &["appconfig:GetLatestConfiguration"],
+            &elsewhere,
+        )],
+    )
+    .await;
+    let ungranted = assumed_role(&aws, "appconfig-unresolved-ungranted", &[]).await;
+
+    for row in UNRESOLVED_ROWS {
+        let case = row.case;
+        let token = match row.unresolved {
+            Unresolved::NeverMinted => unminted_token(),
+            _ => {
+                let (status, minted, _error_type) = aws
+                    .start_session(
+                        &permitted.access_key_id,
+                        &deployed.application,
+                        &deployed.environment,
+                        &deployed.profile,
+                    )
+                    .await;
+                assert_eq!(
+                    status, 201,
+                    "case {case:?}: the authorized caller must be served, got {status} {minted}"
+                );
+                minted["InitialConfigurationToken"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: expected a token, got {minted}"))
+                    .to_string()
+            }
+        };
+
+        // Put the store in the state this row is about, and pin that it IS in it: the two
+        // expired rows differ only in whether the entry is still held.
+        match row.unresolved {
+            Unresolved::ExpiredEntryHeld => expire_token(&aws, &token),
+            Unresolved::ExpiredEntryReclaimed => {
+                expire_token(&aws, &token);
+                // Any other caller's mint reclaims the entries that can no longer serve a poll.
+                let (status, minted, _error_type) = aws
+                    .start_session(
+                        &permitted.access_key_id,
+                        &deployed.application,
+                        &deployed.environment,
+                        &deployed.profile,
+                    )
+                    .await;
+                assert_eq!(
+                    status, 201,
+                    "case {case:?}: the mint that sweeps must be served, got {status} {minted}"
+                );
+            }
+            Unresolved::GivenUpWhileLive => give_up_entry(&aws, &token),
+            Unresolved::NeverMinted => {}
+        }
+        let held = entry_is_held(&aws, &token);
+        let must_be_held = matches!(row.unresolved, Unresolved::ExpiredEntryHeld);
+        assert_eq!(
+            held, must_be_held,
+            "case {case:?}: expected the store to hold an entry for the token: \
+             {must_be_held}, got {held}"
+        );
+
+        // A caller holding no statement at all is refused on the action alone, against every
+        // resource — never against the configuration the token was once over.
+        let (status, _body, parsed, error_type) = aws.poll(&ungranted.access_key_id, &token).await;
+        refusal(
+            status,
+            &parsed,
+            &error_type,
+            case,
+            ACCESS_DENIED,
+            ACCESS_DENIED_STATUS,
+        );
+        assert_eq!(
+            parsed["Message"].as_str(),
+            Some(denial(&ungranted.arn, GET_CONFIGURATION, EVERY_RESOURCE, false).as_str()),
+            "case {case:?}: expected IAM's own sentence naming every resource, got {parsed}"
+        );
+
+        // A caller whose only grant is scoped to another configuration is past that gate, and
+        // is told what the TOKEN is worth — the same verdict whether or not the entry is held.
+        let (status, _body, parsed, error_type) =
+            aws.poll(&scoped_elsewhere.access_key_id, &token).await;
+        refusal(
+            status,
+            &parsed,
+            &error_type,
+            case,
+            BAD_REQUEST,
+            BAD_REQUEST_STATUS,
+        );
+        assert_eq!(
+            parsed["Reason"].as_str(),
+            Some(INVALID_PARAMETERS),
+            "case {case:?}: expected the {INVALID_PARAMETERS} reason, got {parsed}"
+        );
+        assert_eq!(
+            parsed["Details"]["InvalidParameters"]["ConfigurationToken"]["Problem"].as_str(),
+            Some(row.problem),
+            "case {case:?}: expected the {} problem, got {parsed}",
+            row.problem
+        );
+    }
+}

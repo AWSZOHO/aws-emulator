@@ -329,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // parameter, and the refusal tells it nothing about its request.
         //
         // A poll's own input names only the token, so the configuration the action is
-        // judged against is the one the session that token resolves to is over — the
+        // judged against is the one the session that token RESOLVES to is over — the
         // identifiers it was started with — and a token resolving to no session at all
         // addresses no configuration this service can name, so the decision is taken on
         // the action alone, against every resource: a grant scoped to the very
@@ -337,16 +337,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource does (`crate::state::identity_authorization::refusal`). The identifiers
         // are read out and the guard released before anything else is asked, so no other
         // store is read with this one held.
+        //
+        // WHAT the token resolves to is asked of the store, which is the one place that
+        // verdict is decided
+        // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`), and
+        // never of the raw map: a token that can no longer be used resolves to no session,
+        // whether or not the entry it was minted against is still held, so the resource
+        // this decision is taken against — and with it the answer the caller is given — is
+        // a property of the TOKEN and cannot flip with housekeeping some other caller's
+        // traffic performed in between.
         let addressed = {
             let store = state.lock();
-            store.session(&token).map(|session| {
-                crate::state::identity_authorization::configuration_addressed(
-                    ctx.parts(),
-                    &session.application_identifier,
-                    &session.environment_identifier,
-                    &session.configuration_profile_identifier,
-                )
-            })
+            match store.lookup_token(&token, now) {
+                crate::state::TokenLookup::Usable(session) => {
+                    Some(crate::state::identity_authorization::configuration_addressed(
+                        ctx.parts(),
+                        &session.application_identifier,
+                        &session.environment_identifier,
+                        &session.configuration_profile_identifier,
+                    ))
+                }
+                crate::state::TokenLookup::Expired | crate::state::TokenLookup::Unrecognised => {
+                    None
+                }
+            }
         };
         if let Some(denial) = crate::state::identity_authorization::refusal(
             &*self.engine,

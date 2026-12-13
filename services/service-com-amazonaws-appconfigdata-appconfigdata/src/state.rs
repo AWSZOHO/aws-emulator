@@ -718,7 +718,14 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
         token
     }
 
-    /// The session `token` resolves to, if any.
+    /// The entry `token` is keyed by, if this store still HOLDS one — the raw map, which
+    /// applies no rule about the token's own lifetime: an entry whose token has run out is
+    /// handed back until housekeeping gets to it.
+    ///
+    /// So this answers only what the store holds, which is what a test of its housekeeping
+    /// asks. Nothing that decides what to ANSWER a presented token reads it: that verdict
+    /// has one place ([`Self::lookup_token`]), and taking it from here instead would make
+    /// the answer turn on whether some other caller's traffic had swept the entry yet.
     pub fn session(&self, token: &str) -> Option<&Session> {
         self.sessions.get(token)
     }
