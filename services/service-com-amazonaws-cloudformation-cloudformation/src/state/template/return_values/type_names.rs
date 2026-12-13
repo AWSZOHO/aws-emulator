@@ -3107,6 +3107,41 @@ pub const APPCONFIG_DEPLOYMENT_STRATEGY: &str = "AWS::AppConfig::DeploymentStrat
 /// resolve to that id rather than to the name the declaration asked for.
 pub const APPCONFIG_EXPERIMENT_DEFINITION: &str = "AWS::AppConfig::ExperimentDefinition";
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of one RUN of such a definition: the delivery
+/// of the experiment's treatments to its audience
+/// ([`crate::state::provisioning::appconfig_experiment_run`] is what starts it).
+///
+/// A run's identity is AppConfig's own and is no name at all: `StartExperimentRun` takes no
+/// identifier for the run — only the application and the definition it is addressed by — and
+/// answers the `Run` number it issued, and every later call on the run (`GetExperimentRun`,
+/// `UpdateExperimentRun`, `StopExperimentRun`) addresses it by the application, the definition and
+/// that number. The resource is therefore published under that TRIPLE
+/// ([`appconfig_rollout_identity`], the join a deployment of a configuration version is published
+/// under as well), which is what [`identity_is_service_assigned`] names the type for, and
+/// `Fn::GetAtt` reads the two values only that service produces
+/// ([`APPCONFIG_EXPERIMENT_RUN_ATTRIBUTES`]).
+pub const APPCONFIG_EXPERIMENT_RUN: &str = "AWS::AppConfig::ExperimentRun";
+
+/// The attributes `AWS::AppConfig::ExperimentRun` publishes, in the sorted order a resource's own
+/// attribute map holds them in: the two ids AppConfig resolved the run's labels to, the number it
+/// issued for the run, the instant it started, the status it reports the run in, and the instant
+/// the run was last written.
+///
+/// Each is a member `StartExperimentRun` and every other call on a run ANSWERS and no declaration
+/// states — the values only AppConfig produces
+/// (`smithy_query(query="operation",operation="StartExperimentRun")`). The run's `EndedAt`, its
+/// `Result` and the definition snapshot it ran are not among them: each belongs to a run that has
+/// ENDED, and a run a stack holds is one still delivering — ending it is what removing the resource
+/// does — so there is nothing of them to report while the resource exists.
+pub(super) const APPCONFIG_EXPERIMENT_RUN_ATTRIBUTES: &[&str] = &[
+    "ApplicationId",
+    "ExperimentDefinitionId",
+    "Run",
+    "StartedAt",
+    "Status",
+    "UpdatedAt",
+];
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the AWS AppConfig EXTENSION a stack
 /// declares and of one ASSOCIATION of it to a resource of the estate
 /// ([`crate::state::provisioning::appconfig_resources`] is what creates both).
@@ -3132,12 +3167,16 @@ pub const APPCONFIG_EXTENSION_ASSOCIATION: &str = "AWS::AppConfig::ExtensionAsso
 ///
 /// Neither one's identity is a name at all: `CreateHostedConfigurationVersion` takes the content
 /// and answers the `VersionNumber` AppConfig assigned, and `StartDeployment` takes no identifier
-/// and answers the `DeploymentNumber` it allocated. Each type's primary identifier is therefore
-/// the TRIPLE its own API addresses one resource by — the application and the profile or the
-/// environment, and that number — which is what a `Ref` to one resolves to
-/// ([`appconfig_rollout_identity`]) and what [`identity_is_service_assigned`] names both types
-/// for; `Fn::GetAtt` reads the number itself, and for a deployment the `State` AppConfig reports
-/// the rollout in.
+/// and answers the `DeploymentNumber` it allocated — so each resource is published under a number
+/// that service minted, which is what [`identity_is_service_assigned`] names both types for.
+///
+/// A hosted configuration version's `Ref` returns that VERSION NUMBER on its own: it is the
+/// `ConfigurationVersion` a deployment of the same profile deploys, so the value a `Ref` to the
+/// version resolves to is one `StartDeployment` takes. A deployment's `Ref` returns the TRIPLE its
+/// own API addresses one rollout by — the application, the environment and that number
+/// ([`appconfig_rollout_identity`]) — no member of another resource taking a deployment's number
+/// on its own. `Fn::GetAtt` reads the number itself for either, and for a deployment the `State`
+/// AppConfig reports the rollout in.
 pub const APPCONFIG_HOSTED_CONFIGURATION_VERSION: &str =
     "AWS::AppConfig::HostedConfigurationVersion";
 pub const APPCONFIG_DEPLOYMENT: &str = "AWS::AppConfig::Deployment";

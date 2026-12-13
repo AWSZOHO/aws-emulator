@@ -1318,6 +1318,12 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "EnvironmentId",
             "KmsKeyIdentifier",
         ],
+        // An experiment RUN belongs to the application and the definition its identifiers name,
+        // neither of which is a member of `UpdateExperimentRun`: a declaration re-pointing one
+        // asks for a run of another experiment, not for a change to this one. (The type declares
+        // no name, so [`name_is_create_only`] has nothing to catch here, and its `Tags` are
+        // reconciled onto the run that exists rather than replacing it.)
+        APPCONFIG_EXPERIMENT_RUN => &["ApplicationIdentifier", "ExperimentDefinitionIdentifier"],
         // A grant on a private CA is made WHOLE and cannot be edited: Amazon Web Services
         // Private CA publishes no call that changes one — `CreatePermission` refuses a
         // request that re-asserts the same CA, principal and account for another action set,

@@ -932,6 +932,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // which these naming rules compute a stand-in for before the resource exists.
         APPCONFIG_HOSTED_CONFIGURATION_VERSION => &[APPCONFIG_VERSION_NUMBER_ATTRIBUTE],
         APPCONFIG_DEPLOYMENT => APPCONFIG_DEPLOYMENT_ATTRIBUTES,
+        // An experiment RUN publishes the number AppConfig issued for it and the status that
+        // service reports the run in — both values only it produces, which these naming rules
+        // compute a stand-in for before the run exists.
+        APPCONFIG_EXPERIMENT_RUN => APPCONFIG_EXPERIMENT_RUN_ATTRIBUTES,
         AMPLIFY_APP => AMPLIFY_APP_ATTRIBUTES,
         AMPLIFY_BRANCH => AMPLIFY_BRANCH_ATTRIBUTES,
         MWAA_ENVIRONMENT => MWAA_ENVIRONMENT_ATTRIBUTES,
@@ -2380,12 +2384,17 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // The two AppConfig ROLLOUT types are two more, for the reason their own constants
         // record ([`APPCONFIG_HOSTED_CONFIGURATION_VERSION`] and its sibling):
         // `CreateHostedConfigurationVersion` takes the content and answers the `VersionNumber`
-        // AppConfig minted, `StartDeployment` takes no identifier and answers the
-        // `DeploymentNumber` it allocated, and each type is identified by the triple its own API
-        // addresses one resource by — of which that number is a part no naming rule could
-        // compute ([`appconfig_rollout_identity`]).
+        // AppConfig minted, which is what a hosted version's `Ref` returns, and `StartDeployment`
+        // takes no identifier and answers the `DeploymentNumber` it allocated, which is the last
+        // part of the triple a deployment is addressed by ([`appconfig_rollout_identity`]) — each
+        // a number no naming rule could compute.
         || resource_type == APPCONFIG_HOSTED_CONFIGURATION_VERSION
         || resource_type == APPCONFIG_DEPLOYMENT
+        // An experiment RUN is one more, and for the same reason ([`APPCONFIG_EXPERIMENT_RUN`]):
+        // `StartExperimentRun` takes no identifier for the run and answers the `Run` number
+        // AppConfig issued, which is the last part of the triple every later call on the run is
+        // addressed by — a number no naming rule could compute.
+        || resource_type == APPCONFIG_EXPERIMENT_RUN
         // A Secrets Manager secret is one more: `CreateSecret` takes the secret's NAME and
         // answers the `ARN` that service built for it, whose six trailing characters it draws
         // per secret ([`SECRETSMANAGER_SECRET`]) — so no naming rule could compute it — and
@@ -2703,19 +2712,31 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
             AMPLIFYUIBUILDER_ATTRIBUTES
         }
         // The two AWS AppConfig ROLLOUT types are in that same position: a hosted configuration
-        // version is identified by the application, the configuration profile and the
+        // version is named by the application, the configuration profile and the
         // `VersionNumber` AppConfig minted, and a deployment by the application, the environment
         // and the `DeploymentNumber` it allocated — the three labels each of those APIs addresses
         // one resource by. The last part of each is that service's to mint, so
         // [`composite_identity`] answers `None` for one (the declaration carries no number to
-        // join) and the identity is built from what the create answered instead
-        // ([`appconfig_rollout_identity`]).
+        // join) and what the resource is PUBLISHED under is built from what the create answered
+        // instead — the triple for a deployment ([`appconfig_rollout_identity`]) and the version
+        // number alone for a hosted version, which is what that type's `Ref` returns.
         APPCONFIG_HOSTED_CONFIGURATION_VERSION => &[
             "ApplicationId",
             "ConfigurationProfileId",
             APPCONFIG_VERSION_NUMBER_ATTRIBUTE,
         ],
         APPCONFIG_DEPLOYMENT => &["ApplicationId", "EnvironmentId", "DeploymentNumber"],
+        // An experiment RUN is in that same position: a run is addressed by the application, the
+        // experiment definition and the `Run` number AppConfig issued — the three labels every
+        // call of that service on one run takes, under the names the type spells the two it
+        // declares with. The last part is that service's to issue, so [`composite_identity`]
+        // answers `None` for one (the declaration carries no number to join) and the identity is
+        // built from what the start answered instead ([`appconfig_rollout_identity`]).
+        APPCONFIG_EXPERIMENT_RUN => &[
+            "ApplicationIdentifier",
+            "ExperimentDefinitionIdentifier",
+            "Run",
+        ],
         // An Application Signals INSTRUMENTATION CONFIG is in that same position: a
         // configuration is addressed by the instrumentation type, the service, the environment,
         // the signal type and the `LocationHash` that service computed — the five values

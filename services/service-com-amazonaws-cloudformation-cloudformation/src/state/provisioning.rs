@@ -243,6 +243,9 @@ mod appconfig_tags;
 /// hosted for a profile, and the deployment of one version of it into an environment: created in
 /// AWS AppConfig itself ([`appconfig_rollout`]).
 mod appconfig_rollout;
+/// `AWS::AppConfig::ExperimentRun`: one RUN of an experiment definition of that estate, started
+/// in AWS AppConfig itself ([`appconfig_experiment_run`]).
+mod appconfig_experiment_run;
 /// The three `AWS::AppSync::*` types a stack declares beyond a GraphQL API's own estate — an
 /// Event API, the channel namespaces events travel over on it, and the link of a source API
 /// into a Merged API: created in AWS AppSync itself ([`appsync_event_and_merged_apis`]).

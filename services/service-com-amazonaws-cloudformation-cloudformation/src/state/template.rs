@@ -3279,6 +3279,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // the resource — and a deployment the state it reports the rollout in.
     APPCONFIG_HOSTED_CONFIGURATION_VERSION,
     APPCONFIG_DEPLOYMENT,
+    // One RUN of an AWS AppConfig experiment definition, publishing the number that service
+    // issued for it and the status it reports the run in.
+    APPCONFIG_EXPERIMENT_RUN,
     // The Amazon Athena CAPACITY RESERVATION, publishing the ARN that identifies one — the
     // type's own primary identifier, which is what its `Ref` resolves to. (The other three
     // `AWS::Athena::*` types publish no return value beyond the name their `Ref` already

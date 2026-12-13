@@ -114,18 +114,6 @@ impl From<GetHostedConfigurationVersionErrorModeled> for GetHostedConfigurationV
     }
 }
 
-/// A `ResourceNotFoundException` (HTTP 404) naming the resource that could not be
-/// resolved.
-fn not_found(message: String, resource_name: String) -> GetHostedConfigurationVersionError {
-    GetHostedConfigurationVersionErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: Some(message),
-            resource_name: Some(resource_name),
-        },
-    )
-    .into()
-}
-
 /// The `GetHostedConfigurationVersion` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -172,33 +160,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let store = state.lock();
 
-        // A hosted configuration version is addressed through its two parents, each by its
-        // id or by its name — the two forms these members accept — and the version number
-        // within the profile they resolve to.
-        let Some(application) = store.resolve_application(&input.application_id) else {
-            return Err(not_found(
-                crate::state::application_not_found(&input.application_id),
-                input.application_id,
-            ));
-        };
-        let Some(profile) = application.resolve_profile(&input.configuration_profile_id) else {
-            return Err(not_found(
-                crate::state::configuration_profile_not_found(
-                    &application.id,
-                    &input.configuration_profile_id,
-                ),
-                input.configuration_profile_id,
-            ));
-        };
-        let Some(version) = profile.hosted_versions.get(&input.version_number) else {
-            return Err(not_found(
-                crate::state::hosted_configuration_version_not_found(
-                    &profile.application_id,
-                    &profile.id,
-                    input.version_number,
-                ),
-                input.version_number.to_string(),
-            ));
+        // The resource this operation reports is the hosted configuration VERSION, so the
+        // whole path is resolved as one lookup — each parent by its id or by its name, the
+        // two forms these members accept, and the version by its number — and a path that
+        // resolves no version is refused as that version, whichever level is the
+        // unresolvable one. The refusal does not disclose which of them it was.
+        let resolved = store
+            .resolve_configuration_profile(&input.application_id, &input.configuration_profile_id)
+            .and_then(|profile| {
+                profile
+                    .hosted_versions
+                    .get(&input.version_number)
+                    .map(|version| (profile, version))
+            });
+        let Some((profile, version)) = resolved else {
+            return Err(
+                GetHostedConfigurationVersionErrorModeled::ResourceNotFoundException(
+                    crate::state::hosted_configuration_version_not_found_exception(
+                        &store.application_label(&input.application_id),
+                        &store.configuration_profile_label(
+                            &input.application_id,
+                            &input.configuration_profile_id,
+                        ),
+                        input.version_number,
+                    ),
+                )
+                .into(),
+            );
         };
 
         Ok(GetHostedConfigurationVersionOutput {

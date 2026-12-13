@@ -33,12 +33,12 @@
 //! (`state::provisioning::appconfig_resources`) carry the identifier that service minted as
 //! their physical resource id, which is what a `Ref` to one resolves to;
 //! `appconfig_estate_provisioning.rs` is the suite for that half of the rule, and
-//! `appconfig_extension_provisioning.rs` the suite for the EXTENSION and its association. The
-//! two ROLLOUT
-//! types (`state::provisioning::appconfig_rollout`) carry the TRIPLE their own API addresses one
-//! resource by, the last part of which is the number AppConfig minted;
-//! `appconfig_rollout_provisioning.rs` is the suite for them. Every OTHER
-//! published type of the namespace is declared-only (`unprovisioned_resources.rs` pins that:
+//! `appconfig_extension_provisioning.rs` the suite for the EXTENSION and its association. A
+//! hosted configuration VERSION carries the number AppConfig minted for it
+//! (`appconfig_rollout_provisioning.rs`), and a DEPLOYMENT and an experiment RUN the TRIPLE their
+//! own API addresses one resource by, the last part of which is that number
+//! (`appconfig_rollout_provisioning.rs` and `appconfig_experiment_run_provisioning.rs`). Every
+//! OTHER published type of the namespace is declared-only (`unprovisioned_resources.rs` pins that:
 //! nothing is called in the owning service and the stack completes) and carries the physical
 //! resource id CloudFormation's own naming rules give it.
 
@@ -79,6 +79,8 @@ const PUBLISHED: &[&str] = &[
     "AWS::AppConfig::Environment",
     // CreateExperimentDefinition — the reported type.
     "AWS::AppConfig::ExperimentDefinition",
+    // StartExperimentRun
+    "AWS::AppConfig::ExperimentRun",
     // CreateExtension
     "AWS::AppConfig::Extension",
     // CreateExtensionAssociation
@@ -114,14 +116,21 @@ const PROVISIONED: &[&str] = &[
     "AWS::AppConfig::ExtensionAssociation",
 ];
 
+/// The type of this namespace whose resource a stack creates under the NUMBER AppConfig minted
+/// for it alone (`state::provisioning::appconfig_rollout`): a hosted configuration version's `Ref`
+/// returns the `VersionNumber` that service assigned, which is the value a sibling deployment's
+/// `ConfigurationVersion` takes. `appconfig_rollout_provisioning.rs` is the suite for it.
+const NUMBER_PROVISIONED: &[&str] = &["AWS::AppConfig::HostedConfigurationVersion"];
+
 /// The two types of this namespace whose resources a stack creates under the TRIPLE their own
-/// API addresses one by (`state::provisioning::appconfig_rollout`): the application and the
-/// profile or the environment, and the number AppConfig minted, joined the way CloudFormation
-/// joins the parts of a composite identifier. `appconfig_rollout_provisioning.rs` is the suite
-/// for them. Every other published type of the namespace is still declared-only.
+/// API addresses one by: the application and the environment or the experiment definition, and the
+/// number AppConfig minted, joined the way CloudFormation joins the parts of a composite
+/// identifier. `appconfig_rollout_provisioning.rs` is the suite for the deployment and
+/// `appconfig_experiment_run_provisioning.rs` for the run. Every other published type of the
+/// namespace is still declared-only.
 const ROLLOUT_PROVISIONED: &[&str] = &[
     "AWS::AppConfig::Deployment",
-    "AWS::AppConfig::HostedConfigurationVersion",
+    "AWS::AppConfig::ExperimentRun",
 ];
 
 /// The logical id of the application a child of the namespace is declared under, for the rows
@@ -138,6 +147,9 @@ const PARENT_VERSION: &str = "ParentVersion";
 
 /// The logical id of the extension an ASSOCIATION row attaches to the application beside it.
 const PARENT_EXTENSION: &str = "ParentExtension";
+
+/// The logical id of the experiment definition a RUN row is started on.
+const PARENT_EXPERIMENT: &str = "ParentExperiment";
 
 /// A one-resource template declaring `resource_type` under the logical id `Subject`.
 ///
@@ -229,6 +241,24 @@ fn one_resource_template(resource_type: &str) -> String {
                     "AudienceRule": "true",
                     "Control": treatment(false),
                     "Treatments": [treatment(true)]
+                }
+            })
+        }
+        // `StartExperimentRun` requires the application and the experiment definition it runs,
+        // so the whole estate that definition needs is declared with it.
+        "AWS::AppConfig::ExperimentRun" => {
+            resources.insert(PARENT.to_string(), parent_application());
+            resources.insert(PARENT_PROFILE.to_string(), parent_feature_flag_profile());
+            resources.insert(PARENT_ENVIRONMENT.to_string(), parent_environment());
+            resources.insert(
+                PARENT_EXPERIMENT.to_string(),
+                parent_experiment_definition(),
+            );
+            json!({
+                "Type": resource_type,
+                "Properties": {
+                    "ApplicationIdentifier": { "Ref": PARENT },
+                    "ExperimentDefinitionIdentifier": { "Ref": PARENT_EXPERIMENT }
                 }
             })
         }
@@ -351,6 +381,23 @@ fn parent_extension() -> Value {
     })
 }
 
+/// The experiment definition a RUN row runs, declared over the feature-flag profile and the
+/// environment beside it.
+fn parent_experiment_definition() -> Value {
+    json!({
+        "Type": "AWS::AppConfig::ExperimentDefinition",
+        "Properties": {
+            "ApplicationIdentifier": { "Ref": PARENT },
+            "ConfigurationProfileIdentifier": { "Ref": PARENT_PROFILE },
+            "EnvironmentIdentifier": { "Ref": PARENT_ENVIRONMENT },
+            "FlagKey": "checkoutflag",
+            "AudienceRule": "true",
+            "Control": treatment(false),
+            "Treatments": [treatment(true)]
+        }
+    })
+}
+
 /// The catalogue's own `AWS::AppConfig::` group, in catalogue order.
 fn catalogued_appconfig_types() -> Vec<&'static str> {
     AWS_RESOURCE_TYPES
@@ -449,6 +496,15 @@ async fn every_published_appconfig_type_may_be_declared_and_is_recorded() {
                 "case {resource_type:?}: expected the id AppConfig mints (4-7 lowercase \
                  alphanumerics), got {physical_id:?}"
             );
+        } else if NUMBER_PROVISIONED.contains(resource_type) {
+            // A hosted configuration version exists in AppConfig under the number that service
+            // minted for it, which is what the stack publishes for the resource.
+            assert!(
+                !physical_id.is_empty()
+                    && physical_id.chars().all(|c| c.is_ascii_digit()),
+                "case {resource_type:?}: expected the number AppConfig minted, got \
+                 {physical_id:?}"
+            );
         } else if ROLLOUT_PROVISIONED.contains(resource_type) {
             // A rollout resource exists in AppConfig under the triple its own API addresses one
             // by, whose last part is the number that service minted.
@@ -506,7 +562,7 @@ const NEAR_MISSES: &[NearMiss] = &[
         case: "two unpublished names beside published ones, each named once",
         stack_name: "appconfig-mixed",
         declared: &[
-            "AWS::AppConfig::ExperimentRun",
+            "AWS::AppConfig::ExperimentRunEvent",
             "AWS::AppConfig::HostedConfiguration",
         ],
     },

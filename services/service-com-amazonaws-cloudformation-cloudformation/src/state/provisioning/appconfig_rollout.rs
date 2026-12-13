@@ -25,14 +25,21 @@
 //! answers the `DeploymentNumber` it allocated, and every later call on the deployment
 //! (`GetDeployment`, `StopDeployment`) addresses it by the application, the environment and
 //! that number. Both are therefore provisioned here rather than left declared-only, and the
-//! identifier each create answers becomes part of the resource's physical id.
+//! identifier each create answers is what the resource is published and addressed by.
 //!
 //! ## What each type publishes
 //!
-//! Each type's primary identifier is the TRIPLE its own API addresses one resource by — the
-//! application, the profile or the environment, and the number that service minted — so the
-//! physical id a `Ref` resolves to is that triple joined the way CloudFormation joins the parts
-//! of a composite identifier ([`super::super::template::appconfig_rollout_identity`]), and
+//! A hosted configuration VERSION publishes the number AppConfig minted for the content as its
+//! `Ref`: that number is what the type's own return values name ("Ref returns the hosted
+//! configuration version"), and it is the `ConfigurationVersion` a sibling deployment of the
+//! same profile deploys — so a `Ref` to the version is a value `StartDeployment` takes, and the
+//! two ids the version's own calls are addressed by are the ones its declaration states
+//! ([`addressed`]). A DEPLOYMENT publishes the TRIPLE its own API addresses one rollout by — the
+//! application, the environment and the number AppConfig allocated — joined the way
+//! CloudFormation joins the parts of a composite identifier
+//! ([`super::super::template::appconfig_rollout_identity`]), there being no member of another
+//! resource that takes a deployment's number on its own.
+//!
 //! `Fn::GetAtt` reads the part only that service can produce: a hosted version's
 //! `VersionNumber`, and a deployment's `DeploymentNumber` beside the `State` AppConfig reports
 //! the rollout in.
@@ -217,16 +224,11 @@ async fn create_hosted_configuration_version(
         &hosted_versions_uri(&application_id, &profile_id),
         sent,
         content.into_bytes(),
-        &[
-            VERSION_NUMBER_HEADER,
-            APPLICATION_ID_HEADER,
-            CONFIGURATION_PROFILE_ID_HEADER,
-        ],
+        &[VERSION_NUMBER_HEADER],
     )
     .await?;
-    // The ids the ANSWER carries are the ones AppConfig resolved the request's labels to, which
-    // is what the version is addressed by from here on; the declaration's own values stand in
-    // where that answer carries none.
+    // The number the ANSWER carries is the one AppConfig minted for the content, which is the one
+    // value of this resource no declaration could have stated.
     let version = minted(
         &answered,
         VERSION_NUMBER_HEADER,
@@ -235,16 +237,12 @@ async fn create_hosted_configuration_version(
     )?;
     let mut attributes = BTreeMap::new();
     attributes.insert(VERSION_NUMBER.to_string(), version.clone());
+    // The version NUMBER is this resource's physical id, which is what its `Ref` resolves to: it
+    // is the value `StartDeployment$ConfigurationVersion` takes for the version a rollout
+    // deploys. The ids the version's own later calls are addressed by are the declaration's own
+    // ([`addressed`]), which is what the answer reports them as.
     Ok(Created {
-        physical_resource_id: Some(appconfig_rollout_identity(
-            answered
-                .get(APPLICATION_ID_HEADER)
-                .unwrap_or(&application_id),
-            answered
-                .get(CONFIGURATION_PROFILE_ID_HEADER)
-                .unwrap_or(&profile_id),
-            &version,
-        )),
+        physical_resource_id: Some(version),
         attributes,
     })
 }
@@ -469,7 +467,7 @@ pub(super) async fn retag(
     // The identity a deployment is recorded under IS the triple that service addresses one by,
     // which is also the resource portion of its ARN, so a record carrying anything else names
     // no rollout to reconcile.
-    let Ok((application_id, environment_id, number)) = addressed(resource) else {
+    let Ok((application_id, environment_id, number)) = addressed(kind, resource) else {
         return Ok(());
     };
     let resource_arn = ::emulator_server::emulator_arn(
@@ -531,7 +529,7 @@ pub(super) async fn delete(
     kind: Kind,
     resource: &StoredResource,
 ) -> Result<(), Refusal> {
-    let (first, second, number) = addressed(resource)?;
+    let (first, second, number) = addressed(kind, resource)?;
     match kind {
         Kind::HostedConfigurationVersion => {
             let uri = format!(
@@ -615,19 +613,41 @@ fn deployments_uri(application_id: &str, environment_id: &str) -> String {
 }
 
 /// The request headers `CreateHostedConfigurationVersion` binds its members to, as that
-/// operation's own `@httpHeader` traits name them, and the response headers its answer reports
-/// under.
+/// operation's own `@httpHeader` traits name them, and the response header its answer reports the
+/// minted version number under.
 const CONTENT_TYPE_HEADER: &str = "content-type";
 const DESCRIPTION_HEADER: &str = "Description";
 const LATEST_VERSION_NUMBER_HEADER: &str = "Latest-Version-Number";
 const VERSION_LABEL_HEADER: &str = "VersionLabel";
 const VERSION_NUMBER_HEADER: &str = "Version-Number";
-const APPLICATION_ID_HEADER: &str = "Application-Id";
-const CONFIGURATION_PROFILE_ID_HEADER: &str = "Configuration-Profile-Id";
 
-/// The three parts of the resource's recorded identity, as the calls that read, stop or delete it
-/// address it by.
-fn addressed(resource: &StoredResource) -> Result<(String, String, String), Refusal> {
+/// The three values the calls that read, stop or delete the resource address it by: the two ids
+/// its own API takes as labels, and the number AppConfig minted.
+///
+/// A hosted configuration VERSION is addressed by the application and the configuration profile
+/// its declaration names — the two ids its create was made under, exactly as an environment's and
+/// a profile's own calls are addressed by the application theirs states
+/// ([`super::appconfig_resources`]) — and by the number its physical id IS. A DEPLOYMENT's
+/// physical id carries all three, that type's identity being the triple itself.
+fn addressed(kind: Kind, resource: &StoredResource) -> Result<(String, String, String), Refusal> {
+    if kind == Kind::HostedConfigurationVersion {
+        let number = resource.physical_resource_id.trim();
+        if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
+            return Err(Refusal {
+                code: MISSING_PROPERTY.to_string(),
+                message: format!(
+                    "{} is identified by the version number AppConfig minted for it, and {} is \
+                     not one",
+                    resource.resource_type, resource.physical_resource_id
+                ),
+            });
+        }
+        return Ok((
+            required(resource, &resource.properties, APPLICATION_ID)?,
+            required(resource, &resource.properties, CONFIGURATION_PROFILE_ID)?,
+            number.to_string(),
+        ));
+    }
     let (first, second, number) = identity_parts(&resource.physical_resource_id).map_err(
         |_| Refusal {
             code: MISSING_PROPERTY.to_string(),
@@ -903,6 +923,106 @@ mod tests {
                 "case {case:?}: expected the refusal to name the value, got {:?}",
                 refusal.message
             );
+        }
+    }
+
+    /// One row of the addressing table: a record of one kind, and the three values the calls on
+    /// it are addressed by — or `None` for a record whose physical id is not what its kind is
+    /// identified by.
+    struct Addressing {
+        case: &'static str,
+        kind: Kind,
+        physical_id: &'static str,
+        properties: Value,
+        addressed_by: Option<(&'static str, &'static str, &'static str)>,
+    }
+
+    /// Where each kind's addressing comes from: a hosted configuration VERSION is addressed by
+    /// the two ids its declaration states and the number its physical id is, and a DEPLOYMENT by
+    /// the three parts of the triple its physical id carries. A physical id that is not what the
+    /// kind is identified by is refused rather than used to address something else.
+    #[test]
+    fn a_resource_is_addressed_by_what_identifies_its_kind() {
+        let version_properties = serde_json::json!({
+            "ApplicationId": "abc1234",
+            "ConfigurationProfileId": "def5678"
+        });
+        let cases = vec![
+            Addressing {
+                case: "a hosted version at the first number",
+                kind: Kind::HostedConfigurationVersion,
+                physical_id: "1",
+                properties: version_properties.clone(),
+                addressed_by: Some(("abc1234", "def5678", "1")),
+            },
+            Addressing {
+                case: "a hosted version at a later number",
+                kind: Kind::HostedConfigurationVersion,
+                physical_id: "42",
+                properties: version_properties.clone(),
+                addressed_by: Some(("abc1234", "def5678", "42")),
+            },
+            Addressing {
+                case: "a hosted version whose id is no number",
+                kind: Kind::HostedConfigurationVersion,
+                physical_id: "abc1234|def5678|1",
+                properties: version_properties.clone(),
+                addressed_by: None,
+            },
+            Addressing {
+                case: "a hosted version declaring no profile",
+                kind: Kind::HostedConfigurationVersion,
+                physical_id: "1",
+                properties: serde_json::json!({ "ApplicationId": "abc1234" }),
+                addressed_by: None,
+            },
+            Addressing {
+                case: "a deployment at its triple",
+                kind: Kind::Deployment,
+                physical_id: "abc1234|xyz9012|3",
+                properties: Value::Null,
+                addressed_by: Some(("abc1234", "xyz9012", "3")),
+            },
+            Addressing {
+                case: "a deployment whose id is a bare number",
+                kind: Kind::Deployment,
+                physical_id: "3",
+                properties: Value::Null,
+                addressed_by: None,
+            },
+        ];
+        for row in &cases {
+            let Addressing {
+                case,
+                kind,
+                physical_id,
+                properties,
+                addressed_by,
+            } = row;
+            let mut resource = declared(
+                match kind {
+                    Kind::HostedConfigurationVersion => APPCONFIG_HOSTED_CONFIGURATION_VERSION,
+                    Kind::Deployment => APPCONFIG_DEPLOYMENT,
+                },
+                properties.clone(),
+            );
+            resource.physical_resource_id = (*physical_id).to_string();
+            match (addressed(*kind, &resource), addressed_by) {
+                (Ok(parts), Some((first, second, number))) => assert_eq!(
+                    (parts.0.as_str(), parts.1.as_str(), parts.2.as_str()),
+                    (*first, *second, *number),
+                    "case {case:?}: expected the resource to be addressed by \
+                     {first:?}/{second:?}/{number:?}"
+                ),
+                (Ok(parts), None) => panic!(
+                    "case {case:?}: expected a refusal, got the address {parts:?}"
+                ),
+                (Err(refusal), Some(_)) => panic!(
+                    "case {case:?}: expected an address, got the refusal {:?}",
+                    refusal.message
+                ),
+                (Err(_), None) => {}
+            }
         }
     }
 

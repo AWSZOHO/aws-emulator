@@ -116,6 +116,14 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
             "EnvironmentId",
         ],
     },
+    // `AWS::AppConfig::ExperimentRun` IS one run of one experiment definition of one application,
+    // so the two members `StartExperimentRun` declares required — the identifiers that address
+    // the call — are published "Required: Yes", and the type declares no name CloudFormation
+    // could generate.
+    RequiredProperties {
+        resource_type: crate::state::template::APPCONFIG_EXPERIMENT_RUN,
+        required: &["ApplicationIdentifier", "ExperimentDefinitionIdentifier"],
+    },
     // `AWS::AppSync::DomainName`: a custom domain IS a name served with a certificate, and
     // `CreateDomainName` declares both members required.
     RequiredProperties {

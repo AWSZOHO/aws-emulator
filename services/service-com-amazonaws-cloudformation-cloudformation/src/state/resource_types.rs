@@ -359,6 +359,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppConfig::DeploymentStrategy",
     "AWS::AppConfig::Environment",
     "AWS::AppConfig::ExperimentDefinition",
+    // One RUN of such a definition — the delivery of the experiment's treatments to its audience
+    // — started in the owning service (`super::provisioning::appconfig_experiment_run`):
+    // `StartExperimentRun` POST /applications/{ApplicationIdentifier}/experimentdefinitions/
+    // {ExperimentDefinitionIdentifier}/experimentruns.
+    crate::state::template::APPCONFIG_EXPERIMENT_RUN,
     "AWS::AppConfig::Extension",
     "AWS::AppConfig::ExtensionAssociation",
     "AWS::AppConfig::HostedConfigurationVersion",

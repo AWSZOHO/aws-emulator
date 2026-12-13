@@ -118,19 +118,6 @@ impl From<DeleteHostedConfigurationVersionErrorModeled> for DeleteHostedConfigur
     }
 }
 
-/// A `ResourceNotFoundException` (HTTP 404) naming the resource that could not be
-/// resolved — the same shape, and the same `state` message helpers, that
-/// `GetHostedConfigurationVersion` answers a miss on this resource with.
-fn not_found(message: String, resource_name: String) -> DeleteHostedConfigurationVersionError {
-    DeleteHostedConfigurationVersionErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: Some(message),
-            resource_name: Some(resource_name),
-        },
-    )
-    .into()
-}
-
 /// The `DeleteHostedConfigurationVersion` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -177,32 +164,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
-        // A hosted configuration version is addressed through its two parents, so they
-        // are resolved outermost-first — each by its id or by its name, the two forms these
-        // members accept — and whichever level is missing is the resource the 404 names: the
-        // same order `CreateHostedConfigurationVersion` and `GetHostedConfigurationVersion`
-        // resolve this path in.
-        let Some(application) = store.resolve_application_mut(&input.application_id) else {
-            return Err(not_found(
-                crate::state::application_not_found(&input.application_id),
-                input.application_id,
-            ));
-        };
-        // The level that DID resolve is named by the id it resolved to; the level that did
-        // not is named as the request spelled it.
-        let application_id = application.id.clone();
-        let Some(profile) = application.resolve_profile_mut(&input.configuration_profile_id)
-        else {
-            return Err(not_found(
-                crate::state::configuration_profile_not_found(
-                    &application_id,
-                    &input.configuration_profile_id,
-                ),
-                input.configuration_profile_id,
-            ));
-        };
-        let profile_id = profile.id.clone();
-
+        // The resource this operation removes is the hosted configuration VERSION, so the
+        // whole path is resolved as one lookup — each parent by its id or by its name, the two
+        // forms these members accept, and the version by its number — and a path that resolves
+        // no version is refused as that version, whichever level is the unresolvable one: the
+        // same refusal `GetHostedConfigurationVersion` answers for the same address.
+        //
         // The delete IS the removal of the stored version: once this answers 204,
         // `GetHostedConfigurationVersion` and a second delete both miss on this version
         // number, because each reads the map this took it out of. A version number is
@@ -214,15 +181,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // elsewhere and therefore has no hosted version under any number, so it misses
         // here exactly as an unwritten number does; that is the reader's answer for the
         // same address.
-        let Some(removed) = profile.hosted_versions.remove(&input.version_number) else {
-            return Err(not_found(
-                crate::state::hosted_configuration_version_not_found(
-                    &application_id,
-                    &profile_id,
-                    input.version_number,
-                ),
-                input.version_number.to_string(),
-            ));
+        let labels = (
+            store.application_label(&input.application_id),
+            store.configuration_profile_label(
+                &input.application_id,
+                &input.configuration_profile_id,
+            ),
+        );
+        let removed = store
+            .resolve_configuration_profile_mut(
+                &input.application_id,
+                &input.configuration_profile_id,
+            )
+            .and_then(|profile| profile.hosted_versions.remove(&input.version_number));
+        let Some(removed) = removed else {
+            return Err(
+                DeleteHostedConfigurationVersionErrorModeled::ResourceNotFoundException(
+                    crate::state::hosted_configuration_version_not_found_exception(
+                        &labels.0,
+                        &labels.1,
+                        input.version_number,
+                    ),
+                )
+                .into(),
+            );
         };
 
         // The content is no longer held, so the budget `CreateHostedConfigurationVersion`

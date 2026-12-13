@@ -5,16 +5,17 @@
 //!
 //! RULE: for a resource type whose owning service MINTS the NUMBER that identifies the resource,
 //! the stack creates the resource through that service's own create and publishes what that
-//! service answered — the number through `Fn::GetAtt`, and the resource's whole primary
-//! identifier as its physical id — so a sibling resource whose property reads that number is
+//! service answered — the number through `Fn::GetAtt`, and the identifier a client addresses the
+//! resource by as its physical id — so a sibling resource whose property reads that number is
 //! created against the resource that really exists, and every follow-on call a client makes with
 //! the published values resolves. `AWS::AppConfig::HostedConfigurationVersion` and
 //! `AWS::AppConfig::Deployment` are such resources: `CreateHostedConfigurationVersion` takes the
 //! content and answers the `VersionNumber` AppConfig assigned, and `StartDeployment` takes no
 //! identifier and answers the `DeploymentNumber` it allocated
 //! (`smithy_query(query="operation",operation="CreateHostedConfigurationVersion,StartDeployment")`
-//! on that service's model), and each type is addressed by the triple of its parents and that
-//! number.
+//! on that service's model). A hosted version's `Ref` returns that version number on its own —
+//! the value a sibling deployment's `ConfigurationVersion` takes — while a deployment's returns
+//! the triple of its parents and that number, which is what addresses one rollout.
 //!
 //! The second half of the rule is the stabilisation: CloudFormation does not report a resource
 //! created on the strength of an accepted call, and `StartDeployment` answers a rollout at its
@@ -436,19 +437,14 @@ async fn an_appconfig_rollout_exists_under_the_numbers_appconfig_minted() {
              profile, got {minted:?}"
         );
 
-        // The hosted version's own identity is the triple `GetHostedConfigurationVersion`
-        // addresses one by, carrying the ids the stack published for its parents.
+        // The hosted version's own physical id is the version number AppConfig minted, which is
+        // what its `Ref` resolves to and the value a deployment's `ConfigurationVersion` takes.
         let version_number = output(case, &published, "VersionNumber");
         let version_identity = id_of(case, &reported, "Version");
         assert_eq!(
-            triple(case, "Version", &version_identity),
-            (
-                application_id.clone(),
-                profile_id.clone(),
-                version_number.clone()
-            ),
-            "case {case:?}: expected the version to be identified by its application, its \
-             profile and the number AppConfig minted, got {version_identity:?}"
+            version_identity, version_number,
+            "case {case:?}: expected the version to be identified by the number AppConfig \
+             minted ({version_number:?}), got {version_identity:?}"
         );
 
         // ...and the version really exists in AppConfig under it, carrying the content the
@@ -625,10 +621,11 @@ async fn a_deployment_naming_no_strategy_fails_the_stack() {
     );
     // ...and the hosted version the failed create was rolled back over is gone from AppConfig:
     // the rollback removed what it had made, so the number the stack had published resolves to
-    // nothing.
-    let version_identity = id_of(case, &reported, "Version");
-    let (application_id, profile_id, version_number) =
-        triple(case, "Version", &version_identity);
+    // nothing. The ids of the parents it was hosted under are the ones the stack reports for
+    // them, the version's own physical id being the number alone.
+    let version_number = id_of(case, &reported, "Version");
+    let application_id = id_of(case, &reported, "Application");
+    let profile_id = id_of(case, &reported, "Profile");
     let (status, body) = appconfig_payload(
         &router,
         "GET",
@@ -640,8 +637,8 @@ async fn a_deployment_naming_no_strategy_fails_the_stack() {
     .await;
     assert_eq!(
         status, 404,
-        "case {case:?}: expected AppConfig to hold no version at {version_identity:?} after the \
-         rollback, got {status} with {body}"
+        "case {case:?}: expected AppConfig to hold no version {version_number:?} of the profile \
+         after the rollback, got {status} with {body}"
     );
 }
 

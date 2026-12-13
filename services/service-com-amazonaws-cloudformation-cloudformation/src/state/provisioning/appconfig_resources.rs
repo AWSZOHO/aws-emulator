@@ -1003,10 +1003,9 @@ fn tag_arn(kind: Kind, region: &str, resource: &StoredResource) -> Option<String
 /// It is what the resource's ARN attributes report once the create has answered
 /// ([`arn_of_created`]) and what its tags are reconciled against ([`retag`]).
 ///
-/// `None` for an EXPERIMENT DEFINITION: the ARNs AppConfig's tagging operations resolve name
-/// the resources above and a definition is not one of them, so the tags of one are the ones its
-/// own create wrote. `None` too for an extension whose create reported no version number, there
-/// being no version for its ARN to name.
+/// `None` for an EXPERIMENT DEFINITION: the type publishes no ARN return value at all, and the
+/// tags of one are the ones its own create wrote — no arm here reconciles them. `None` too for an
+/// extension whose create reported no version number, there being no version for its ARN to name.
 fn appconfig_arn(
     kind: Kind,
     region: &str,

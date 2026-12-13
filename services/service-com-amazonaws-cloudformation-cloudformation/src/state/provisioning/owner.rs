@@ -252,6 +252,20 @@ impl Owner {
             Self::AppConfigRollout(kind) => {
                 appconfig_rollout::create(ctx, region, kind, resource, propagated).await
             }
+            // An experiment RUN is taggable: `StartExperimentRun$Tags` is "the tags to assign to
+            // the experiment run", so the run carries the tags CloudFormation gives the resource
+            // beside its own ([`appconfig_experiment_run::create`]).
+            //
+            // BOXED, for the reason the catalogue's own arm above is boxed: the state of this
+            // arm's call would otherwise sit inside the future of EVERY deployment, which is
+            // built on the stack before it moves to the heap. One pointer instead keeps a
+            // deployment's cost independent of how many types this file has grown to answer for.
+            Self::AppConfigExperimentRun => {
+                Box::pin(appconfig_experiment_run::create(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
             // A GraphQL API is taggable: its `Tags` property is the tag map `CreateGraphqlApi`
             // takes, so the API carries the tags CloudFormation gives it beside its own. None
             // of its children is: every tagging call of that service addresses an API, so
@@ -566,6 +580,9 @@ impl Owner {
             Self::AppConfigRollout(kind) => {
                 appconfig_rollout::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // An experiment run is DELIVERING its treatments from the moment its start answers,
+            // which is not a state it settles out of ([`appconfig_experiment_run::ready`]).
+            Self::AppConfigExperimentRun => Ok(appconfig_experiment_run::ready()),
             // An API, a data source, a resolver, a function and a key each exist from the
             // moment their own create answers; a SCHEMA is installed ASYNCHRONOUSLY, so that
             // arm reads the creation's status back
@@ -854,6 +871,10 @@ impl Owner {
             Self::AppConfigRollout(kind) => {
                 appconfig_rollout::ready_attributes(ctx, region, kind, physical_resource_id).await
             }
+            // A run's number and the status it was started in both came back with its own start,
+            // so there is nothing left to read for one
+            // ([`appconfig_experiment_run::ready_attributes`]).
+            Self::AppConfigExperimentRun => Ok(appconfig_experiment_run::ready_attributes()),
             // Each AppSync resource publishes the identifiers its own create answered — the
             // API's id, ARN and endpoints among them — so there is nothing left to read once
             // the resource is up.
@@ -1049,6 +1070,9 @@ impl Owner {
             // state a removed resource is still being deleted in
             // ([`appconfig_rollout::removal`]).
             Self::AppConfigRollout(_) => Ok(appconfig_rollout::removal()),
+            // Stopping a run ends it as the call answers, and AppConfig reports no state a removed
+            // run is still being deleted in ([`appconfig_experiment_run::removal`]).
+            Self::AppConfigExperimentRun => Ok(appconfig_experiment_run::removal()),
             // Each AppSync delete takes the resource away as it answers: that service reports
             // no state a removed API, data source, resolver, function, key or schema type is
             // still being deleted in. A CACHE is the exception — `DeleteApiCache` takes the
@@ -1364,6 +1388,17 @@ impl Owner {
             Self::AppConfigRollout(kind) => {
                 appconfig_rollout::update(ctx, region, kind, resource, declared).await
             }
+            // A run's description, exposure, treatment overrides and deployment parameters are
+            // what `UpdateExperimentRun` takes, so a changed declaration of them is applied to the
+            // run that exists in ONE call; a declaration re-pointing the application or the
+            // definition names a different run, which the deployment replaces
+            // ([`appconfig_experiment_run::update`]). Boxed for the reason the create arm is.
+            Self::AppConfigExperimentRun => {
+                Box::pin(appconfig_experiment_run::update(
+                    ctx, region, resource, declared,
+                ))
+                .await
+            }
             Self::AppSyncResource(kind) => {
                 appsync_resources::update(ctx, region, kind, resource, declared).await
             }
@@ -1667,6 +1702,23 @@ impl Owner {
                 )
                 .await
             }
+            // The tags of an experiment RUN that already exists ARE reconciled:
+            // `StartExperimentRun$Tags` applies to the run that call starts and no call on an
+            // existing run carries a tag at all — so the set it is to end up carrying is
+            // reconciled through AppConfig's own `TagResource` and `UntagResource`, against the
+            // ARN that service addresses the run by ([`appconfig_experiment_run::retag`]). Boxed
+            // for the reason the create arm is.
+            Self::AppConfigExperimentRun => {
+                Box::pin(appconfig_experiment_run::retag(
+                    ctx,
+                    region,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                ))
+                .await
+            }
             // The tags of a GraphQL API that already exists ARE reconciled: `CreateGraphqlApi`'s
             // tag map applies to the API that call creates and to no API that already exists,
             // and `UpdateGraphqlApi` carries no tags at all — so the set the API is to end up
@@ -1955,6 +2007,12 @@ impl Owner {
             Self::AppConfigRollout(kind) => {
                 appconfig_rollout::delete(ctx, region, kind, resource).await
             }
+            // Nor of an experiment run: AppConfig publishes no call that deletes one at all, so a
+            // `Snapshot` deletion policy on one stops the run with no snapshot invented for it
+            // ([`appconfig_experiment_run::delete`]). Boxed for the reason the create arm is.
+            Self::AppConfigExperimentRun => {
+                Box::pin(appconfig_experiment_run::delete(ctx, region, resource)).await
+            }
             // AppSync takes no snapshot of an API or of anything under one on the way out:
             // there is no such call, so a `Snapshot` deletion policy on one of them deletes the
             // resource with no snapshot invented for it.
@@ -2190,6 +2248,16 @@ impl Owner {
             // of both types requires the resource to be replaced, and AppConfig publishes no call
             // that edits one — so nothing of either can have drifted from its declaration.
             Self::AppConfigRollout(_) => return Ok(ActualConfiguration::Unchecked),
+            // An experiment run's description, exposure and overrides ARE what
+            // `UpdateExperimentRun` applies, so its read is the configuration a declaration can
+            // have drifted from ([`appconfig_experiment_run::actual_configuration`]). Boxed for
+            // the reason the create arm is.
+            Self::AppConfigExperimentRun => {
+                Box::pin(appconfig_experiment_run::actual_configuration(
+                    ctx, region, resource,
+                ))
+                .await?
+            }
             Self::AppSyncResource(kind) => {
                 appsync_resources::actual_configuration(ctx, region, kind, resource).await?
             }
@@ -2338,6 +2406,8 @@ impl Owner {
             Self::AppConfigResource(_) => message.to_string(),
             // And so does its rollout provider.
             Self::AppConfigRollout(_) => message.to_string(),
+            // And so does its experiment-run provider.
+            Self::AppConfigExperimentRun => message.to_string(),
             // AWS AppSync's does the same.
             Self::AppSyncResource(_) => message.to_string(),
             // Elastic Load Balancing's does the same.
@@ -2690,6 +2760,10 @@ pub(in crate::state) enum Owner {
     /// that rolls one of its versions into an environment. Which of them it is travels with the
     /// owner, as it does for the types above.
     AppConfigRollout(appconfig_rollout::Kind),
+    /// `AWS::AppConfig::ExperimentRun`, whose arms are [`appconfig_experiment_run`]'s: one run of
+    /// one experiment definition of that estate, which `StartExperimentRun` issues the number for,
+    /// `UpdateExperimentRun` changes and `StopExperimentRun` ends.
+    AppConfigExperimentRun,
     /// One of the six `AWS::AppSync::*` types [`appsync_resources`] creates in AWS AppSync:
     /// the GraphQL API, the schema it serves, a data source it reads through, a resolver on
     /// one of its fields, a pipeline function and an API key. Which of them it is travels with
@@ -2863,6 +2937,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = appconfig_rollout::kind_of(resource_type) {
         return Some(Owner::AppConfigRollout(kind));
+    }
+    if resource_type == crate::state::template::APPCONFIG_EXPERIMENT_RUN {
+        return Some(Owner::AppConfigExperimentRun);
     }
     if let Some(kind) = appsync_resources::kind_of(resource_type) {
         return Some(Owner::AppSyncResource(kind));

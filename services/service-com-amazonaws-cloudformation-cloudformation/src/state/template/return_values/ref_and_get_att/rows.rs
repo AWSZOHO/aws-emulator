@@ -4011,13 +4011,13 @@ pub(crate) fn return_values(
         }
         // AWS AppConfig's rollout: the configuration content an
         // `AWS::AppConfig::HostedConfigurationVersion` hosts for a profile, and the
-        // `AWS::AppConfig::Deployment` that rolls one version of it into an environment. Each
-        // type's `Ref` returns the triple its own API addresses one resource by
-        // ([`appconfig_rollout_identity`]), whose last part is the number AppConfig MINTS —
-        // `CreateHostedConfigurationVersion` answers the `VersionNumber` it assigned and
-        // `StartDeployment` the `DeploymentNumber` it allocated — so the identity and the
-        // attributes read off it are STAND-INS here, which `super::provisioning` re-points at
-        // what each create really answered
+        // `AWS::AppConfig::Deployment` that rolls one version of it into an environment. A hosted
+        // version's `Ref` returns the `VersionNumber` AppConfig MINTS for the content —
+        // `CreateHostedConfigurationVersion` answers it — and a deployment's the triple its own
+        // API addresses one rollout by ([`appconfig_rollout_identity`]), ending in the
+        // `DeploymentNumber` `StartDeployment` allocated. Both are that service's to mint, so the
+        // identity and the attributes read off it are STAND-INS here, which
+        // `super::provisioning` re-points at what each create really answered
         // ([`crate::state::provisioning::appconfig_rollout`], and
         // [`identity_is_service_assigned`] names both types). `Fn::GetAtt` reads that number,
         // and for a deployment the `State` AppConfig reports the rollout in, which only that
@@ -4031,6 +4031,21 @@ pub(crate) fn return_values(
         }
         APPCONFIG_DEPLOYMENT => {
             for attribute in APPCONFIG_DEPLOYMENT_ATTRIBUTES {
+                attributes.insert(
+                    (*attribute).to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            (name.to_string(), attributes)
+        }
+        // AWS AppConfig's EXPERIMENT RUN, which is in that same position: the `Run` number
+        // `StartExperimentRun` issues and the `Status` it reports the run in are both that
+        // service's, so the identity and the two attributes here are STAND-INS which
+        // `super::provisioning` re-points at what the start really answered
+        // ([`crate::state::provisioning::appconfig_experiment_run`], and
+        // [`identity_is_service_assigned`] names the type).
+        APPCONFIG_EXPERIMENT_RUN => {
+            for attribute in APPCONFIG_EXPERIMENT_RUN_ATTRIBUTES {
                 attributes.insert(
                     (*attribute).to_string(),
                     service_assigned_document(name, attribute),

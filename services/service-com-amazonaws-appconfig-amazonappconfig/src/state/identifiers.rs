@@ -144,4 +144,20 @@ impl ComAmazonawsAppconfigAmazonappconfigState {
         self.resolve_application_id(application_identifier)
             .unwrap_or_else(|| application_identifier.to_string())
     }
+
+    /// [`Self::application_label`] for the CONFIGURATION PROFILE level of such a path: the
+    /// logical id the pair resolved to, or the profile identifier as the request spelled it
+    /// when the pair resolved to nothing.
+    pub fn configuration_profile_label(
+        &self,
+        application_identifier: &str,
+        configuration_profile_identifier: &str,
+    ) -> String {
+        self.resolve_configuration_profile(
+            application_identifier,
+            configuration_profile_identifier,
+        )
+        .map(|profile| profile.id.clone())
+        .unwrap_or_else(|| configuration_profile_identifier.to_string())
+    }
 }
