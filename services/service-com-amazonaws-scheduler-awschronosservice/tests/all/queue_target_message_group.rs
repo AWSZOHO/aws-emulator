@@ -22,19 +22,28 @@
 //! queue, along WHERE in the name the suffix falls (at the end, inside, twice, as the whole
 //! name, and the letters without the dot), along the partition, Region and account the ARN
 //! carries, along the parameters the write states (none at all, a block stating no group, a
-//! group, and a group at the member's own `@length` maximum) — and, in the last test, along
+//! group, and a group at the member's own `@length` maximum) — and, in one test, along
 //! the target kinds that name no queue at all, which this rule says nothing about.
+//!
+//! The last two tests are the other half of the rule: a target whose parameters AGREE with its
+//! queue really DELIVERS, and it delivers under exactly the group the schedule stated — the
+//! last one over the whole shape a client writes, where the accepted schedule stands beside the
+//! twin the very same queue refuses, both written into one group.
+//!
+//! Nothing there waits for a fixed span: a delivery row states its one occurrence seconds ahead
+//! of its own writes and then watches for the message until a generous deadline, which ends as
+//! soon as the message is there.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::schedule_invocation::{
-    at_expression_body, emulator, given_execution_role_for, given_queue, scheduler as invoked,
-    seconds_from_now, sqs, POLL_INTERVAL,
+    at_expression_body, bodies, emulator, given_execution_role_for, given_queue,
+    scheduler as invoked, seconds_from_now, sqs, POLL_INTERVAL,
 };
-use crate::wire_harness::{call, error_code, error_message, scheduler_router};
+use crate::wire_harness::{account_id, call, error_code, error_message, scheduler_router, REGION};
 
 /// The execution role every target below is invoked with.
 const ROLE: &str = "arn:aws:iam::000000000000:role/r";
@@ -569,6 +578,341 @@ async fn a_queue_target_delivers_under_exactly_the_group_its_queue_takes() {
                 .get(MESSAGE_GROUP_ID_ATTRIBUTE)
                 .and_then(Value::as_str),
             group,
+            "case {case:?}: expected the message group {group:?}, got {message}"
+        );
+    }
+}
+
+/// The group a write that names none lands in.
+const BUILT_IN_GROUP: &str = "default";
+
+/// A group the twin rows below are written into, so what that group LISTS is nothing but
+/// what those rows wrote.
+const DELIVERY_GROUP: &str = "queue-target-delivery-group";
+
+/// How far ahead of its own writes a twin row states its one occurrence: room for the
+/// accepted write, the refused twin and the reads between them, so the instant is still ahead
+/// of the clock while a loaded host makes them.
+const LEAD: u64 = 10;
+
+/// One twin row: the queue a pair of schedules points at, what the ACCEPTED one of the pair
+/// states for `Target.SqsParameters`, the group the pair is written in, and the payload the
+/// accepted one hands its target.
+struct TwinRow {
+    case: &'static str,
+    /// The target queue's name, whose `.fifo` suffix decides which kind of queue it is.
+    queue: &'static str,
+    parameters: Parameters,
+    /// The schedule group the pair is written in, `None` for a write naming none at all.
+    group: Option<&'static str>,
+    /// `Target.Input`, which is what the delivered message's body has to be, verbatim.
+    input: &'static str,
+}
+
+const TWIN_ROWS: &[TwinRow] = &[
+    TwinRow {
+        case: "a FIFO queue in a created group, whose target states a message group",
+        queue: "twin-orders.fifo",
+        parameters: Parameters::Group("billing"),
+        group: Some(DELIVERY_GROUP),
+        input: "{\"order\":\"nightly\"}",
+    },
+    TwinRow {
+        case: "a FIFO queue in a created group, stating a group as long as the member takes",
+        queue: "twin-roll-ups.fifo",
+        parameters: Parameters::LongestGroup,
+        group: Some(DELIVERY_GROUP),
+        input: "a payload that is no JSON at all",
+    },
+    TwinRow {
+        case: "a standard queue in a created group, whose target states no parameters",
+        queue: "twin-jobs",
+        parameters: Parameters::Absent,
+        group: Some(DELIVERY_GROUP),
+        input: "{\"job\":\"fan-out\"}",
+    },
+    TwinRow {
+        // `Input`'s own `@length` minimum is 1 (`smithy_query(query="operation",
+        // operation="CreateSchedule")`), so one character is as little as a schedule may hand
+        // its target.
+        case: "a standard queue in the built-in group, whose block states no group",
+        queue: "twin-plain",
+        parameters: Parameters::WithoutGroup,
+        group: None,
+        input: "x",
+    },
+];
+
+/// Whether the row's queue is a FIFO one, which is what its name's suffix says.
+fn is_fifo(row: &TwinRow) -> bool {
+    row.queue.ends_with(".fifo")
+}
+
+/// The message group the row's accepted write states, which is the group its delivery has to
+/// be made under — `None` for a write stating none, whose delivery carries no such attribute.
+fn message_group_of(parameters: Parameters) -> Option<String> {
+    match parameters {
+        Parameters::Absent | Parameters::WithoutGroup => None,
+        Parameters::Group(group) => Some(group.to_string()),
+        Parameters::LongestGroup => Some("g".repeat(LONGEST_MESSAGE_GROUP_ID)),
+    }
+}
+
+/// What the row's TWIN states: the parameters that row's own queue will not take — none at
+/// all for a FIFO queue, whose `SendMessage` cannot be made without a group, and a group for a
+/// standard queue, whose `SendMessage` has nothing to do with one.
+fn twin_parameters(row: &TwinRow) -> Parameters {
+    if is_fifo(row) {
+        Parameters::Absent
+    } else {
+        Parameters::Group("tenant-a")
+    }
+}
+
+/// The sentence the row's twin is refused with.
+fn twin_refusal(row: &TwinRow) -> String {
+    if is_fifo(row) {
+        must_be_specified("SqsParameters")
+    } else {
+        not_valid_for_the_target("MessageGroupId")
+    }
+}
+
+/// The group the row's pair really lives in: the one it names, or the built-in group a write
+/// naming none lands in.
+fn group_of(row: &TwinRow) -> &str {
+    row.group.unwrap_or(BUILT_IN_GROUP)
+}
+
+/// One write of a twin row: its one occurrence at `at`, pointed at `queue_arn` under `role`,
+/// stating `parameters`.
+fn twin_body(
+    row: &TwinRow,
+    queue_arn: &str,
+    role: &str,
+    parameters: Parameters,
+    at: SystemTime,
+) -> Value {
+    let mut target = json!({ "Arn": queue_arn, "RoleArn": role, "Input": row.input });
+    if let Some(block) = parameters_body(parameters) {
+        target["SqsParameters"] = block;
+    }
+    let mut body = json!({
+        "ScheduleExpression": format!("at({})", at_expression_body(at)),
+        "ScheduleExpressionTimezone": "UTC",
+        "FlexibleTimeWindow": { "Mode": "OFF" },
+        "ActionAfterCompletion": "NONE",
+        "State": "ENABLED",
+        "Target": target,
+    });
+    if let Some(group) = row.group {
+        body["GroupName"] = json!(group);
+    }
+    body
+}
+
+/// The names `ListSchedules` reports for `group`.
+async fn listed_in(router: &MultiServiceRouter, group: &str) -> Vec<String> {
+    let (status, body) = invoked(
+        router,
+        "GET",
+        &format!("/schedules?ScheduleGroup={group}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "ListSchedules got {status} {body}");
+    let mut names: Vec<String> = body["Schedules"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no Schedules list in {body}"))
+        .iter()
+        .map(|schedule| schedule["Name"].as_str().unwrap_or_default().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The whole shape a client writes: the schedule whose parameters AGREE with its queue stands
+/// beside the twin whose parameters that same queue refuses, both written into the same group,
+/// and the refusal leaves the accepted one stored, read back carrying its own block, listed,
+/// and DELIVERING at its occurrence — under exactly the message group its queue takes.
+///
+/// End to end over the wire with Amazon SQS and IAM mounted beside EventBridge Scheduler on
+/// ONE engine, so the delivery is asserted where a client observes it: in the message the
+/// target queue holds, with the system attributes the send recorded on it.
+///
+/// The rows differ along the kind of queue, along what the accepted write states (a group, a
+/// group as long as the member takes, no block at all, a block stating no group), along the
+/// group the pair is written in (a created one and the built-in one) and along the form of the
+/// payload (JSON, plain text, and the one character `Input`'s `@length` minimum admits).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_target_delivers_beside_the_twin_its_queue_refused() {
+    let emulator = emulator();
+    let table = "the queue-target twin table";
+    let (status, created) = invoked(
+        &emulator,
+        "POST",
+        &format!("/schedule-groups/{DELIVERY_GROUP}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {table:?}: CreateScheduleGroup answered {status} {created}"
+    );
+
+    // One queue per row, so what each row's occurrence delivered is read on its own.
+    let mut queues: Vec<(String, String)> = Vec::new();
+    for row in TWIN_ROWS {
+        queues.push(given_target_queue(&emulator, row.case, row.queue).await);
+    }
+    let arns: Vec<&str> = queues.iter().map(|(_, arn)| arn.as_str()).collect();
+    let role = given_execution_role_for(&emulator, table, "twin-execution-role", &arns).await;
+
+    for (index, (row, (url, queue_arn))) in TWIN_ROWS.iter().zip(&queues).enumerate() {
+        let case = row.case;
+        let accepted_name = format!("delivering-{index}");
+        let refused_name = format!("refused-{index}");
+        let group = group_of(row);
+        // Pinned immediately before the row's own writes, so the instant is still ahead of
+        // the clock while they are made.
+        let at = seconds_from_now(LEAD);
+
+        let (status, accepted) = invoked(
+            &emulator,
+            "POST",
+            &format!("/schedules/{accepted_name}"),
+            Some(twin_body(row, queue_arn, &role, row.parameters, at)),
+        )
+        .await;
+        let arn = format!(
+            "arn:aws:scheduler:{REGION}:{}:schedule/{group}/{accepted_name}",
+            account_id()
+        );
+        assert_eq!(
+            (status, accepted["ScheduleArn"].as_str()),
+            (200, Some(arn.as_str())),
+            "case {case:?}: expected the agreeing write stored as {arn:?}, got {status} \
+             {accepted}"
+        );
+
+        // The twin, whose parameters the very same queue will not take.
+        let (status, refusal) = invoked(
+            &emulator,
+            "POST",
+            &format!("/schedules/{refused_name}"),
+            Some(twin_body(
+                row,
+                queue_arn,
+                &role,
+                twin_parameters(row),
+                at,
+            )),
+        )
+        .await;
+        let expected = twin_refusal(row);
+        assert_eq!(
+            (
+                status,
+                error_code(&refusal).as_str(),
+                error_message(&refusal).as_str()
+            ),
+            (400, "ValidationException", expected.as_str()),
+            "case {case:?}: expected the twin refused with the rule's own sentence, got \
+             {status} {refusal}"
+        );
+        let (status, missing) = invoked(
+            &emulator,
+            "GET",
+            &format!("/schedules/{refused_name}?groupName={group}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&missing).as_str(),
+                error_message(&missing).as_str()
+            ),
+            (
+                404,
+                "ResourceNotFoundException",
+                format!("Schedule {refused_name} does not exist.").as_str()
+            ),
+            "case {case:?}: a refused twin must store nothing, got {status} {missing}"
+        );
+
+        // The accepted schedule reads back carrying exactly the block it stated.
+        let (status, stored) = invoked(
+            &emulator,
+            "GET",
+            &format!("/schedules/{accepted_name}?groupName={group}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                stored["Target"].get("SqsParameters"),
+                stored["Target"]["Input"].as_str(),
+                stored["State"].as_str(),
+            ),
+            (
+                200,
+                parameters_body(row.parameters).as_ref(),
+                Some(row.input),
+                Some("ENABLED"),
+            ),
+            "case {case:?}: expected the accepted schedule read back as itself, got {status} \
+             {stored}"
+        );
+
+        // Nothing has been delivered yet, so what arrives below is the occurrence and not the
+        // write. Read only while the instant is still ahead, so a host slow enough to reach
+        // it first is not asserted against.
+        if SystemTime::now() < at {
+            let held = bodies(&emulator, url).await;
+            assert!(
+                held.is_empty(),
+                "case {case:?}: expected nothing on the queue before the occurrence, got \
+                 {held:?}"
+            );
+        }
+    }
+
+    // The created group lists exactly the accepted twins written into it, and none of the
+    // refused names.
+    let mut expected: Vec<String> = TWIN_ROWS
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.group == Some(DELIVERY_GROUP))
+        .map(|(index, _)| format!("delivering-{index}"))
+        .collect();
+    expected.sort();
+    let names = listed_in(&emulator, DELIVERY_GROUP).await;
+    assert_eq!(
+        names, expected,
+        "case {table:?}: expected {DELIVERY_GROUP} to list exactly {expected:?}, got {names:?}"
+    );
+
+    // Each row's occurrence hands its queue the row's own payload, under the row's own group.
+    for (row, (url, _)) in TWIN_ROWS.iter().zip(&queues) {
+        let case = row.case;
+        let held = delivered_once(&emulator, url).await;
+        let message = held
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: nothing reached the queue at {url}"));
+        assert_eq!(
+            message["Body"].as_str(),
+            Some(row.input),
+            "case {case:?}: expected the schedule's own Input {:?}, got {message}",
+            row.input
+        );
+        let group = message_group_of(row.parameters);
+        assert_eq!(
+            message["Attributes"]
+                .get(MESSAGE_GROUP_ID_ATTRIBUTE)
+                .and_then(Value::as_str),
+            group.as_deref(),
             "case {case:?}: expected the message group {group:?}, got {message}"
         );
     }

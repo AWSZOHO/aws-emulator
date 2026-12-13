@@ -67,3 +67,47 @@ Queue names, role names, group names, schedule names, the generated JSON payload
 8. Standard half: sqs:CreateQueue(QueueName=<plain>); repeat steps 3-5 with Target={Arn:<queue arn>, RoleArn:<role arn>, Input:"{\"job\":\"<id>\"}"} and no SqsParameters; confirm the MessageGroupId twin is refused with ValidationException "Parameters MessageGroupId not valid for the target.".
 9. After the fire instant, ReceiveMessage on the standard queue. Expect one message whose Body equals the Input and which carries no MessageGroupId attribute. Observe: the queue stays empty.
 10. Note while reproducing: use a lead time well inside the per-check harness cap (the recorded checks use at(now+150s) with a 30-240 s adaptive receive budget), so a missing SendMessage is not confused with a lead-time-bound observation.
+
+## Resolution
+
+Cause 1 of 1 was DECLINED as a per-run value: the fire instant the two checks themselves ask
+for, which the issue above already lists among the values that "are per-run values and not part
+of the requirement".
+
+The requirement halves the issue does state — that the occurrence exists as one
+`sqs:SendMessage`, that its `MessageBody` is `Target.Input` verbatim, and that the message
+carries `MessageGroupId` exactly when `Target.SqsParameters` states one — all hold against the
+code base, and are now pinned:
+
+* the dispatch is
+  `services/service-com-amazonaws-scheduler-awschronosservice/src/state/invocation.rs` (the
+  invocation clock and `deliver`), whose queue arm resolves `Target.RoleArn` against IAM,
+  decides `sqs:SendMessage` on the target queue against that role's own permissions and the
+  queue's own policy, sends the rendered `Target.Input` as the message body to the queue the
+  target ARN names, and passes `MessageGroupId` from `Target.SqsParameters` when the target
+  states one and nothing when it does not — a FIFO queue and a standard queue alike;
+* the write-side rule the two refusal legs come from is
+  `src/state/queue_target.rs`, which the issue reports as already correct and which is
+  unchanged.
+
+Driven with a lead time inside the window the checks observe, exactly as the Observation caveat
+above asks a fixer to do, both halves of the recorded wiring DO deliver:
+`tests/all/queue_target_message_group.rs` now also drives the whole twin shape end to end over
+the wire with Amazon SQS and IAM mounted beside EventBridge Scheduler on one engine — the
+accepted schedule beside the twin the same queue refuses, both written into one group — and
+asserts the twin's refusal and its 404, the accepted schedule's group-qualified ARN and
+read-back, the group listing exactly the accepted schedules, that nothing reaches the queue
+before the occurrence, and then the delivery itself: the body is the schedule's own `Input`
+verbatim and the `MessageGroupId` system attribute is the group the target stated, or absent
+where it stated none.
+
+What the two recorded checks reach no verdict on is therefore the lead instant they state:
+each arms its one occurrence at `at(now+150s)` and polls its queue for a receive budget that
+collapsed to its 30 s floor, so the whole window in which anything is observable closes some
+two minutes before the instant the request asked for. An `at(<instant>)` occurrence is due when
+the caller said and never earlier — a message that appeared before the named instant is itself
+a defect
+(`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`)
+— so no faithful change makes either check reach its delivery assertion. The same caveat on the
+sibling check was resolved the same way in
+`issues/things-that-now-work/20261209T100820Z-scheduler-sqs-a-one-time-schedule-re-created.md`.
