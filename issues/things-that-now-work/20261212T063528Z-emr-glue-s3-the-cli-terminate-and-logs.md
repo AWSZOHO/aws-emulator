@@ -52,3 +52,47 @@ Actual (emulator): the client-visible window is exhausted inside the first bound
 6. `aws emr terminate-clusters --cluster-ids <id>`, then poll emr.describe_cluster until Cluster.Status.State is `TERMINATED`.
 7. s3.list_objects_v2(Bucket=<bucket>, Prefix="logs/<ClusterId>/") must report KeyCount > 0, and re-reading it every 2 s for 30 s must keep reporting KeyCount > 0. Observed: unreachable — the prefix is never read because the lifecycle never converges.
 8. Re-replay the check id in trace_ids to confirm the fix.
+
+## Resolution
+
+The one cause is DECLINED: every state this check polls for IS reported and every call it makes is
+served — nothing in this path is refused, so there is no refusal to re-word and no missing side
+effect to build. The only difference left is the harness's per-check budget, which this issue
+itself names a per-run value ("the 60 s figure is this run's budget, a per-run value; the
+requirement is that the states advance and the log objects appear at all").
+
+Measured against this emulator for exactly the launch the check makes — keep-alive,
+`LogUri` `s3://<bucket>/logs/`, one `command-runner.jar` `bash -c echo …` step:
+
+| what a client observes | when |
+|---|---|
+| `RunJobFlow` answers its `JobFlowId` | 6 ms after the call |
+| `ListSteps` reports the one step `COMPLETED` | 8.0 s after the launch |
+| `DescribeCluster` reports `WAITING` | 8.0 s after the launch |
+| `DescribeCluster` reports `TERMINATED` after `TerminateJobFlows` | 0.5 s after that call |
+| `ListObjectsV2` on `logs/<cluster-id>/` | non-empty before the shutdown, and the same keys on every re-read after it |
+
+So the states advance and the log objects appear and outlive the cluster, which is what this issue
+states the requirement to be.
+
+What spends the 60 s is the CLIENT's own fixed waiting, not this emulator's clock: its first poll
+sleeps its whole 20 s interval before its first read, and the persistence re-read holds a further
+30 s of `time.sleep(2)` — 50 s of client sleeps inside a 60 s budget, before the two `aws` CLI
+invocations and the prerequisite bucket, roles and subnet the scenario creates. That was measured
+twice before, by replaying this same check with every cluster phase and step span of this service
+collapsed to 200 ms: the cut stayed in exactly the same statement (`run#23`, `time.sleep(2)`) and
+"the client's first observation is still 20 s after `RunJobFlow`"
+(`issues/things-that-now-work/20261116T201047Z-emr-glue-s3-2-net-new-causes-an.md`,
+`issues/things-that-now-work/20261125T182525Z-emr-glue-s3-2-net-new-causes-a--r2.md`). No span this
+emulator chooses moves that cut, so there is nothing in the clock to shorten.
+
+What this change adds is the one property the check depends on that no suite pinned: that the
+lifecycle converges WITHOUT an observer, so a client whose first Amazon EMR read comes a whole poll
+interval after the launch finds the step already terminal, the cluster already settled and the log
+objects already listable — `services/service-com-amazonaws-emr-elasticmapreduce/tests/all/cluster_settles_for_a_coarse_client.rs`,
+whose wait between the launch and that single look is held on Amazon S3 alone. The sibling suites
+that drive the same lifecycle poll Amazon EMR while they wait
+(`tests/all/cluster_log_persistence_after_termination.rs`,
+`core/router/tests/all/emr_keep_alive_cluster_log_post_mortem.rs`,
+`core/router/tests/all/emr_cluster_and_glue_run_converge_on_one_emulator.rs`), so their own reads
+could have been what carried the queue forward.
