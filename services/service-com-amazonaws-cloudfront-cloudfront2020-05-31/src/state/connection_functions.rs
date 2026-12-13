@@ -32,7 +32,7 @@ use crate::ops::types::{
 };
 
 use super::{
-    ComAmazonawsCloudfrontCloudfront20200531State, TagSet, MAX_FUNCTIONS,
+    wire_timestamp, ComAmazonawsCloudfrontCloudfront20200531State, TagSet, MAX_FUNCTIONS,
     MAX_FUNCTION_CODE_BYTES, MAX_KEY_VALUE_STORE_ASSOCIATIONS, PROPAGATION_DELAY,
 };
 
@@ -176,8 +176,8 @@ impl StoredConnectionFunctionStage {
             connection_function_arn: arn.to_string(),
             status: self.status.clone(),
             stage: self.stage.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_time),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            created_time: wire_timestamp(self.created_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
         }
     }
 }

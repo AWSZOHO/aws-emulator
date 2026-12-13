@@ -25,8 +25,8 @@ use crate::ops::types::{
 };
 
 use super::{
-    items_len, quantity_disagreement, ComAmazonawsCloudfrontCloudfront20200531State,
-    StoredKeyValueStore, TagSet,
+    items_len, quantity_disagreement, wire_timestamp,
+    ComAmazonawsCloudfrontCloudfront20200531State, StoredKeyValueStore, TagSet,
 };
 
 /// `FunctionMetadata$Stage` for the stage a function is created in — "When you create a
@@ -175,8 +175,8 @@ impl StoredFunctionStage {
             function_metadata: FunctionMetadata {
                 function_arn: arn.to_string(),
                 stage: Some(self.stage.clone()),
-                created_time: Some(::aws_smithy_types::DateTime::from(self.created_time)),
-                last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+                created_time: Some(wire_timestamp(self.created_time)),
+                last_modified_time: wire_timestamp(self.last_modified_time),
             },
         }
     }

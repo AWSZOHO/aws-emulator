@@ -264,7 +264,7 @@ impl StoredTrustStore {
             name: Some(self.name.clone()),
             status: Some(self.status.clone()),
             number_of_ca_certificates: Some(self.number_of_ca_certificates),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_time)),
+            last_modified_time: Some(wire_timestamp(self.last_modified_time)),
             reason: None,
             use_client_certificate_ocsp_endpoint: Some(self.use_client_certificate_ocsp_endpoint),
         }
@@ -285,7 +285,7 @@ impl StoredTrustStore {
             name: self.name.clone(),
             status: self.status.clone(),
             number_of_ca_certificates: self.number_of_ca_certificates,
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             reason: None,
             e_tag: self.etag.clone(),
         }

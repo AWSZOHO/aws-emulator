@@ -450,8 +450,8 @@ impl StoredVpcOrigin {
             arn: self.arn.clone(),
             account_id: Some(::engine::emulator_account_id().to_string()),
             status: self.status.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_time),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            created_time: wire_timestamp(self.created_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             vpc_origin_endpoint_config: self.endpoint_config.clone(),
         }
     }
@@ -470,8 +470,8 @@ impl StoredVpcOrigin {
             id: self.id.clone(),
             name: self.endpoint_config.name.clone(),
             status: self.status.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_time),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            created_time: wire_timestamp(self.created_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             arn: self.arn.clone(),
             account_id: Some(::engine::emulator_account_id().to_string()),
             origin_endpoint_arn: self.endpoint_config.arn.clone(),

@@ -1755,7 +1755,7 @@ impl StoredStreamingDistribution {
             id: self.id.clone(),
             arn: self.arn.clone(),
             status: self.status.clone(),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_time)),
+            last_modified_time: Some(wire_timestamp(self.last_modified_time)),
             domain_name: self.domain_name.clone(),
             active_trusted_signers: self.active_trusted_signers(),
             streaming_distribution_config: self.config.clone(),
@@ -1775,7 +1775,7 @@ impl StoredStreamingDistribution {
             id: self.id.clone(),
             arn: self.arn.clone(),
             status: self.status.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             domain_name: self.domain_name.clone(),
             s3_origin: config.s3_origin.clone(),
             aliases: config.aliases.clone().unwrap_or_default(),
@@ -1905,7 +1905,7 @@ impl StoredKeyValueStore {
             comment: self.comment.clone(),
             arn: self.arn.clone(),
             status: Some(self.status.clone()),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
         }
     }
 }
@@ -2011,7 +2011,7 @@ impl StoredAnycastIpList {
             ipam_config: self.to_ipam_config(),
             anycast_ips: anycast_ips_of(&self.anycast_ip_hosts, &self.ip_address_type),
             ip_count: self.ip_count,
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
         }
     }
 
@@ -2028,7 +2028,7 @@ impl StoredAnycastIpList {
             status: self.status.clone(),
             arn: self.arn.clone(),
             ip_count: self.ip_count,
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             ip_address_type: Some(self.ip_address_type.clone()),
             e_tag: Some(self.etag.clone()),
             ipam_config: self.to_ipam_config(),
@@ -2074,7 +2074,7 @@ impl StoredContinuousDeploymentPolicy {
     pub fn to_policy(&self) -> ContinuousDeploymentPolicy {
         ContinuousDeploymentPolicy {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             continuous_deployment_policy_config: self.config.clone(),
         }
     }
@@ -2182,10 +2182,8 @@ impl StoredConnectionGroup {
             id: Some(self.id.clone()),
             name: Some(self.name.clone()),
             arn: Some(self.arn.clone()),
-            created_time: Some(::aws_smithy_types::DateTime::from(self.created_time)),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(
-                self.last_modified_time,
-            )),
+            created_time: Some(wire_timestamp(self.created_time)),
+            last_modified_time: Some(wire_timestamp(self.last_modified_time)),
             tags: Some(self.to_tags()),
             ipv6_enabled: Some(self.ipv6_enabled),
             routing_endpoint: Some(self.routing_endpoint.clone()),
@@ -2217,8 +2215,8 @@ impl StoredConnectionGroup {
             name: self.name.clone(),
             arn: self.arn.clone(),
             routing_endpoint: self.routing_endpoint.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_time),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            created_time: wire_timestamp(self.created_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             e_tag: self.etag.clone(),
             anycast_ip_list_id: self.anycast_ip_list_id.clone(),
             enabled: Some(self.enabled),
@@ -2422,10 +2420,8 @@ impl StoredDistributionTenant {
             // than an empty list the request never described.
             parameters: (!self.parameters.is_empty()).then(|| self.parameters.clone()),
             connection_group_id: Some(self.connection_group_id.clone()),
-            created_time: Some(::aws_smithy_types::DateTime::from(self.created_time)),
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(
-                self.last_modified_time,
-            )),
+            created_time: Some(wire_timestamp(self.created_time)),
+            last_modified_time: Some(wire_timestamp(self.last_modified_time)),
             enabled: Some(self.enabled),
             status: Some(self.status.clone()),
         }
@@ -2449,8 +2445,8 @@ impl StoredDistributionTenant {
             domains,
             connection_group_id: Some(self.connection_group_id.clone()),
             customizations: self.customizations.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_time),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            created_time: wire_timestamp(self.created_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             e_tag: self.etag.clone(),
             enabled: Some(self.enabled),
             status: Some(self.status.clone()),
@@ -2781,7 +2777,7 @@ impl StoredResponseHeadersPolicy {
     pub fn to_response_headers_policy(&self) -> ResponseHeadersPolicy {
         ResponseHeadersPolicy {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             response_headers_policy_config: self.config.clone(),
         }
     }
@@ -2923,7 +2919,7 @@ impl StoredOriginRequestPolicy {
     pub fn to_origin_request_policy(&self) -> OriginRequestPolicy {
         OriginRequestPolicy {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             origin_request_policy_config: self.config.clone(),
         }
     }
@@ -2962,7 +2958,7 @@ impl StoredCachePolicy {
     pub fn to_cache_policy(&self) -> CachePolicy {
         CachePolicy {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             cache_policy_config: self.config.clone(),
         }
     }
@@ -4049,7 +4045,7 @@ impl StoredPublicKey {
     pub fn to_public_key(&self) -> PublicKey {
         PublicKey {
             id: self.id.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_time),
+            created_time: wire_timestamp(self.created_time),
             public_key_config: self.config.clone(),
         }
     }
@@ -4064,7 +4060,7 @@ impl StoredPublicKey {
         PublicKeySummary {
             id: self.id.clone(),
             name: self.config.name.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_time),
+            created_time: wire_timestamp(self.created_time),
             encoded_key: self.config.encoded_key.clone(),
             comment: self.config.comment.clone(),
         }
@@ -4107,7 +4103,7 @@ impl StoredKeyGroup {
     pub fn to_key_group(&self) -> KeyGroup {
         KeyGroup {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             key_group_config: self.config.clone(),
         }
     }
@@ -4150,7 +4146,7 @@ impl StoredFieldLevelEncryptionProfile {
     pub fn to_profile(&self) -> FieldLevelEncryptionProfile {
         FieldLevelEncryptionProfile {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             field_level_encryption_profile_config: self.config.clone(),
         }
     }
@@ -4164,7 +4160,7 @@ impl StoredFieldLevelEncryptionProfile {
     pub fn to_summary(&self) -> FieldLevelEncryptionProfileSummary {
         FieldLevelEncryptionProfileSummary {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             name: self.config.name.clone(),
             encryption_entities: self.config.encryption_entities.clone(),
             comment: self.config.comment.clone(),
@@ -4211,7 +4207,7 @@ impl StoredFieldLevelEncryptionConfig {
     pub fn to_field_level_encryption(&self) -> FieldLevelEncryption {
         FieldLevelEncryption {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             field_level_encryption_config: self.config.clone(),
         }
     }
@@ -4226,7 +4222,7 @@ impl StoredFieldLevelEncryptionConfig {
     pub fn to_summary(&self) -> FieldLevelEncryptionSummary {
         FieldLevelEncryptionSummary {
             id: self.id.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             comment: self.config.comment.clone(),
             query_arg_profile_config: self.config.query_arg_profile_config.clone(),
             content_type_profile_config: self.config.content_type_profile_config.clone(),
@@ -4650,4 +4646,10 @@ pub use origin_groups::*;
 /// name reachable as `crate::state::<name>`.
 mod response_headers_policy_header_lists;
 pub use response_headers_policy_header_lists::*;
+
+/// The ONE conversion of a stored instant into the modelled timestamp a response reports, at
+/// the resolution this service publishes one in. A SUBMODULE for the same reason [`functions`]
+/// is one; `pub use` keeps every name reachable as `crate::state::<name>`.
+mod wire_timestamps;
+pub use wire_timestamps::*;
 

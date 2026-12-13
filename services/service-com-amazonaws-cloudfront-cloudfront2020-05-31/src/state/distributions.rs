@@ -264,7 +264,7 @@ impl StoredInvalidation {
         Invalidation {
             id: self.id.clone(),
             status: self.status.clone(),
-            create_time: ::aws_smithy_types::DateTime::from(self.create_time),
+            create_time: wire_timestamp(self.create_time),
             invalidation_batch: self.batch.clone(),
         }
     }
@@ -282,7 +282,7 @@ impl StoredInvalidation {
     pub fn to_summary(&self) -> InvalidationSummary {
         InvalidationSummary {
             id: self.id.clone(),
-            create_time: ::aws_smithy_types::DateTime::from(self.create_time),
+            create_time: wire_timestamp(self.create_time),
             status: self.status.clone(),
         }
     }
@@ -745,7 +745,7 @@ impl StoredDistribution {
             id: self.id.clone(),
             arn: self.arn.clone(),
             status: self.status.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             in_progress_invalidation_batches: self.in_progress_invalidation_batches(),
             domain_name: self.reported_domain_name(),
             active_trusted_signers: Some(self.active_trusted_signers()),
@@ -888,7 +888,7 @@ impl StoredDistribution {
             // mutation handed back.
             e_tag: Some(self.etag.clone()),
             status: self.status.clone(),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_time),
+            last_modified_time: wire_timestamp(self.last_modified_time),
             domain_name: self.reported_domain_name(),
             aliases: config.aliases.clone().unwrap_or_default(),
             origins: config.origins.clone(),
