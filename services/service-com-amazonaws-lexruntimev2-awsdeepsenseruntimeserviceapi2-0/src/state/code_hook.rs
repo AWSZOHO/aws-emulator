@@ -54,7 +54,7 @@ use super::bot_model::{BotLocaleModel, CodeHookStep, HookRun};
 use super::nlu;
 use super::nlu::{INTENT_STATE_FAILED, INTENT_STATE_READY_FOR_FULFILLMENT};
 use super::{
-    headers, ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as RuntimeState,
+    headers, ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as RuntimeState, Session,
     SessionKey, Turn,
 };
 use crate::ops::types::{Intent, Message, SentimentResponse, SessionState};
@@ -554,11 +554,26 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     // on invokes the function even where that setting is not. A step the bot
     // configured nothing for is the dialog hook the intent itself enables.
     let step_invokes = step_invokes(step.as_ref(), dialog_hook);
+    let mut turn = turn;
+    // A step the bot USES with its invocation turned off is still a step the
+    // dialog takes: nothing ran at it, so nothing could have thrown, timed out or
+    // reported a failed intent, and the step came to the SUCCEEDED outcome — so
+    // the branch its own `postCodeHookSpecification` authors for success is what
+    // follows it, response and next step alike
+    // ([`CodeHookStep::taken_without_a_function`]), exactly as it would had a
+    // silent function returned it.
+    if let Some(taken) = step
+        .as_ref()
+        .filter(|step| !step_invokes && step.taken_without_a_function())
+    {
+        pass.step = Some(taken.clone());
+        pass.run = HookRun::Succeeded;
+        turn = record_step_attributes(store, key, now, &taken.success_attributes, turn);
+    }
     if !step_invokes && !fulfillment_hook {
         return Ok((turn, pass));
     }
 
-    let mut turn = turn;
     let step_label = step
         .as_ref()
         .and_then(|step| step.invocation_label.as_deref());
@@ -598,8 +613,14 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
                 spoke: false,
                 fulfillment_ran: false,
             };
+            // The next step the bot wired that outcome into is the step's too.
+            let moved_to = step
+                .as_ref()
+                .map(|step| step.timed_out_attributes().clone())
+                .unwrap_or_default();
+            let turn = record_timed_out(store, key, now, played, turn);
             return Ok((
-                record_timed_out(store, key, now, played, turn),
+                record_step_attributes(store, key, now, &moved_to, turn),
                 timed_out,
             ));
         };
@@ -638,8 +659,19 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
                 // ([`nlu::Conducted`]).
                 turn.conducted,
             ) {
-                turn = record_step(store, key, now, decided, reply.messages.is_some(), turn);
+                turn = record_step(store, key, now, model, decided, reply.messages.is_some(), turn);
             }
+        }
+        // The step the bot wired the OUTCOME of this run into, whose own
+        // `sessionAttributes` are what that step puts on the conversation. They
+        // are applied AFTER the reply, because the reply is the state the function
+        // answered with and this step is where the bot takes the dialog from it.
+        if let Some(moved_to) = pass
+            .step
+            .as_ref()
+            .map(|step| step.post_code_hook_attributes(pass.run).clone())
+        {
+            turn = record_step_attributes(store, key, now, &moved_to, turn);
         }
     }
 
@@ -961,6 +993,7 @@ fn record_step(
     store: &::engine::ServiceState<RuntimeState>,
     key: &SessionKey,
     now: SystemTime,
+    model: &BotLocaleModel,
     decided: nlu::DecidedStep,
     replied_messages: bool,
     turn: Turn,
@@ -978,6 +1011,9 @@ fn record_step(
         session.messages = decided.messages;
     }
     session.elicitation = decided.elicitation.clone();
+    // The step the engine decided may be the intent's own FULFILMENT, which is
+    // what activates the contexts the intent declares as its output contexts.
+    activate_fulfilled_contexts(session, model, now);
     // The step the conversation now stands on is the ENGINE's: the function that
     // delegated handed the dialog back, so the next turn is one Amazon Lex V2 has
     // a step of its own in mind for ([`nlu::Conducted`]).
@@ -994,6 +1030,92 @@ fn record_step(
         // The step is the engine's; what the turn REPORTS for the attributes is
         // whatever the pass that delegated to it left.
         request_attributes: turn.request_attributes,
+    }
+}
+
+/// ACTIVATE the output contexts of the intent the session now holds, where its
+/// dialog has reached that intent's FULFILMENT.
+///
+/// "Describes a session context that is activated when an intent is fulfilled"
+/// (`OutputContext`): the contexts belong to the INTENT, so what activates them
+/// is the state the intent is in ([`nlu::reached_fulfilment`]) and not who decided
+/// that state. The dialog engine's own fulfilling turn activates them where it
+/// decided the fulfilment
+/// ([`super::ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State::record_turn`]),
+/// and a code hook that answered with a fulfilled intent — the one door that can
+/// reach a state the engine never decided — activates the same contexts here, so
+/// the next turn's event and `sessionState` carry them whichever of the two
+/// fulfilled the intent.
+///
+/// They JOIN the contexts the conversation already holds
+/// ([`Session::activate_contexts`]), and an intent that declares none activates
+/// nothing. A context the session already holds LIVE is left exactly as it is:
+/// the fulfilment activated it once, and it runs down the budget it was activated
+/// on rather than starting a fresh one every time the turn is written again.
+fn activate_fulfilled_contexts(session: &mut Session, model: &BotLocaleModel, now: SystemTime) {
+    let Some(intent) = session.session_state.intent.as_ref() else {
+        return;
+    };
+    if !nlu::reached_fulfilment(intent.state.as_deref()) {
+        return;
+    }
+    let Some(authored) = model.intent(&intent.name) else {
+        return;
+    };
+    let live: Vec<String> = session
+        .live_contexts(now)
+        .into_iter()
+        .map(|context| context.name)
+        .collect();
+    let owed: Vec<_> = authored
+        .output_contexts
+        .iter()
+        .filter(|context| !live.contains(&context.name))
+        .cloned()
+        .collect();
+    if owed.is_empty() {
+        return;
+    }
+    session.activate_contexts(owed, now);
+}
+
+/// Put the `sessionAttributes` one authored next step declares on the stored
+/// session, and report the turn as it now stands.
+///
+/// A `DialogState` the bot wired an outcome into carries the "map of key/value
+/// pairs representing session-specific context information" that state holds, so
+/// taking that step puts those keys on the conversation. They are the BOT's own
+/// keys, written over whatever the conversation holds for them, and a key the
+/// step does not name is left exactly as it was: the step says what it sets, not
+/// what the session may keep — unlike the whole map a function answers with
+/// ([`super::Session::apply_code_hook_session_state`]), which IS the session's new
+/// map.
+fn record_step_attributes(
+    store: &::engine::ServiceState<RuntimeState>,
+    key: &SessionKey,
+    now: SystemTime,
+    attributes: &HashMap<String, String>,
+    turn: Turn,
+) -> Turn {
+    if attributes.is_empty() {
+        return turn;
+    }
+    let mut store = store.lock();
+    let Some(session) = store.sessions.get_mut(key) else {
+        return turn;
+    };
+    let mut held = session
+        .session_state
+        .session_attributes
+        .take()
+        .unwrap_or_default();
+    // The same fold a supplied map gets ([`super::merge_attributes`]), so the
+    // step's keys and a caller's cannot be written two different ways.
+    super::merge_attributes(&mut held, attributes.clone());
+    session.session_state.session_attributes = Some(held);
+    Turn {
+        session_state: session.visible_session_state(now),
+        ..turn
     }
 }
 
@@ -1167,11 +1289,7 @@ fn fulfilled_without_a_function(
     authored: &super::bot_model::ModelIntent,
     reached: Option<&str>,
 ) -> bool {
-    !authored.fulfillment_by_code_hook()
-        && matches!(
-            reached,
-            Some(nlu::INTENT_STATE_FULFILLED) | Some(INTENT_STATE_READY_FOR_FULFILLMENT)
-        )
+    !authored.fulfillment_by_code_hook() && nlu::reached_fulfilment(reached)
 }
 
 /// Is a dialog pass taken at `step`?
@@ -1330,6 +1448,10 @@ fn record_reply(
         };
         session.apply_code_hook_session_state(supplied, now);
     }
+    // A reply that carried the intent to its FULFILMENT activates what the intent
+    // declares as its output contexts, exactly as the dialog engine's own
+    // fulfilling turn does ([`activate_fulfilled_contexts`]).
+    activate_fulfilled_contexts(session, model, now);
     if let Some(messages) = reply.messages.clone() {
         session.messages = messages;
     }
@@ -1560,13 +1682,10 @@ fn code_hook_event(
         // one transcription and it is certain, and a turn whose input was speech
         // carries the reading the recogniser made with the confidence of that
         // reading. The slots of a transcription are the ones the turn resolved
-        // from it, and one reading of one input is one transcription, so the
-        // list holds no alternative.
-        "transcriptions": [{
-            "transcription": input.transcript,
-            "transcriptionConfidence": input.confidence,
-            "resolvedSlots": resolved_slots(&session_state),
-        }],
+        // from it, the context it resolved to is the intent that reading was
+        // understood as, and one reading of one input is one transcription, so
+        // the list holds no alternative.
+        "transcriptions": [transcription(&input, &session_state)],
     });
     // "Request-specific information passed between the client application and
     // Amazon Lex V2" (`RecognizeTextRequest$requestAttributes`), which the
@@ -1707,6 +1826,27 @@ fn proposed_next_state(session_state: &Value) -> Option<Value> {
         "dialogAction": session_state.get("dialogAction").cloned().unwrap_or(Value::Null),
         "intent": session_state.get("intent").cloned().unwrap_or(Value::Null),
     }))
+}
+
+/// ONE transcription of the turn's input, as the event's `transcriptions` list
+/// carries it: what was heard, how certain that reading is, the context it
+/// resolved to and the slots it resolved.
+///
+/// The `resolvedContext` of a reading is the INTENT it was understood as: a
+/// transcription is a candidate reading of the input, and what tells one reading
+/// from another is the dialog each resolves to, so the entry names the intent the
+/// turn is on for that reading beside the slots it filled. A reading that
+/// resolved to no intent at all carries no such context.
+fn transcription(input: &TurnInput<'_>, session_state: &Value) -> Value {
+    let mut transcription = json!({
+        "transcription": input.transcript,
+        "transcriptionConfidence": input.confidence,
+        "resolvedSlots": resolved_slots(session_state),
+    });
+    if let Some(intent) = session_state.pointer("/intent/name") {
+        transcription["resolvedContext"] = json!({"intent": intent});
+    }
+    transcription
 }
 
 /// The slots one transcription was interpreted as, read off the dialog state the
@@ -1968,11 +2108,15 @@ mod tests {
     /// with for a step the bot wrote no response on.
     fn step(enabled: bool, label: Option<&str>) -> CodeHookStep {
         CodeHookStep {
+            active: true,
             enabled,
             invocation_label: label.map(str::to_string),
             success_messages: Vec::new(),
             failure_messages: Vec::new(),
             timeout_messages: Vec::new(),
+            success_attributes: HashMap::new(),
+            failure_attributes: HashMap::new(),
+            timeout_attributes: HashMap::new(),
         }
     }
 

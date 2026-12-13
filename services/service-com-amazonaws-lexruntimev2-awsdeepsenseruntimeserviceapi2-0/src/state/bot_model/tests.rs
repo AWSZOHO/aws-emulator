@@ -162,20 +162,34 @@ fn authored_message(text: &str) -> Message {
 #[test]
 fn the_branch_a_step_plays_follows_the_run_and_not_the_dialog() {
     let step = CodeHookStep {
+        active: true,
         enabled: true,
         invocation_label: Some("validate".to_string()),
         success_messages: vec![authored_message("validated")],
         failure_messages: vec![authored_message("could not validate")],
         timeout_messages: vec![authored_message("took too long to validate")],
+        success_attributes: HashMap::from([("path".to_string(), "success".to_string())]),
+        failure_attributes: HashMap::from([("path".to_string(), "failure".to_string())]),
+        timeout_attributes: HashMap::from([("path".to_string(), "timeout".to_string())]),
     };
     // The rows span the two outcomes a run that ANSWERED reaches, each against a
     // step that authored every response and against one that authored none.
-    let rows: [(&str, HookRun, &str); 2] = [
-        ("a run that left the dialog standing", HookRun::Succeeded, "validated"),
-        ("a run that left the intent failed", HookRun::Failed, "could not validate"),
+    let rows: [(&str, HookRun, &str, &str); 2] = [
+        (
+            "a run that left the dialog standing",
+            HookRun::Succeeded,
+            "validated",
+            "success",
+        ),
+        (
+            "a run that left the intent failed",
+            HookRun::Failed,
+            "could not validate",
+            "failure",
+        ),
     ];
 
-    for (case, run, expected) in rows {
+    for (case, run, expected, moved_to) in rows {
         let played: Vec<String> = step
             .post_code_hook_messages(run)
             .iter()
@@ -185,6 +199,14 @@ fn the_branch_a_step_plays_follows_the_run_and_not_the_dialog() {
             played,
             vec![expected.to_string()],
             "case {case:?}: expected the branch {expected:?}, got {played:?}"
+        );
+        // The NEXT STEP the bot wired that same outcome into is read off the same
+        // branch: its `sessionAttributes` are what the step puts on the session.
+        assert_eq!(
+            step.post_code_hook_attributes(run).get("path").map(String::as_str),
+            Some(moved_to),
+            "case {case:?}: expected the branch's own next step {moved_to:?}, got {:?}",
+            step.post_code_hook_attributes(run)
         );
 
         // A step the bot authored no response on plays nothing for either run:
@@ -199,6 +221,47 @@ fn the_branch_a_step_plays_follows_the_run_and_not_the_dialog() {
             silent.post_code_hook_messages(run).is_empty(),
             "case {case:?}: a step with no authored response must play nothing, got {:?}",
             silent.post_code_hook_messages(run)
+        );
+    }
+
+    // A run nothing came back from takes the TIMEOUT branch, and a step that
+    // authored no timeout next step takes the failure one, exactly as its
+    // messages do.
+    assert_eq!(
+        step.timed_out_attributes().get("path").map(String::as_str),
+        Some("timeout"),
+        "a run that timed out takes the timeout branch's next step, got {:?}",
+        step.timed_out_attributes()
+    );
+    let untimed = CodeHookStep {
+        timeout_attributes: HashMap::new(),
+        ..step.clone()
+    };
+    assert_eq!(
+        untimed.timed_out_attributes().get("path").map(String::as_str),
+        Some("failure"),
+        "with no timeout next step authored the failure branch's is taken, got {:?}",
+        untimed.timed_out_attributes()
+    );
+
+    // The two flags of one setting say different things: a step the bot USES with
+    // its invocation turned off is taken without a function, while a step that is
+    // not active is no step of the dialog at all.
+    let rows: [(&str, bool, bool, bool); 3] = [
+        ("a step that invokes its function", true, true, false),
+        ("a step used with the invocation turned off", true, false, true),
+        ("a step the bot turned off", false, false, false),
+    ];
+    for (case, active, enabled, taken) in rows {
+        let step = CodeHookStep {
+            active,
+            enabled,
+            ..step.clone()
+        };
+        assert_eq!(
+            step.taken_without_a_function(),
+            taken,
+            "case {case:?}: expected taken_without_a_function {taken}"
         );
     }
 }

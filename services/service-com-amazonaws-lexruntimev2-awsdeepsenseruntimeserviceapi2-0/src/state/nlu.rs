@@ -364,17 +364,36 @@ pub fn interpret(
 /// The contexts a turn ACTIVATES, read off the intent it ended on.
 ///
 /// An `OutputContext` "describes a session context that is activated when an
-/// intent is FULFILLED", so an intent the dialog left in any other state
-/// activates nothing: a dialog still in progress, one waiting for its caller to
-/// fulfil the intent, and one that failed have not fulfilled it.
+/// intent is FULFILLED", so what activates them is the intent's dialog reaching
+/// its fulfilment ([`reached_fulfilment`]): a dialog still in progress and one
+/// that failed have not fulfilled it and activate nothing.
 fn activated_contexts(model: &BotLocaleModel, intent: &Intent) -> Vec<ActiveContext> {
-    if intent.state.as_deref() != Some(INTENT_STATE_FULFILLED) {
+    if !reached_fulfilment(intent.state.as_deref()) {
         return Vec::new();
     }
     model
         .intent(&intent.name)
         .map(|authored| authored.output_contexts.clone())
         .unwrap_or_default()
+}
+
+/// Has a dialog that reached this state carried its intent to its FULFILMENT?
+///
+/// `Intent$state` documents two states for it: "the bot has completed fulfillment
+/// of the intent" (`Fulfilled`), and "the bot has elicited all the slot values for
+/// the intent and is ready to fulfill the intent" (`ReadyForFulfillment`) — the
+/// end a dialog comes to when the fulfilment itself is not the bot's to perform.
+/// Both are the fulfilment the dialog reached, which is why the responses
+/// Amazon Lex V2 authors for a fulfilment are documented for the two together
+/// ("returned if the Lambda function completes successfully and the intent state
+/// is fulfilled or ready fulfillment", `RecognizeText`'s own documentation). A
+/// dialog still in progress has reached no fulfilment, and one that failed reached
+/// its end without fulfilling the intent.
+pub fn reached_fulfilment(intent_state: Option<&str>) -> bool {
+    matches!(
+        intent_state,
+        Some(INTENT_STATE_FULFILLED) | Some(INTENT_STATE_READY_FOR_FULFILLMENT)
+    )
 }
 
 /// The turn itself, before the sentiment of the utterance is stamped onto what
@@ -1156,9 +1175,12 @@ fn scalar_values(slot: &Slot) -> Vec<Value> {
 /// A single-valued slot holds the ONE value it was given: "when false, the slot
 /// returns only a single value" (`MultipleValuesSetting$allowMultipleValues`), so
 /// a slot shaped as a list of values keeps the first value of that list and is
-/// the single value it may hold, with no shape or list of several beside it. A
-/// multi-valued slot holds the values it was given as the list it is, every one
-/// of them a value of its own ([`filled_list`]).
+/// the single value it may hold, with no list of several beside it — under the
+/// shape a slot holding one value is reported with, "when the value is `Scalar`,
+/// it indicates that the `value` field contains a single value" (`Slot$shape`),
+/// whatever shape the writer gave it. A multi-valued slot holds the values it was
+/// given as the list it is, every one of them a value of its own
+/// ([`filled_list`]).
 pub(crate) fn under_arity(authored: &ModelSlot, slot: Slot) -> Slot {
     let mut values = scalar_values(&slot);
     if authored.allow_multiple_values {
@@ -1179,10 +1201,8 @@ pub(crate) fn under_arity(authored: &ModelSlot, slot: Slot) -> Slot {
     }
     match values.into_iter().next() {
         Some(value) => Slot {
-            value: Some(value),
-            shape: None,
-            values: None,
             sub_slots: slot.sub_slots,
+            ..filled(value)
         },
         // A slot whose value is a composite's sub slots holds no value of its
         // own to keep, so it stands as it was given.

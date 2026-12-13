@@ -567,7 +567,8 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
 
         // And what the TURN reports for the same two slots, read back through the session the
         // turn left behind: the hook answered the single-valued slot with a List, and what the
-        // bot authored for it is one value, so one value is what it holds.
+        // bot authored for it is one value, so one value — under the `Scalar` shape a slot
+        // holding one value is reported with — is what it holds.
         let read = dispatch(&router, "GET", &fixture.session_path(&session), "").await;
         assert_eq!(
             read.status, 200,
@@ -582,7 +583,7 @@ async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
                     base["shape"].clone(),
                     base["values"].clone(),
                 ),
-                (Some("rowboat"), Value::Null, Value::Null),
+                (Some("rowboat"), json!("Scalar"), Value::Null),
                 "case {case:?} at {door}: a List reply for a single-valued slot keeps the one \
                  value, got {base}"
             );

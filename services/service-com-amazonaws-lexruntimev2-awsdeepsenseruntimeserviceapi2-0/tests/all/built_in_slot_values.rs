@@ -9,10 +9,12 @@
 //! list of values that Amazon Lex V2 determines are possible resolutions for the
 //! user input. The first value matches the `interpretedValue`") and, in
 //! `Value$interpretedValue` ("the value that Amazon Lex V2 determines for the
-//! slot", modelled `@required`), the FIRST of those readings — and words that are
-//! no value of that type fill nothing, so the dialog goes on asking. A type whose
-//! values ARE the words leaves them standing. Whatever filled it, a slot Amazon
-//! Lex V2 filled carries `resolvedValues` — never an absent list.
+//! slot"), the reading the words SETTLE on — an AMBIGUOUS answer, one the type
+//! reads several ways, determines no value for the slot and answers with the
+//! candidates alone — and words that are no value of that type fill nothing, so
+//! the dialog goes on asking. A type whose values ARE the words leaves them
+//! standing. Whatever filled it, a slot Amazon Lex V2 filled carries
+//! `resolvedValues` — never an absent list.
 //!
 //! The rows span what the rule generalises over: which built-in type the slot
 //! names (one that normalizes a time, one that normalizes a number, one whose
@@ -53,9 +55,9 @@ const AMAZON_ALPHA_NUMERIC: &str = "AMAZON.AlphaNumeric";
 /// Does the slot's value carry `interpretedValue` AT ALL in the reported dialog
 /// state?
 ///
-/// The member is modelled `@required` and the member targets a `NonEmptyString`,
-/// so every value the runtime determines reports it — the single reading of what
-/// was said, or the first of the candidate resolutions — which is what a row here
+/// The member targets a `NonEmptyString`, so a value the runtime DETERMINED
+/// reports it — the single reading the words settle on — while an ambiguous
+/// reading determines none and reports no such member, which is what a row here
 /// pins beside the text of it.
 pub(crate) fn reports_interpreted_value(state: &Value) -> bool {
     state
@@ -64,13 +66,14 @@ pub(crate) fn reports_interpreted_value(state: &Value) -> bool {
 }
 
 /// One row: the case, the built-in type the slot names, the answer said for it,
-/// and what the slot must then hold — the interpreted value and the resolutions,
-/// or `None` for an answer that is no value of the type and so fills nothing.
+/// and what the slot must then hold — the interpreted value (`None` where the
+/// answer is ambiguous and the type determined none) and the resolutions, or
+/// `None` for an answer that is no value of the type and so fills nothing.
 struct Row {
     case: &'static str,
     slot_type: &'static str,
     said: &'static str,
-    due: Option<(&'static str, &'static [&'static str])>,
+    due: Option<(Option<&'static str>, &'static [&'static str])>,
 }
 
 /// Author a bot whose [`INTENT`] has one `Required` slot of `slot_type`, built so
@@ -176,8 +179,9 @@ pub(crate) async fn built_bot(emulator: &Emulator, bot_name: &str, slot_type: &s
 
 /// The slot's value as a (interpretedValue, originalValue, resolvedValues) triple
 /// read off a reported dialog state, or `None` for a slot holding nothing — "if a
-/// slot has not been filled, the value is null" (`Intent$slots`).
-pub(crate) fn slot_value(state: &Value) -> Option<(String, String, Vec<String>)> {
+/// slot has not been filled, the value is null" (`Intent$slots`). The interpreted
+/// value is itself optional: a reading the type did not settle determines none.
+pub(crate) fn slot_value(state: &Value) -> Option<(Option<String>, String, Vec<String>)> {
     let value = state.pointer(&format!("/intent/slots/{SLOT}/value"))?;
     if value.is_null() {
         return None;
@@ -199,13 +203,18 @@ pub(crate) fn slot_value(state: &Value) -> Option<(String, String, Vec<String>)>
                 .collect()
         })
         .unwrap_or_default();
-    Some((text("interpretedValue"), text("originalValue"), resolved))
+    let interpreted = value
+        .get("interpretedValue")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some((interpreted, text("originalValue"), resolved))
 }
 
 /// RULE: a built-in slot type that normalizes its values reports the normalized
-/// reading as the interpreted value, with the candidate readings beside it and the
-/// interpreted one first; one whose values are the words leaves them standing; and
-/// an answer the type cannot read fills nothing.
+/// reading as the interpreted value where the words settle on one, with the
+/// candidate readings beside it; an ambiguous answer determines no value and
+/// reports the candidates alone; one whose values are the words leaves them
+/// standing; and an answer the type cannot read fills nothing.
 #[tokio::test]
 async fn a_built_in_slot_type_interprets_what_was_said() {
     let rows: [Row; 13] = [
@@ -213,45 +222,45 @@ async fn a_built_in_slot_type_interprets_what_was_said() {
             case: "an afternoon time with its meridiem",
             slot_type: AMAZON_TIME,
             said: "3:30 pm",
-            due: Some(("15:30", &["15:30"])),
+            due: Some((Some("15:30"), &["15:30"])),
         },
         Row {
             case: "an hour with its meridiem",
             slot_type: AMAZON_TIME,
             said: "10 AM",
-            due: Some(("10:00", &["10:00"])),
+            due: Some((Some("10:00"), &["10:00"])),
         },
         Row {
             case: "the word for midday",
             slot_type: AMAZON_TIME,
             said: "noon",
-            due: Some(("12:00", &["12:00"])),
+            due: Some((Some("12:00"), &["12:00"])),
         },
         Row {
             // An hour with no meridiem is one the clock face reads two ways, so
-            // both readings stand and the first of them is the value reported.
+            // both readings stand and the type determined neither.
             case: "an hour the clock face reads two ways",
             slot_type: AMAZON_TIME,
             said: "7",
-            due: Some(("07:00", &["07:00", "19:00"])),
+            due: Some((None, &["07:00", "19:00"])),
         },
         Row {
             case: "a reading only the afternoon has",
             slot_type: AMAZON_TIME,
             said: "15:30",
-            due: Some(("15:30", &["15:30"])),
+            due: Some((Some("15:30"), &["15:30"])),
         },
         Row {
             case: "the first minute of the day",
             slot_type: AMAZON_TIME,
             said: "00:00",
-            due: Some(("00:00", &["00:00"])),
+            due: Some((Some("00:00"), &["00:00"])),
         },
         Row {
             case: "the last minute of the day",
             slot_type: AMAZON_TIME,
             said: "23:59",
-            due: Some(("23:59", &["23:59"])),
+            due: Some((Some("23:59"), &["23:59"])),
         },
         Row {
             case: "an hour past the clock",
@@ -269,13 +278,13 @@ async fn a_built_in_slot_type_interprets_what_was_said() {
             case: "digits",
             slot_type: AMAZON_NUMBER,
             said: "3",
-            due: Some(("3", &["3"])),
+            due: Some((Some("3"), &["3"])),
         },
         Row {
             case: "a spelled number",
             slot_type: AMAZON_NUMBER,
             said: "twenty one",
-            due: Some(("21", &["21"])),
+            due: Some((Some("21"), &["21"])),
         },
         Row {
             case: "words that name no number",
@@ -287,7 +296,7 @@ async fn a_built_in_slot_type_interprets_what_was_said() {
             case: "a type whose values are the words themselves",
             slot_type: AMAZON_ALPHA_NUMERIC,
             said: "A1B2",
-            due: Some(("A1B2", &["A1B2"])),
+            due: Some((Some("A1B2"), &["A1B2"])),
         },
     ];
 
@@ -333,23 +342,25 @@ async fn a_built_in_slot_type_interprets_what_was_said() {
             panic!("case {case:?}: {:?} must fill the slot, got {answered}", row.said)
         });
         assert_eq!(
-            (got_interpreted.as_str(), got_original.as_str()),
+            (got_interpreted.as_deref(), got_original.as_str()),
             (interpreted, row.said),
             "case {case:?}: expected the normalized reading beside the words the user \
              said, got {got:?}"
         );
-        // The member is `@required`, so every filled slot reports it, ambiguous
-        // readings included: it is the head of the resolutions.
-        assert!(
+        // A value is reported for the slot exactly where the words NAME one: an
+        // ambiguous reading determines none, and the candidates stand alone.
+        assert_eq!(
             reports_interpreted_value(state),
-            "case {case:?}: a filled slot reports the value determined for it, got {answered}"
+            interpreted.is_some(),
+            "case {case:?}: a value is determined exactly where the words name one, got \
+             {answered}"
         );
         let got_resolved_refs: Vec<&str> = got_resolved.iter().map(String::as_str).collect();
         assert_eq!(
             got_resolved_refs.as_slice(),
             resolved,
-            "case {case:?}: expected the resolutions {resolved:?} with the interpreted \
-             value first, got {got_resolved:?}"
+            "case {case:?}: expected the resolutions {resolved:?}, the interpreted value \
+             first where one was determined, got {got_resolved:?}"
         );
 
         // ROUND TRIP: the value is the session's, so the conversation reads back

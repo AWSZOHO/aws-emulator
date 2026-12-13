@@ -10,11 +10,12 @@
 //! list of values that Amazon Lex V2 determines are possible resolutions for the
 //! user input. The first value matches the `interpretedValue`").
 //! `Value$interpretedValue` is "the value that Amazon Lex V2 determines for the
-//! slot" and is modelled `@required`, so an hour that names its half of the day
-//! carries the single time it names, while one that does not is read two ways by
-//! the clock face: both readings are the resolutions, the morning one first, and
-//! that first reading is the value reported for the slot. Words that are no reading
-//! of the type fill nothing, so the dialog goes on asking.
+//! slot", so an hour that names its half of the day carries the single time it
+//! names, while one that does not is read two ways by the clock face: both
+//! readings are the resolutions, the morning one first, and the type has
+//! determined NO value for the slot, so nothing is reported as the one it
+//! determined. Words that are no reading of the type fill nothing, so the dialog
+//! goes on asking.
 //!
 //! The rows span what the rule generalises over: how the hour was written (digits,
 //! the English word for it), whether the words for the clock face are there and how
@@ -40,52 +41,52 @@ const AMAZON_TIME: &str = "AMAZON.Time";
 const UTTERANCE: &str = "book a table";
 
 /// One row: what was said for the slot, and the value the slot must then hold —
-/// the interpreted value (the FIRST of the resolutions, which is the one that
-/// member's documentation pairs with the head of the list) and the resolutions, or
-/// `None` for words that are no reading of the type.
+/// the interpreted value (`None` for an AMBIGUOUS reading, which determines no
+/// value for the slot) and the resolutions, or `None` for words that are no
+/// reading of the type.
 struct Row {
     case: &'static str,
     said: &'static str,
-    due: Option<(&'static str, &'static [&'static str])>,
+    due: Option<(Option<&'static str>, &'static [&'static str])>,
 }
 
 /// RULE: a clock reading said in words names the same time as one written in
-/// digits, and an hour that names no half of the day carries both readings of it,
-/// the first of them being the value determined for the slot.
+/// digits, and an hour that names no half of the day carries both readings of it
+/// with no value determined for the slot.
 #[tokio::test]
 async fn a_time_said_in_words_reads_as_the_times_it_names() {
     let rows: [Row; 7] = [
         Row {
             case: "an hour in digits with the words for the clock face",
             said: "10 o'clock",
-            due: Some(("10:00", &["10:00", "22:00"])),
+            due: Some((None, &["10:00", "22:00"])),
         },
         Row {
             case: "an hour named by its own word",
             said: "ten o'clock",
-            due: Some(("10:00", &["10:00", "22:00"])),
+            due: Some((None, &["10:00", "22:00"])),
         },
         Row {
             case: "the same reading written in another case",
             said: "Ten O'Clock",
-            due: Some(("10:00", &["10:00", "22:00"])),
+            due: Some((None, &["10:00", "22:00"])),
         },
         Row {
             case: "the clock face written without the apostrophe",
             said: "8 oclock",
-            due: Some(("08:00", &["08:00", "20:00"])),
+            due: Some((None, &["08:00", "20:00"])),
         },
         Row {
             case: "an hour named by its word with no clock face after it",
             said: "eleven",
-            due: Some(("11:00", &["11:00", "23:00"])),
+            due: Some((None, &["11:00", "23:00"])),
         },
         Row {
             // The meridiem names the half of the day, so there is one reading and
             // it is the value Amazon Lex V2 determined.
             case: "a worded hour whose meridiem names its half of the day",
             said: "ten o'clock pm",
-            due: Some(("22:00", &["22:00"])),
+            due: Some((Some("22:00"), &["22:00"])),
         },
         Row {
             case: "the words for the clock face with no hour before them",
@@ -133,23 +134,25 @@ async fn a_time_said_in_words_reads_as_the_times_it_names() {
             panic!("case {case:?}: {:?} must fill the slot, got {answered}", row.said)
         });
         assert_eq!(
-            (got_interpreted.as_str(), got_original.as_str()),
+            (got_interpreted.as_deref(), got_original.as_str()),
             (interpreted, row.said),
             "case {case:?}: expected the normalized reading beside the words the user \
              said, got {got:?}"
         );
-        // The member is `@required`, so every filled slot reports it, ambiguous
-        // readings included: it is the head of the resolutions.
-        assert!(
+        // A value is reported for the slot exactly where the words NAME one: an
+        // ambiguous reading determines none, and the candidates stand alone.
+        assert_eq!(
             reports_interpreted_value(state),
-            "case {case:?}: a filled slot reports the value determined for it, got {answered}"
+            interpreted.is_some(),
+            "case {case:?}: a value is determined exactly where the words name one, got \
+             {answered}"
         );
         let got_resolved_refs: Vec<&str> = got_resolved.iter().map(String::as_str).collect();
         assert_eq!(
             got_resolved_refs.as_slice(),
             resolved,
-            "case {case:?}: expected the resolutions {resolved:?} with the interpreted \
-             value first, got {got_resolved:?}"
+            "case {case:?}: expected the resolutions {resolved:?}, the interpreted value \
+             first where one was determined, got {got_resolved:?}"
         );
 
         // ROUND TRIP: the value is the session's, so the conversation reads back

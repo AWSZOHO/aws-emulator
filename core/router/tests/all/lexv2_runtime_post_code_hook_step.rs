@@ -23,6 +23,14 @@
 //!    value") carries that hook's label and the pass taken at its `elicitationCodeHook`
 //!    ("called when Amazon Lex doesn't capture a slot value") carries that one's, whichever
 //!    branch of the question triggered the invocation.
+//! 3. The branch is a STEP of the dialog and not only a response: the `<outcome>NextStep` the
+//!    bot wired that outcome into is a `DialogState`, whose `sessionAttributes` are the "map of
+//!    key/value pairs representing session-specific context information" it puts on the
+//!    conversation — so taking the branch writes those keys over whatever the session held for
+//!    them, beside everything else the turn left. A step the bot USES with
+//!    `enableCodeHookInvocation` turned off invokes nothing, so nothing could have thrown,
+//!    timed out or reported a failed intent: it takes its SUCCESS branch — response and next
+//!    step — without a function having run.
 //!
 //! Only these three services together can show any of it: the steps and their responses are
 //! records the control plane holds, the run is Lambda's, and the turn is the runtime's.
@@ -88,6 +96,20 @@ const CAPTURE_TIMEOUT: &str = "capture hook timed out";
 
 /// What the function says for itself on the row that has it speak.
 const HOOK_MESSAGE: &str = "the function spoke for itself";
+
+/// The session attribute every authored next step writes, so one key says which branch of
+/// which step the dialog last took.
+const PATH_ATTRIBUTE: &str = "path";
+
+/// The intent whose opening step the bot USES with its invocation turned off: it declares no
+/// slot, so one turn activates it, and nothing is invoked at that step.
+const UNINVOKED_INTENT: &str = "TrackParcel";
+/// See [`UNINVOKED_INTENT`].
+const UNINVOKED_UTTERANCE: &str = "track my parcel";
+/// The label on that step, which no function is handed because none runs.
+const UNINVOKED_LABEL: &str = "trackStart";
+/// The response its `postCodeHookSpecification` authors for a step that succeeded.
+const UNINVOKED_SUCCESS: &str = "tracking started";
 
 /// The stand-in the handler logs for a pass that carried NO label at all, which is how a row
 /// tells an absent label from a label whose value it did not expect.
@@ -174,11 +196,19 @@ fn prompt(text: &str, max_retries: u32) -> Value {
 }
 
 /// The `postCodeHookSpecification` authored on one step: all three branches, each with a
-/// distinguishable message, so what a turn plays says which branch it took.
-fn post_code_hook(success: &str, failure: &str, timeout: &str) -> Value {
+/// distinguishable message and — for the two outcomes a run that answered reaches — a next
+/// step whose `sessionAttributes` say which branch the dialog took, so what a turn plays and
+/// what it leaves on the session both say it.
+fn post_code_hook(success: &str, failure: &str, timeout: &str, path: &str) -> Value {
     json!({
         "successResponse": message(success),
+        "successNextStep": {
+            "sessionAttributes": {PATH_ATTRIBUTE: format!("{path}-success")},
+        },
         "failureResponse": message(failure),
+        "failureNextStep": {
+            "sessionAttributes": {PATH_ATTRIBUTE: format!("{path}-failure")},
+        },
         "timeoutResponse": message(timeout),
     })
 }
@@ -242,7 +272,7 @@ impl Fixture {
             "initialResponseSetting": {
                 "codeHook": dialog_code_hook(
                     OPENING_LABEL,
-                    post_code_hook(OPENING_SUCCESS, OPENING_FAILURE, OPENING_TIMEOUT),
+                    post_code_hook(OPENING_SUCCESS, OPENING_FAILURE, OPENING_TIMEOUT, "opening"),
                 ),
             },
         });
@@ -268,7 +298,12 @@ impl Fixture {
                     "slotCaptureSetting": {
                         "codeHook": dialog_code_hook(
                             CAPTURED_LABEL,
-                            post_code_hook(CAPTURE_SUCCESS, CAPTURE_FAILURE, CAPTURE_TIMEOUT),
+                            post_code_hook(
+                                CAPTURE_SUCCESS,
+                                CAPTURE_FAILURE,
+                                CAPTURE_TIMEOUT,
+                                "capture",
+                            ),
                         ),
                         "elicitationCodeHook": {
                             "enableCodeHookInvocation": true,
@@ -293,6 +328,37 @@ impl Fixture {
             "PUT",
             &format!("{intents}/{intent_id}"),
             &updated,
+            200,
+        )
+        .await;
+
+        // A second intent whose opening step the bot USES with the invocation turned off:
+        // "indicates whether a Lambda function should be invoked for the dialog"
+        // (`enableCodeHookInvocation`) is the only member that differs from the step above.
+        // It declares no slot, so one turn activates it and takes that step.
+        lex_ok(
+            router,
+            "CreateIntent TrackParcel",
+            "PUT",
+            &intents,
+            &json!({
+                "intentName": UNINVOKED_INTENT,
+                "sampleUtterances": [{"utterance": UNINVOKED_UTTERANCE}],
+                "dialogCodeHook": {"enabled": true},
+                "initialResponseSetting": {
+                    "codeHook": {
+                        "enableCodeHookInvocation": false,
+                        "active": true,
+                        "invocationLabel": UNINVOKED_LABEL,
+                        "postCodeHookSpecification": post_code_hook(
+                            UNINVOKED_SUCCESS,
+                            "tracking failed",
+                            "tracking timed out",
+                            "uninvoked",
+                        ),
+                    },
+                },
+            }),
             200,
         )
         .await;
@@ -544,6 +610,23 @@ async fn each_configured_step_carries_its_own_invocation_label() {
         "case {case:?}: expected the elicitation branch's own label, got {retried}"
     );
 
+    // EVERY answer that captures nothing is taken at that same step, while the prompt's
+    // `maxRetries` allows another ask: the branch is "called when Amazon Lex doesn't capture a
+    // slot value", which is a property of the answer and not of how many came before it.
+    let again = fixture
+        .say(&router, case, session, "pebbles", plain.clone())
+        .await;
+    assert_eq!(
+        passes(case, &again),
+        vec![
+            format!("DialogCodeHook:{OPENING_LABEL}"),
+            format!("DialogCodeHook:{RETRY_LABEL}"),
+            format!("DialogCodeHook:{RETRY_LABEL}"),
+        ],
+        "case {case:?}: expected a second pass at the elicitation step for a second answer \
+         that captured nothing, got {again}"
+    );
+
     // And an answer it CAN read is captured, which is the step the slot's `codeHook` labelled —
     // the branch "called after Amazon Lex successfully captures a slot value".
     let captured = fixture.say(&router, case, session, "4", plain).await;
@@ -552,9 +635,92 @@ async fn each_configured_step_carries_its_own_invocation_label() {
         vec![
             format!("DialogCodeHook:{OPENING_LABEL}"),
             format!("DialogCodeHook:{RETRY_LABEL}"),
+            format!("DialogCodeHook:{RETRY_LABEL}"),
             format!("DialogCodeHook:{CAPTURED_LABEL}"),
         ],
         "case {case:?}: expected the capture branch's own label, with no unlabelled pass \
          anywhere ({NO_LABEL} stands for one), got {captured}"
+    );
+}
+
+/// The `path` attribute a turn left on the session, or `None` where no step has written one.
+fn path(turn: &Value) -> Option<&str> {
+    turn["sessionState"]["sessionAttributes"][PATH_ATTRIBUTE].as_str()
+}
+
+/// RULE 3: the branch is a STEP the dialog takes, so the `sessionAttributes` its authored next
+/// step declares are put on the session — the success branch's for a run that left the dialog
+/// standing, the failure branch's for one that left the intent failed, each beside what the
+/// function's own reply left — and a step the bot uses with its invocation turned off takes
+/// its success branch with no function having run at all.
+#[tokio::test]
+async fn the_branch_the_outcome_reached_writes_its_next_steps_attributes() {
+    let router = build_router();
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
+        &router,
+        "lex-next-step-attributes",
+        HANDLER_SOURCE,
+    )
+    .await;
+    let fixture = Fixture::create(&router, &function).await;
+    let session = "next-step";
+    let plain = json!({});
+
+    // The opening step's run left the dialog standing, so the dialog moved to the step the
+    // bot wired SUCCESS into — and what the function itself answered with is still there.
+    let case = "the branch a run that left the dialog standing moved to";
+    let opened = fixture
+        .say(&router, case, session, UTTERANCE, plain.clone())
+        .await;
+    assert_eq!(
+        (path(&opened), passes(case, &opened).as_slice()),
+        (
+            Some("opening-success"),
+            [format!("DialogCodeHook:{OPENING_LABEL}")].as_slice(),
+        ),
+        "case {case:?}: expected the success branch's next step beside the function's own \
+         attributes, got {opened}"
+    );
+
+    // ROUND TRIP: the attributes are the session's, so a read reports the same ones.
+    let read = dispatch(&router, "GET", &fixture.session_path(session), "").await;
+    assert_eq!(
+        (read.status, read.body["sessionState"]["sessionAttributes"][PATH_ATTRIBUTE].as_str()),
+        (200, Some("opening-success")),
+        "case {case:?}: the stored session must hold the step's attributes, got {} {}",
+        read.status,
+        read.body
+    );
+
+    // An answer that captured the slot, whose run left the intent FAILED: the capture step's
+    // own failure branch is the step the dialog moved to, and its key replaces the one the
+    // opening step wrote.
+    let case = "the branch a run that left the intent failed moved to";
+    let failed = fixture
+        .say(&router, case, session, "4", json!({"fail": "1"}))
+        .await;
+    assert_eq!(
+        path(&failed),
+        Some("capture-failure"),
+        "case {case:?}: expected the failure branch of the step the pass was taken at, got \
+         {failed}"
+    );
+
+    // A step the bot USES with its invocation turned off: nothing ran, so nothing could have
+    // failed — the step took its success branch, response and next step alike, and the
+    // function was never invoked (it logs every pass it serves).
+    let case = "a step whose code-hook invocation the bot turned off";
+    let uninvoked = fixture
+        .say(&router, case, "uninvoked", UNINVOKED_UTTERANCE, plain)
+        .await;
+    assert_eq!(
+        (
+            path(&uninvoked),
+            uninvoked["sessionState"]["sessionAttributes"]["log"].as_str(),
+            said(&uninvoked).first().map(String::as_str),
+        ),
+        (Some("uninvoked-success"), None, Some(UNINVOKED_SUCCESS)),
+        "case {case:?}: expected the success path taken without the function, got \
+         {uninvoked}"
     );
 }

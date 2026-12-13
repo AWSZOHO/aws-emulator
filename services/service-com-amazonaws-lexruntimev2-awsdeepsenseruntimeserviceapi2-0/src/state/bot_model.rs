@@ -38,6 +38,7 @@ use crate::state::nlu::{
 };
 use crate::state::FALLBACK_INTENT;
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
+use std::collections::HashMap;
 
 /// The shapes the control plane authored a bot with, under one name so a reader
 /// can tell an authored shape from this service's own runtime shape of the same
@@ -460,14 +461,28 @@ pub struct ModelFulfillment {
 
 /// What the bot authored for the code hook of ONE step of the dialog.
 ///
-/// A step's setting says two things about the pass taken at it: WHETHER a
-/// function is invoked there at all — "indicates whether a Lambda function
-/// should be invoked for the dialog" (`enableCodeHookInvocation`) — and which
-/// step it is, as "a label that indicates the dialog step from which the dialog
-/// code hook is happening" (`invocationLabel`), which is the only thing that
-/// tells one function which of the bot's steps it is serving.
+/// A step's setting says three things about the pass taken at it: whether the
+/// step is USED at all — `active` "determines whether a dialog code hook is
+/// used" — whether a function is INVOKED there — "indicates whether a Lambda
+/// function should be invoked for the dialog" (`enableCodeHookInvocation`) — and
+/// which step it is, as "a label that indicates the dialog step from which the
+/// dialog code hook is happening" (`invocationLabel`), which is the only thing
+/// that tells one function which of the bot's steps it is serving.
+///
+/// Beside them it carries what the bot wired the OUTCOME of that step into: one
+/// response and one next step per outcome, which is what the
+/// `postCodeHookSpecification` required of every such setting holds.
 #[derive(Debug, Clone)]
 pub struct CodeHookStep {
+    /// Is this step USED — its `active` flag, which "determines whether a dialog
+    /// code hook is used"? A step the bot turned off is no step of the dialog at
+    /// all, so neither its function nor its outcome is reached. A setting that
+    /// carries no such flag (an elicitation code hook) is used.
+    pub active: bool,
+    /// Is a function INVOKED at this step — `enableCodeHookInvocation` on a step
+    /// the bot left active? A step that is used with the invocation turned off
+    /// takes its outcome without a function having run
+    /// ([`CodeHookStep::taken_without_a_function`]).
     pub enabled: bool,
     pub invocation_label: Option<String>,
     /// The messages the step's
@@ -482,6 +497,17 @@ pub struct CodeHookStep {
     /// inside the budget the turn allowed it. See
     /// [`ModelFulfillment::timeout_messages`].
     pub timeout_messages: Vec<Message>,
+    /// The `sessionAttributes` the step the bot wired a SUCCEEDED run into
+    /// declares: `postCodeHookSpecification.successNextStep` is a `DialogState`,
+    /// whose `sessionAttributes` are the "map of key/value pairs representing
+    /// session-specific context information" that step puts on the conversation.
+    /// Empty where the branch authors no next step, or a next step that declares
+    /// no attributes.
+    pub success_attributes: HashMap<String, String>,
+    /// The same, off `failureNextStep`. See [`CodeHookStep::success_attributes`].
+    pub failure_attributes: HashMap<String, String>,
+    /// The same, off `timeoutNextStep`. See [`CodeHookStep::success_attributes`].
+    pub timeout_attributes: HashMap<String, String>,
 }
 
 /// How the RUN of one code hook ended, which is what decides the branch of the
@@ -499,16 +525,35 @@ pub enum HookRun {
 
 impl CodeHookStep {
     /// A step the bot configured with no response of its own to play — an
-    /// elicitation code hook, whose setting carries only whether it is invoked
-    /// and the label it reports.
+    /// elicitation code hook, whose setting
+    /// (`ElicitationCodeHookInvocationSetting`) carries only whether it is
+    /// invoked and the label it reports, and so is a step the bot uses.
     fn unanswered(enabled: bool, invocation_label: Option<String>) -> Self {
         Self {
+            active: true,
             enabled,
             invocation_label,
             success_messages: Vec::new(),
             failure_messages: Vec::new(),
             timeout_messages: Vec::new(),
+            success_attributes: HashMap::new(),
+            failure_attributes: HashMap::new(),
+            timeout_attributes: HashMap::new(),
         }
+    }
+
+    /// Is this step one the dialog TAKES without invoking a function — a step the
+    /// bot left active with its invocation turned off?
+    ///
+    /// The two flags say different things: `active` "determines whether a dialog
+    /// code hook is used", so a step that is not active is not part of the dialog
+    /// at all, while `enableCodeHookInvocation` "indicates whether a Lambda
+    /// function should be invoked for the dialog" — a step the bot still takes,
+    /// with nothing invoked at it. Nothing ran there, so nothing could have
+    /// thrown, timed out or reported a failed intent, and the step came to the
+    /// SUCCEEDED outcome its own specification authors the success branch for.
+    pub fn taken_without_a_function(&self) -> bool {
+        self.active && !self.enabled
     }
 
     /// The messages the branch of this step's `postCodeHookSpecification` that
@@ -547,18 +592,44 @@ impl CodeHookStep {
         }
         self.timeout_messages.clone()
     }
+
+    /// The `sessionAttributes` the next step the bot wired this OUTCOME into
+    /// declares, read the same way as the messages it plays
+    /// ([`CodeHookStep::post_code_hook_messages`]): a run that left the intent
+    /// failed takes the failure branch's next step, and every other run that
+    /// answered takes the success branch's.
+    pub fn post_code_hook_attributes(&self, run: HookRun) -> &HashMap<String, String> {
+        match run {
+            HookRun::Succeeded => &self.success_attributes,
+            HookRun::Failed => &self.failure_attributes,
+        }
+    }
+
+    /// The `sessionAttributes` the next step a run that did not answer in time is
+    /// wired into declares — its `timeoutNextStep`, or the failure branch's where
+    /// the bot authored no timeout one, as [`CodeHookStep::timed_out_messages`]
+    /// reads the response.
+    pub fn timed_out_attributes(&self) -> &HashMap<String, String> {
+        if self.timeout_attributes.is_empty() {
+            return &self.failure_attributes;
+        }
+        &self.timeout_attributes
+    }
 }
 
-/// The step a `DialogCodeHookInvocationSetting` configures: whether a function is
-/// invoked there, the label it reports, and what the bot plays for the outcome of
-/// that run.
+/// The step a `DialogCodeHookInvocationSetting` configures: whether the step is
+/// used and whether a function is invoked there, the label it reports, and what
+/// the bot wired each outcome of that step into — the response it plays and the
+/// next step it takes.
 fn dialog_code_hook_step(hook: &authored::DialogCodeHookInvocationSetting) -> CodeHookStep {
     let specification = &hook.post_code_hook_specification;
     CodeHookStep {
-        // Two flags, both required of the setting and both about whether the
-        // function runs at this step: "indicates whether a Lambda function should
-        // be invoked for the dialog" (`enableCodeHookInvocation`) and "determines
-        // whether a dialog code hook is used" (`active`).
+        // Two flags, each about a different thing: "determines whether a dialog
+        // code hook is used" (`active`) says whether the step is part of the
+        // dialog at all, and "indicates whether a Lambda function should be
+        // invoked for the dialog" (`enableCodeHookInvocation`) whether a function
+        // runs at it ([`CodeHookStep::taken_without_a_function`]).
+        active: hook.active,
         enabled: hook.enable_code_hook_invocation && hook.active,
         invocation_label: hook.invocation_label.clone(),
         success_messages: specification
@@ -576,7 +647,24 @@ fn dialog_code_hook_step(hook: &authored::DialogCodeHookInvocationSetting) -> Co
             .as_ref()
             .map(|response| response_messages(&response.message_groups))
             .unwrap_or_default(),
+        success_attributes: next_step_attributes(specification.success_next_step.as_ref()),
+        failure_attributes: next_step_attributes(specification.failure_next_step.as_ref()),
+        timeout_attributes: next_step_attributes(specification.timeout_next_step.as_ref()),
     }
+}
+
+/// The `sessionAttributes` one authored next step declares.
+///
+/// A `DialogState` is "the current state of the conversation with the user" the
+/// bot moves to, and its `sessionAttributes` are the "map of key/value pairs
+/// representing session-specific context information" that state carries — so
+/// they are what the step puts on the conversation when the dialog takes it.
+/// Empty for a branch that authors no next step, and for a next step that
+/// declares no attributes.
+fn next_step_attributes(next_step: Option<&authored::DialogState>) -> HashMap<String, String> {
+    next_step
+        .and_then(|next_step| next_step.session_attributes.clone())
+        .unwrap_or_default()
 }
 
 impl ModelSlot {
@@ -754,15 +842,16 @@ fn folded(text: &str) -> String {
 /// meaning is that type's own ([`super::built_in_slot_types`]): a type that
 /// normalizes its values reports the reading it determined as the interpreted
 /// value with the candidate readings beside it — and, where the words name
-/// several readings, the first of those candidates is the one determined — and
-/// words it cannot read are no value of it, so the slot stays unfilled. A type
-/// whose values are the words themselves, and a slot that names no type at all,
-/// leave the answer as the user gave it.
+/// several readings, it determined none of them, so the candidates are reported
+/// with no interpreted value at all — and words it cannot read are no value of
+/// it, so the slot stays unfilled. A type whose values are the words themselves,
+/// and a slot that names no type at all, leave the answer as the user gave it.
 ///
 /// Whatever decided it, `resolvedValues` is never empty for a value this returns:
 /// "a list of values that Amazon Lex V2 determines are possible resolutions for
 /// the user input. The first value matches the `interpretedValue`"
-/// (`Value$resolvedValues`), and the interpreted value is its first entry.
+/// (`Value$resolvedValues`), and the interpreted value, where one was determined,
+/// is its first entry.
 pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
     let said = said.trim();
     if said.is_empty() {
@@ -772,7 +861,7 @@ pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
         if let Some(reading) = built_in_slot_types::interpret(built_in, said) {
             return Some(Value {
                 original_value: Some(said.to_string()),
-                interpreted_value: Some(reading.interpreted),
+                interpreted_value: reading.interpreted,
                 resolved_values: Some(reading.resolved),
             });
         }

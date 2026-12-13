@@ -12,9 +12,10 @@
 //! 1. Every event carries the TRANSCRIPTIONS of the input. A typed turn was heard
 //!    as exactly what was typed, so the list holds one entry, its
 //!    `transcriptionConfidence` is the top of the modelled range ("ranges between
-//!    0.00 and 1.00", `ConfidenceScore$score`), and its `resolvedSlots` are the
-//!    slots that reading filled — each with the `resolvedValues` the slot's own
-//!    value carries ("the first value matches the interpretedValue",
+//!    0.00 and 1.00", `ConfidenceScore$score`), its `resolvedContext` names the
+//!    intent that reading was understood as, and its `resolvedSlots` are the slots
+//!    that reading filled — each with the `resolvedValues` the slot's own value
+//!    carries ("the first value matches the interpretedValue",
 //!    `Value$resolvedValues`).
 //! 2. A pass taken at a step the bot LABELLED carries that label: "a label that
 //!    indicates the dialog step from which the dialog code hook is happening"
@@ -32,6 +33,11 @@
 //! 5. The `sessionAttributes` a reply carries ARE the session's new map: a key the
 //!    caller sent that the function did not return is dropped. A reply carrying no
 //!    map says nothing about them, so the stored ones stand.
+//! 6. The contexts an intent declares as its `outputContexts` are "activated when
+//!    an intent is fulfilled" (`OutputContext`), whoever fulfilled it: a reply that
+//!    hands back an intent in the `Fulfilled` state — a state the dialog engine
+//!    never decided for this turn — activates them, so the turn reports them and
+//!    the next turn's event is handed them.
 //!
 //! Only these three services together can show it: the event is the runtime's,
 //! the function's run is Lambda's, and the labelled steps belong to a record the
@@ -90,6 +96,14 @@ const CONTEXT_REFERENCE: &str = "r-42";
 /// (`ActiveContextTimeToLive$turnsToLive`, range 1..20).
 const CONTEXT_TURNS: i64 = 5;
 
+/// The context the INTENT declares as its own output context, which is activated
+/// when the intent is fulfilled rather than by anything the reply names.
+const OUTPUT_CONTEXT: &str = "stockChecked";
+/// The turn budget authored on it (`OutputContext$turnsToLive`, range 1..20).
+const OUTPUT_CONTEXT_TURNS: i64 = 3;
+/// The time budget authored on it (`OutputContext$timeToLiveInSeconds`).
+const OUTPUT_CONTEXT_SECONDS: i64 = 300;
+
 /// How long a wait for something another service's CLOCK owes keeps looking, and
 /// how often it looks again. Generous: every transition waited for here is due in
 /// well under a second, and each loop ends as soon as the condition holds.
@@ -109,8 +123,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// and across turns, because the attributes are the session's.
 ///
 /// Two request attributes steer it, so one function serves every row: `silent`
-/// returns a reply with no session attributes at all, and `activate` returns the
-/// active context the next turn must be handed.
+/// returns a reply with no session attributes at all, `activate` returns the
+/// active context the next turn must be handed, and `fulfil` hands the intent back
+/// in the state that completes it.
 const HANDLER_SOURCE: &str = r#"
 import json
 
@@ -122,9 +137,12 @@ def handler(event, context):
     stored = state.get("sessionAttributes") or {}
     entry = event["invocationSource"] + ":" + (event.get("invocationLabel") or "")
     log = stored.get("log", "")
+    returned = {"name": intent["name"]}
+    if requested.get("fulfil") == "1":
+        returned["state"] = "Fulfilled"
     reply = {
         "dialogAction": {"type": "Delegate"},
-        "intent": {"name": intent["name"]},
+        "intent": returned,
     }
     if requested.get("silent") != "1":
         reply["sessionAttributes"] = {
@@ -219,6 +237,13 @@ impl Fixture {
             "sampleUtterances": [{"utterance": UTTERANCE}],
             "dialogCodeHook": {"enabled": true},
             "fulfillmentCodeHook": {"enabled": true},
+            // "Describes a session context that is activated when an intent is
+            // fulfilled" (`OutputContext`), with the budgets it starts on.
+            "outputContexts": [{
+                "name": OUTPUT_CONTEXT,
+                "timeToLiveInSeconds": OUTPUT_CONTEXT_SECONDS,
+                "turnsToLive": OUTPUT_CONTEXT_TURNS,
+            }],
             "initialResponseSetting": {
                 "codeHook": {
                     "enableCodeHookInvocation": true,
@@ -476,10 +501,12 @@ async fn an_event_carries_its_transcription_step_label_and_canonical_content_typ
             heard[0]["transcription"].as_str(),
             heard[0]["transcriptionConfidence"].as_f64(),
             heard[0]["resolvedSlots"].as_object().map(serde_json::Map::len),
+            heard[0]["resolvedContext"]["intent"].as_str(),
         ),
-        (Some(UTTERANCE), Some(1.0), Some(0)),
-        "case {case:?}: expected the typed text at full confidence with no slot \
-         resolved from it yet, got {transcriptions}"
+        (Some(UTTERANCE), Some(1.0), Some(0), Some(INTENT)),
+        "case {case:?}: expected the typed text at full confidence, resolved to the \
+         intent it was understood as and with no slot resolved from it yet, got \
+         {transcriptions}"
     );
 
     // Turn two answers the prompt with words the slot's type cannot read, so
@@ -525,10 +552,12 @@ async fn an_event_carries_its_transcription_step_label_and_canonical_content_typ
                 .iter()
                 .filter_map(Value::as_str)
                 .collect::<Vec<&str>>()),
+            transcriptions[0]["resolvedContext"]["intent"].as_str(),
         ),
-        (Some("7"), Some(vec!["7"])),
+        (Some("7"), Some(vec!["7"]), Some(INTENT)),
         "case {case:?}: expected the transcription to carry the slot it resolved, with \
-         the interpreted value first among the resolutions, got {transcriptions}"
+         the interpreted value first among the resolutions and the intent it resolved \
+         to, got {transcriptions}"
     );
     assert_eq!(
         captured["sessionState"]["intent"]["slots"][SLOT]["value"]["resolvedValues"],
@@ -652,5 +681,85 @@ async fn a_reply_carries_its_contexts_forward_and_replaces_the_session_attribute
         silent["sessionState"]["sessionAttributes"], before,
         "case {case:?}: a reply carrying no map leaves the stored attributes alone, got \
          {silent}"
+    );
+}
+
+/// RULE 6: the contexts the INTENT declares are activated when that intent is
+/// fulfilled, whoever fulfilled it — so a reply that hands back a `Fulfilled`
+/// intent, a state the dialog engine never decided for a turn that still had a
+/// slot to elicit, activates them, the turn reports them and the next turn's event
+/// is handed them.
+#[tokio::test]
+async fn an_intents_output_contexts_are_activated_by_the_reply_that_fulfilled_it() {
+    let router = build_router();
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
+        &router,
+        "lex-event-output-contexts",
+        HANDLER_SOURCE,
+    )
+    .await;
+    let fixture = Fixture::create(&router, &function).await;
+    let session = "event-output-contexts";
+
+    // The turn the engine would have left eliciting the slot: the function hands
+    // the intent back FULFILLED instead, which is what activates the contexts the
+    // intent declares.
+    let case = "the turn whose reply fulfils the intent";
+    let fulfilled = turn(
+        &router,
+        &fixture,
+        session,
+        case,
+        UTTERANCE,
+        json!({"fulfil": "1"}),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (
+            fulfilled["sessionState"]["intent"]["state"].as_str(),
+            fulfilled["sessionState"]["activeContexts"][0]["name"].as_str(),
+            fulfilled["sessionState"]["activeContexts"][0]["timeToLive"]["turnsToLive"]
+                .as_i64(),
+            fulfilled["sessionState"]["activeContexts"][0]["timeToLive"]
+                ["timeToLiveInSeconds"]
+                .as_i64(),
+        ),
+        (
+            Some("Fulfilled"),
+            Some(OUTPUT_CONTEXT),
+            Some(OUTPUT_CONTEXT_TURNS),
+            Some(OUTPUT_CONTEXT_SECONDS),
+        ),
+        "case {case:?}: the intent's own output context must be active, on the budgets \
+         the bot authored for it, got {fulfilled}"
+    );
+
+    // ROUND TRIP: the contexts are the session's, so a read reports them too.
+    let read = dispatch(&router, "GET", &fixture.session_path(session), "").await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: the session must read back, got {} {:?}: {}",
+        read.status, read.error_code, read.raw_body
+    );
+    assert_eq!(
+        read.body["sessionState"]["activeContexts"][0]["name"].as_str(),
+        Some(OUTPUT_CONTEXT),
+        "case {case:?}: the stored session must hold the activated context, got {}",
+        read.body
+    );
+
+    // And the NEXT turn's event is handed it, with one of its turns spent.
+    let case = "the next turn, whose event carries the activated output context";
+    let next = turn(&router, &fixture, session, case, UTTERANCE, json!({}), None).await;
+    let contexts = echoed(case, &next, "contexts");
+    assert_eq!(
+        (
+            contexts[0]["name"].as_str(),
+            contexts[0]["timeToLive"]["turnsToLive"].as_i64(),
+        ),
+        (Some(OUTPUT_CONTEXT), Some(OUTPUT_CONTEXT_TURNS - 1)),
+        "case {case:?}: the hook must be handed the context the fulfilled intent \
+         activated, with one turn of its budget spent, got {contexts}"
     );
 }

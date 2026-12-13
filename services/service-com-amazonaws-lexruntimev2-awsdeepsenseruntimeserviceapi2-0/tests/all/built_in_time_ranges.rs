@@ -6,11 +6,12 @@
 //! `Value$resolvedValues` ("a list of values that Amazon Lex V2 determines are
 //! possible resolutions for the user input. The first value matches the
 //! `interpretedValue`") and, in `Value$interpretedValue` ("the value that Amazon
-//! Lex V2 determines for the slot", modelled `@required`), the first of them; for
-//! `AMAZON.Time` a reading that names a RANGE of the day rather than one time in
-//! it is normalized to the CODE published for that range, since a range names a
-//! span and there is nothing on the clock to report. Words that are no value of the
-//! type fill nothing, so the dialog goes on asking.
+//! Lex V2 determines for the slot"), the reading the words settle on — an
+//! ambiguous answer determines none; for `AMAZON.Time` a reading that names a
+//! RANGE of the day rather than one time in it is normalized to the CODE published
+//! for that range, since a range names a span and there is nothing on the clock to
+//! report. Words that are no value of the type fill nothing, so the dialog goes on
+//! asking.
 //!
 //! The rows span what the rule generalises over: which range was named (each of
 //! the four the type publishes, so the suite is not about the one the report
@@ -38,12 +39,13 @@ const AMAZON_TIME: &str = "AMAZON.Time";
 const UTTERANCE: &str = "book a table";
 
 /// One row: what was said for the slot, and the value the slot must then hold —
-/// the interpreted value and the resolutions, or `None` for words that are no
-/// value of the type.
+/// the interpreted value (`None` where the answer is ambiguous and the type
+/// determined none) and the resolutions, or `None` for words that are no value of
+/// the type.
 struct Row {
     case: &'static str,
     said: &'static str,
-    due: Option<(&'static str, &'static [&'static str])>,
+    due: Option<(Option<&'static str>, &'static [&'static str])>,
 }
 
 /// RULE: a time range is normalized to its published code, and the words a user
@@ -57,32 +59,32 @@ async fn a_time_range_resolves_to_the_code_published_for_it() {
         Row {
             case: "the morning range as a user says it",
             said: "in the morning",
-            due: Some(("MO", &["MO"])),
+            due: Some((Some("MO"), &["MO"])),
         },
         Row {
             case: "the morning range as the one word for it",
             said: "morning",
-            due: Some(("MO", &["MO"])),
+            due: Some((Some("MO"), &["MO"])),
         },
         Row {
             case: "the afternoon range",
             said: "this afternoon",
-            due: Some(("AF", &["AF"])),
+            due: Some((Some("AF"), &["AF"])),
         },
         Row {
             case: "the evening range",
             said: "in the evening",
-            due: Some(("EV", &["EV"])),
+            due: Some((Some("EV"), &["EV"])),
         },
         Row {
             case: "the night range",
             said: "at night",
-            due: Some(("NI", &["NI"])),
+            due: Some((Some("NI"), &["NI"])),
         },
         Row {
             case: "a range written in another case",
             said: "In The Morning",
-            due: Some(("MO", &["MO"])),
+            due: Some((Some("MO"), &["MO"])),
         },
         Row {
             // Words that are no value of the type at all: no range it publishes, and
@@ -96,14 +98,14 @@ async fn a_time_range_resolves_to_the_code_published_for_it() {
             // one time still reports that time.
             case: "a clock reading with its meridiem",
             said: "3:30 pm",
-            due: Some(("15:30", &["15:30"])),
+            due: Some((Some("15:30"), &["15:30"])),
         },
         Row {
             // An hour with no meridiem is one the clock face reads two ways, so
-            // both readings stand and the first of them is the value reported.
+            // both readings stand and the type determined neither.
             case: "an hour the clock face reads two ways",
             said: "7",
-            due: Some(("07:00", &["07:00", "19:00"])),
+            due: Some((None, &["07:00", "19:00"])),
         },
     ];
 
@@ -146,23 +148,25 @@ async fn a_time_range_resolves_to_the_code_published_for_it() {
             panic!("case {case:?}: {:?} must fill the slot, got {answered}", row.said)
         });
         assert_eq!(
-            (got_interpreted.as_str(), got_original.as_str()),
+            (got_interpreted.as_deref(), got_original.as_str()),
             (interpreted, row.said),
             "case {case:?}: expected the normalized reading beside the words the user said, \
              got {got:?}"
         );
-        // The member is `@required`, so every filled slot reports it, ambiguous
-        // readings included: it is the head of the resolutions.
-        assert!(
+        // A value is reported for the slot exactly where the words NAME one: an
+        // ambiguous reading determines none, and the candidates stand alone.
+        assert_eq!(
             reports_interpreted_value(state),
-            "case {case:?}: a filled slot reports the value determined for it, got {answered}"
+            interpreted.is_some(),
+            "case {case:?}: a value is determined exactly where the words name one, got \
+             {answered}"
         );
         let got_resolved_refs: Vec<&str> = got_resolved.iter().map(String::as_str).collect();
         assert_eq!(
             got_resolved_refs.as_slice(),
             resolved,
-            "case {case:?}: expected the resolutions {resolved:?} with the interpreted value \
-             first, got {got_resolved:?}"
+            "case {case:?}: expected the resolutions {resolved:?}, the interpreted value \
+             first where one was determined, got {got_resolved:?}"
         );
 
         // ROUND TRIP: the value is the session's, so the conversation reads back

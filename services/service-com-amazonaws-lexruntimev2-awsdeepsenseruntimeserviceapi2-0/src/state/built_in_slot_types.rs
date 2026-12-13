@@ -15,12 +15,12 @@
 //!   are `resolvedValues`, "a list of values that Amazon Lex V2 determines are
 //!   possible resolutions for the user input. The first value matches the
 //!   `interpretedValue`". `Value$interpretedValue` is "the value that Amazon Lex
-//!   V2 DETERMINES for the slot" and is modelled `@required`, so a reading always
-//!   carries one: the FIRST of the candidates, which is the single reading where
-//!   the words name one and the head of the list where they name several — the
-//!   one that member's own documentation pairs with that head. Words that are no
-//!   value of that type are no value at all, so the slot stays unfilled and the
-//!   dialog goes on asking;
+//!   V2 DETERMINES for the slot", so a reading the words SETTLE carries it and an
+//!   AMBIGUOUS one — words the type reads several ways — determines no value at
+//!   all: the type "returns the possible resolutions" and nothing is reported as
+//!   the one it determined, which is the whole difference between the two. Words
+//!   that are no value of that type are no value at all, so the slot stays
+//!   unfilled and the dialog goes on asking;
 //! * a type whose values ARE the words — a name, a city, free-form input — leaves
 //!   them standing, which is [`interpret`] answering `None` for it: there is
 //!   nothing to convert, so the words the user said are the value.
@@ -52,12 +52,14 @@ const MAX_SAID_CHARS: usize = 64;
 /// determined for the slot, and the candidate readings it determined it from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interpretation {
-    /// `Value$interpretedValue`, which is `resolved`'s FIRST entry: "the first
-    /// value matches the `interpretedValue`" (`Value$resolvedValues`), and the
-    /// member is modelled `@required`, so every reading carries one.
-    pub interpreted: String,
+    /// `Value$interpretedValue`, which is `resolved`'s FIRST entry where the
+    /// words name ONE reading: "the first value matches the `interpretedValue`"
+    /// (`Value$resolvedValues`). `None` where they name SEVERAL — the type then
+    /// "returns the possible resolutions" and has determined no value for the
+    /// slot, so the member is absent rather than carrying one of the candidates.
+    pub interpreted: Option<String>,
     /// `Value$resolvedValues`: every reading the words can name, the interpreted
-    /// one first.
+    /// one first where one was determined.
     pub resolved: Vec<String>,
 }
 
@@ -67,22 +69,26 @@ impl Interpretation {
     fn single(value: impl Into<String>) -> Self {
         let value = value.into();
         Self {
-            interpreted: value.clone(),
+            interpreted: Some(value.clone()),
             resolved: vec![value],
         }
     }
 
-    /// SEVERAL candidate readings, in the order the type ranks them: all of them
-    /// are the resolutions, and the FIRST is the value Amazon Lex V2 determined —
-    /// "the first value matches the `interpretedValue`", so the head of that list
-    /// is the value reported beside them. No reading at all is no value of the
-    /// type ([`interpret`] answering `None`).
+    /// The candidate readings of what was said, in the order the type ranks them:
+    /// all of them are the resolutions. ONE candidate is the reading the words
+    /// settle, and so the value Amazon Lex V2 determined; SEVERAL leave it
+    /// undetermined — the type "returns the possible resolutions" for words it
+    /// reads more than one way, and no one of them is the value it determined. No
+    /// reading at all is no value of the type ([`interpret`] answering `None`).
     fn ranked(values: Vec<String>) -> Option<Self> {
-        let interpreted = values.first()?.clone();
-        Some(Self {
-            interpreted,
-            resolved: values,
-        })
+        let [only] = values.as_slice() else {
+            values.first()?;
+            return Some(Self {
+                interpreted: None,
+                resolved: values,
+            });
+        };
+        Some(Self::single(only.clone()))
     }
 }
 
@@ -186,8 +192,9 @@ const RANGE_FILLERS: [&str; 7] = ["in", "at", "on", "for", "during", "the", "thi
 /// [`NAMED_TIMES`] — is the one time it names, and so the value determined for
 /// the slot. A clock reading that does not is ambiguous wherever the clock face
 /// allows two times, and then both are the resolutions it answers with — the
-/// morning one first, as the type's own example lists them — the first of which
-/// is the value determined for the slot.
+/// morning one first, as the type's own example lists them — and the type has
+/// determined no value for the slot, which is exactly the case
+/// [`Interpretation::ranked`] leaves `interpretedValue` absent for.
 ///
 /// The reading itself is read as a user says a time: the hour and the minutes in
 /// digits or as the English words for them, with the `o'clock` that names an hour
@@ -419,7 +426,9 @@ mod tests {
 
     #[test]
     fn a_time_reads_as_the_times_the_words_can_name() {
-        // (case, what was said, the resolutions due, interpreted value first)
+        // (case, what was said, the resolutions due; a reading the words settle
+        // is the one resolution and the value determined, and an ambiguous one
+        // determines none)
         let rows: [(&str, &str, &[&str]); 25] = [
             ("an afternoon time with its meridiem", "3:30 pm", &["15:30"]),
             ("an hour with its meridiem", "10 AM", &["10:00"]),
@@ -487,11 +496,15 @@ mod tests {
                 panic!("case {case:?}: {said:?} must read as {due:?}, got nothing")
             });
             let resolved: Vec<&str> = got.resolved.iter().map(String::as_str).collect();
-            // The value Amazon Lex V2 determined is the FIRST of the readings:
-            // "the first value matches the interpretedValue".
-            let interpreted = due[0];
+            // The value Amazon Lex V2 determined is the one reading the words
+            // SETTLE on; words the clock face reads two ways settle none, so the
+            // candidates stand alone.
+            let interpreted = match due {
+                [only] => Some(*only),
+                _ => None,
+            };
             assert_eq!(
-                (got.interpreted.as_str(), resolved.as_slice()),
+                (got.interpreted.as_deref(), resolved.as_slice()),
                 (interpreted, due),
                 "case {case:?}: expected the resolutions {due:?} with {interpreted:?} as the \
                  determined value, got {:?} / {resolved:?}",
@@ -501,13 +514,15 @@ mod tests {
     }
 
     /// RULE as an INVARIANT, over every written form the readings above accept:
-    /// a reading a normalizing built-in type makes always carries the value it
-    /// determined for the slot, and that value is the first of the candidate
-    /// resolutions — "the first value matches the `interpretedValue`"
-    /// (`Value$resolvedValues`), and `Value$interpretedValue` is modelled
-    /// `@required`, targeting a `NonEmptyString`.
+    /// a reading a normalizing built-in type makes carries the value it
+    /// determined for the slot exactly where the words name ONE resolution —
+    /// "the first value matches the `interpretedValue`" (`Value$resolvedValues`),
+    /// and that one value is the whole list — and determines none where they name
+    /// several, the type answering with "the possible resolutions" and no reading
+    /// among them that it settled on. A determined value is never empty: the
+    /// member targets a `NonEmptyString`.
     #[test]
-    fn every_reading_determines_the_first_of_its_resolutions() {
+    fn a_reading_determines_a_value_exactly_when_the_words_name_one() {
         // (the type a slot references, what was said): one answer per form — a
         // clock reading with and without a meridiem, a time named by a word, a
         // range, an hour the face reads two ways, and a number in digits and in
@@ -531,17 +546,26 @@ mod tests {
             let got = interpret(slot_type_id, said).unwrap_or_else(|| {
                 panic!("case {said:?} of {slot_type_id}: the type reads these words, got nothing")
             });
+            let settled = got.resolved.len() == 1;
             assert_eq!(
-                Some(got.interpreted.as_str()),
-                got.resolved.first().map(String::as_str),
-                "case {said:?} of {slot_type_id}: the determined value is the first of the \
-                 resolutions, got {got:?}"
+                got.interpreted.is_some(),
+                settled,
+                "case {said:?} of {slot_type_id}: a value is determined exactly where the \
+                 words name one resolution, got {got:?}"
             );
-            assert!(
-                !got.interpreted.is_empty(),
-                "case {said:?} of {slot_type_id}: the determined value targets a \
-                 NonEmptyString, got {got:?}"
-            );
+            if let Some(interpreted) = got.interpreted.as_deref() {
+                assert_eq!(
+                    Some(interpreted),
+                    got.resolved.first().map(String::as_str),
+                    "case {said:?} of {slot_type_id}: the determined value is the first of \
+                     the resolutions, got {got:?}"
+                );
+                assert!(
+                    !interpreted.is_empty(),
+                    "case {said:?} of {slot_type_id}: the determined value targets a \
+                     NonEmptyString, got {got:?}"
+                );
+            }
         }
     }
 

@@ -8,10 +8,11 @@
 //!
 //! RULE: a slot of a built-in type that NORMALIZES its values holds the reading
 //! that type makes of what was said — `Value$interpretedValue` is "the value that
-//! Amazon Lex V2 determines for the slot", which is the first of the candidate
-//! readings in `Value$resolvedValues` ("a list of values that Amazon Lex V2
-//! determines are possible resolutions for the user input. The first value matches
-//! the interpretedValue"), with the words themselves in `originalValue` — and for
+//! Amazon Lex V2 determines for the slot", which it determines where the words
+//! settle on ONE of the candidate readings in `Value$resolvedValues` ("a list of
+//! values that Amazon Lex V2 determines are possible resolutions for the user
+//! input. The first value matches the interpretedValue") and determines for none
+//! of several, with the words themselves in `originalValue` — and for
 //! `AMAZON.Time` an answer naming a RANGE of the day rather than one time in it is
 //! normalized to the code the type publishes for that range. An answer the type
 //! can read FILLS the slot, so a dialog with nothing left to elicit goes on to its
@@ -110,21 +111,22 @@ def handler(event, context):
 "#;
 
 /// One row: what was said for the slot, and the reading the type makes of it — the
-/// interpreted value and the resolutions — or `None` for words that are no value of
-/// the type.
+/// interpreted value (`None` where the words are ambiguous) and the resolutions — or
+/// `None` for words that are no value of the type.
 ///
-/// A reading the type determined SEVERAL candidates for carries the first of them as its
-/// interpreted value: `Value$interpretedValue` is `@required` `@length(min: 1)` and
+/// A reading the type determined SEVERAL candidates for carries NO interpreted value:
 /// `Value$resolvedValues` is "a list of values that Amazon Lex V2 determines are possible
-/// resolutions for the user input. The first value matches the `interpretedValue`" — the
-/// reading the runtime crate makes (`state::built_in_slot_types`, whose
-/// `built_in_time_words` and `built_in_slot_values` suites are the table for it), which
-/// this suite defers to for what a reading IS; what it adds is that such a value fills the
-/// slot and so reaches the fulfilment hook.
+/// resolutions for the user input. The first value matches the `interpretedValue`", and
+/// `Value$interpretedValue` is "the value that Amazon Lex V2 determines for the slot" —
+/// which it determined for none of several candidates. That is the reading the runtime
+/// crate makes (`state::built_in_slot_types`, whose `built_in_time_words` and
+/// `built_in_slot_values` suites are the table for it), which this suite defers to for what
+/// a reading IS; what it adds is that such a value fills the slot and so reaches the
+/// fulfilment hook.
 struct Row {
     case: &'static str,
     said: &'static str,
-    due: Option<(&'static str, &'static [&'static str])>,
+    due: Option<(Option<&'static str>, &'static [&'static str])>,
 }
 
 /// The whole emulator over ONE engine, as `core/router/src/lib.rs` assembles it.
@@ -385,42 +387,42 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
         Row {
             case: "the morning range as the one word for it",
             said: "morning",
-            due: Some(("MO", &["MO"])),
+            due: Some((Some("MO"), &["MO"])),
         },
         Row {
             case: "the morning range as a user says it",
             said: "in the morning",
-            due: Some(("MO", &["MO"])),
+            due: Some((Some("MO"), &["MO"])),
         },
         Row {
             case: "the afternoon range",
             said: "this afternoon",
-            due: Some(("AF", &["AF"])),
+            due: Some((Some("AF"), &["AF"])),
         },
         Row {
             case: "the evening range",
             said: "in the evening",
-            due: Some(("EV", &["EV"])),
+            due: Some((Some("EV"), &["EV"])),
         },
         Row {
             case: "the night range, written in another case",
             said: "At Night",
-            due: Some(("NI", &["NI"])),
+            due: Some((Some("NI"), &["NI"])),
         },
         Row {
             // A reading that names ONE time rather than a span: the slot holds the
             // clock reading, and the same fulfilment follows.
             case: "a clock reading with its meridiem",
             said: "3:30 pm",
-            due: Some(("15:30", &["15:30"])),
+            due: Some((Some("15:30"), &["15:30"])),
         },
         Row {
-            // Two readings of one clock face: both are candidates, and "the first value
-            // matches the `interpretedValue`" (`Value$resolvedValues`), so that is the
-            // value the turn determined and the fulfilment pass follows all the same.
+            // Two readings of one clock face: both are candidates and the type
+            // determined neither, so the slot is filled with the candidates alone and
+            // the fulfilment pass follows all the same.
             case: "an hour the clock face reads two ways",
             said: "7",
-            due: Some(("07:00", &["07:00", "19:00"])),
+            due: Some((None, &["07:00", "19:00"])),
         },
         Row {
             // No range the type publishes, and nothing on the clock either.
@@ -504,15 +506,15 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
             panic!("case {case:?}: the echoed slot must be the JSON the hook wrote ({error}): {echoed}")
         });
         let handed = &echoed["value"];
-        // The member the model marks `@required` is reported for every reading, and it is
-        // the first of the resolutions the type determined.
+        // The value the type DETERMINED, where the words settle on one, beside the
+        // candidates it determined it from.
         assert_eq!(
             (
                 handed["interpretedValue"].as_str(),
                 handed["originalValue"].as_str(),
                 handed["resolvedValues"].clone(),
             ),
-            (Some(interpreted), Some(row.said), json!(resolved)),
+            (interpreted, Some(row.said), json!(resolved)),
             "case {case:?}: the hook must be handed the reading {interpreted:?} beside \
              the words the user said, with the resolutions {resolved:?} interpreted value \
              first, got {echoed}"
