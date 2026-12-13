@@ -164,6 +164,27 @@ pub const MAX_OPS_SUMMARY_PAGE_SIZE: i32 = 50;
 /// valid."
 pub const INVALID_TYPE_NAME: &str = "The parameter type name isn't valid.";
 
+/// The RANGE aggregation the modelled `OpsAggregatorType` names beside the count — "either a
+/// `Range` or `Count` aggregator for limiting an OpsData summary"
+/// (`OpsAggregator$AggregatorType`), one of the spellings its `^(range|count|sum)$` pattern
+/// admits. A range aggregation counts the OpsData of each range the aggregator defines, and
+/// those ranges are the keys of its own `Values` ("the aggregator value").
+pub const AGGREGATOR_TYPE_RANGE: &str = "range";
+
+/// How this service states a RANGE aggregator that defines no range to count over.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-ops-summary-aggregator-rejections` step `task#2`): such an aggregator is refused
+/// `InvalidAggregatorException` with this sentence, which is entirely fixed text — it states
+/// the structural rule the aggregator broke rather than what the request carried.
+///
+/// It is ONE of the structural rules an aggregator is held to, and each of them states its
+/// own rule: a catch-all would collapse refusals a caller has to tell apart
+/// ([`super::inventory::INVALID_AGGREGATOR`] is the sentence for an aggregator that asks for
+/// an aggregation this service does not compute).
+pub const RANGE_AGGREGATOR_WITHOUT_KEYS: &str =
+    "Inventory aggregator type name range must contain at least one key.";
+
 /// The page size a summary serves, or the refusal message for a `MaxResults` outside the
 /// modelled range — which the protocol's boundary validator already refuses, so this is a
 /// backstop rather than the first line of defence.
@@ -211,6 +232,15 @@ pub fn ops_data_attributes(type_name: &str) -> Option<&'static [&'static str]> {
 pub fn names_attribute(type_name: &str, attribute: &str) -> bool {
     ops_data_attributes(type_name).is_none_or(|attributes| attributes.contains(&attribute))
 }
+
+/// How this service states an attribute a request did not name at all, inside the sentence
+/// that names one: `null`, which is how the service prints an absent member.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-ops-summary-aggregator-rejections` step `task#4`): an aggregator carrying no
+/// `AttributeName` is refused `Attribute name 'null' is not defined for type '<type>'.` — the
+/// attribute it counts over is reported as the nothing it named.
+pub const ABSENT_ATTRIBUTE_NAME: &str = "null";
 
 /// How this service states a filter key naming an attribute the OpsData type it names does
 /// not define: the attribute the request submitted and the type it was resolved against.

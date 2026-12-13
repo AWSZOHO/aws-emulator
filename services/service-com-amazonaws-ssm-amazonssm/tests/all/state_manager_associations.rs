@@ -46,8 +46,9 @@ pub(crate) const AGENT: &str = "AWS-UpdateSSMAgent";
 pub(crate) const SHELL: &str = "AWS-RunShellScript";
 
 /// An automation document Systems Manager publishes, to span document type (same
-/// catalogue).
-const AUTOMATION: &str = "AWS-EnableS3BucketEncryption";
+/// catalogue). It declares `BucketName` with no default, so a write naming it supplies a
+/// value for that parameter.
+pub(crate) const AUTOMATION: &str = "AWS-EnableS3BucketEncryption";
 
 /// A node id of the form the modelled `InstanceId` pattern admits (`i-` and 17
 /// characters), named by the deprecated `InstanceId` member and by a target.
@@ -1097,56 +1098,120 @@ async fn parameters_the_document_doesnt_declare_or_requires_are_refused() {
     }
 }
 
-/// A schedule has to be one of the forms this service reads a schedule expression in.
+/// A schedule has to be one of the forms this service reads a schedule expression in, and a
+/// rate has to reach the interval State Manager applies an association on; each refusal is
+/// worded the way that form's refusal is worded.
 #[tokio::test]
 async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
     // One row per form: cron expressions over the six fields the service's cron-and-rate
     // reference documents and over those six with the seconds field its parser reads in
     // front of them, rate expressions at each unit and in either spelling of it, the
-    // one-shot instant, and expressions in none of those forms.
-    let rows: Vec<(&str, &str, bool)> = vec![
-        ("a daily cron expression", "cron(0 2 ? * * *)", true),
-        ("a cron expression on a weekday", "cron(15 10 ? * MON-FRI *)", true),
-        ("a cron expression on the second Thursday", "cron(0 0 ? * THU#2 *)", true),
-        ("a cron expression with a step", "cron(0/30 * ? * * *)", true),
-        ("a cron expression stating its seconds", "cron(0 0 2 ? * SUN *)", true),
-        ("a cron expression stating a step of seconds", "cron(0 0/30 * * * ? *)", true),
-        ("a rate of half an hour", "rate(30 minutes)", true),
-        ("a rate in hours", "rate(1 hour)", true),
-        ("a rate in days", "rate(7 days)", true),
-        ("a rate of minutes under the half hour", "rate(5 minutes)", true),
-        ("a rate whose unit is spelled for one value", "rate(2 hour)", true),
-        ("a one-shot instant", "at(2031-07-01T09:30:00)", true),
-        ("a cron expression of five fields", "cron(0 2 ? * SUN)", false),
-        ("a cron expression of eight fields", "cron(0 0 0 2 ? * SUN *)", false),
-        ("an empty cron expression", "cron()", false),
-        ("a cron expression of prose", "cron(every other Sunday)", false),
-        ("a cron expression whose seconds are no second", "cron(99 0 2 ? * SUN *)", false),
-        ("a rate of no interval at all", "rate(0 minutes)", false),
-        ("a rate whose unit is unknown", "rate(2 fortnights)", false),
+    // one-shot instant, and expressions in none of those forms. The third column is the
+    // message the refusal carries, or `None` for a schedule the create is served on.
+    let refused = |message: String| Some(message);
+    let rows: Vec<(&str, &str, Option<String>)> = vec![
+        ("a daily cron expression", "cron(0 2 ? * * *)", None),
+        ("a cron expression on a weekday", "cron(15 10 ? * MON-FRI *)", None),
+        ("a cron expression on the second Thursday", "cron(0 0 ? * THU#2 *)", None),
+        ("a cron expression with a step", "cron(0/30 * ? * * *)", None),
+        ("a cron expression stating its seconds", "cron(0 0 2 ? * SUN *)", None),
+        ("a cron expression stating a step of seconds", "cron(0 0/30 * * * ? *)", None),
+        ("a rate of half an hour", "rate(30 minutes)", None),
+        ("a rate in hours", "rate(1 hour)", None),
+        ("a rate in days", "rate(7 days)", None),
+        (
+            "a rate of minutes under the half hour",
+            "rate(5 minutes)",
+            refused(associations::rate_below_minimum_message("rate(5 minutes)")),
+        ),
+        (
+            "a rate of one minute, the shortest interval a rate can name",
+            "rate(1 minute)",
+            refused(associations::rate_below_minimum_message("rate(1 minute)")),
+        ),
+        (
+            "a rate one minute short of the half hour",
+            "rate(29 minutes)",
+            refused(associations::rate_below_minimum_message("rate(29 minutes)")),
+        ),
+        ("a rate whose unit is spelled for one value", "rate(2 hour)", None),
+        ("a one-shot instant", "at(2031-07-01T09:30:00)", None),
+        (
+            "a cron expression of five fields",
+            "cron(0 2 ? * SUN)",
+            refused(associations::invalid_cron_schedule_message("cron(0 2 ? * SUN)")),
+        ),
+        (
+            "a cron expression of eight fields",
+            "cron(0 0 0 2 ? * SUN *)",
+            refused(associations::invalid_cron_schedule_message(
+                "cron(0 0 0 2 ? * SUN *)",
+            )),
+        ),
+        (
+            "an empty cron expression",
+            "cron()",
+            refused(associations::invalid_cron_schedule_message("cron()")),
+        ),
+        (
+            "a cron expression of prose",
+            "cron(every other Sunday)",
+            refused(associations::invalid_cron_schedule_message(
+                "cron(every other Sunday)",
+            )),
+        ),
+        (
+            "a cron expression whose seconds are no second",
+            "cron(99 0 2 ? * SUN *)",
+            refused(associations::invalid_cron_schedule_message(
+                "cron(99 0 2 ? * SUN *)",
+            )),
+        ),
+        (
+            "a rate of no interval at all",
+            "rate(0 minutes)",
+            refused(associations::INVALID_SCHEDULE.to_string()),
+        ),
+        (
+            "a rate whose unit is unknown",
+            "rate(2 fortnights)",
+            refused(associations::INVALID_SCHEDULE.to_string()),
+        ),
         (
             "a rate whose interval does not fit",
             "rate(18446744073709551615 days)",
-            false,
+            refused(associations::INVALID_SCHEDULE.to_string()),
         ),
         (
             "a rate value no number can hold",
             "rate(99999999999999999999999 minutes)",
-            false,
+            refused(associations::INVALID_SCHEDULE.to_string()),
         ),
-        ("an instant that is no instant", "at(the first of July)", false),
-        ("a schedule in neither form", "every 30 minutes", false),
-        ("a cron expression that is not wrapped", "0 2 ? * * *", false),
+        (
+            "an instant that is no instant",
+            "at(the first of July)",
+            refused(associations::INVALID_SCHEDULE.to_string()),
+        ),
+        (
+            "a schedule in neither form",
+            "every 30 minutes",
+            refused(associations::INVALID_SCHEDULE.to_string()),
+        ),
+        (
+            "a cron expression that is not wrapped",
+            "0 2 ? * * *",
+            refused(associations::INVALID_SCHEDULE.to_string()),
+        ),
     ];
 
-    for (case, expression, served) in rows {
+    for (case, expression, refusal) in rows {
         let (router, engine) = service();
         let (status, parsed) = create(
             &router,
             &json!({"Name": AGENT, "ScheduleExpression": expression}),
         )
         .await;
-        if served {
+        let Some(expected) = refusal else {
             assert_eq!(
                 status, 200,
                 "case {case:?} ({expression}): expected the schedule to be served, got \
@@ -1158,29 +1223,30 @@ async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
                 "case {case:?}: the association is applied on the schedule it was created \
                  with, got {parsed:?}"
             );
-        } else {
-            assert_eq!(
-                (status, error_code(&parsed).as_str()),
-                (400, "InvalidSchedule"),
-                "case {case:?} ({expression}): expected InvalidSchedule, got {status} with \
-                 {parsed:?}"
-            );
-            assert_eq!(
-                error_message(&parsed),
-                associations::INVALID_SCHEDULE,
-                "case {case:?}: expected the modelled refusal sentence, got {parsed:?}"
-            );
-            assert_eq!(
-                stored_associations(&engine),
-                0,
-                "case {case:?}: a refused create persists no association"
-            );
-        }
+            continue;
+        };
+        assert_eq!(
+            (status, error_code(&parsed).as_str()),
+            (400, "InvalidSchedule"),
+            "case {case:?} ({expression}): expected InvalidSchedule, got {status} with \
+             {parsed:?}"
+        );
+        let message = error_message(&parsed);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        assert_eq!(
+            stored_associations(&engine),
+            0,
+            "case {case:?}: a refused create persists no association"
+        );
     }
 }
 
 /// A node named the deprecated way carries the association of one document once; the
-/// output location has to name a bucket, and targets and target maps cannot both be named.
+/// output location has to name a bucket, target maps belong to an Automation runbook, and
+/// targets and target maps cannot both be named.
 #[tokio::test]
 async fn a_create_the_store_cannot_hold_is_refused() {
     let (router, engine) = service();
@@ -1231,9 +1297,18 @@ async fn a_create_the_store_cannot_hold_is_refused() {
             Some("InvalidOutputLocation"),
         ),
         (
-            "targets and target maps together",
+            "target maps named for a command document",
             json!({
                 "Name": AGENT,
+                "TargetMaps": [{"BucketName": ["logs"]}],
+            }),
+            Some("InvalidParameters"),
+        ),
+        (
+            "targets and target maps together, on a runbook that takes maps",
+            json!({
+                "Name": AUTOMATION,
+                "Parameters": {"BucketName": ["logs-bucket"]},
                 "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
                 "TargetMaps": [{"BucketName": ["logs"]}],
             }),

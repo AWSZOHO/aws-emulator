@@ -635,6 +635,31 @@ fn form_of(schedule: &str) -> Option<(ScheduleForm, &str)> {
     None
 }
 
+/// Whether `schedule` states the `cron(...)` form, whatever its body states.
+///
+/// Which FORM an expression claimed is what tells one refusal of it from another: a value
+/// claiming to be a cron expression is refused as a cron expression that is not one, and a
+/// value claiming another form, or none, is refused as the schedule it is not
+/// ([`super::associations::schedule_rejection`]).
+#[must_use]
+pub fn states_the_cron_form(schedule: &str) -> bool {
+    matches!(form_of(schedule), Some((ScheduleForm::Cron, _)))
+}
+
+/// The period a `rate(...)` expression states, or `None` for an expression of another form or
+/// one whose period this service cannot read.
+///
+/// The INTERVAL a rate schedule fires on, read once here for every caller that holds a rate
+/// to a minimum of its own — a State Manager association's being the documented half hour
+/// ([`super::associations::MIN_ASSOCIATION_RATE_MINUTES`]).
+#[must_use]
+pub fn stated_rate_period(schedule: &str) -> Option<Duration> {
+    match form_of(schedule)? {
+        (ScheduleForm::Rate, body) => rate_period(body),
+        _ => None,
+    }
+}
+
 /// Whether an `at(...)` body states an instant in the documented format.
 fn at_expression_states_an_instant(body: &str) -> bool {
     ::chrono::NaiveDateTime::parse_from_str(body.trim(), AT_EXPRESSION_FORMAT).is_ok()
@@ -1069,6 +1094,18 @@ fn rendered_instant(at: SystemTime, zone: ::chrono_tz::Tz) -> Option<String> {
         format.push_str(INSTANT_OFFSET_FORMAT);
     }
     Some(local.format(&format).to_string())
+}
+
+/// One instant as this service writes an instant AT UTC: the shortest ISO-8601 Extended
+/// rendering of it ([`rendered_instant`]), which is what every text of this service that
+/// carries an instant inside it writes — the bounds of a command-history window in the
+/// refusal of that window among them
+/// ([`super::commands::invoked_window_rejection`]).
+///
+/// `None` for an instant outside the calendar, which has no such rendering.
+#[must_use]
+pub fn utc_instant(at: SystemTime) -> Option<String> {
+    rendered_instant(at, ::chrono_tz::UTC)
 }
 
 /// One maintenance window the account created, as the store holds it.

@@ -311,34 +311,43 @@ async fn a_batch_reports_the_targets_each_entry_registered() {
 /// update that names no targeting member keeps the criteria the association already ran on.
 #[tokio::test]
 async fn an_update_registers_the_targets_the_version_it_applies_names() {
-    // (case, the members the update supplies, the targets the applied version reports)
-    let rows: Vec<(&str, Value, Option<Value>)> = vec![
+    // The create every row but the first starts from: a command document targeted by node-id
+    // criteria.
+    let command_association =
+        json!({"Name": AGENT, "Targets": [{"Key": "InstanceIds", "Values": [NODE]}]});
+    // (case, the create the update is applied to, the members the update supplies, the
+    // targets the applied version reports)
+    let rows: Vec<(&str, Value, Value, Option<Value>)> = vec![
         (
             "an update that moves the association onto a target map",
+            // A target map is Automation's own targeting, so the association it is named for
+            // applies a runbook — the document type an update cannot change either.
+            json!({
+                "Name": AUTOMATION,
+                "Parameters": {AUTOMATION_PARAMETER: [BUCKET]},
+                "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
+            }),
             json!({"Name": AUTOMATION, "Parameters": {AUTOMATION_PARAMETER: [BUCKET]},
                    "Targets": [], "TargetMaps": target_map()}),
             Some(no_op_target()),
         ),
         (
             "an update that names no targeting member",
+            command_association.clone(),
             json!({"ScheduleExpression": "rate(2 hours)"}),
             Some(json!([{"Key": "InstanceIds", "Values": [NODE]}])),
         ),
         (
             "an update that clears the criteria and names no other resource",
+            command_association.clone(),
             json!({"Targets": []}),
             None,
         ),
     ];
 
-    for (case, members, wanted) in rows {
+    for (case, create, members, wanted) in rows {
         let (router, _engine) = service();
-        let created = created(
-            &router,
-            case,
-            &json!({"Name": AGENT, "Targets": [{"Key": "InstanceIds", "Values": [NODE]}]}),
-        )
-        .await;
+        let created = created(&router, case, &create).await;
         let association_id = created["AssociationId"]
             .as_str()
             .unwrap_or_default()

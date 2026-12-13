@@ -807,9 +807,11 @@ async fn the_per_node_read_states_the_node_ids_expression_before_its_band() {
     }
 }
 
-/// RULE: every operation of this service that answers `InvalidParameters` for a document's
-/// declared parameters answers the same fixed sentence — it is the error class's own wording
-/// and carries nothing of the request.
+/// RULE: the sentence an `InvalidParameters` refusal of a document's declared parameters
+/// carries belongs to the PLANE that answers it — Run Command and the session plane state the
+/// error class's own fixed sentence, which repeats no part of the request, while a State
+/// Manager association write NAMES the parameter at fault and says which of the document's
+/// two rules about it was broken.
 #[tokio::test]
 async fn every_operation_words_the_invalid_parameters_refusal_the_same_way() {
     let (router, engine) = sending().await;
@@ -825,12 +827,14 @@ async fn every_operation_words_the_invalid_parameters_refusal_the_same_way() {
         .expect("the create reports the association's id")
         .to_string();
 
-    // (case, operation, the request whose parameters the document does not admit)
-    let rows: Vec<(&str, &str, Value)> = vec![
+    // (case, operation, the request whose parameters the document does not admit, the
+    // sentence the refusal carries)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a send missing a required parameter",
             "SendCommand",
             json!({"DocumentName": SHELL, "InstanceIds": [LINUX]}),
+            commands::INVALID_PARAMETERS.to_string(),
         ),
         (
             "a send supplying an undeclared parameter",
@@ -840,16 +844,19 @@ async fn every_operation_words_the_invalid_parameters_refusal_the_same_way() {
                 "InstanceIds": [LINUX],
                 "Parameters": {"Operation": ["Scan"], "Nope": ["x"]},
             }),
+            commands::INVALID_PARAMETERS.to_string(),
         ),
         (
             "an association created with a required parameter missing",
             "CreateAssociation",
             json!({"Name": SHELL}),
+            commands::parameter_requires_a_value("commands"),
         ),
         (
             "an association created with an undeclared parameter",
             "CreateAssociation",
             json!({"Name": AGENT, "Parameters": {"nope": ["x"]}}),
+            commands::parameter_is_not_defined("nope"),
         ),
         (
             "an association updated with an undeclared parameter",
@@ -858,10 +865,11 @@ async fn every_operation_words_the_invalid_parameters_refusal_the_same_way() {
                 "AssociationId": association_id,
                 "Parameters": {"nope": ["x"]},
             }),
+            commands::parameter_is_not_defined("nope"),
         ),
     ];
 
-    for (case, operation, body) in rows {
+    for (case, operation, body, expected) in rows {
         let (status, parsed) = call(&router, operation, &body).await;
         assert_eq!(
             (status, error_code(&parsed).as_str()),
@@ -871,16 +879,17 @@ async fn every_operation_words_the_invalid_parameters_refusal_the_same_way() {
         );
         let message = error_message(&parsed);
         assert_eq!(
-            message,
-            commands::INVALID_PARAMETERS,
-            "case {case:?}: expected the fixed sentence, got {message:?}"
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
-        for carried in ["nope", "Nope", "commands", SHELL, PATCH, AGENT] {
-            assert!(
-                !message.contains(carried),
-                "case {case:?}: the fixed sentence repeats no part of the request, yet it \
-                 carries {carried:?}: {message:?}"
-            );
+        if operation == "SendCommand" {
+            for carried in ["nope", "Nope", "commands", SHELL, PATCH, AGENT] {
+                assert!(
+                    !message.contains(carried),
+                    "case {case:?}: the fixed sentence repeats no part of the request, yet it \
+                     carries {carried:?}: {message:?}"
+                );
+            }
         }
     }
     assert_eq!(

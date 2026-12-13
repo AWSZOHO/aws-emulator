@@ -28,7 +28,8 @@ use service_com_amazonaws_ssm_amazonssm::state::{association_create, association
 
 use crate::state_manager_associations::{
     call, call_in_region, created, described, error_code, hold_runs_before_their_end, service,
-    stored_associations, without_overview, AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION, SHELL,
+    stored_associations, without_overview, AGENT, AUTOMATION, NODE, OTHER_NODE, OTHER_REGION,
+    REGION, SHELL,
 };
 
 /// A role of the form the modelled `AssociationDispatchAssumeRoleArn` pattern admits,
@@ -120,7 +121,8 @@ fn batch_rows() -> Vec<BatchRow> {
                     "Duration": 3,
                 }),
                 json!({
-                    "Name": AGENT,
+                    "Name": AUTOMATION,
+                    "Parameters": {"BucketName": ["logs-bucket"]},
                     "TargetMaps": [{"BucketName": ["logs"]}],
                     "DocumentVersion": "$DEFAULT",
                     "ScheduleOffset": 2,
@@ -131,7 +133,7 @@ fn batch_rows() -> Vec<BatchRow> {
                     "ScheduleExpression": "cron(0 3 ? * MON *)",
                 }),
             ],
-            names: vec![AGENT, SHELL, AGENT],
+            names: vec![AGENT, SHELL, AUTOMATION],
         },
         BatchRow {
             case: "two entries of the same document, one of them naming the document's \
@@ -301,7 +303,7 @@ fn failure_rows() -> Vec<FailureRow> {
             case: "a parameter the document doesn't declare",
             prepared: None,
             entry: json!({"Name": AGENT, "Parameters": {"nope": ["x"]}}),
-            message: commands::INVALID_PARAMETERS.to_string(),
+            message: commands::parameter_is_not_defined("nope"),
             code: "InvalidParameters",
         },
         FailureRow {
@@ -310,7 +312,7 @@ fn failure_rows() -> Vec<FailureRow> {
             entry: json!({"Name": SHELL}),
             // `AWS-RunShellScript` declares `commands` with no default, so a create has to
             // supply a value for it (`state::PUBLISHED_DOCUMENTS`).
-            message: commands::INVALID_PARAMETERS.to_string(),
+            message: commands::parameter_requires_a_value("commands"),
             code: "InvalidParameters",
         },
         FailureRow {
@@ -331,10 +333,21 @@ fn failure_rows() -> Vec<FailureRow> {
             code: "InvalidOutputLocation",
         },
         FailureRow {
-            case: "targets and target maps together",
+            case: "target maps named for a command document",
             prepared: None,
             entry: json!({
                 "Name": AGENT,
+                "TargetMaps": [{"BucketName": ["logs"]}],
+            }),
+            message: associations::TARGET_MAPS_ONLY_IN_AUTOMATION.to_string(),
+            code: "InvalidParameters",
+        },
+        FailureRow {
+            case: "targets and target maps together, on a runbook that takes maps",
+            prepared: None,
+            entry: json!({
+                "Name": AUTOMATION,
+                "Parameters": {"BucketName": ["logs-bucket"]},
                 "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
                 "TargetMaps": [{"BucketName": ["logs"]}],
             }),

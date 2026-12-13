@@ -139,13 +139,15 @@ pub enum AssociationCreateRejection {
     /// a version the resolved document does not hold.
     InvalidDocumentVersion { document: String, version: String },
     /// "You must specify values for all required parameters … You can only supply values to
-    /// parameters defined in the SSM document" (`InvalidParameters`), which this service words
-    /// in the one fixed sentence that error carries
-    /// ([`super::commands::INVALID_PARAMETERS`]).
-    InvalidParameters,
+    /// parameters defined in the SSM document" (`InvalidParameters`), carrying the sentence
+    /// the association plane words that refusal with: the parameter at fault
+    /// ([`super::commands::association_parameter_rejection`]), or the one sentence
+    /// `TargetMaps` named for a document that is no Automation runbook is refused with
+    /// ([`super::associations::TARGET_MAPS_ONLY_IN_AUTOMATION`]).
+    InvalidParameters { why: String },
     /// "The schedule is invalid" (`InvalidSchedule`), carrying that error's own wording
     /// ([`super::associations::schedule_rejection`]).
-    InvalidSchedule { why: &'static str },
+    InvalidSchedule { why: String },
     /// An offset named for an association that is not applied only at its cron interval:
     /// "to use offsets, you must specify the ApplyOnlyAtCronInterval parameter"
     /// (`CreateAssociationRequest$ScheduleOffset`). Not a modelled failure of the
@@ -179,8 +181,7 @@ impl AssociationCreateRejection {
             Self::InvalidDocumentVersion { document, version } => {
                 format!("Document {document} has no version '{version}'")
             }
-            Self::InvalidParameters => super::commands::INVALID_PARAMETERS.to_string(),
-            Self::InvalidSchedule { why } => (*why).to_string(),
+            Self::InvalidParameters { why } | Self::InvalidSchedule { why } => why.clone(),
             Self::ScheduleOffsetWithoutCronInterval => {
                 super::associations::SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL.to_string()
             }
@@ -282,15 +283,27 @@ impl ComAmazonawsSsmAmazonssmState {
                 version: requested_version,
             });
         };
+        // "A key-value mapping of document parameters to target resources" (`TargetMaps`) is
+        // Automation's own targeting, so an association applying a document of another type
+        // is refused the maps for the DOCUMENT it named them for
+        // ([`super::associations::TARGET_MAPS_ONLY_IN_AUTOMATION`]) — read before the
+        // document's parameters, which is the order the refusals are recorded in.
+        if !version.target_maps.is_empty()
+            && document.document_type != super::automation::AUTOMATION_DOCUMENT_TYPE
+        {
+            return Err(AssociationCreateRejection::InvalidParameters {
+                why: super::associations::TARGET_MAPS_ONLY_IN_AUTOMATION.to_string(),
+            });
+        }
         // "You must specify values for all required parameters in the Amazon Web Services
         // Systems Manager document (SSM document). You can only supply values to parameters
         // defined in the SSM document" (`InvalidParameters`) — the one reading of a
         // document's parameters this service has.
-        if super::commands::parameters_are_rejected(
+        if let Some(why) = super::commands::association_parameter_rejection(
             &document_version.parsed,
             &version.parameters,
         ) {
-            return Err(AssociationCreateRejection::InvalidParameters);
+            return Err(AssociationCreateRejection::InvalidParameters { why });
         }
         // "A cron expression when the association will be applied to the targets"
         // (`ScheduleExpression`): a value in neither of the two forms such an expression is

@@ -1599,19 +1599,80 @@ pub fn nodes_matching_target<'a>(
     }
 }
 
-/// How this service words the `InvalidParameters` refusal.
+/// How RUN COMMAND and the session plane word the `InvalidParameters` refusal.
 ///
 /// That error states the rule in prose — "You must specify values for all required
 /// parameters in the Amazon Web Services Systems Manager document (SSM document). You can
-/// only supply values to parameters defined in the SSM document" — and the service words the
-/// refusal itself in one FIXED sentence about the parameters as a set: it names neither the
-/// document nor the parameter that was wrong, so nothing of the request is repeated into it.
-/// Every operation that answers `InvalidParameters` answers this sentence, because the
-/// refusal is about the values and not about what was being asked of the document. The
-/// operations that read the same declared parameters but answer a DIFFERENT error class —
+/// only supply values to parameters defined in the SSM document" — and the sentence a send
+/// and a session answer is one FIXED sentence about the parameters as a set: it names neither
+/// the document nor the parameter that was wrong, so nothing of the request is repeated into
+/// it (recorded behaviour, corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-vscan-traj-send-command-validation-order` step `task#3`). It is also what an
+/// association write answers for every mismatch but a declared parameter left without a
+/// value, which that plane NAMES ([`association_parameter_rejection`]).
+///
+/// The operations that read the same declared parameters but answer a DIFFERENT error class —
 /// an Automation start's `InvalidAutomationExecutionParametersException`, a preview's
 /// validation refusal — word their own refusal, through [`parameter_rejection`].
 pub const INVALID_PARAMETERS: &str = "Parameters provided in document are invalid or not supported.";
+
+/// How a State Manager association write words the `InvalidParameters` refusal of a declared
+/// parameter left WITHOUT a value: fixed text around the name of that parameter, quoted.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-create-association-command-document-parameter-refusals` step `task#2`): an
+/// association write that leaves a parameter the document declares no default for without a
+/// value is refused `Parameter "<name>" requires a value.` — so the association plane NAMES
+/// the parameter at fault, which is what makes a multi-parameter document debuggable from the
+/// refusal.
+///
+/// Run Command and the session plane word the same error class with the fixed sentence
+/// [`INVALID_PARAMETERS`], which is what their own refusals are recorded carrying, so the two
+/// wordings are each the one the service answers on that path
+/// ([`association_parameter_rejection`]).
+pub fn parameter_requires_a_value(name: &str) -> String {
+    format!("Parameter \"{name}\" requires a value.")
+}
+
+/// How the same write words a value supplied for a parameter the document declares none of:
+/// the same quoted name, and what is wrong with it — the document defines no such parameter.
+///
+/// RECORDED BEHAVIOUR (same corpus, fixtures
+/// `ssm-create-association-command-document-parameter-refusals` step `task#3` and
+/// `ssm-update-association-refuses-bad-schedule-parameters-target-maps-and-document-type`
+/// step `task#5`): the create and the update of an association both state it this way, so the
+/// sentence belongs to the association plane rather than to one of its operations.
+pub fn parameter_is_not_defined(name: &str) -> String {
+    format!("Parameter \"{name}\" is not defined in the document.")
+}
+
+/// How an ASSOCIATION write states that the parameter values it carries are not the ones the
+/// document declares, or `None` when they are.
+///
+/// One reading of a document's parameters ([`parameter_mismatch`]) with the association
+/// plane's own wording of it: the parameter at fault is NAMED, and what is wrong with it is
+/// which of the document's two rules about it was broken — a declared parameter left without
+/// a value ([`parameter_requires_a_value`]) or a value supplied for a parameter the document
+/// declares none of ([`parameter_is_not_defined`]).
+///
+/// A value supplied for a parameter the document DOES declare but whose own declaration does
+/// not admit it — its enumeration, its pattern, its lengths, its counts — is refused with the
+/// fixed sentence that error class carries ([`INVALID_PARAMETERS`]): no recording of this
+/// service words that third reading, so it keeps the class's own sentence rather than being
+/// given one this emulator invented.
+///
+/// Every operation that WRITES an association reads it here, so a single create, an entry of
+/// a batch and an update word one mismatch one way.
+pub fn association_parameter_rejection(
+    document: &super::ParsedDocumentContent,
+    supplied: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    match parameter_mismatch(document, supplied)? {
+        ParameterMismatch::Missing(name) => Some(parameter_requires_a_value(name)),
+        ParameterMismatch::Undeclared(name) => Some(parameter_is_not_defined(name)),
+        _ => Some(INVALID_PARAMETERS.to_string()),
+    }
+}
 
 /// Whether the parameter values a call supplied are not the ones the document declares —
 /// the test the `InvalidParameters` refusal is answered on ([`INVALID_PARAMETERS`]).
@@ -2018,9 +2079,69 @@ pub fn parse_filter_instant(value: &str) -> Option<SystemTime> {
     SystemTime::try_from(parsed).ok()
 }
 
+/// How Run Command names the two instant filter keys in the refusal of a window that holds
+/// no instant: `InvokeAfter` and `InvokeBefore` — the spellings that sentence uses, which are
+/// not the `InvokedAfter` / `InvokedBefore` the keys themselves are named by
+/// ([`COMMAND_FILTER_KEY_INVOKED_AFTER`]).
+const INVOKED_AFTER_IN_WINDOW_REFUSAL: &str = "InvokeAfter";
+
+/// The other half of that pair; see [`INVOKED_AFTER_IN_WINDOW_REFUSAL`].
+const INVOKED_BEFORE_IN_WINDOW_REFUSAL: &str = "InvokeBefore";
+
+/// How Run Command states an invocation window whose start is not before its end: each bound
+/// after the name that sentence gives its key.
+///
+/// The bounds are the INSTANTS the two filter values name, written the way this service writes
+/// an instant inside a text of its own — the shortest ISO-8601 Extended rendering, so a whole
+/// minute is written to the minute ([`super::maintenance_windows::utc_instant`]) — rather than
+/// echoed as the request spelled them.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-list-commands-filter-value-and-combination-refusals` step `task#4`).
+pub fn invoked_window_message(after: &str, before: &str) -> String {
+    format!(
+        "{INVOKED_AFTER_IN_WINDOW_REFUSAL} {after} should be before \
+         {INVOKED_BEFORE_IN_WINDOW_REFUSAL} {before}"
+    )
+}
+
+/// Why the instant filters of `filters` name no window a command could have been invoked in,
+/// or `None` when they name one. Each item is one filter's key and its value, as submitted.
+///
+/// "Specify a timestamp to limit your results" (`CommandFilter$value`): the two instant keys
+/// bound the same span from either side — invoked after the one, invoked before the other — so
+/// the two together have to leave a span for a command to have been invoked in. A start that
+/// is not before the end leaves none, whichever listing the pair was sent to, so the filters
+/// state criteria no command could satisfy rather than criteria nothing happens to satisfy.
+///
+/// Read AFTER each value has been held to its own key ([`command_filter_value_rejection`]):
+/// a value that is no instant names no bound for this reading to compare.
+pub fn invoked_window_rejection<'a>(
+    filters: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    let mut after: Option<&str> = None;
+    let mut before: Option<&str> = None;
+    for (key, value) in filters {
+        match key {
+            COMMAND_FILTER_KEY_INVOKED_AFTER => after = Some(value),
+            COMMAND_FILTER_KEY_INVOKED_BEFORE => before = Some(value),
+            _ => {}
+        }
+    }
+    let (after, before) = (after?, before?);
+    let (start, end) = (parse_filter_instant(after)?, parse_filter_instant(before)?);
+    // An instant with no ISO-8601 rendering of its own is stated as the request spelled it,
+    // so the sentence still names which bound was which.
+    let stated = |at: SystemTime, submitted: &str| {
+        super::maintenance_windows::utc_instant(at).unwrap_or_else(|| submitted.to_string())
+    };
+    (start >= end).then(|| {
+        invoked_window_message(&stated(start, after), &stated(end, before))
+    })
+}
+
 /// Why `value` is not a value the filter key `key` may carry, or `None` when it is one.
-/// `position` is the filter's place in the request's `Filters` list, counted from one, and
-/// `status_values` the values a `Status` filter of THIS listing may name.
+/// `status_values` are the values a `Status` filter of THIS listing may name.
 ///
 /// A filter value has to be a legal value of what it filters: a timestamp for the two
 /// instant keys, one of the status values the operation documents for a `Status` filter,
@@ -2034,44 +2155,52 @@ pub fn parse_filter_instant(value: &str) -> Option<SystemTime> {
 /// [`LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES`]) and a state only the other listing's
 /// records reach is refused there and served here.
 ///
-/// A value outside the SET its key admits is refused in the sentence Run Command states for
-/// that class — the value it could not take and the key it was carried for, and nothing of
-/// the request's shape — because the set a key admits belongs to the KEY and the LISTING and
-/// not to the filter's place in the list. The timestamp clause is this emulator's own wording
-/// of what `CommandFilter$value` documents the two instant keys as taking ("Specify a
-/// timestamp … For example, specify 2024-07-07T00:00:00Z"), which no model constraint states,
-/// so it is worded the way a request-validation refusal of this API is: the value, the member
-/// it was carried in — spelled as the emulator's own boundary validator spells a list member's
-/// path — and the constraint it failed.
-pub fn command_filter_value_rejection(
-    position: usize,
-    key: &str,
-    value: &str,
-    status_values: &[&str],
-) -> Option<String> {
-    let failed = |constraint: String| {
-        Some(format!(
-            "Value '{value}' at 'filters.{position}.member.value' failed to satisfy \
-             constraint: {constraint}"
-        ))
-    };
-    // How Run Command states a value outside the set its filter key admits: fixed text
-    // around the value the request carried and the key it was carried for.
-    let outside_the_set = || Some(format!("Invalid filter value {value} for filter key {key}"));
+/// EVERY one of those refusals is stated at the FILTER — the value the key could not take and
+/// the key it was carried for, and nothing of the request's shape — because what a key admits
+/// belongs to the key and the listing, not to the filter's place in the list. The two forms
+/// that statement takes are each the one Run Command is recorded answering for that class
+/// ([`filter_value_outside_the_set`], [`filter_value_is_no_instant`]).
+pub fn command_filter_value_rejection(key: &str, value: &str, status_values: &[&str]) -> Option<String> {
     match key {
         COMMAND_FILTER_KEY_INVOKED_AFTER | COMMAND_FILTER_KEY_INVOKED_BEFORE
             if parse_filter_instant(value).is_none() =>
         {
-            failed(
-                "Member must be a timestamp, for example 2024-07-07T00:00:00Z".to_string(),
-            )
+            Some(filter_value_is_no_instant(key, value))
         }
-        COMMAND_FILTER_KEY_STATUS if !status_values.contains(&value) => outside_the_set(),
+        COMMAND_FILTER_KEY_STATUS if !status_values.contains(&value) => {
+            Some(filter_value_outside_the_set(key, value))
+        }
         COMMAND_FILTER_KEY_EXECUTION_STAGE if !EXECUTION_STAGE_VALUES.contains(&value) => {
-            outside_the_set()
+            Some(filter_value_outside_the_set(key, value))
         }
         _ => None,
     }
+}
+
+/// How Run Command states a filter value outside the SET its key admits: fixed text around
+/// the value the request carried and the key it was carried for.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-command-status-filter-values-differ-per-listing` step `task#4`): a `Status` filter
+/// naming a state the listing does not report is refused with this sentence, the value
+/// stated on its own.
+pub fn filter_value_outside_the_set(key: &str, value: &str) -> String {
+    format!("Invalid filter value {value} for filter key {key}")
+}
+
+/// How Run Command states a filter value that is no INSTANT, for the two keys that filter on
+/// one: the same sentence, with the value stated as the service prints the values of one
+/// filter — inside brackets.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-list-commands-filter-value-and-combination-refusals` step `task#3`): `InvokedAfter`
+/// carrying a value that is no timestamp is refused `Invalid filter value [<value>] for
+/// filter key <key>`. So a value the key cannot READ is refused at the filter, exactly as a
+/// value outside an enumerated set is ([`filter_value_outside_the_set`]), rather than as a
+/// constraint violation of the member it arrived in: a client maps the refusal back to the
+/// filter it sent.
+pub fn filter_value_is_no_instant(key: &str, value: &str) -> String {
+    filter_value_outside_the_set(key, &format!("[{value}]"))
 }
 
 /// How this service states that a node id cannot be named beside a `Pending` status

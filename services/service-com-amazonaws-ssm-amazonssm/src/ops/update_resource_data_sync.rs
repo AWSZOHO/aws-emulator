@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::resource_data_syncs::{
-            source_rejection, sync_not_found_message, SYNC_TYPE_FROM_SOURCE,
+            source_rejection, sync_not_found_message, sync_type_rejection, SYNC_TYPE_FROM_SOURCE,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -178,6 +178,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         };
 
+        // A `SyncType` outside the two types a sync carries at all names no kind of sync,
+        // which every operation of this slice refuses in the one enumeration sentence
+        // ([`crate::state::resource_data_syncs::sync_type_rejection`]).
+        if let Some(why) = sync_type_rejection(&input.sync_type) {
+            return Err(invalid_configuration(why));
+        }
         // "The supported SyncType is SyncFromSource" (the `SyncType` doc): a sync of any
         // other type carries no source for an update to replace.
         if input.sync_type != SYNC_TYPE_FROM_SOURCE {

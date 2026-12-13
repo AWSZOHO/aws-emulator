@@ -203,6 +203,40 @@ pub const INVALID_SCHEDULE: &str =
 /// and TargetMaps can't be specified together" (`CreateAssociationRequest$TargetMaps`).
 pub const TARGETS_AND_TARGET_MAPS: &str = "Both Targets and TargetMaps can't be specified together";
 
+/// How this service states `TargetMaps` named for an association that does not run an
+/// Automation runbook: entirely fixed text, naming neither the document nor the maps.
+///
+/// "A key-value mapping of document parameters to target resources"
+/// (`CreateAssociationRequest$TargetMaps`) is a facet of Automation's own targeting — the
+/// rate-controlled runbook whose parameters are bound per resource — so an association
+/// applying a document of any other type has no use for it.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-create-association-command-document-parameter-refusals` step `task#4` and
+/// `ssm-update-association-refuses-bad-schedule-parameters-target-maps-and-document-type`
+/// step `task#6`): a write naming `TargetMaps` for a command document is refused 400
+/// `InvalidParameters` with this sentence, BEFORE the document's parameters and before the
+/// two targeting members are read against each other — so the maps are refused for the
+/// document they were named for rather than for the member they were named beside.
+pub const TARGET_MAPS_ONLY_IN_AUTOMATION: &str = "Target Maps only support in Automation";
+
+/// How this service states an update asked to move an association onto a document of another
+/// TYPE: the type the association applies now and the type it was asked to apply, in that
+/// order, inside fixed text.
+///
+/// An association's configuration is read against the KIND of document it applies — a command
+/// document's parameters and targets are not a runbook's — so the type is the one thing an
+/// update cannot replace: everything the version in force carries forward would be the
+/// configuration of a different kind of thing.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-update-association-refuses-bad-schedule-parameters-target-maps-and-document-type`
+/// step `task#7`): such an update is refused 400 `InvalidDocument` with this sentence, read
+/// before the configuration the call carries is read at all.
+pub fn document_type_change_message(from: &str, to: &str) -> String {
+    format!("Document Type Change from {from} to {to} is not supported")
+}
+
 /// The `Target$Key` of the NO-OP automation target: the target Systems Manager publishes for
 /// an association that runs an Automation runbook without selecting resources of its own, so
 /// the association carries a target while the resources it runs on are named another way.
@@ -348,6 +382,48 @@ pub fn association_version_does_not_exist(
     )
 }
 
+/// The shortest interval a State Manager association may be applied on, in minutes.
+///
+/// "The minimum interval for a rate expression is 30 minutes" — a rate schedule applies the
+/// association once per interval, and the service runs no association more often than that.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-create-association-schedule-below-half-hour-and-unsupported-forms` step `task#2`): a
+/// create naming `rate(29 minutes)` is refused 400 `InvalidSchedule`
+/// ([`rate_below_minimum_message`]), which is the figure that sentence states.
+pub const MIN_ASSOCIATION_RATE_MINUTES: u64 = 30;
+
+/// That interval as a span, which is what a stated rate period is compared against.
+const MIN_ASSOCIATION_RATE: ::std::time::Duration =
+    ::std::time::Duration::from_secs(MIN_ASSOCIATION_RATE_MINUTES * 60);
+
+/// How an association write states a rate schedule shorter than the interval an association
+/// may be applied on: the expression the request submitted, verbatim, and the minimum the
+/// service states it against ([`MIN_ASSOCIATION_RATE_MINUTES`]).
+pub fn rate_below_minimum_message(expression: &str) -> String {
+    format!(
+        "Schedule expression {expression} is not valid. Minimum interval for rate based \
+         association is {MIN_ASSOCIATION_RATE_MINUTES} minutes."
+    )
+}
+
+/// How a State Manager association write states a `cron(...)` expression it cannot apply an
+/// association on: fixed text around the expression the request submitted, verbatim.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-update-association-refuses-bad-schedule-parameters-target-maps-and-document-type`
+/// step `task#4`): a write naming a cron expression whose fields state no instants is refused
+/// with this sentence — "Schedule expression ", the whole expression as it arrived, and " is
+/// not a valid cron expression." So the expression IS the diagnostic on this path: a caller
+/// writing several associations is told which expression was not taken.
+///
+/// An expression of another form, or of no form at all, is refused with the error class's own
+/// sentence ([`INVALID_SCHEDULE`]): this sentence states what a CRON expression is not, so it
+/// is worded only for the form that claims to be one.
+pub fn invalid_cron_schedule_message(expression: &str) -> String {
+    format!("Schedule expression {expression} is not a valid cron expression.")
+}
+
 /// Why `expression` is not a schedule an association can be applied on, or `None` when it
 /// is one.
 ///
@@ -360,13 +436,28 @@ pub fn association_version_does_not_exist(
 /// maintenance window is held to, so one endpoint reads one grammar rather than one per
 /// resource that fires on a schedule.
 ///
-/// Only WHETHER the expression states a schedule is read here: this operation's refusal is
-/// worded by the error class's own sentence ([`INVALID_SCHEDULE`]) rather than by what
-/// stopped a parse, so the detail that reading carries is not surfaced on this path.
-pub fn schedule_rejection(expression: &str) -> Option<&'static str> {
-    super::maintenance_windows::schedule_violation(expression)
-        .is_some()
-        .then_some(INVALID_SCHEDULE)
+/// What the refusal SAYS is read from the form the expression stated: a `cron(...)`
+/// expression the parse would not take is refused naming that expression
+/// ([`invalid_cron_schedule_message`]), and every other value stating no schedule with the
+/// error class's own sentence ([`INVALID_SCHEDULE`]). A rate expression that IS readable is
+/// held to the interval an association may be applied on
+/// ([`MIN_ASSOCIATION_RATE_MINUTES`]), which is a bound on a schedule the service can read
+/// rather than a grammar fault, so it is stated in its own words
+/// ([`rate_below_minimum_message`]).
+///
+/// The one rule both writes of an association hold a schedule to, so a create and an update
+/// word the same expression the same way.
+pub fn schedule_rejection(expression: &str) -> Option<String> {
+    if super::maintenance_windows::schedule_violation(expression).is_some() {
+        return Some(if super::maintenance_windows::states_the_cron_form(expression) {
+            invalid_cron_schedule_message(expression)
+        } else {
+            INVALID_SCHEDULE.to_string()
+        });
+    }
+    super::maintenance_windows::stated_rate_period(expression)
+        .is_some_and(|period| period < MIN_ASSOCIATION_RATE)
+        .then(|| rate_below_minimum_message(expression))
 }
 
 /// Whether the output location a create named is not one an association's output can be

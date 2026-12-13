@@ -195,8 +195,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::commands::{
-            command_filter_value_rejection, command_page_size, is_command_filter_key,
-            is_command_id, CommandInvocationRecord, CommandRecord,
+            command_filter_value_rejection, command_page_size, invoked_window_rejection,
+            is_command_filter_key, is_command_id, CommandInvocationRecord, CommandRecord,
             LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES,
         };
         use crate::state::{
@@ -226,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
-        for (position, filter) in filters.iter().enumerate() {
+        for filter in filters {
             // A filter has to name one of the keys the modelled `CommandFilterKey` declares:
             // a key outside that set names no property of a command or of an invocation of
             // one, which is what `InvalidFilterKey` reports. The modelled enum is refused
@@ -253,13 +253,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // call" — which is what one node's copy of a command may hold, a wider set than
             // the sibling history read's.
             if let Some(why) = command_filter_value_rejection(
-                position + 1,
                 &filter.key,
                 &filter.value,
                 LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES,
             ) {
                 return Err(crate::scaffolded::Scaffolded::validation(why));
             }
+        }
+        // The two instant keys bound one span from either side, the way the sibling history
+        // read holds them: a start that is not before the end names a window no invocation
+        // could have happened in ([`crate::state::commands::invoked_window_rejection`]).
+        if let Some(why) = invoked_window_rejection(
+            filters
+                .iter()
+                .map(|filter| (filter.key.as_str(), filter.value.as_str())),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
         let page_size = command_page_size(input.max_results)

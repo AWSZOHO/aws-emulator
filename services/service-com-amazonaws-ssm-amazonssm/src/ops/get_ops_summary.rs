@@ -385,7 +385,9 @@ fn check_aggregators(
 ) -> Result<(), GetOpsSummaryError> {
     use crate::state::inventory::INVALID_AGGREGATOR;
     use crate::state::ops_data::{
-        filter_key_rejection, is_ops_data_type, names_attribute, AGGREGATOR_TYPE_COUNT,
+        filter_key_rejection, is_ops_data_type, names_attribute, undefined_attribute_message,
+        ABSENT_ATTRIBUTE_NAME, AGGREGATOR_TYPE_COUNT, AGGREGATOR_TYPE_RANGE,
+        RANGE_AGGREGATOR_WITHOUT_KEYS,
     };
     use crate::state::non_empty;
 
@@ -398,24 +400,46 @@ fn check_aggregators(
         return Err(invalid_aggregator(INVALID_AGGREGATOR));
     }
     for aggregator in aggregators {
+        let named_aggregation = non_empty(aggregator.aggregator_type.as_deref());
+        // "Either a Range or Count aggregator" (`OpsAggregator$AggregatorType`): a RANGE
+        // aggregation counts the OpsData of each range the aggregator defines, and the
+        // ranges are the keys its `Values` carries ("the aggregator value"), so one carrying
+        // none defines no range to count over
+        // ([`crate::state::ops_data::RANGE_AGGREGATOR_WITHOUT_KEYS`]). Read first: what the
+        // aggregator has to carry at all follows from which aggregation it asked for.
+        if named_aggregation == Some(AGGREGATOR_TYPE_RANGE)
+            && aggregator
+                .values
+                .as_ref()
+                .is_none_or(::std::collections::HashMap::is_empty)
+        {
+            return Err(invalid_aggregator(RANGE_AGGREGATOR_WITHOUT_KEYS));
+        }
         // An aggregator that names no aggregation asks for the one this service computes;
         // one that names another asks for an aggregation it does not.
-        if non_empty(aggregator.aggregator_type.as_deref())
-            .is_some_and(|named| named != AGGREGATOR_TYPE_COUNT)
-        {
+        if named_aggregation.is_some_and(|named| named != AGGREGATOR_TYPE_COUNT) {
             return Err(invalid_aggregator(INVALID_AGGREGATOR));
         }
+        // An aggregator counts the OpsData of ONE type per value of ONE attribute of it, so
+        // one that names the type not at all states no aggregation to run.
         let Some(type_name) = non_empty(aggregator.type_name.as_deref()) else {
             return Err(invalid_aggregator(INVALID_AGGREGATOR));
         };
         if !is_ops_data_type(type_name) {
             return Err(invalid_aggregator(INVALID_AGGREGATOR));
         }
-        let Some(attribute) = non_empty(aggregator.attribute_name.as_deref()) else {
-            return Err(invalid_aggregator(INVALID_AGGREGATOR));
-        };
-        if !names_attribute(type_name, attribute) {
-            return Err(invalid_aggregator(INVALID_AGGREGATOR));
+        // The ATTRIBUTE is refused the same way whether it names one the type does not
+        // define or none at all — the refusal says which attribute and which type, the
+        // absent one reported as the nothing it named
+        // ([`crate::state::ops_data::undefined_attribute_message`], which an OpsData filter
+        // key is refused with too, and
+        // [`crate::state::ops_data::ABSENT_ATTRIBUTE_NAME`]).
+        let attribute = non_empty(aggregator.attribute_name.as_deref());
+        if attribute.is_none_or(|named| !names_attribute(type_name, named)) {
+            return Err(invalid_aggregator(&undefined_attribute_message(
+                type_name,
+                attribute.unwrap_or(ABSENT_ATTRIBUTE_NAME),
+            )));
         }
         for filter in aggregator.filters.as_deref().unwrap_or_default() {
             if let Some(why) = filter_key_rejection(&filter.key) {

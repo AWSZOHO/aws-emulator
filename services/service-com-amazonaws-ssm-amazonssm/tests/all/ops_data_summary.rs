@@ -67,6 +67,18 @@ const FROM_SOURCE: &str = "SyncFromSource";
 const INVALID_AGGREGATOR: &str = "The specified aggregator isn't valid for the group type. \
                                   Verify that the aggregator you provided is supported.";
 
+/// The sentence an aggregator that defines no RANGE to count over is refused with, which is
+/// fixed text stating that structural rule
+/// (`state::ops_data::RANGE_AGGREGATOR_WITHOUT_KEYS`).
+const RANGE_WITHOUT_KEYS: &str =
+    "Inventory aggregator type name range must contain at least one key.";
+
+/// How an attribute a request did not name at all is stated inside the sentence that names
+/// one: `null`, how the service prints an absent member
+/// (`state::ops_data::ABSENT_ATTRIBUTE_NAME`).
+const ABSENT_ATTRIBUTE_REFUSAL: &str = "Attribute name 'null' is not defined for type \
+                                        'AWS:OpsItem'.";
+
 /// The sentence `InvalidFilter` carries, which is that error class's own documentation.
 const INVALID_FILTER: &str =
     "The filter name isn't valid. Verify that you entered the correct name and try again.";
@@ -876,7 +888,7 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
             "an aggregator over an attribute its type does not carry",
             json!({ "Aggregators": [aggregator(TYPE_OPS_ITEM, "NotAnAttribute")] }),
             "InvalidAggregatorException",
-            INVALID_AGGREGATOR,
+            "Attribute name 'NotAnAttribute' is not defined for type 'AWS:OpsItem'.",
         ),
         (
             "an aggregator over a type no OpsData is published under",
@@ -893,6 +905,28 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
         (
             "an aggregator naming no attribute to count by",
             json!({ "Aggregators": [{ "AggregatorType": "count", "TypeName": TYPE_OPS_ITEM }] }),
+            "InvalidAggregatorException",
+            // The attribute it counts over is reported as the nothing it named.
+            ABSENT_ATTRIBUTE_REFUSAL,
+        ),
+        (
+            "a range aggregator that defines no range to count over",
+            json!({ "Aggregators": [{
+                "AggregatorType": "range",
+                "TypeName": TYPE_OPS_ITEM,
+                "AttributeName": "Priority",
+            }] }),
+            "InvalidAggregatorException",
+            RANGE_WITHOUT_KEYS,
+        ),
+        (
+            "a range aggregator whose ranges this service does not compute counts over",
+            json!({ "Aggregators": [{
+                "AggregatorType": "range",
+                "TypeName": TYPE_OPS_ITEM,
+                "AttributeName": "Priority",
+                "Values": { "start": "1", "end": "3" },
+            }] }),
             "InvalidAggregatorException",
             INVALID_AGGREGATOR,
         ),
@@ -921,7 +955,7 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
                 "Aggregators": [aggregator(TYPE_OPS_ITEM, "NotAnAttribute")],
             }] }),
             "InvalidAggregatorException",
-            INVALID_AGGREGATOR,
+            "Attribute name 'NotAnAttribute' is not defined for type 'AWS:OpsItem'.",
         ),
         (
             "a filter key that is not the dotted form",

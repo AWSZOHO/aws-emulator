@@ -22,6 +22,11 @@
 //! in front of them.** One reading answers for every expression this service takes, so an
 //! expression one write accepts is one the other accepts, and a value stating none of those
 //! forms is refused by both.
+//!
+//! What the two writes do NOT share is the interval: State Manager applies an association no
+//! more often than every half hour, so a rate expression this service reads but whose interval
+//! is shorter is a window's schedule and not an association's
+//! (`state::associations::MIN_ASSOCIATION_RATE_MINUTES`).
 
 use serde_json::{json, Value};
 
@@ -50,8 +55,14 @@ struct Layout {
     case: &'static str,
     /// The expression both writes are handed.
     expression: &'static str,
-    /// Whether the expression states a schedule this service reads.
+    /// Whether the expression states a schedule this service reads, which is what a WINDOW
+    /// is created on.
     served: bool,
+    /// Whether an ASSOCIATION may be applied on it: a schedule the service reads whose
+    /// interval also reaches the minimum State Manager applies an association on
+    /// (`state::associations::MIN_ASSOCIATION_RATE_MINUTES`), which is the one rule the two
+    /// writes do not share.
+    applies_an_association: bool,
 }
 
 /// Every layout the rule spans: the two cron layouts (the six documented fields, and those six
@@ -62,6 +73,15 @@ fn layouts() -> Vec<Layout> {
         case,
         expression,
         served,
+        applies_an_association: served,
+    };
+    // A schedule this service READS whose rate interval is shorter than the half hour an
+    // association is applied on: the window takes it, the association does not.
+    let window_only = |case, expression| Layout {
+        case,
+        expression,
+        served: true,
+        applies_an_association: false,
     };
     vec![
         // The six documented fields: [Minutes] [Hours] [Day_of_Month] [Month] [Day_of_Week]
@@ -82,7 +102,7 @@ fn layouts() -> Vec<Layout> {
         row("the seconds in front of a dialect body", "cron(0 0 8 L * ? *)", true),
         // Rate expressions, in either spelling of each unit the reference names.
         row("a rate of minutes", "rate(45 minutes)", true),
-        row("a rate of one minute", "rate(1 minute)", true),
+        window_only("a rate of one minute", "rate(1 minute)"),
         row("minutes spelled in the singular", "rate(45 minute)", true),
         row("a rate of hours", "rate(6 hours)", true),
         row("hours spelled in the plural for one", "rate(1 hours)", true),
@@ -122,7 +142,8 @@ async fn an_association_is_applied_on_every_layout_this_service_reads() {
     for Layout {
         case,
         expression,
-        served,
+        served: _,
+        applies_an_association: served,
     } in layouts()
     {
         let body = json!({
@@ -186,6 +207,7 @@ async fn a_maintenance_window_takes_every_layout_an_association_takes() {
         case,
         expression,
         served,
+        applies_an_association: _,
     }) in layouts().into_iter().enumerate()
     {
         let body = json!({

@@ -158,20 +158,29 @@ pub fn addressed_sync_type(requested: Option<&str>) -> &str {
     requested.unwrap_or(SYNC_TYPE_TO_DESTINATION)
 }
 
+/// How this service states a `SyncType` outside the two a sync carries: the ENUMERATION of
+/// those two types, and nothing of the request at all.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-resource-data-sync-delete-unknown-sync-type` step `task#2` and
+/// `ssm-resource-data-sync-list-sync-type-refused` step `task#2`): the refusal is this one
+/// sentence — no space after the period, the two types listed `SyncFromSource` first, and
+/// the type the request named NOT echoed, because the sentence states which types exist
+/// rather than which one was asked for.
+pub fn invalid_sync_type_message() -> String {
+    format!("Invalid Sync type.Values could be [{SYNC_TYPE_FROM_SOURCE}, {SYNC_TYPE_TO_DESTINATION}]")
+}
+
 /// Why this sync type cannot be served, or `None` when it can: the two values the docs
 /// name are the only types a sync carries, so a request naming any other addresses a
 /// kind of sync that cannot exist.
 ///
 /// `ResourceDataSyncType` is a plain string in the model (`len 1..64`) rather than an
 /// enum, so the walk admits any text of that length and every operation of this slice
-/// that reads a `SyncType` refuses an unknown one through here, with one wording.
+/// that reads a `SyncType` refuses an unknown one through here, with one wording
+/// ([`invalid_sync_type_message`]).
 pub fn sync_type_rejection(sync_type: &str) -> Option<String> {
-    (!SYNC_TYPES.contains(&sync_type)).then(|| {
-        format!(
-            "The sync type {sync_type} is not valid. Specify either \
-             {SYNC_TYPE_TO_DESTINATION} or {SYNC_TYPE_FROM_SOURCE}."
-        )
-    })
+    (!SYNC_TYPES.contains(&sync_type)).then(invalid_sync_type_message)
 }
 
 /// Why this sync configuration cannot be served, or `None` when it can: the rules the
@@ -201,16 +210,40 @@ pub fn configuration_rejection(
     // (`CreateResourceDataSync`'s `S3Destination` doc), and the same for `SyncSource` and
     // `SyncFromSource`.
     if sync_type == SYNC_TYPE_TO_DESTINATION && s3_destination.is_none() {
-        return Some(format!(
-            "S3Destination is required if the SyncType value is {SYNC_TYPE_TO_DESTINATION}."
-        ));
+        return Some(parameter_required_message("S3Destination"));
     }
     if sync_type == SYNC_TYPE_FROM_SOURCE && sync_source.is_none() {
-        return Some(format!(
-            "SyncSource is required if the SyncType value is {SYNC_TYPE_FROM_SOURCE}."
+        return Some(member_required_for_sync_type_message(
+            "SyncSource",
+            SYNC_TYPE_FROM_SOURCE,
         ));
     }
     sync_source.and_then(source_rejection)
+}
+
+/// How this service states a create whose sync type requires a member the request left out:
+/// the member's own name, then the sync type that requires it, written as the service writes
+/// the pair — the member name, a colon and the type inside backticks.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-resource-data-sync-create-invalid-configuration` step `task#1`): a create of a
+/// `SyncFromSource` sync carrying no `SyncSource` is refused with this sentence, backticks
+/// included. The `S3Destination` a `SyncToDestination` sync requires is recorded with a
+/// DIFFERENT sentence ([`parameter_required_message`], step `task#2`), so each member states
+/// the refusal the way the service states it for that member.
+pub fn member_required_for_sync_type_message(member: &str, sync_type: &str) -> String {
+    format!("{member} required when `SyncType: {sync_type}` is specified")
+}
+
+/// How this service states a member a request left out where the request's own shape required
+/// it: the member named as a parameter of the request, and nothing else.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-resource-data-sync-create-invalid-configuration` step `task#2`): a create of a
+/// `SyncToDestination` sync carrying no `S3Destination` is refused `Parameter S3Destination
+/// is required`.
+pub fn parameter_required_message(member: &str) -> String {
+    format!("Parameter {member} is required")
 }
 
 /// Why this sync source cannot be served, or `None` when it can: the value sets the

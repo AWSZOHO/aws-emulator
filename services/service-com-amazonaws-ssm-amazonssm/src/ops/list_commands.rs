@@ -182,8 +182,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::commands::{
-            command_filter_value_rejection, command_page_size, is_command_filter_key,
-            is_command_id, CommandRecord, COMMAND_FILTER_KEY_INSTANCE_ID,
+            command_filter_value_rejection, command_page_size, invoked_window_rejection,
+            is_command_filter_key, is_command_id, CommandRecord, COMMAND_FILTER_KEY_INSTANCE_ID,
             COMMAND_FILTER_KEY_STATUS, COMMAND_STATUS_PENDING,
             LIST_COMMANDS_STATUS_FILTER_VALUES, NODE_ID_WITH_PENDING_STATUS,
         };
@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
-        for (position, filter) in filters.iter().enumerate() {
+        for filter in filters {
             // A filter has to name one of the keys the model declares: a key outside that
             // set names no property of a command, so the filter cannot be served. The
             // modelled enum is refused before this handler runs, so this is a backstop.
@@ -226,13 +226,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // key is one the operation knows, so it is the value that cannot be served. The
             // status values are THIS listing's, which is what a command may hold.
             if let Some(why) = command_filter_value_rejection(
-                position + 1,
                 &filter.key,
                 &filter.value,
                 LIST_COMMANDS_STATUS_FILTER_VALUES,
             ) {
                 return Err(crate::scaffolded::Scaffolded::validation(why));
             }
+        }
+        // The two instant keys bound one span from either side, so they are read together
+        // once each has been held to its own key: a start that is not before the end names a
+        // window no command could have been invoked in
+        // ([`crate::state::commands::invoked_window_rejection`]).
+        if let Some(why) = invoked_window_rejection(
+            filters
+                .iter()
+                .map(|filter| (filter.key.as_str(), filter.value.as_str())),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
         let node = input.instance_id.as_deref().filter(|id| !id.is_empty());

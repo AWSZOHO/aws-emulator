@@ -438,6 +438,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+        // An update replaces the configuration of ONE association, and the kind of document
+        // that configuration is read against is no part of what it may replace: a call naming
+        // a document of another TYPE is refused naming both types
+        // ([`crate::state::associations::document_type_change_message`]), before the
+        // configuration it carries is read.
+        let held_type = store
+            .resolve_document_for_request(&in_force.document_name, &region, now)
+            .map(|held| held.document_type);
+        if let Some(held_type) = held_type.filter(|held| *held != document.document_type) {
+            return Err(
+                UpdateAssociationErrorModeled::InvalidDocument(InvalidDocument {
+                    message: Some(crate::state::associations::document_type_change_message(
+                        &held_type,
+                        &document.document_type,
+                    )),
+                })
+                .into(),
+            );
+        }
         // "The document version you want update for the association": each names one of the
         // versions the document holds, and a number it does not hold names none. A call that
         // names none applies the document's default version.
@@ -469,6 +488,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None if keeps_the_document => in_force.parameters.clone(),
                 None => ::std::collections::BTreeMap::new(),
             };
+        let supplied_targets: Vec<Target> = input.targets.clone().unwrap_or_default();
+        let supplied_target_maps = input.target_maps.clone().unwrap_or_default();
+        // `Targets` and `TargetMaps` are two spellings of ONE thing — which resources the
+        // association runs on, and "both Targets and TargetMaps can't be specified together"
+        // — so a call CARRYING either replaces the targeting, with an empty list clearing it,
+        // and a call carrying neither member keeps the targeting the association already runs
+        // on.
+        let (targets, target_maps) = if input.targets.is_some() || input.target_maps.is_some() {
+            (supplied_targets.clone(), supplied_target_maps.clone())
+        } else {
+            (in_force.targets.clone(), in_force.target_maps.clone())
+        };
+        // "A key-value mapping of document parameters to target resources" (`TargetMaps`) is
+        // Automation's own targeting, so an association applying a document of another type is
+        // refused the maps for the DOCUMENT it applies — the gate the create is held to
+        // ([`crate::state::associations::TARGET_MAPS_ONLY_IN_AUTOMATION`]), read before the
+        // document's parameters and before the two targeting members are read against each
+        // other, which is the order the refusals are recorded in.
+        if !target_maps.is_empty()
+            && document.document_type != crate::state::automation::AUTOMATION_DOCUMENT_TYPE
+        {
+            return Err(
+                UpdateAssociationErrorModeled::InvalidParameters(InvalidParameters {
+                    message: Some(
+                        crate::state::associations::TARGET_MAPS_ONLY_IN_AUTOMATION.to_string(),
+                    ),
+                })
+                .into(),
+            );
+        }
         // "You must specify values for all required parameters in the Amazon Web Services
         // Systems Manager document (SSM document). You can only supply values to parameters
         // defined in the SSM document" (`InvalidParameters`) — the one reading of a document's
@@ -476,10 +525,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // held to it is the configuration the appended version will carry, so a parameter is
         // checked against the document that version applies whether this call supplied it or
         // the version in force did.
-        if crate::state::commands::parameters_are_rejected(&version.parsed, &parameters) {
+        if let Some(why) = crate::state::commands::association_parameter_rejection(
+            &version.parsed,
+            &parameters,
+        ) {
             return Err(
                 UpdateAssociationErrorModeled::InvalidParameters(InvalidParameters {
-                    message: Some(crate::state::commands::INVALID_PARAMETERS.to_string()),
+                    message: Some(why),
                 })
                 .into(),
             );
@@ -489,7 +541,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(expression) = non_empty(input.schedule_expression.as_deref()) {
             if let Some(why) = crate::state::associations::schedule_rejection(expression) {
                 return Err(UpdateAssociationErrorModeled::InvalidSchedule(InvalidSchedule {
-                    message: Some(why.to_string()),
+                    message: Some(why),
                 })
                 .into());
             }
@@ -500,8 +552,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let supplied_targets: Vec<Target> = input.targets.clone().unwrap_or_default();
-        let supplied_target_maps = input.target_maps.clone().unwrap_or_default();
         if !supplied_targets.is_empty() && !supplied_target_maps.is_empty() {
             return Err(UpdateAssociationErrorModeled::InvalidTargetMaps(
                 InvalidTargetMaps {
@@ -512,17 +562,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // `Targets` and `TargetMaps` are two spellings of ONE thing — which resources the
-        // association runs on, and "both Targets and TargetMaps can't be specified together"
-        // — so a call CARRYING either replaces the targeting, with an empty list clearing it,
-        // and a call carrying neither member keeps the targeting the association already runs
-        // on.
-        let (targets, target_maps) =
-            if input.targets.is_some() || input.target_maps.is_some() {
-                (supplied_targets, supplied_target_maps)
-            } else {
-                (in_force.targets.clone(), in_force.target_maps.clone())
-            };
 
         // The version this call appends is the association's WHOLE configuration as of it —
         // "the targets specified for the association when the association version was
