@@ -8,7 +8,10 @@
 //! objects that the migration found under the source table's location"
 //! (`PlanningStats$objectsScanned`), the objects its plan covers
 //! (`PlanningStats$objectsPlanned`) and what became of them
-//! (`MigrationStats`) — so those counts have to be COUNTED at the source.
+//! (`MigrationStats`) — and its compatibility reports carry a row for each of
+//! those objects and for each column of the table they stand under
+//! ([`super::migration_report_objects`]), so all of it has to be READ at the
+//! source.
 //! Neither half of the source belongs to this service: the table is a record of
 //! the Amazon Web Services Glue Data Catalog and the objects are Amazon S3's, so
 //! both are ASKED FOR over the framework's in-process callback
@@ -69,7 +72,56 @@ const CATALOG_SIGNING_NAME: &str = "glue";
 /// (`AWSGlue`/`GetTable` in that same model).
 const CATALOG_GET_TABLE_TARGET: &str = "AWSGlue.GetTable";
 
-/// What one scan of a migration's source found there.
+/// One object a scan of a migration's source found standing under the source
+/// table's location, and whether the migration's plan covers it.
+///
+/// What the object compatibility report is written from — "one row for each
+/// source object under the source table's location, with whether the migration
+/// includes the object" (`MigrationOutputOverview$objectCompatibilityReport`) —
+/// so the rows of that report are the objects this scan really found rather than
+/// a count rendered as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedSourceObject {
+    /// The object's own key in the bucket the source table's location names.
+    pub key: String,
+    /// Whether the migration's plan covers the object, by the same reading
+    /// [`SourceObjects::planned`] counts it under.
+    pub planned: bool,
+}
+
+/// One column of the table a migration reads from, as the Data Catalog declares
+/// it.
+///
+/// What the table compatibility report has "one row for each destination column"
+/// of (`MigrationOutputOverview$tableCompatibilityReport`): the schema a
+/// migration infers for its destination table is the source table's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceTableColumn {
+    /// `Column$Name` — the column's name.
+    pub name: String,
+    /// `Column$Type` — the data type the catalog declares for it.
+    pub data_type: String,
+}
+
+/// What one scan of a migration's SOURCE found there: the counts, the objects
+/// those counts are of, and the columns of the table they stand under.
+///
+/// One scan answers every question a migration's planning asks of its source, so
+/// the statistics a read reports and the compatibility reports the migration
+/// writes are read off the same pass over it rather than off two that could
+/// disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceScan {
+    /// The counts a read of the migration reports.
+    pub counts: SourceObjects,
+    /// Every object the scan walked, in the order the listing answered them,
+    /// BOUNDED by [`MAX_SOURCE_OBJECTS`].
+    pub objects: Vec<ScannedSourceObject>,
+    /// The columns the source table declares.
+    pub columns: Vec<SourceTableColumn>,
+}
+
+/// What one scan of a migration's source COUNTED there.
 ///
 /// The counts a migration reports are these: the objects found under the source
 /// table's location, the ones the plan covers, and the partitions those stand
@@ -92,7 +144,8 @@ pub struct SourceObjects {
 }
 
 /// The table a migration reads from, as far as a scan of it needs: where its data
-/// stands, and how many partition keys it is partitioned by.
+/// stands, how many partition keys it is partitioned by, and the columns it
+/// declares.
 #[derive(Debug, Clone)]
 struct SourceTable {
     /// `StorageDescriptor$Location` — "the physical location of the table".
@@ -100,6 +153,8 @@ struct SourceTable {
     /// How many partition keys the table declares (`Table$PartitionKeys`), which
     /// is the depth its data stands at under that location.
     partition_keys: usize,
+    /// The columns the table declares (`StorageDescriptor$Columns`).
+    columns: Vec<SourceTableColumn>,
 }
 
 /// What the source `source` holds, as a scan of it counts: `None` when the source
@@ -109,11 +164,11 @@ struct SourceTable {
 ///
 /// Call it with NO guard on this service's store held: it awaits two other
 /// services.
-pub async fn scanned_source_objects(
+pub async fn scanned_source(
     ctx: &OperationContext<'_>,
     region: &str,
     source: &MigrationSource,
-) -> Option<SourceObjects> {
+) -> Option<SourceScan> {
     // The Region both calls are addressed in ends up in the AUTHORITY of the
     // in-process endpoint, which is the one place a Region is not just data, so
     // it is held to the Region-label grammar first: a value that is no Region
@@ -124,7 +179,13 @@ pub async fn scanned_source_objects(
         MigrationSource::GlueTable(named) => catalog_source_table(ctx, region, named).await?,
     };
     let (bucket, prefix) = ::service_common::s3_uri::bucket_and_prefix(&table.location)?;
-    counted_objects(ctx, region, &bucket, &prefix, table.partition_keys).await
+    let (counts, objects) =
+        counted_objects(ctx, region, &bucket, &prefix, table.partition_keys).await?;
+    Some(SourceScan {
+        counts,
+        objects,
+        columns: table.columns,
+    })
 }
 
 /// The source table the Data Catalog holds under the catalog, database and table
@@ -202,22 +263,47 @@ async fn catalog_source_table(
         .get("PartitionKeys")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
+    // The columns the catalog declares for the table: each one's name and the
+    // type beside it, which is what the table compatibility report has a row
+    // for. A column the answer states no name for is no column of the schema.
+    let columns: Vec<SourceTableColumn> = table
+        .get("StorageDescriptor")
+        .and_then(|storage| storage.get("Columns"))
+        .and_then(Value::as_array)
+        .map(|declared| {
+            declared
+                .iter()
+                .filter_map(|column| {
+                    Some(SourceTableColumn {
+                        name: column.get("Name")?.as_str()?.to_string(),
+                        data_type: column
+                            .get("Type")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     (!location.is_empty()).then_some(SourceTable {
         location,
         partition_keys,
+        columns,
     })
 }
 
 /// The objects the bucket `bucket` holds under the table location `prefix`,
-/// counted as the statistics of a migration report them, or `None` when the
-/// object store did not answer the listing.
+/// counted as the statistics of a migration report them and listed as its
+/// reports carry a row for each, or `None` when the object store did not answer
+/// the listing.
 async fn counted_objects(
     ctx: &OperationContext<'_>,
     region: &str,
     bucket: &str,
     prefix: &str,
     partition_keys: usize,
-) -> Option<SourceObjects> {
+) -> Option<(SourceObjects, Vec<ScannedSourceObject>)> {
     // A table's location names a PLACE, so what stands UNDER it are the keys
     // below that path — the path followed by the layout's own separator, however
     // the catalog entry spelled the location.
@@ -228,6 +314,7 @@ async fn counted_objects(
     };
     let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
     let mut counted = SourceObjects::default();
+    let mut walked: Vec<ScannedSourceObject> = Vec::new();
     let mut partitions: BTreeSet<String> = BTreeSet::new();
     let mut continuation: Option<String> = None;
     // BOUNDED: at most [`MAX_SOURCE_OBJECTS`] keys are walked, whatever the
@@ -250,6 +337,12 @@ async fn counted_objects(
                 continue;
             }
             counted.scanned = counted.scanned.saturating_add(1);
+            // The object itself, recorded as the object compatibility report
+            // carries a row for it; whether the plan covers it is settled below.
+            walked.push(ScannedSourceObject {
+                key: key.to_string(),
+                planned: false,
+            });
             // What the migration MIGRATES, of what it found: an object Hive and
             // every engine over it leave out of a table's data is no part of the
             // plan (`::service_common::catalog_table_rows::is_hidden_key`), and
@@ -265,6 +358,9 @@ async fn counted_objects(
                 continue;
             };
             counted.planned = counted.planned.saturating_add(1);
+            if let Some(walked) = walked.last_mut() {
+                walked.planned = true;
+            }
             if !partition.is_empty() {
                 partitions.insert(partition);
             }
@@ -275,7 +371,7 @@ async fn counted_objects(
         }
     }
     counted.partitions = u64::try_from(partitions.len()).unwrap_or(u64::MAX);
-    Some(counted)
+    Some((counted, walked))
 }
 
 /// The partition the object at the relative path `relative` stands in, or `None`

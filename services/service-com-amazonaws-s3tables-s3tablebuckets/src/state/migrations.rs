@@ -39,11 +39,13 @@
 //! nor the object store answers for reports none either rather than counts
 //! nothing scanned.
 //!
-//! A migration's report OBJECTS are still not claimed: this emulator writes no
-//! report, so those members are left out, as they are "returned after the
-//! migration writes the report". Everything else is the control plane — the
-//! migration's identity, its source, its settings, where its reports are
-//! configured to go, and its state — all of it read from this record.
+//! A migration's report OBJECTS are the reports it really WROTE
+//! ([`super::migration_report_objects`]): a read reports the key and the
+//! checksum of each report object standing in the bucket the migration named,
+//! and nothing for a report the migration did not write, as those members are
+//! "returned after the migration writes the report". Everything else is the
+//! control plane — the migration's identity, its source, its settings, where its
+//! reports are configured to go, and its state — all of it read from this record.
 
 use std::time::{Duration, SystemTime};
 
@@ -439,10 +441,15 @@ pub struct Migration {
     /// listing can hand them back newest first whatever the clock did.
     pub sequence: u64,
     /// What a scan of the migration's SOURCE found there
-    /// ([`super::scanned_source_objects`]), and `None` when the source could not
+    /// ([`super::scanned_source`]), and `None` when the source could not
     /// be read at all — which is a migration whose planning produced no counts to
     /// report rather than one whose source holds nothing.
     pub source_objects: Option<SourceObjects>,
+    /// The report OBJECTS this migration has written
+    /// ([`super::migration_report_objects`]): one slot per report, filled for a
+    /// report whose object really stands in the bucket the migration names,
+    /// which is exactly the reports a read answers a key and a checksum for.
+    pub report_objects: WrittenReports,
 }
 
 /// How far a migration got through the objects its plan covers.

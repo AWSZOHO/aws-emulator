@@ -231,6 +231,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             object_migration_prefix: prefixes
                 .and_then(|prefixes| prefixes.object_migration_report.clone()),
         };
+        // The same configuration, kept for the report objects this call writes
+        // below: the record itself takes the one above.
+        let report_configuration = reports.clone();
 
         let before_scan = ::std::time::SystemTime::now();
         // What the SOURCE of this sync holds, counted where those objects live
@@ -251,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let scanned = match scanned_source {
             Some(source) => {
-                let found = crate::state::scanned_source_objects(ctx, &region, &source).await;
+                let found = crate::state::scanned_source(ctx, &region, &source).await;
                 Some((source, found))
             }
             None => None,
@@ -262,99 +265,131 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the states the clock owes are both settled against the instant this
         // request is actually served.
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The states the CLOCK has already made due, materialised FIRST: whether a
-        // migration of the table is still in progress is decided against the
-        // migrations as they stand now.
-        store.advance_migrations_due(now);
+        // The store is held for the whole decision and the record it leaves
+        // behind, and for nothing beyond them: the guard lives in a scope of its
+        // own, so the reports written below are written with the store free.
+        let (migration_id, reported, scan, data_migration) = {
+            let mut store = state.lock();
+            // The states the CLOCK has already made due, materialised FIRST:
+            // whether a migration of the table is still in progress is decided
+            // against the migrations as they stand now.
+            store.advance_migrations_due(now);
 
-        // The table is the resource this operation addresses, so a `tableARN` the
-        // store holds no table for is the modeled not-found.
-        let table = store
-            .table_by_arn(&input.table_arn)
-            .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?;
-        // "you can sync a table until you call CompleteTableMigration for it":
-        // after that "you can't sync the table again".
-        if table.migration_completed_at.is_some() {
-            return Err(conflict(crate::state::MIGRATION_ALREADY_COMPLETE_MESSAGE));
-        }
-        // "The table must have a migration": a table no migration migrated into
-        // has nothing to sync, which is the resource the modeled not-found names.
-        let latest = store
-            .latest_migration_of_table(&input.table_arn)
-            .ok_or_else(|| not_found(crate::state::MIGRATION_NOT_FOUND_MESSAGE))?;
-        // "You can sync after a start or sync that succeeded, failed or was
-        // cancelled" — and "You can't sync a table while a start or sync is in
-        // progress for it".
-        if !latest.state.has_ended() {
-            return Err(conflict(crate::state::MIGRATION_IN_PROGRESS_MESSAGE));
-        }
-        // "if an earlier start or sync of the table has a valid plan
-        // (hasValidPlan)": a table every migration of which was cancelled before
-        // planning finished has no plan for a sync to carry on from.
-        if !store.table_has_a_valid_migration_plan(&input.table_arn) {
-            return Err(conflict(
-                crate::state::MIGRATION_HAS_NO_VALID_PLAN_MESSAGE,
-            ));
-        }
-        // The store is BOUNDED, as it is for the migration a start records.
-        if store.is_at_migration_quota() {
-            return Err(bad_request(format!(
-                "This account already holds the maximum of {} migrations.",
-                crate::state::MIGRATIONS_PER_ACCOUNT
-            )));
-        }
+            // The table is the resource this operation addresses, so a `tableARN`
+            // the store holds no table for is the modeled not-found.
+            let table = store
+                .table_by_arn(&input.table_arn)
+                .ok_or_else(|| not_found(crate::state::TABLE_NOT_FOUND_MESSAGE))?;
+            // "you can sync a table until you call CompleteTableMigration for
+            // it": after that "you can't sync the table again".
+            if table.migration_completed_at.is_some() {
+                return Err(conflict(crate::state::MIGRATION_ALREADY_COMPLETE_MESSAGE));
+            }
+            // "The table must have a migration": a table no migration migrated
+            // into has nothing to sync, which is the resource the modeled
+            // not-found names.
+            let latest = store
+                .latest_migration_of_table(&input.table_arn)
+                .ok_or_else(|| not_found(crate::state::MIGRATION_NOT_FOUND_MESSAGE))?;
+            // "You can sync after a start or sync that succeeded, failed or was
+            // cancelled" — and "You can't sync a table while a start or sync is
+            // in progress for it".
+            if !latest.state.has_ended() {
+                return Err(conflict(crate::state::MIGRATION_IN_PROGRESS_MESSAGE));
+            }
+            // "if an earlier start or sync of the table has a valid plan
+            // (hasValidPlan)": a table every migration of which was cancelled
+            // before planning finished has no plan for a sync to carry on from.
+            if !store.table_has_a_valid_migration_plan(&input.table_arn) {
+                return Err(conflict(
+                    crate::state::MIGRATION_HAS_NO_VALID_PLAN_MESSAGE,
+                ));
+            }
+            // The store is BOUNDED, as it is for the migration a start records.
+            if store.is_at_migration_quota() {
+                return Err(bad_request(format!(
+                    "This account already holds the maximum of {} migrations.",
+                    crate::state::MIGRATIONS_PER_ACCOUNT
+                )));
+            }
 
-        // "A sync uses the source, destination and data migration settings of the
-        // table's migration": they are read off the record the table's most
-        // recent migration left behind rather than taken from this request, which
-        // carries none of them — so a sync migrates the same source into the same
-        // table under the same settings.
-        let latest = latest.clone();
-        // The counts this sync reports are the ones read off the source it
-        // migrates: a scan of another source states nothing about this one, so a
-        // table whose most recent migration changed while the scan was in flight
-        // reports no statistics rather than another migration's.
-        let source_objects = scanned
-            .filter(|(scanned_source, _)| *scanned_source == latest.source)
-            .and_then(|(_, found)| found);
-        let migration_id = store.mint_migration_id();
-        let migration_id = store.record_migration(crate::state::Migration {
-            id: migration_id,
-            // "A migration that SyncTableMigration started."
-            migration_type: crate::state::MigrationType::Sync,
-            table_bucket_arn: latest.table_bucket_arn,
-            namespace: latest.namespace,
-            name: latest.name,
-            table_arn: latest.table_arn,
-            role_arn: input.role_arn,
-            review_migration_plan: input.review_migration_plan,
-            source: latest.source,
-            data_migration: latest.data_migration,
-            reports,
-            created_at: now,
-            // The state the request was ACCEPTED in, as it is for a start.
-            state: crate::state::MigrationState::New,
-            state_updated_at: now,
-            has_valid_plan: None,
-            // Written by the store, which counts the order migrations are
-            // recorded in.
-            sequence: 0,
-            // What the scan of the source found, which is what the statistics of
-            // this sync are reported from once its planning finishes. "For a
-            // sync, the counts can include objects that earlier migrations
-            // migrated" (`MigrationStats`), which is what counting the objects
-            // the source holds NOW answers.
-            source_objects,
-        });
-        // The answer is read back out of the record that was just stored.
-        let reported = store
-            .migrations
-            .get(&migration_id)
-            .map(|migration| migration.state)
-            .ok_or_else(|| not_found(crate::state::MIGRATION_NOT_FOUND_MESSAGE))?;
-        // The lock covers the state change only; everything below is owned.
-        drop(store);
+            // "A sync uses the source, destination and data migration settings of
+            // the table's migration": they are read off the record the table's
+            // most recent migration left behind rather than taken from this
+            // request, which carries none of them — so a sync migrates the same
+            // source into the same table under the same settings.
+            let latest = latest.clone();
+            // The counts this sync reports are the ones read off the source it
+            // migrates: a scan of another source states nothing about this one,
+            // so a table whose most recent migration changed while the scan was
+            // in flight reports no statistics rather than another migration's.
+            let scan = scanned
+                .filter(|(scanned_source, _)| *scanned_source == latest.source)
+                .and_then(|(_, found)| found);
+            let source_objects = scan.as_ref().map(|scan| scan.counts);
+            // The settings the sync runs under, kept for the reports its planning
+            // writes below: they are the table's earlier migration's own.
+            let data_migration = latest.data_migration;
+            let migration_id = store.mint_migration_id();
+            let migration_id = store.record_migration(crate::state::Migration {
+                id: migration_id,
+                // "A migration that SyncTableMigration started."
+                migration_type: crate::state::MigrationType::Sync,
+                table_bucket_arn: latest.table_bucket_arn,
+                namespace: latest.namespace,
+                name: latest.name,
+                table_arn: latest.table_arn,
+                role_arn: input.role_arn,
+                review_migration_plan: input.review_migration_plan,
+                source: latest.source,
+                data_migration,
+                reports,
+                created_at: now,
+                // The state the request was ACCEPTED in, as it is for a start.
+                state: crate::state::MigrationState::New,
+                state_updated_at: now,
+                has_valid_plan: None,
+                // Written by the store, which counts the order migrations are
+                // recorded in.
+                sequence: 0,
+                // What the scan of the source found, which is what the statistics
+                // of this sync are reported from once its planning finishes. "For
+                // a sync, the counts can include objects that earlier migrations
+                // migrated" (`MigrationStats`), which is what counting the
+                // objects the source holds NOW answers.
+                source_objects,
+                // The reports this sync has written: none yet — its planning
+                // stores them just below, as a start's does.
+                report_objects: crate::state::WrittenReports::default(),
+            });
+            // The answer is read back out of the record that was just stored.
+            let reported = store
+                .migrations
+                .get(&migration_id)
+                .map(|migration| migration.state)
+                .ok_or_else(|| not_found(crate::state::MIGRATION_NOT_FOUND_MESSAGE))?;
+            (migration_id, reported, scan, data_migration)
+        };
+
+        // The compatibility reports this sync's planning writes: a sync "plans
+        // the work and writes its reports in the same way as
+        // StartTableMigration", so the objects are stored by the call that read
+        // the source, and their locations are reported from the instant this
+        // sync's planning finishes.
+        if let Some(scan) = scan.as_ref() {
+            let written = crate::state::written_planning_reports(
+                ctx,
+                &region,
+                &migration_id,
+                &report_configuration,
+                scan,
+                data_migration,
+            )
+            .await;
+            if !written.is_empty() {
+                state.lock().record_written_reports(&migration_id, written);
+            }
+        }
 
         // The access record for a state-changing operation: who, what and the
         // outcome. Metadata only — never the role or the bucket the reports go to.

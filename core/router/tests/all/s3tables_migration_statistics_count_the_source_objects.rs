@@ -5,7 +5,7 @@
 //! under it, and the migration of that table into an S3 Tables table is read back through
 //! `GetTableMigration`.
 //!
-//! THE RULE UNDER TEST: the counts a migration reports are counted from the objects standing
+//! THE RULES UNDER TEST. The counts a migration reports are counted from the objects standing
 //! under its source table's own location — the objects found there
 //! (`planningStats.objectsScanned`), the ones the plan covers (`planningStats.objectsPlanned`:
 //! the data objects, which for a partitioned table are the ones standing in its partitions),
@@ -16,6 +16,12 @@
 //! failed and nothing left pending; a sync counts every object the source holds when the sync
 //! runs, "including objects that earlier migrations migrated", and the earlier migration's own
 //! counts do not move when it does.
+//!
+//! And the compatibility reports a migration WRITES are objects that really stand in the
+//! bucket its `migrationOutput` names: from the instant its planning has finished, a read
+//! reports, for each report the migration wrote, the key of the object it wrote and the
+//! CRC64NVME checksum of that object's bytes — fetchable and verifiable — and reports neither
+//! for a report nothing wrote.
 //!
 //! Three services have to agree for that to hold — Glue holds the table whose location the
 //! source is, Amazon S3 holds the objects standing there, and S3 Tables runs the migration and
@@ -36,6 +42,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_s3_amazons3::state as s3_state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::cloudformation_provisions_s3tables_table_buckets::{label, s3tables};
@@ -57,6 +64,10 @@ const NAMESPACE: &str = "migrated";
 /// The bucket a migration writes its reports to, in the one form the model admits for the
 /// member (`S3BucketARN`).
 const REPORT_BUCKET: &str = "arn:aws:s3:::s3tables-migration-reports";
+
+/// The name of the bucket [`REPORT_BUCKET`] is the ARN of: the bucket the report objects
+/// are fetched back out of.
+const REPORT_BUCKET_NAME: &str = "s3tables-migration-reports";
 
 /// The states a migration has ENDED in, which it moves no further from (`MigrationState`).
 const ENDED_STATES: [&str; 3] = ["succeeded", "failed", "cancelled"];
@@ -209,11 +220,16 @@ fn rows() -> Vec<Row> {
 
 /// The general purpose bucket every source table of this suite stands in.
 async fn given_source_bucket(router: &MultiServiceRouter, case: &str) {
+    given_bucket(router, case, SOURCE_BUCKET).await;
+}
+
+/// One general purpose bucket, created through Amazon S3's own `CreateBucket`.
+async fn given_bucket(router: &MultiServiceRouter, case: &str, bucket: &str) {
     let (status, body) = send(
         router,
         "s3",
         "PUT",
-        &format!("/{SOURCE_BUCKET}"),
+        &format!("/{bucket}"),
         &[],
         format!(
             "<CreateBucketConfiguration><LocationConstraint>{REGION}\
@@ -225,7 +241,7 @@ async fn given_source_bucket(router: &MultiServiceRouter, case: &str) {
     assert_eq!(
         status,
         200,
-        "case {case:?}: creating s3://{SOURCE_BUCKET} must succeed, got {status} {}",
+        "case {case:?}: creating s3://{bucket} must succeed, got {status} {}",
         String::from_utf8_lossy(&body)
     );
 }
@@ -332,6 +348,17 @@ async fn given_table_bucket(router: &MultiServiceRouter, case: &str, name: &str)
 /// Start the migration of a row's source table into a table of `bucket_arn`, and answer the
 /// migration id S3 Tables minted for it.
 async fn start_migration(router: &MultiServiceRouter, bucket_arn: &str, row: &Row) -> String {
+    start_migration_writing_to(router, bucket_arn, row, &json!({ "bucket": REPORT_BUCKET })).await
+}
+
+/// The same start, with the `migrationOutput` the caller names — the bucket its reports go
+/// to and the prefix of each one.
+async fn start_migration_writing_to(
+    router: &MultiServiceRouter,
+    bucket_arn: &str,
+    row: &Row,
+    output: &Value,
+) -> String {
     let (status, started) = s3tables(
         router,
         REGION,
@@ -352,7 +379,7 @@ async fn start_migration(router: &MultiServiceRouter, bucket_arn: &str, row: &Ro
                 "namespace": NAMESPACE,
                 "name": row.table,
             },
-            "migrationOutput": { "bucket": REPORT_BUCKET },
+            "migrationOutput": output,
         })),
     )
     .await;
@@ -615,4 +642,321 @@ async fn a_syncs_statistics_count_every_object_its_source_holds_when_it_runs() {
         "case {case:?}: the earlier migration's counts do not move when the source grows, got \
          {again}"
     );
+}
+
+/// One case of the report table: a source, the `prefixes` the start names for its reports,
+/// and the prefix each compatibility report must then stand under.
+struct ReportCase {
+    /// The source table this case migrates, and the objects standing under it.
+    source: Row,
+    /// The `prefixes` member the start carries, or `None` when it names none at all.
+    prefixes: Option<Value>,
+    /// The prefix the table compatibility report's object must stand under.
+    table_prefix: Option<&'static str>,
+    /// The prefix the object compatibility report's objects must stand under.
+    object_prefix: Option<&'static str>,
+}
+
+/// The report cases: they differ along which prefixes the start names (none, all three, one
+/// of them, one spelled with the layout's own separator at its end), and along the objects
+/// the source holds (one, several with markers beside them, none at all).
+fn report_cases() -> Vec<ReportCase> {
+    vec![
+        ReportCase {
+            source: Row {
+                case: "no prefixes at all, so each report starts at the root of the bucket",
+                table: "orders",
+                partition_keys: &[],
+                trailing_separator: false,
+                objects: &["part-00000.parquet"],
+                scanned: 1,
+                planned: 1,
+                partitions: 0,
+            },
+            prefixes: None,
+            table_prefix: None,
+            object_prefix: None,
+        },
+        ReportCase {
+            source: Row {
+                case: "one prefix for every report, over a source holding markers too",
+                table: "clicks",
+                partition_keys: &[],
+                trailing_separator: true,
+                objects: &["part-00000.parquet", "part-00001.parquet", "_SUCCESS"],
+                scanned: 3,
+                planned: 2,
+                partitions: 0,
+            },
+            prefixes: Some(json!({
+                "tableCompatibilityReport": "reports",
+                "objectCompatibilityReport": "reports",
+                "objectMigrationReport": "reports",
+            })),
+            table_prefix: Some("reports"),
+            object_prefix: Some("reports"),
+        },
+        ReportCase {
+            source: Row {
+                case: "a prefix for one report only, and a partitioned source",
+                table: "hits",
+                partition_keys: &["dt"],
+                trailing_separator: true,
+                objects: &[
+                    "dt=2026-01-01/part-00000.parquet",
+                    "dt=2026-01-02/part-00000.parquet",
+                ],
+                scanned: 2,
+                planned: 2,
+                partitions: 2,
+            },
+            prefixes: Some(json!({ "objectCompatibilityReport": "audit/objects" })),
+            table_prefix: None,
+            object_prefix: Some("audit/objects"),
+        },
+        ReportCase {
+            source: Row {
+                case: "a prefix spelled with the separator at its end, over a source nothing \
+                       stands under",
+                table: "returns",
+                partition_keys: &[],
+                trailing_separator: true,
+                objects: &[],
+                scanned: 0,
+                planned: 0,
+                partitions: 0,
+            },
+            prefixes: Some(json!({
+                "tableCompatibilityReport": "tables/",
+                "objectCompatibilityReport": "objects/",
+            })),
+            table_prefix: Some("tables"),
+            object_prefix: Some("objects"),
+        },
+    ]
+}
+
+/// The key one object of a migration's report stands at, written out here as a client has to
+/// be able to build it: the prefix the start named for that report, then the migration's own
+/// id, the report's folder, the layout version and the object's name. A report the start
+/// named no prefix for starts at the root of the bucket.
+fn expected_report_key(
+    prefix: Option<&str>,
+    migration_id: &str,
+    folder: &str,
+    file: &str,
+) -> String {
+    match prefix {
+        Some(prefix) => format!("{prefix}/{migration_id}/{folder}/v1/{file}"),
+        None => format!("{migration_id}/{folder}/v1/{file}"),
+    }
+}
+
+/// Whether `value` is a checksum of the form the model declares for one
+/// (`ChecksumCRC64NVME`: `@length(12, 12)`, `@pattern(^[A-Za-z0-9+/]{11}=$)`).
+fn is_modelled_checksum(value: &str) -> bool {
+    value.len() == 12
+        && value.ends_with('=')
+        && value[..11]
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '+' || character == '/')
+}
+
+/// One object of [`REPORT_BUCKET_NAME`], fetched through Amazon S3's own `GetObject`.
+async fn report_object(router: &MultiServiceRouter, case: &str, key: &str) -> Vec<u8> {
+    let (status, body) = send(
+        router,
+        "s3",
+        "GET",
+        &format!("/{REPORT_BUCKET_NAME}/{key}"),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "case {case:?}: the bucket must hold the report object at {key:?}, got {status} {}",
+        String::from_utf8_lossy(&body)
+    );
+    body
+}
+
+/// Assert that the report `member` of `read` names the object at `key`, with a checksum of
+/// the modelled form that is the checksum of THAT object's stored bytes — and answer the
+/// bytes.
+async fn written_report_body(
+    router: &MultiServiceRouter,
+    case: &str,
+    read: &Value,
+    member: &str,
+    key: &str,
+) -> Vec<u8> {
+    let overview = &read["migrationOutput"][member];
+    assert_eq!(
+        overview["key"].as_str(),
+        Some(key),
+        "case {case:?}: {member} names the object the migration wrote, got {overview}"
+    );
+    let reported = overview["checksumCRC64NVME"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        is_modelled_checksum(&reported),
+        "case {case:?}: {member} reports a checksum of the modelled form, got {reported:?}"
+    );
+    let body = report_object(router, case, key).await;
+    let stored = s3_state::full_object_checksum("CRC64NVME", body.as_slice());
+    assert_eq!(
+        stored.as_deref(),
+        Some(reported.as_str()),
+        "case {case:?}: {member} reports the CRC64NVME checksum of the bytes stored at its \
+         key, got {stored:?}"
+    );
+    body
+}
+
+/// The lines of a report file this emulator wrote, without the empty tail a text document
+/// ends on.
+fn report_lines(body: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(body)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// RULE: a migration writes its compatibility reports as objects of the bucket its
+/// `migrationOutput` names, each under the prefix the start named for it, and from the
+/// instant its planning has finished a read reports for each report it wrote the key of that
+/// object and the CRC64NVME checksum of the object's bytes; a report nothing wrote is
+/// reported with neither.
+#[tokio::test]
+async fn the_compatibility_reports_a_migration_wrote_name_the_objects_it_stored() {
+    let router = emulator();
+    let cases = report_cases();
+    given_source_bucket(&router, "the source bucket").await;
+    given_bucket(&router, "the report bucket", REPORT_BUCKET_NAME).await;
+    json_call(
+        &router,
+        "the source database",
+        "glue",
+        "AWSGlue.CreateDatabase",
+        json!({ "DatabaseInput": { "Name": DATABASE } }),
+    )
+    .await;
+    let bucket_arn = given_table_bucket(&router, "the destination bucket", "migration-reports").await;
+
+    // Every case's source is arranged and its migration started before any of them is
+    // polled, so the migrations run their clock-owed states alongside each other.
+    let mut started: Vec<(&ReportCase, String)> = Vec::new();
+    for case in &cases {
+        given_source_table(&router, &case.source).await;
+        for (index, key) in case.source.objects.iter().enumerate() {
+            given_source_object(
+                &router,
+                case.source.case,
+                &format!("{}/{key}", case.source.table),
+                &format!("{}-{index}", case.source.table),
+            )
+            .await;
+        }
+        let mut output = json!({ "bucket": REPORT_BUCKET });
+        if let Some(prefixes) = case.prefixes.clone() {
+            output["prefixes"] = prefixes;
+        }
+        let migration_id =
+            start_migration_writing_to(&router, &bucket_arn, &case.source, &output).await;
+        started.push((case, migration_id));
+    }
+
+    for (case, migration_id) in &started {
+        let name = case.source.case;
+        let read = settled(&router, name, migration_id).await;
+
+        // The table compatibility report is the report ITSELF: the object the key names
+        // carries one row per column of the schema the migration inferred from the source,
+        // beside the header, and names the source object it was inferred from.
+        let table_key = expected_report_key(
+            case.table_prefix,
+            migration_id,
+            "table-compatibility-report",
+            "report.csv",
+        );
+        let table_report =
+            written_report_body(&router, name, &read, "tableCompatibilityReport", &table_key).await;
+        let table_rows = report_lines(&table_report);
+        assert_eq!(
+            table_rows.len(),
+            2,
+            "case {name:?}: the table compatibility report carries the header and one row for \
+             the one column the source table declares, got {table_rows:?}"
+        );
+        assert!(
+            table_rows[1].contains("id"),
+            "case {name:?}: that row is the source table's own column, got {table_rows:?}"
+        );
+
+        // The object compatibility report has a MANIFEST: the key names the manifest, and
+        // the manifest names the report file, its checksum and how many rows it holds.
+        let manifest_key = expected_report_key(
+            case.object_prefix,
+            migration_id,
+            "object-compatibility-report",
+            "manifest.json",
+        );
+        let manifest = written_report_body(
+            &router,
+            name,
+            &read,
+            "objectCompatibilityReport",
+            &manifest_key,
+        )
+        .await;
+        let manifest: Value = serde_json::from_slice(&manifest).unwrap_or(Value::Null);
+        let file = &manifest["reportFiles"][0];
+        let file_key = expected_report_key(
+            case.object_prefix,
+            migration_id,
+            "object-compatibility-report",
+            "report.csv",
+        );
+        assert_eq!(
+            (file["key"].as_str(), file["rowCount"].as_i64()),
+            (Some(file_key.as_str()), Some(case.source.scanned)),
+            "case {name:?}: the manifest names the report file and the rows it holds, got \
+             {manifest}"
+        );
+        let rows = report_object(&router, name, &file_key).await;
+        assert_eq!(
+            s3_state::full_object_checksum("CRC64NVME", rows.as_slice()).as_deref(),
+            file["checksumCRC64NVME"].as_str(),
+            "case {name:?}: the manifest reports the checksum of the report file's own bytes, \
+             got {manifest}"
+        );
+        let object_rows = report_lines(&rows);
+        assert_eq!(
+            i64::try_from(object_rows.len()).unwrap_or(i64::MAX),
+            case.source.scanned + 1,
+            "case {name:?}: the object compatibility report carries one row for each source \
+             object the scan found, beside the header, got {object_rows:?}"
+        );
+        for key in case.source.objects {
+            let stated = format!("{}/{key}", case.source.table);
+            assert!(
+                object_rows.iter().any(|row| row.contains(&stated)),
+                "case {name:?}: the report has a row for the source object {stated:?}, got \
+                 {object_rows:?}"
+            );
+        }
+
+        // And the report nothing wrote names no object at all: the object migration report's
+        // rows are the outcome of moving data, which no migration of this emulator ran.
+        let unwritten = &read["migrationOutput"]["objectMigrationReport"];
+        assert_eq!(
+            (unwritten.get("key"), unwritten.get("checksumCRC64NVME")),
+            (None, None),
+            "case {name:?}: a report nothing wrote names no object, got {unwritten}"
+        );
+    }
 }

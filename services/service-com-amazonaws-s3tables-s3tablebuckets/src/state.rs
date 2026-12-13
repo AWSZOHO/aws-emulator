@@ -71,6 +71,11 @@ pub use migrations::*;
 mod migration_source;
 pub use migration_source::*;
 
+/// The report OBJECTS a migration writes: where each report goes, what it holds,
+/// and the object the bucket ends up holding for it.
+mod migration_report_objects;
+pub use migration_report_objects::*;
+
 /// The channel a table streams rows through: what it buffers, when the buffer
 /// commits to the table, and what blocks a commit.
 mod channels;

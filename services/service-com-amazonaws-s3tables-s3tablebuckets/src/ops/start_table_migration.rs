@@ -321,6 +321,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             object_migration_prefix: prefixes
                 .and_then(|prefixes| prefixes.object_migration_report.clone()),
         };
+        // The same configuration, kept for the report objects this call writes
+        // below: the record itself takes the one above.
+        let report_configuration = reports.clone();
 
         let destination = input.destination_table;
         // The region this request is for, which is the region the resources it
@@ -374,125 +377,157 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
-        // What the SOURCE holds, counted where those objects live — the Data
-        // Catalog table the migration reads and the object store that holds its
-        // data — before this service's store is taken, since the scan asks two
-        // other services. It is what the statistics a read reports are derived
-        // from, from the instant planning finishes.
-        let source_objects = crate::state::scanned_source_objects(ctx, &region, &source).await;
+        // What the SOURCE holds, read where it lives — the Data Catalog table the
+        // migration reads and the object store that holds its data — before this
+        // service's store is taken, since the scan asks two other services. It is
+        // what the statistics a read reports are derived from, from the instant
+        // planning finishes, and what the compatibility reports this migration
+        // writes carry a row for each of.
+        let scan = crate::state::scanned_source(ctx, &region, &source).await;
+        let source_objects = scan.as_ref().map(|scan| scan.counts);
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
+        // The store is held for the whole decision and the records it leaves
+        // behind, and for nothing beyond them: the guard lives in a scope of its
+        // own, so the reports written below are written with the store free.
+        let (migration_id, reported) = {
+            let mut store = state.lock();
 
-        let bucket = store
-            .table_buckets
-            .get(&destination.table_bucket_arn)
-            .ok_or_else(|| not_found(crate::state::BUCKET_NOT_FOUND_MESSAGE))?;
-        // The destination table is created IN a storage class and ENCRYPTED, with
-        // the configuration the request names, else the bucket's own default at
-        // this instant, else the service default — settled here and persisted,
-        // exactly as `CreateTable` settles them.
-        let storage_class = Some(storage_class_requested.unwrap_or_else(|| {
-            crate::state::effective_bucket_storage_class(bucket.storage_class)
-        }));
-        let encryption = Some(encryption_requested.unwrap_or_else(|| {
-            crate::state::effective_bucket_encryption(bucket.encryption.as_ref())
-        }));
-        // "The namespace must already exist": the migration creates the table,
-        // not the namespace it goes in.
-        if !bucket.namespaces.contains_key(&destination.namespace) {
-            return Err(not_found(crate::state::NAMESPACE_NOT_FOUND_MESSAGE));
-        }
-        // The store is BOUNDED, as it is for table buckets, namespaces and
-        // tables: a caller cannot grow this process's memory without limit by
-        // starting migrations it never finishes.
-        if store.is_at_migration_quota() {
-            return Err(bad_request(format!(
-                "This account already holds the maximum of {} migrations.",
-                crate::state::MIGRATIONS_PER_ACCOUNT
-            )));
-        }
+            let bucket = store
+                .table_buckets
+                .get(&destination.table_bucket_arn)
+                .ok_or_else(|| not_found(crate::state::BUCKET_NOT_FOUND_MESSAGE))?;
+            // The destination table is created IN a storage class and ENCRYPTED,
+            // with the configuration the request names, else the bucket's own
+            // default at this instant, else the service default — settled here
+            // and persisted, exactly as `CreateTable` settles them.
+            let storage_class = Some(storage_class_requested.unwrap_or_else(|| {
+                crate::state::effective_bucket_storage_class(bucket.storage_class)
+            }));
+            let encryption = Some(encryption_requested.unwrap_or_else(|| {
+                crate::state::effective_bucket_encryption(bucket.encryption.as_ref())
+            }));
+            // "The namespace must already exist": the migration creates the
+            // table, not the namespace it goes in.
+            if !bucket.namespaces.contains_key(&destination.namespace) {
+                return Err(not_found(crate::state::NAMESPACE_NOT_FOUND_MESSAGE));
+            }
+            // The store is BOUNDED, as it is for table buckets, namespaces and
+            // tables: a caller cannot grow this process's memory without limit by
+            // starting migrations it never finishes.
+            if store.is_at_migration_quota() {
+                return Err(bad_request(format!(
+                    "This account already holds the maximum of {} migrations.",
+                    crate::state::MIGRATIONS_PER_ACCOUNT
+                )));
+            }
 
-        // The destination table is created HERE: "the migration creates the table
-        // during planning and commits data to it as it runs", and planning begins
-        // when the request is accepted — so the table the migration migrates into
-        // really stands in the bucket from this call onwards, every read of this
-        // service resolves it, and no later create or migration can take its
-        // name.
-        let table_arn = store
-            .create_migration_table(
-                &destination.table_bucket_arn,
-                &destination.namespace,
-                &destination.name,
-                encryption,
-                storage_class,
-                tags,
-                now,
+            // The destination table is created HERE: "the migration creates the
+            // table during planning and commits data to it as it runs", and
+            // planning begins when the request is accepted — so the table the
+            // migration migrates into really stands in the bucket from this call
+            // onwards, every read of this service resolves it, and no later
+            // create or migration can take its name.
+            let table_arn = store
+                .create_migration_table(
+                    &destination.table_bucket_arn,
+                    &destination.namespace,
+                    &destination.name,
+                    encryption,
+                    storage_class,
+                    tags,
+                    now,
+                )
+                .map_err(|refusal| match refusal {
+                    crate::state::ServiceManagedTableRefusal::NoSuchTableBucket => {
+                        not_found(crate::state::BUCKET_NOT_FOUND_MESSAGE)
+                    }
+                    crate::state::ServiceManagedTableRefusal::NoSuchNamespace => {
+                        not_found(crate::state::NAMESPACE_NOT_FOUND_MESSAGE)
+                    }
+                    // "If a table with the specified name already exists, the
+                    // request fails with a ConflictException": a name any table
+                    // stands under is the conflict with a previous write the
+                    // model's `ConflictException` names, worded with the remedy
+                    // this operation states for a destination already taken.
+                    crate::state::ServiceManagedTableRefusal::NameTaken => {
+                        conflict(crate::state::MIGRATION_DESTINATION_TABLE_EXISTS_MESSAGE)
+                    }
+                    crate::state::ServiceManagedTableRefusal::NamespaceFull => {
+                        bad_request(format!(
+                            "This namespace already holds the maximum of {} tables.",
+                            crate::state::TABLES_PER_NAMESPACE
+                        ))
+                    }
+                })?;
+
+            let migration_id = store.mint_migration_id();
+            let migration_id = store.record_migration(crate::state::Migration {
+                id: migration_id,
+                // "A migration that StartTableMigration started."
+                migration_type: crate::state::MigrationType::Start,
+                table_bucket_arn: destination.table_bucket_arn.clone(),
+                namespace: destination.namespace.clone(),
+                name: destination.name.clone(),
+                table_arn,
+                role_arn: input.role_arn,
+                review_migration_plan: input.review_migration_plan,
+                source,
+                data_migration,
+                reports,
+                created_at: now,
+                // The state the request was ACCEPTED in: "new - S3 Tables
+                // accepted the request" (`GetTableMigration$state`). The
+                // migration "runs asynchronously", so every state after it falls
+                // due on the clock ([`crate::state::Migration::advance_due`])
+                // rather than being reported before anything could have happened.
+                state: crate::state::MigrationState::New,
+                state_updated_at: now,
+                // Planning has not finished, which is exactly when the member is
+                // left out of a read.
+                has_valid_plan: None,
+                // Written by the store, which is what counts the order migrations
+                // are recorded in.
+                sequence: 0,
+                // What the scan of the source found, which is what the statistics
+                // of this migration are reported from once planning finishes.
+                source_objects,
+                // The reports this migration has written: none yet — the objects
+                // are stored by the planning this call runs, just below, and
+                // recorded against the migration once the object store has them.
+                report_objects: crate::state::WrittenReports::default(),
+            });
+            // The answer is read back out of the record that was just stored, so
+            // a response a caller sees is one the store can serve again.
+            let reported = store
+                .migrations
+                .get(&migration_id)
+                .map(|migration| migration.state)
+                .ok_or_else(|| not_found(crate::state::MIGRATION_NOT_FOUND_MESSAGE))?;
+            (migration_id, reported)
+        };
+
+        // The compatibility reports this migration's planning writes: "The
+        // migration first checks the source and the destination, and writes the
+        // table compatibility and object compatibility reports to the bucket that
+        // you specify in migrationOutput", which is the work this call does — it
+        // is the one that read the source. The objects are stored in the caller's
+        // bucket, and their locations are reported from the instant planning
+        // finishes ([`crate::state::Migration::written_report`]).
+        if let Some(scan) = scan.as_ref() {
+            let written = crate::state::written_planning_reports(
+                ctx,
+                &region,
+                &migration_id,
+                &report_configuration,
+                scan,
+                data_migration,
             )
-            .map_err(|refusal| match refusal {
-                crate::state::ServiceManagedTableRefusal::NoSuchTableBucket => {
-                    not_found(crate::state::BUCKET_NOT_FOUND_MESSAGE)
-                }
-                crate::state::ServiceManagedTableRefusal::NoSuchNamespace => {
-                    not_found(crate::state::NAMESPACE_NOT_FOUND_MESSAGE)
-                }
-                // "If a table with the specified name already exists, the
-                // request fails with a ConflictException": a name any table
-                // stands under is the conflict with a previous write the model's
-                // `ConflictException` names, worded with the remedy this
-                // operation states for a destination that is already taken.
-                crate::state::ServiceManagedTableRefusal::NameTaken => {
-                    conflict(crate::state::MIGRATION_DESTINATION_TABLE_EXISTS_MESSAGE)
-                }
-                crate::state::ServiceManagedTableRefusal::NamespaceFull => {
-                    bad_request(format!(
-                        "This namespace already holds the maximum of {} tables.",
-                        crate::state::TABLES_PER_NAMESPACE
-                    ))
-                }
-            })?;
-
-        let migration_id = store.mint_migration_id();
-        let migration_id = store.record_migration(crate::state::Migration {
-            id: migration_id,
-            // "A migration that StartTableMigration started."
-            migration_type: crate::state::MigrationType::Start,
-            table_bucket_arn: destination.table_bucket_arn.clone(),
-            namespace: destination.namespace.clone(),
-            name: destination.name.clone(),
-            table_arn,
-            role_arn: input.role_arn,
-            review_migration_plan: input.review_migration_plan,
-            source,
-            data_migration,
-            reports,
-            created_at: now,
-            // The state the request was ACCEPTED in: "new - S3 Tables accepted
-            // the request" (`GetTableMigration$state`). The migration "runs
-            // asynchronously", so every state after it falls due on the clock
-            // ([`crate::state::Migration::advance_due`]) rather than being
-            // reported before anything could have happened.
-            state: crate::state::MigrationState::New,
-            state_updated_at: now,
-            // Planning has not finished, which is exactly when the member is
-            // left out of a read.
-            has_valid_plan: None,
-            // Written by the store, which is what counts the order migrations are
-            // recorded in.
-            sequence: 0,
-            // What the scan of the source found, which is what the statistics of
-            // this migration are reported from once planning finishes.
-            source_objects,
-        });
-        // The answer is read back out of the record that was just stored, so a
-        // response a caller sees is one the store can serve again.
-        let reported = store
-            .migrations
-            .get(&migration_id)
-            .map(|migration| migration.state)
-            .ok_or_else(|| not_found(crate::state::MIGRATION_NOT_FOUND_MESSAGE))?;
-        // The lock covers the state change only; everything below is owned.
-        drop(store);
+            .await;
+            if !written.is_empty() {
+                state.lock().record_written_reports(&migration_id, written);
+            }
+        }
 
         // The access record for a state-changing operation: who, what and the
         // outcome. Metadata only — never the source table, the role or the bucket

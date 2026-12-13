@@ -212,25 +212,36 @@ fn reported_data_migration(stored: crate::state::DataMigration) -> DataMigration
 }
 
 /// Where the migration's reports go: the bucket every report is written to, and
-/// one overview per report carrying the prefix it is written under.
+/// one overview per report carrying the prefix it is written under and, for a
+/// report the migration has WRITTEN, the object it wrote.
 ///
-/// A report's `key`, its checksum and its finding counts are "returned after the
-/// migration writes the report", and this emulator holds no source objects to
-/// report on, so no report object exists and those members are left out rather
-/// than filled with values nothing computed. The prefix IS reported, because it
-/// is the configuration the migration was started with and this store holds it.
-fn reported_output(stored: &crate::state::MigrationReports) -> MigrationOutputOverview {
-    let overview = |prefix: Option<String>| ReportOverview {
-        prefix,
-        key: None,
-        checksum_crc64_nvme: None,
-        invalid_findings: None,
+/// A report's `key` and its checksum are "returned after the migration writes the
+/// report", so they are reported for exactly the reports whose object really
+/// stands in the bucket at this instant
+/// ([`crate::state::Migration::written_report`]) and left out for the rest. The
+/// prefix IS always reported, because it is the configuration the migration was
+/// started with and this store holds it.
+///
+/// A report's `invalidFindings` is left out: "Categories with no blocking
+/// findings are left out" (`ReportOverview$invalidFindings`), and a migration
+/// this store planned blocks no object and no column.
+fn reported_output(migration: &crate::state::Migration) -> MigrationOutputOverview {
+    let overview = |report: crate::state::MigrationReport| {
+        let written = migration.written_report(report);
+        ReportOverview {
+            prefix: report
+                .configured_prefix(&migration.reports)
+                .map(str::to_string),
+            key: written.map(|written| written.key.clone()),
+            checksum_crc64_nvme: written.map(|written| written.checksum_crc64_nvme.clone()),
+            invalid_findings: None,
+        }
     };
     MigrationOutputOverview {
-        bucket: stored.bucket.clone(),
-        table_compatibility_report: overview(stored.table_compatibility_prefix.clone()),
-        object_compatibility_report: overview(stored.object_compatibility_prefix.clone()),
-        object_migration_report: overview(stored.object_migration_prefix.clone()),
+        bucket: migration.reports.bucket.clone(),
+        table_compatibility_report: overview(crate::state::MigrationReport::TableCompatibility),
+        object_compatibility_report: overview(crate::state::MigrationReport::ObjectCompatibility),
+        object_migration_report: overview(crate::state::MigrationReport::ObjectMigration),
     }
 }
 
@@ -294,13 +305,13 @@ fn reported_migration(migration: &crate::state::Migration) -> GetTableMigrationO
         // The statistics of the source and of what became of its objects: both
         // are counted at the SOURCE when the migration is accepted and reported
         // from the instant planning finished
-        // ([`crate::state::scanned_source_objects`]).
+        // ([`crate::state::scanned_source`]).
         planning_stats: reported_planning_stats(migration),
         migration_stats: reported_migration_stats(migration),
         source_type: migration.source.source_type().as_wire().to_string(),
         source: reported_source(&migration.source),
         data_migration: reported_data_migration(migration.data_migration),
-        migration_output: reported_output(&migration.reports),
+        migration_output: reported_output(migration),
     }
 }
 
