@@ -32,6 +32,26 @@
 //! in — which CloudFormation reports on the resource as the provider's quoted refusal under the
 //! `AlreadyExists` handler class.
 //!
+//! The same rule reaches the properties of a file system that are CALLS OF THEIR OWN, which is
+//! what the last two suites here cover:
+//!
+//! * a declared `LifecyclePolicies` is applied in Amazon EFS, so that service's own
+//!   `DescribeLifecycleConfiguration` — taken on the handle the stack published — reports the
+//!   declared policies in the order the template declares them, and once the stack is deleted
+//!   that read is refused `FileSystemNotFound` because the file system is gone from the service
+//!   that owned it. The rows vary how many policies the configuration holds (none through the
+//!   modelled maximum), which transition each one names, the order they arrive in, the
+//!   throughput mode the file system asks for, the template language and the Region.
+//! * a declared `FileSystemPolicy` is applied through that service's own write, so the POLICY
+//!   LOCKOUT SAFETY CHECK applies to it: a document whose explicit `Deny` would leave the
+//!   caller unable to make a future `PutFileSystemPolicy` request on the file system fails the
+//!   resource with that refusal under the class a refused REQUEST falls in, and the stack rolls
+//!   back leaving no file system the template named behind — while a `Deny` that does not reach
+//!   that action, and the same locking document declared with
+//!   `BypassPolicyLockoutSafetyCheck`, both deploy and are read back by
+//!   `DescribeFileSystemPolicy`. Those rows vary which action the `Deny` reaches and whether the
+//!   declaration asks for the check to be bypassed.
+//!
 //! No expected value is read out of the answer being checked: each is either what the row's own
 //! template declares, or what the OWNING service reports for the resource. The minted ids are
 //! never written down — what is asserted about one is its FORM, that Amazon EFS resolves it,
@@ -1033,4 +1053,489 @@ async fn a_second_mount_target_in_one_zone_fails_the_stack() {
          declare, got {:?}",
         mount_targets[0]["AvailabilityZoneName"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// The properties of a file system that are calls of their own: its lifecycle
+// configuration, and its own resource policy.
+// ---------------------------------------------------------------------------
+
+/// The `HandlerErrorCode` class a refusal of the REQUEST a declaration asked for falls in — a
+/// value of the CloudFormation model's own `HandlerErrorCode` enum.
+const INVALID_REQUEST: &str = "InvalidRequest";
+
+/// The sentence Amazon EFS refuses a file-system policy that would leave the caller unable to
+/// make a future `PutFileSystemPolicy` request on the file system with — the POLICY LOCKOUT
+/// SAFETY CHECK's own fixed wording, which names the member that bypasses the check and
+/// interpolates nothing from the request.
+const POLICY_LOCKOUT: &str = "This policy would prevent future FileSystemPolicy updates. \
+                              Retry the request with the BypassPolicyLockoutSafetyCheck \
+                              parameter to apply this policy.";
+
+/// The policy language version a resource policy states, which is the one every row declares.
+const POLICY_VERSION: &str = "2012-10-17";
+
+/// The action that REPLACES a file system's own policy — that service's ARN namespace and the
+/// operation's name, which is how every AWS API action is named. A `Deny` reaching it is what
+/// the lockout safety check refuses.
+const POLICY_MANAGEMENT_ACTION: &str = "elasticfilesystem:PutFileSystemPolicy";
+
+/// One lifecycle row: what the template declares, and therefore what Amazon EFS must report.
+struct LifecycleRow {
+    case: &'static str,
+    /// The Region the row deploys in, and the template language it is written in.
+    region: &'static str,
+    stack: &'static str,
+    template: &'static str,
+    /// The configuration the template declares, in the order it declares it — which is what
+    /// `DescribeLifecycleConfiguration` has to report.
+    declared: Value,
+}
+
+/// The rows of the lifecycle rule, differing along what it generalises over: how many
+/// policies the configuration holds (none, one, two and the modelled maximum of three), which
+/// transition each one names, the order they arrive in, the throughput mode the file system
+/// asks for (the Archive storage class needs the elastic one), the template language and the
+/// Region.
+fn lifecycle_rows() -> Vec<LifecycleRow> {
+    vec![
+        LifecycleRow {
+            case: "an IA transition then a return to primary storage, in JSON",
+            region: "us-east-1",
+            stack: "efs-lifecycle-ia-then-primary",
+            template: r#"{
+              "AWSTemplateFormatVersion": "2010-09-09",
+              "Resources": {
+                "Fs": {
+                  "Type": "AWS::EFS::FileSystem",
+                  "Properties": {
+                    "Encrypted": true,
+                    "LifecyclePolicies": [
+                      {"TransitionToIA": "AFTER_30_DAYS"},
+                      {"TransitionToPrimaryStorageClass": "AFTER_1_ACCESS"}
+                    ]
+                  }
+                }
+              },
+              "Outputs": {"FsRef": {"Value": {"Ref": "Fs"}}}
+            }"#,
+            declared: json!([
+                {"TransitionToIA": "AFTER_30_DAYS"},
+                {"TransitionToPrimaryStorageClass": "AFTER_1_ACCESS"},
+            ]),
+        },
+        LifecycleRow {
+            case: "one IA transition, in YAML",
+            region: "us-west-2",
+            stack: "efs-lifecycle-one-transition",
+            template: concat!(
+                "Resources:\n",
+                "  Fs:\n",
+                "    Type: AWS::EFS::FileSystem\n",
+                "    Properties:\n",
+                "      LifecyclePolicies:\n",
+                "        - TransitionToIA: AFTER_7_DAYS\n",
+                "Outputs:\n",
+                "  FsRef:\n",
+                "    Value: !Ref Fs\n",
+            ),
+            declared: json!([{"TransitionToIA": "AFTER_7_DAYS"}]),
+        },
+        LifecycleRow {
+            case: "all three transitions on an elastic file system, in YAML",
+            region: "eu-central-1",
+            stack: "efs-lifecycle-all-three",
+            template: concat!(
+                "Resources:\n",
+                "  Fs:\n",
+                "    Type: AWS::EFS::FileSystem\n",
+                "    Properties:\n",
+                "      ThroughputMode: elastic\n",
+                "      LifecyclePolicies:\n",
+                "        - TransitionToIA: AFTER_1_DAY\n",
+                "        - TransitionToArchive: AFTER_90_DAYS\n",
+                "        - TransitionToPrimaryStorageClass: AFTER_1_ACCESS\n",
+                "Outputs:\n",
+                "  FsRef:\n",
+                "    Value: !Ref Fs\n",
+            ),
+            declared: json!([
+                {"TransitionToIA": "AFTER_1_DAY"},
+                {"TransitionToArchive": "AFTER_90_DAYS"},
+                {"TransitionToPrimaryStorageClass": "AFTER_1_ACCESS"},
+            ]),
+        },
+        LifecycleRow {
+            case: "lifecycle management disabled by an empty array, in JSON",
+            region: "ap-southeast-2",
+            stack: "efs-lifecycle-disabled",
+            template: r#"{
+              "Resources": {
+                "Fs": {
+                  "Type": "AWS::EFS::FileSystem",
+                  "Properties": {"Encrypted": true, "LifecyclePolicies": []}
+                }
+              },
+              "Outputs": {"FsRef": {"Value": {"Ref": "Fs"}}}
+            }"#,
+            declared: json!([]),
+        },
+    ]
+}
+
+/// Amazon EFS's own report of the lifecycle configuration of `file_system_id`:
+/// `GET /2015-02-01/file-systems/{FileSystemId}/lifecycle-configuration`.
+async fn lifecycle_configuration(
+    router: &MultiServiceRouter,
+    region: &str,
+    file_system_id: &str,
+) -> (u16, Value) {
+    efs(
+        router,
+        region,
+        "GET",
+        &format!("{EFS_PREFIX}/file-systems/{file_system_id}/lifecycle-configuration"),
+        None,
+    )
+    .await
+}
+
+/// A declared `LifecyclePolicies` is applied in Amazon EFS, on the file system the stack
+/// really created: that service's own read — taken on the handle the stack published — reports
+/// the declared policies in the order the template declares them, and once the stack is
+/// deleted the same read is refused `FileSystemNotFound`, because the file system is gone from
+/// the service that owned it.
+#[tokio::test]
+async fn a_declared_lifecycle_configuration_is_applied_in_amazon_efs() {
+    let router = build_router();
+
+    for row in lifecycle_rows() {
+        let case = row.case;
+        let region = row.region;
+        let stack = row.stack;
+
+        let (status, body) = cloudformation(
+            &router,
+            region,
+            "CreateStack",
+            &[("StackName", stack), ("TemplateBody", row.template)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+        );
+
+        let described = wait_for_stack_status(&router, region, stack, "CREATE_COMPLETE").await;
+        let outputs = outputs_of(&described);
+
+        // The handle the stack publishes is the `fs-` id Amazon EFS minted, which is the only
+        // value that service's own `FileSystemId` members accept — not the
+        // `<stack>-<logical id>-<suffix>` name CloudFormation computes for a resource whose own
+        // service does not name it.
+        let file_system_id = output(&outputs, "FsRef", case);
+        assert!(
+            is_minted_id("fs-", &file_system_id),
+            "case {case:?}: expected the file system's Ref to be the fs- id Amazon EFS minted, \
+             got {file_system_id:?}"
+        );
+        assert!(
+            !file_system_id.contains(stack),
+            "case {case:?}: expected the published handle to be the minted id rather than a \
+             name built from the stack, got {file_system_id:?}"
+        );
+        assert_eq!(
+            physical_resource_id(&router, region, stack, "Fs").await,
+            file_system_id,
+            "case {case:?}: expected the physical resource id to be the minted id"
+        );
+
+        // The configuration the template declared is the configuration Amazon EFS holds, in
+        // the declared order.
+        let (status, answered) = lifecycle_configuration(&router, region, &file_system_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeLifecycleConfiguration on the id the \
+             stack published ({file_system_id}), got {status} with body {answered}"
+        );
+        assert_eq!(
+            answered["LifecyclePolicies"], row.declared,
+            "case {case:?}: expected the declared policies in the declared order, got {:?}",
+            answered["LifecyclePolicies"]
+        );
+
+        // Deleting the stack releases the file system in Amazon EFS, so the read of its
+        // lifecycle configuration is refused for a file system that is not there — the modelled
+        // 404, carrying that service's own sentence for the id the request named.
+        let (status, body) =
+            cloudformation(&router, region, "DeleteStack", &[("StackName", stack)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}"
+        );
+        wait_until_stack_is_gone(&router, region, stack).await;
+        let (status, answered) = lifecycle_configuration(&router, region, &file_system_id).await;
+        let sentence = format!("File system '{file_system_id}' does not exist.");
+        assert_eq!(
+            (
+                status,
+                answered["ErrorCode"].as_str(),
+                answered["Message"].as_str()
+            ),
+            (404, Some("FileSystemNotFound"), Some(sentence.as_str())),
+            "case {case:?}: expected the deleted file system's lifecycle read to be refused \
+             FileSystemNotFound, got {status} with body {answered}"
+        );
+    }
+}
+
+/// One file-system-policy row: the statement the template declares, whether it asks for the
+/// lockout check to be bypassed, and whether that statement reaches the action that replaces
+/// the policy — which is what decides whether Amazon EFS carries the declaration out.
+struct PolicyRow {
+    case: &'static str,
+    stack: &'static str,
+    /// The `Name` tag the declaration states, which is what says whether a file system the
+    /// template named is left behind.
+    name_tag: &'static str,
+    /// The one statement the declared document holds.
+    statement: Value,
+    /// Whether the declaration states `BypassPolicyLockoutSafetyCheck: true`.
+    bypass: bool,
+    /// Whether the statement's `Deny` reaches [`POLICY_MANAGEMENT_ACTION`] for the caller, so
+    /// the check refuses it unless the bypass is asked for.
+    locks_out: bool,
+}
+
+/// The rows of the lockout rule, differing along what it generalises over: which action the
+/// `Deny` reaches (the policy-management action itself, that action through a wildcard, and one
+/// that is not it at all) and whether the declaration asks for the check to be bypassed.
+fn policy_rows() -> Vec<PolicyRow> {
+    vec![
+        PolicyRow {
+            case: "a Deny of the policy-management action for every principal",
+            stack: "efs-policy-lockout",
+            name_tag: "efs-policy-lockout-fs",
+            statement: json!({
+                "Effect": "Deny",
+                "Principal": {"AWS": "*"},
+                "Action": POLICY_MANAGEMENT_ACTION,
+            }),
+            bypass: false,
+            locks_out: true,
+        },
+        PolicyRow {
+            case: "a Deny of every action of the service, which covers the policy write",
+            stack: "efs-policy-lockout-wildcard",
+            name_tag: "efs-policy-lockout-wildcard-fs",
+            statement: json!({
+                "Effect": "Deny",
+                "Principal": {"AWS": "*"},
+                "Action": "elasticfilesystem:*",
+            }),
+            bypass: false,
+            locks_out: true,
+        },
+        PolicyRow {
+            case: "the same statement shape scoped to the mount action",
+            stack: "efs-policy-control",
+            name_tag: "efs-policy-control-fs",
+            statement: json!({
+                "Effect": "Deny",
+                "Principal": {"AWS": "*"},
+                "Action": "elasticfilesystem:ClientMount",
+            }),
+            bypass: false,
+            locks_out: false,
+        },
+        PolicyRow {
+            case: "the locking statement, declared with the bypass",
+            stack: "efs-policy-lockout-bypassed",
+            name_tag: "efs-policy-lockout-bypassed-fs",
+            statement: json!({
+                "Effect": "Deny",
+                "Principal": {"AWS": "*"},
+                "Action": POLICY_MANAGEMENT_ACTION,
+            }),
+            bypass: true,
+            locks_out: true,
+        },
+    ]
+}
+
+/// The template one policy row deploys: a file system carrying the row's `Name` tag and its
+/// declared `FileSystemPolicy`, with the bypass stated only where the row asks for it.
+fn policy_template(row: &PolicyRow) -> String {
+    let mut properties = serde_json::Map::new();
+    properties.insert("Encrypted".to_string(), json!(true));
+    properties.insert(
+        "FileSystemTags".to_string(),
+        json!([{"Key": "Name", "Value": row.name_tag}]),
+    );
+    properties.insert(
+        "FileSystemPolicy".to_string(),
+        json!({"Version": POLICY_VERSION, "Statement": [row.statement.clone()]}),
+    );
+    if row.bypass {
+        properties.insert("BypassPolicyLockoutSafetyCheck".to_string(), json!(true));
+    }
+    json!({
+        "Resources": {"Fs": {"Type": "AWS::EFS::FileSystem", "Properties": properties}},
+        "Outputs": {"FsRef": {"Value": {"Ref": "Fs"}}}
+    })
+    .to_string()
+}
+
+/// The file systems the account holds that carry `name` — the `Name` a template gives a file
+/// system through its own tag property, since none of these types declares a name of its own.
+async fn file_systems_named(router: &MultiServiceRouter, region: &str, name: &str) -> Vec<Value> {
+    all_file_systems(router, region)
+        .await
+        .into_iter()
+        .filter(|held| held["Name"].as_str() == Some(name))
+        .collect()
+}
+
+/// Amazon EFS's own report of the policy `file_system_id` carries:
+/// `GET /2015-02-01/file-systems/{FileSystemId}/policy`.
+async fn described_file_system_policy(
+    router: &MultiServiceRouter,
+    region: &str,
+    file_system_id: &str,
+    case: &str,
+) -> Value {
+    let (status, answered) = efs(
+        router,
+        region,
+        "GET",
+        &format!("{EFS_PREFIX}/file-systems/{file_system_id}/policy"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeFileSystemPolicy on the id the stack \
+         published ({file_system_id}), got {status} with body {answered}"
+    );
+    let document = answered["Policy"].as_str().unwrap_or_default();
+    serde_json::from_str(document).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected a JSON policy document, got {document:?} ({error})")
+    })
+}
+
+/// A declared `FileSystemPolicy` goes through Amazon EFS's own write, so the policy lockout
+/// safety check applies to it: a document whose `Deny` would leave the caller unable to make a
+/// future `PutFileSystemPolicy` request on the file system fails the resource with that
+/// refusal, under the class a refused REQUEST falls in, and the stack rolls back leaving no
+/// file system the template named behind — while a `Deny` that does not reach that action, and
+/// the same locking document declared with the bypass, both deploy and are read back.
+#[tokio::test]
+async fn a_file_system_policy_that_locks_out_future_updates_fails_the_stack() {
+    let router = build_router();
+    let region = "eu-west-1";
+
+    for row in policy_rows() {
+        let case = row.case;
+        let stack = row.stack;
+        let template = policy_template(&row);
+        let refused = row.locks_out && !row.bypass;
+
+        let (status, body) = cloudformation(
+            &router,
+            region,
+            "CreateStack",
+            &[("StackName", stack), ("TemplateBody", template.as_str())],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+        );
+
+        if refused {
+            let (reached, body) = wait_for_terminal_status(&router, region, stack).await;
+            assert_eq!(
+                reached, "ROLLBACK_COMPLETE",
+                "case {case:?}: expected the refused policy to roll the stack back, got \
+                 {reached:?} with answer {body}"
+            );
+
+            // The refusal is reported on the resource that asked for it, in the one envelope
+            // CloudFormation reports a provider's answer in: that service's own lockout
+            // sentence, then the SDK's diagnostic of the refused call — whose request id and
+            // attempt count are the call's own, so only the fixed parts are asserted.
+            let reason = failure_reason(&router, region, stack, "Fs", "CREATE_FAILED").await;
+            let (quoted, class) = quoted_and_class(case, &reason);
+            assert!(
+                quoted.starts_with(POLICY_LOCKOUT),
+                "case {case:?}: expected the quoted refusal to open with the lockout sentence \
+                 {POLICY_LOCKOUT:?}, got {quoted:?}"
+            );
+            assert!(
+                quoted.contains("(Service: Efs, Status Code: 400, Request ID: ")
+                    && quoted.contains("(SDK Attempt Count: "),
+                "case {case:?}: expected that service's SDK diagnostic after the sentence, got \
+                 {quoted:?}"
+            );
+            assert_eq!(
+                class, INVALID_REQUEST,
+                "case {case:?}: expected the class a refused REQUEST falls in, got {class:?}"
+            );
+            // Reported ONCE, however many passes the deployment took to reach the resource.
+            let rows = failure_reasons(&router, region, stack, "Fs", "CREATE_FAILED").await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "case {case:?}: expected one CREATE_FAILED row for Fs, got {rows:?}"
+            );
+            // And the rollback leaves Amazon EFS holding no file system the template named.
+            let held = file_systems_named(&router, region, row.name_tag).await;
+            assert!(
+                held.is_empty(),
+                "case {case:?}: expected the rollback to leave no file system named {:?}, got \
+                 {held:?}",
+                row.name_tag
+            );
+            continue;
+        }
+
+        // The rows the check lets through deploy, and the document they declared is the
+        // document Amazon EFS carries: every element of the statement the template stated is
+        // read back by that service's own read.
+        let described = wait_for_stack_status(&router, region, stack, "CREATE_COMPLETE").await;
+        let outputs = outputs_of(&described);
+        let file_system_id = output(&outputs, "FsRef", case);
+        assert!(
+            is_minted_id("fs-", &file_system_id),
+            "case {case:?}: expected the file system's Ref to be the fs- id Amazon EFS minted, \
+             got {file_system_id:?}"
+        );
+        let reported = described_file_system(&router, region, &file_system_id, case).await;
+        assert_eq!(
+            reported["Name"],
+            json!(row.name_tag),
+            "case {case:?}: expected the file system the template named, got {:?}",
+            reported["Name"]
+        );
+        let stored = described_file_system_policy(&router, region, &file_system_id, case).await;
+        assert_eq!(
+            stored["Version"],
+            json!(POLICY_VERSION),
+            "case {case:?}: expected the declared policy version, got {:?}",
+            stored["Version"]
+        );
+        let statements = stored["Statement"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            statements.len(),
+            1,
+            "case {case:?}: expected the one declared statement, got {stored:?}"
+        );
+        for element in ["Effect", "Principal", "Action"] {
+            assert_eq!(
+                statements[0][element], row.statement[element],
+                "case {case:?}: expected the declared {element}, got {:?}",
+                statements[0][element]
+            );
+        }
+    }
 }
