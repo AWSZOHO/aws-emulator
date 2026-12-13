@@ -215,6 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             budgets: ::std::collections::HashMap::new(),
             storage_profiles: ::std::collections::HashMap::new(),
             limits: ::std::collections::HashMap::new(),
+            members: ::std::collections::BTreeMap::new(),
         };
         store.farms.insert(farm_id.clone(), farm);
         if let Some(key) = token {

@@ -620,6 +620,17 @@ pub struct Farm {
     /// farm's path (`/2023-10-12/farms/{farmId}/limits/{limitId}`), so it hangs off the
     /// farm exactly as a queue does.
     pub limits: HashMap<String, Limit>,
+    /// Every member of this farm, keyed by `principalId`. A membership is reached only
+    /// through its farm's path (`/2023-10-12/farms/{farmId}/members/{principalId}`), so it
+    /// hangs off the farm exactly as a queue does, and the principal is its whole key: one
+    /// principal holds at most one membership level of one farm.
+    ///
+    /// Held in a `BTreeMap` so the order a reader reports a farm's members in is the order
+    /// of their own keys — the one order that is the same on every call, which is what lets
+    /// a pagination token name a place in the list. The stored record is the modelled
+    /// [`crate::ops::types::FarmMember`] itself, so a reader reports exactly what was
+    /// stored.
+    pub members: ::std::collections::BTreeMap<String, crate::ops::types::FarmMember>,
 }
 
 /// A persisted limit, as `CreateLimit` stored it under its farm.
