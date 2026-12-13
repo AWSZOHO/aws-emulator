@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStorageProfilesForQueue
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStorageProfilesForQueue`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStorageProfilesForQueue::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the storage profiles a queue works with: the profiles of the queue's own farm
+//! that the queue still names in its `allowedStorageProfileIds`, which is the same set
+//! `GetStorageProfileForQueue` resolves a single profile out of. Oldest profile first, with
+//! the id breaking a tie, so paging over the list is stable.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +154,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStorageProfilesForQueue` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStorageProfilesForQueueErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStorageProfilesForQueue"))
+        // A read (`@readonly`): nothing here writes, so a later caller sees exactly what
+        // it would have seen had this call never happened.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListStorageProfilesForQueueErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let store = state.lock();
+
+        // The list hangs off the queue's own path
+        // (`/2023-10-12/farms/{farmId}/queues/{queueId}/storage-profiles`), so the levels
+        // are resolved in the order that path nests them and the 404 names the level that
+        // is missing.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(
+                ListStorageProfilesForQueueErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+                )
+                .into(),
+            );
+        }
+        let Some(queue) = store.queue(&input.farm_id, &input.queue_id) else {
+            return Err(
+                ListStorageProfilesForQueueErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+                )
+                .into(),
+            );
+        };
+
+        // A queue's `allowedStorageProfileIds` is what names the storage profiles that
+        // queue works with, so "the storage profiles in the queue" are exactly the farm's
+        // profiles that list still names: a profile the queue does not allow, or one the
+        // farm does not hold, is as absent here as it is from the single-profile read
+        // through the same path. Oldest first, with the id breaking a tie, so paging over
+        // the list is stable.
+        let mut ordered: Vec<(::std::time::SystemTime, String)> = queue
+            .allowed_storage_profile_ids
+            .iter()
+            .flatten()
+            .filter_map(|storage_profile_id| {
+                store.storage_profile(&input.farm_id, storage_profile_id)
+            })
+            .map(|profile| (profile.created_at, profile.storage_profile_id.clone()))
+            .collect();
+        ordered.sort();
+        let ids: Vec<String> = ordered
+            .into_iter()
+            .map(|(_, storage_profile_id)| storage_profile_id)
+            .collect();
+
+        let (page, next_token) =
+            crate::state::page_keys(&ids, input.next_token.as_deref(), input.max_results).map_err(
+                |message| {
+                    ListStorageProfilesForQueueError::from(
+                        ListStorageProfilesForQueueErrorModeled::ValidationException(
+                            crate::state::field_validation_failed("nextToken", &message),
+                        ),
+                    )
+                },
+            )?;
+
+        let storage_profiles = page
+            .iter()
+            .filter_map(|storage_profile_id| {
+                store.storage_profile(&input.farm_id, storage_profile_id)
+            })
+            .map(|profile| StorageProfileSummary {
+                storage_profile_id: profile.storage_profile_id.clone(),
+                display_name: profile.display_name.clone(),
+                os_family: profile.os_family.clone(),
+            })
+            .collect();
+
+        Ok(ListStorageProfilesForQueueOutput {
+            storage_profiles,
+            next_token,
+        })
     }
 }
