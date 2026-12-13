@@ -25,8 +25,9 @@
 //!    member that carried the
 //!    reference named in `invalidParameter`, the member the model declares for that
 //!    attribution ("The parameter that caused the error"), and no part of the
-//!    request's own value in the text — the REPLICATOR family included, a missing
-//!    resource being no statement about a parameter. (The
+//!    request's own value in the text — the REPLICATOR family included, which states
+//!    that sentence behind the `Invalid parameter <member>: ` framing its surface puts
+//!    in front of every refusal about a parameter it could not act on. (The
 //!    CONFIGURATION family is the one this does not cover: its readers answer that
 //!    surface's own recorded parameter refusal, which `configuration_*` suites
 //!    pin.)
@@ -337,7 +338,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: RESOURCE_NOT_FOUND.to_string(),
+                    message: format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}"),
                 });
                 rows.push(Reference {
                     case: format!("DeleteReplicator, {identifier_case}, {region}/{account}"),
@@ -346,7 +347,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: RESOURCE_NOT_FOUND.to_string(),
+                    message: format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}"),
                 });
                 // `UpdateReplicationInfo` is NOT a row of rule 2: it addresses the
                 // replicator together with the version quoted over it, so an ARN it

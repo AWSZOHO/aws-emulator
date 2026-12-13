@@ -147,15 +147,23 @@ pub fn resolve_table_name(table_name: &str) -> Result<String, RequestError> {
 /// are the same whichever member carried the name, which is why there is one
 /// resolution and only the path differs.
 pub fn resolve_table_name_of(member: &str, table_name: &str) -> Result<String, RequestError> {
-    resolve_table_name_framed(member, table_name, ArnRefusalForm::Sentence)
+    resolve_table_name_framed(
+        member,
+        table_name,
+        ArnRefusalForm::Sentence,
+        NameFormReport::EveryRule,
+    )
 }
 
 /// That resolution with the FRAME an ARN-field refusal is stated in made explicit, so the
-/// operation that resolves the name chooses it ([`ArnRefusalForm`]).
+/// operation that resolves the name chooses it ([`ArnRefusalForm`]) — and with how many of
+/// the NAME form's rules a refusal of a bare name states made explicit beside it, which the
+/// operation chooses the same way ([`NameFormReport`]).
 fn resolve_table_name_framed(
     member: &str,
     table_name: &str,
     form: ArnRefusalForm,
+    report: NameFormReport,
 ) -> Result<String, RequestError> {
     // A value spelled as an ARN is refused in one of THREE ways, and which one depends
     // on what is wrong with it:
@@ -241,34 +249,54 @@ fn resolve_table_name_framed(
     };
     // A BARE name is refused by the rules of the form it broke, naming the member and
     // echoing the name itself: there is no ARN to blame. One submitted value can break two of
-    // those rules at once (a name both too short and outside the pattern), and this service's
-    // OWN resolution of the name states EVERY rule it broke rather than the first: the form is
-    // the whole shape the value has to have, so a refusal that stated one of its rules would
-    // send the caller back for the other. The clauses follow the order this resolution reports
-    // them in, which is the expression before the length floor
-    // ([`resolved_table_name_clauses`]) — the order of the validating WALK's own report of the
-    // same form is that walk's (`crate::service::request_constraints`).
-    let stated = resolved_table_name_clauses(member, name);
+    // those rules at once (a name both too short and outside the pattern), and how many of
+    // them one refusal states is the operation's own ([`NameFormReport`]).
+    let stated = resolved_table_name_clauses(member, name, report);
     match validation_message(stated) {
         Some(refusal) => Err(RequestError::Validation(refusal)),
         None => Ok(name.to_string()),
     }
 }
 
-/// Every clause the service's own resolution of a table-naming member states for a bare NAME
-/// that breaks the form: the clauses [`table_name_form_clauses`] words, over the rules in the
-/// order THIS resolution reports them — the expression a name's characters must satisfy before
-/// the length floor it falls below.
+/// How many of the NAME form's rules one refusal of a bare table name states.
 ///
-/// The order is the resolution's own and not the form's: the validating walk that reports the
+/// Two refusals are observed for one value, and the OPERATION being served is what decides
+/// which: the item writes state every rule the name broke, while the two table WALKS state
+/// the first of them. So the choice is recorded at each call site, exactly as the frame an
+/// ARN-field refusal takes is ([`ArnRefusalForm`]), rather than in a list here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameFormReport {
+    /// Every rule the name broke, the expression's clause first.
+    EveryRule,
+    /// The FIRST rule it broke, in the order the form states its rules.
+    FirstRule,
+}
+
+/// The clauses the service's own resolution of a table-naming member states for a bare NAME
+/// that breaks the form.
+///
+/// `report` says how many of them there are: EVERY rule the name broke — the form is the
+/// whole shape the value has to have, so a refusal that stated one of its rules would send
+/// the caller back for the other — or the FIRST rule alone, which is what the operations that
+/// report one value against one bound state ([`NameFormReport`]).
+///
+/// Where every rule is stated, the clauses follow the order THIS resolution reports them in:
+/// the expression a name's characters must satisfy before the length floor it falls below.
+/// Where one is, it is the first rule in the order the FORM states its rules
+/// ([`table_name_rules`]: the length bounds, then the characters).
+///
+/// That order is the resolution's own and not the form's: the validating walk that reports the
 /// same form AHEAD of a handler states the floor first
 /// (`crate::service::request_constraints::table_name_form_violations`, over
 /// [`table_name_rules`]), and the two reports are of two different readings of one value —
 /// the walk's, which runs over the whole input before any handler, and this one, which runs
 /// when the operation resolves the name it was given. Only the ORDER differs, which is why
 /// this states the rules and leaves the clause each one earns to that one builder.
-fn resolved_table_name_clauses(member: &str, name: &str) -> Vec<String> {
+fn resolved_table_name_clauses(member: &str, name: &str, report: NameFormReport) -> Vec<String> {
     let rules = table_name_rules(name);
+    if report == NameFormReport::FirstRule {
+        return clauses_for_rules(member, name, &rules[..rules.len().min(1)]);
+    }
     let pattern_first = rules
         .iter()
         .filter(|rule| matches!(rule, TableNameRule::OutsidePattern(_)))
@@ -515,8 +543,9 @@ fn resolve_region_addressed(
     table_name: &str,
     region: &str,
     form: ArnRefusalForm,
+    report: NameFormReport,
 ) -> Result<String, RequestError> {
-    let name = resolve_table_name_framed(member, table_name, form)?;
+    let name = resolve_table_name_framed(member, table_name, form, report)?;
     if table_arn_region(table_name).is_some_and(|addressed| addressed != region) {
         return Err(form.region_refusal(member, table_name));
     }
@@ -544,6 +573,27 @@ pub fn resolve_table_name_in_clause(table_name: &str, region: &str) -> Result<St
         table_name,
         region,
         ArnRefusalForm::MemberClause,
+        NameFormReport::EveryRule,
+    )
+}
+
+/// That same resolution for an operation whose refusal of a bare name states the FIRST rule
+/// of the form it broke rather than every one of them ([`NameFormReport`]).
+///
+/// Called by the two table WALKS, which report one value against one bound: a name outside
+/// the form earns the clause for the first rule it broke, in the order the form states its
+/// rules. Recorded at their call sites rather than in a list here, because the operation is
+/// what makes the choice, exactly as the frame above is.
+pub fn resolve_table_name_in_clause_by_first_rule(
+    table_name: &str,
+    region: &str,
+) -> Result<String, RequestError> {
+    resolve_region_addressed(
+        TABLE_NAME_MEMBER_PATH,
+        table_name,
+        region,
+        ArnRefusalForm::MemberClause,
+        NameFormReport::FirstRule,
     )
 }
 
@@ -554,7 +604,13 @@ pub fn resolve_table_name_in_member(
     table_name: &str,
     region: &str,
 ) -> Result<String, RequestError> {
-    resolve_region_addressed(member, table_name, region, ArnRefusalForm::Sentence)
+    resolve_region_addressed(
+        member,
+        table_name,
+        region,
+        ArnRefusalForm::Sentence,
+        NameFormReport::EveryRule,
+    )
 }
 
 /// That same per-element resolution with the ARN-FIELD refusals stated as the carrying
@@ -570,7 +626,13 @@ pub fn resolve_table_name_in_member_clause(
     table_name: &str,
     region: &str,
 ) -> Result<String, RequestError> {
-    resolve_region_addressed(member, table_name, region, ArnRefusalForm::MemberClause)
+    resolve_region_addressed(
+        member,
+        table_name,
+        region,
+        ArnRefusalForm::MemberClause,
+        NameFormReport::EveryRule,
+    )
 }
 
 /// The REGION field of a value spelled as an ARN, or `None` when the value is not

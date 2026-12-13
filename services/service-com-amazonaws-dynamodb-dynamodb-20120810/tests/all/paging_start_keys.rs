@@ -12,8 +12,8 @@
 //!    left out, a declared key attribute stated in another TYPE than the schema declares —
 //!    is refused as the
 //!    invalid TOKEN it is: 400 `ValidationException` stating that the starting key is
-//!    invalid and, behind that lead-in, the key-schema reason clause for that defect class —
-//!    rather than the schema's own mismatch alone, which is what AWS
+//!    invalid and nothing of the way it missed — rather than the schema's own mismatch,
+//!    which is what AWS
 //!    words for a `Key` member that addresses ONE
 //!    item and is what `GetItem` and `DeleteItem` carry;
 //! 3. the refusal is the same for both paged reads and for both key schemas a table can

@@ -163,25 +163,26 @@ struct RevisionRow {
 /// rewrite left it in.
 ///
 /// The rows at a `.json` or `.png` name are there because the IANA media-type registry
-/// publishes a type for those suffixes and the service reports the stored FORM anyway.
+/// publishes a type for those suffixes, so the NAME answers for them through both writes,
+/// while the rows at a name with no suffix are the ones the stored FORM answers for.
 fn rows() -> Vec<RevisionRow> {
     vec![
         RevisionRow {
             case: "a file at a registered suffix rewritten from text into bytes",
             path: "revisions/config.json",
             created_content: json!({"text": "{\"stage\": \"draft\"}"}),
-            created_media_type: MEDIA_TYPE_MARKDOWN,
+            created_media_type: "application/json",
             updated_content: json!({"bytes": "AAECAw=="}),
-            // The form the rewrite left is what the new revision reports.
-            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
+            // The name still names JSON, so the rewrite moves nothing.
+            updated_media_type: "application/json",
         },
         RevisionRow {
             case: "a file at a registered suffix rewritten from bytes into text",
             path: "revisions/pixels.png",
             created_content: json!({"bytes": "AAECAw=="}),
-            created_media_type: MEDIA_TYPE_OCTET_STREAM,
+            created_media_type: "image/png",
             updated_content: json!({"text": "# not an image"}),
-            updated_media_type: MEDIA_TYPE_MARKDOWN,
+            updated_media_type: "image/png",
         },
         RevisionRow {
             case: "a file at a name with no suffix rewritten from text into bytes",

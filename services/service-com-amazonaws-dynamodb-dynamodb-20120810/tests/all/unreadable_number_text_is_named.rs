@@ -73,7 +73,7 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 fn unreadable_texts() -> Vec<(&'static str, String)> {
     vec![
         // The recorded case: a text of NO characters, which leaves nothing after the
-        // separator.
+        // separator the template carries.
         ("no characters at all", String::new()),
         ("a single space", " ".to_string()),
         ("a word", "abc".to_string()),

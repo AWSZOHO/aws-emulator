@@ -589,7 +589,7 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
                 &format!("{reference_case}/{operation}"),
                 "replicatorArn",
                 reference,
-                RESOURCE_NOT_FOUND,
+                &format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}"),
             );
         }
     }

@@ -450,14 +450,16 @@ fn replication_update_body(region: &str, account: &str) -> Value {
 
 /// RULE 2: the replicator surface states behind its framing of the parameter at fault
 /// every refusal it makes about one — the version an unresolvable `ReplicatorArn` leaves
-/// naming nothing, and the version a replicator has moved past — while a reference it
-/// resolves no replicator for is reported by its READERS as the absence it is, in the
-/// same bare sentence every other family answers, whatever the ARN spells and whether or
+/// naming nothing, the version a replicator has moved past, and the reference its READERS
+/// resolve no replicator for, which they report as the absence it is in the sentence every
+/// other family answers, stated behind that framing — whatever the ARN spells and whether or
 /// not this endpoint ever held the replicator.
 #[tokio::test]
 async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     let emulator = Emulator::new();
     let unreadable_version = parameter_fault_only(CURRENT_VERSION_MEMBER);
+    // The absence of the replicator the ARN names, stated behind that same framing.
+    let absent = format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}");
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
     // asked, as `(case, ARN, the endpoint's Region, the account the ARN names)`.
@@ -515,7 +517,7 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                RESOURCE_NOT_FOUND,
+                &absent,
             );
         }
         // The update addresses the replicator together with the version quoted over it,
@@ -628,7 +630,7 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
             &format!("a replicator this endpoint released/{operation}"),
             REPLICATOR_ARN_MEMBER,
             &held,
-            RESOURCE_NOT_FOUND,
+            &absent,
         );
     }
     let updated = emulator

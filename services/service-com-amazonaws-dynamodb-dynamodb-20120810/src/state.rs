@@ -325,7 +325,7 @@ pub fn start_key_invalid_message(reason: &str) -> String {
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
 /// paged either, so it earns that same invalid-token refusal
-/// ([`start_key_invalid_message`]).
+/// ([`START_KEY_INVALID_MESSAGE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,

@@ -142,7 +142,9 @@ fn the_service_states_the_one_sentence_this_suite_pins() {
 }
 
 /// RULE 1: every replicator operation that resolves its target by ARN answers a reference it
-/// resolves no replicator for with the service's one not-found sentence — whatever the ARN
+/// resolves no replicator for with the service's one not-found sentence, stated behind the
+/// `Invalid parameter <member>: ` framing the replicator surface puts in front of every
+/// refusal about a parameter it could not act on — whatever the ARN
 /// spells, whichever Region and account it names, and whichever operation was called.
 #[tokio::test]
 async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
@@ -205,7 +207,7 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                NOT_FOUND_SENTENCE,
+                &format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {NOT_FOUND_SENTENCE}"),
             );
         }
     }

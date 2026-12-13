@@ -372,9 +372,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The table this read addresses, resolved in the Region the request reached. A
         // DATA-plane operation states a refusal about a FIELD of the ARN as the
         // table-name member's own constraint, the ARN echoed over the `tableName` path
-        // ([`crate::state::resolve_table_name_in_clause`] holds both forms).
-        let name =
-            crate::state::resolve_table_name_in_clause(&input.table_name, &region).map_err(lift)?;
+        // ([`crate::state::resolve_table_name_in_clause`] holds both forms), and this
+        // table WALK states ONE clause about a bare name outside the form — the first rule
+        // it broke, in the order the form states its rules
+        // ([`crate::state::NameFormReport`]).
+        let name = crate::state::resolve_table_name_in_clause_by_first_rule(
+            &input.table_name,
+            &region,
+        )
+        .map_err(lift)?;
 
         // A request states each of its asks ONCE: the expression language supersedes the
         // legacy members that NARROW this read — its projection, its filter, the operator

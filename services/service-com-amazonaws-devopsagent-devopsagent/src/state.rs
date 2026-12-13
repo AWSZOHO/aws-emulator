@@ -1698,12 +1698,12 @@ impl AssetFileRecord {
 
     /// The metadata document served for this file: the members the caller
     /// described it with, completed with the media type of THIS file
-    /// ([`stored_form_media_type`]) through [`metadata_with_maintained`].
+    /// ([`maintained_media_type`]) through [`metadata_with_maintained`].
     fn metadata_to_api(&self) -> Option<::aws_smithy_types::Document> {
-        let media_type = stored_form_media_type(&self.body);
+        let media_type = maintained_media_type(&self.path, &self.body);
         Some(metadata_with_maintained(
             self.metadata.as_ref(),
-            &[(METADATA_MIME_TYPE_FIELD, media_type)],
+            &[(METADATA_MIME_TYPE_FIELD, &media_type)],
         ))
     }
 
@@ -1921,19 +1921,33 @@ pub const ASSET_STATUS_ACTIVE: &str = "ACTIVE";
 /// content the service holds for that file.
 pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
-/// The media type of ONE stored file: the media type of the FORM its content was stored in.
+/// The media type this service maintains for ONE stored file: the one the file's NAME
+/// names, and the generic type of the FORM its content was stored in for a name that names
+/// none.
 ///
-/// A file's content arrives in one of the two forms the model admits — TEXT or opaque
-/// BYTES — and that form is what this service knows the content to be: text is the markdown
-/// its assets are authored in, and bytes are an opaque stream. The NAME the file is stored
-/// under is NOT consulted: a path says where the file lives rather than what its bytes are,
-/// so a text-bodied file stored under a name whose suffix a media-type registry publishes a
-/// type for is still reported as the form it was stored in.
+/// A file is addressed by a path, and the suffix of that path is what says what the bytes
+/// under it are — the one reading of suffix to media type this tree has
+/// (`service_common::web_media_type::media_type_named_by_path`, which answers the type the
+/// IANA registry publishes for the suffix and `None` for a name that carries none). Where
+/// the name says nothing, the form the content arrived in is all the service knows it to be
+/// ([`stored_form_media_type`]): text is the markdown its assets are authored in, and bytes
+/// are an opaque stream.
 ///
 /// This is only what the service maintains for a file nobody declared a type for: a media
 /// type the caller wrote into the file's own metadata document, on the create or on a later
 /// update, is the file's declared type and is reported instead
 /// ([`metadata_with_maintained`]).
+#[must_use]
+pub fn maintained_media_type(path: &str, body: &AssetFileBody) -> String {
+    ::service_common::web_media_type::media_type_named_by_path(path)
+        .unwrap_or_else(|| stored_form_media_type(body).to_string())
+}
+
+/// The media type of the FORM one file's content was stored in.
+///
+/// What a file whose NAME names no media type is reported as ([`maintained_media_type`]): a
+/// file's content arrives in one of the two forms the model admits — TEXT or opaque BYTES —
+/// and that form is the only thing the service knows such content to be.
 #[must_use]
 pub fn stored_form_media_type(body: &AssetFileBody) -> &'static str {
     match body {

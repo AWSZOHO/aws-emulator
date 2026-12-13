@@ -319,16 +319,16 @@ fn rows() -> Vec<Row> {
                 clause("clientToken", &must_match(CLIENT_TOKEN_PATTERN)),
             ]),
         },
-        // --- the same, for the expression written with look-around: a reference
-        // --- that is both too short and no reference at all
+        // --- a member whose shape states its EXPRESSION first: a CustomID reference,
+        // --- too short and no reference at all
         Row {
             case: "a hierarchyId under its length and outside its reference form",
             method: "POST",
             uri: format!("/assets/{WELL_FORMED_ID}/associate"),
             body: Some(json!({"hierarchyId": "Turbines", "childAssetId": WELL_FORMED_ID})),
             message: report(&[
-                clause("hierarchyId", &at_least(13)),
                 clause("hierarchyId", &must_match(CUSTOM_ID_PATTERN)),
+                clause("hierarchyId", &at_least(13)),
             ]),
         },
         Row {
@@ -509,7 +509,8 @@ async fn a_dated_path_quotes_the_value_it_rejected() {
 }
 
 /// Rule 3 over a request that breaks TWO members at once: every member is reported,
-/// in the order the walk reached them, with each member's own requirements together.
+/// in the order the walk reached them, with each member's own requirements together and
+/// each member's clauses in the order its own SHAPE states them.
 #[tokio::test]
 async fn a_request_breaking_two_members_is_reported_over_both() {
     let router = router();
@@ -527,8 +528,8 @@ async fn a_request_breaking_two_members_is_reported_over_both() {
     assert_eq!(status, 400, "expected 400, got {status} {answered}");
     let stated = answered["message"].as_str().unwrap_or("");
     let expected = report(&[
-        clause("hierarchyId", &at_least(13)),
         clause("hierarchyId", &must_match(CUSTOM_ID_PATTERN)),
+        clause("hierarchyId", &at_least(13)),
         clause("clientToken", &at_least(36)),
         clause("clientToken", &must_match(CLIENT_TOKEN_PATTERN)),
     ]);

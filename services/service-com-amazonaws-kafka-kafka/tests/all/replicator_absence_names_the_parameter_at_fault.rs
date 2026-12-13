@@ -74,11 +74,17 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 
 /// The whole message the Replicator APIs state a parameter they could not act on with: the
 /// member at fault behind their own framing, then the detail. A reference that resolves to no
-/// resource is NOT one of those — the resource is missing rather than the parameter
-/// unreadable, so every family of this service states that in the one fixed sentence
-/// ([`ABSENT_SENTENCE`]).
+/// resource is one of those on THIS surface: the sentence every family of this service states
+/// for a missing resource ([`ABSENT_SENTENCE`]) behind that same framing
+/// ([`absent_on_the_replicator_surface`]).
 fn parameter_fault(member: &str) -> String {
     format!("Invalid parameter {member}.")
+}
+
+/// That framing over the missing-resource sentence, which is what the replicator readers
+/// state for an ARN they resolve nothing under.
+fn absent_on_the_replicator_surface() -> String {
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
 }
 
 /// Assert `reply` is the refusal the rule calls for: `status` and `code`, `expected` as the
@@ -138,7 +144,7 @@ fn replicator_calls(region: &str, account: &str) -> Vec<ReplicatorCall> {
             body: None,
             status: 404,
             code: "NotFoundException",
-            message: ABSENT_SENTENCE.to_string(),
+            message: absent_on_the_replicator_surface(),
         },
         ReplicatorCall {
             operation: "DeleteReplicator",
@@ -147,7 +153,7 @@ fn replicator_calls(region: &str, account: &str) -> Vec<ReplicatorCall> {
             body: None,
             status: 404,
             code: "NotFoundException",
-            message: ABSENT_SENTENCE.to_string(),
+            message: absent_on_the_replicator_surface(),
         },
         ReplicatorCall {
             // Both ends of the replication are named and the quoted version is of the

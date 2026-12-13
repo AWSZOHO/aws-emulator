@@ -22,8 +22,8 @@
 //!
 //! A caller that has to know whether an extension names a media type AT ALL — rather than
 //! what to serve bytes as — asks [`media_type_named_by_path`], which answers `None` for a
-//! path with no extension and reaches past the catalogue above into the registry's own
-//! extension table (`mime_guess`) for an extension a built web app does not carry.
+//! path with no extension and for one whose extension neither the catalogue above nor the
+//! prose formats a document plane authors in carry.
 
 /// What a file whose extension names no media type is served as: the generic binary
 /// type, which claims nothing about the content.
@@ -65,8 +65,9 @@ pub fn media_type_of_extension(extension: &str) -> &'static str {
 /// The extension is read as [`media_type_of_path`] reads one: the text after the last `.`
 /// of the path's own last segment, case-insensitively. A name that is all extension
 /// (`.gitignore`) carries none. The catalogue above answers first, so one extension cannot
-/// mean two things across this tree; beyond it the registry's own extension table
-/// (`mime_guess`) answers, rather than a second list written out here.
+/// mean two things across this tree; beyond it only the prose formats an emulated document
+/// plane authors in are named ([`AUTHORED_MEDIA_TYPES`]), and an extension neither table
+/// carries names no media type at all.
 #[must_use]
 pub fn media_type_named_by_path(path: &str) -> Option<String> {
     let file_name = path.rsplit('/').next()?;
@@ -78,10 +79,21 @@ pub fn media_type_named_by_path(path: &str) -> Option<String> {
     if let Some(published) = published_media_type_of_extension(&extension) {
         return Some(published.to_string());
     }
-    ::mime_guess::from_ext(&extension)
-        .first()
-        .map(|guessed| guessed.essence_str().to_string())
+    AUTHORED_MEDIA_TYPES
+        .iter()
+        .find(|(suffix, _)| *suffix == extension)
+        .map(|(_, media_type)| (*media_type).to_string())
 }
+
+/// The extensions an emulated DOCUMENT plane's content is authored under, with the media
+/// type the IANA registry publishes for each.
+///
+/// Separate from the catalogue above because that one answers what to SERVE a built web
+/// app's bytes as, and a site deploys no markdown; a plane that reports what a stored file
+/// IS reads both ([`media_type_named_by_path`]). An extension either table carries means the
+/// same thing in both.
+const AUTHORED_MEDIA_TYPES: [(&str, &str); 2] =
+    [("md", "text/markdown"), ("markdown", "text/markdown")];
 
 /// The media type the catalogue of a built web app's extensions carries for `extension`
 /// (already lowercased, without its `.`), or `None` when it carries none.
@@ -151,9 +163,9 @@ mod tests {
     #[test]
     fn a_path_that_names_no_media_type_answers_none() {
         // The rows span what the Option-returning reading generalises over: an extension
-        // the catalogue above carries, one only the registry's table carries, an
-        // upper-case extension, a dotted name, a name that is all extension, a name with
-        // no extension at all, and an extension nothing publishes.
+        // the serving catalogue carries, a prose format only the authored table carries,
+        // an upper-case extension, a dotted name, a name that is all extension, a name
+        // with no extension at all, and an extension neither table carries.
         let cases: &[(&str, Option<&str>)] = &[
             ("index.html", Some("text/html")),
             ("notes/guide.md", Some("text/markdown")),

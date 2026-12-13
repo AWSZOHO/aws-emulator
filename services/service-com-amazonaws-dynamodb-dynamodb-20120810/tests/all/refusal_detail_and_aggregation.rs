@@ -18,8 +18,9 @@
 //! 4. the service's own resolution of a table-naming member states EVERY rule of the
 //!    3..=255 `[a-zA-Z0-9_.-]` form the submitted name breaks — not the first alone — with the
 //!    expression's clause before the length floor's;
-//! 5. the sentence an `UpdateTable` that asks for nothing states names the members a request
-//!    may ask a change through, and `MultiRegionConsistency` is not one of them.
+//! 5. the sentence an `UpdateTable` that asks for nothing states names the alternatives the
+//!    service documents for it, `MultiRegionConsistency` among them even though a request
+//!    cannot ask for a change through that member.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use, from `crate::emulator`.
@@ -511,12 +512,13 @@ async fn an_update_table_that_asks_for_nothing_names_the_members_it_accepts() {
     let router = seeded().await;
 
     // Fixed text in full: the list and its order ARE the requirement, and
-    // `MultiRegionConsistency` is absent from it even though the input declares that member.
+    // `MultiRegionConsistency` is in it even though a request cannot ask for a change through
+    // that member.
     const EXPECTED: &str = "At least one of ProvisionedThroughput, BillingMode, \
                             UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, \
                             ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, \
-                            DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or \
-                            TableClass is required";
+                            MultiRegionConsistency, DeletionProtectionEnabled, \
+                            OnDemandThroughput, WarmThroughput or TableClass is required";
 
     // The rows differ in what the request carries BESIDES the table name, none of which asks
     // for a change: nothing, a declaration that changes nothing on its own, a list that asks
@@ -549,7 +551,7 @@ async fn an_update_table_that_asks_for_nothing_names_the_members_it_accepts() {
             "case {case:?}: expected {EXPECTED:?}, got {stated:?}"
         );
         assert!(
-            !stated.contains("MultiRegionConsistency"),
+            !stated.contains("GlobalTableWitnessUpdates"),
             "case {case:?}: the sentence names no member the list leaves out, got {stated:?}"
         );
     }

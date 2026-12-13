@@ -1195,11 +1195,11 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
 /// (`smithy_query(query="operation",operation="UpdateTable")` also declares
 /// `TableThroughputMode`, `GlobalSecondaryIndexUpdates`' siblings
 /// `GlobalTableWitnessUpdates` and `VectorIndexUpdates`,
-/// `GlobalTableSettingsReplicationMode`, `DisassociationProtectionEnabled` and
-/// `MultiRegionConsistency`). `MultiRegionConsistency` is absent from it even though the
-/// model declares that member on this input, because the member qualifies another member's
-/// change rather than asking for one ([`UPDATABLE_MEMBERS`] says why), and the sentence
-/// lists the members a request may ask a change THROUGH. Nothing
+/// `GlobalTableSettingsReplicationMode` and `DisassociationProtectionEnabled`). It names
+/// `MultiRegionConsistency` even though a request cannot ask for a change THROUGH that
+/// member ([`UPDATABLE_MEMBERS`] says why): the sentence is the service's own
+/// documentation of the alternatives rather than a rendering of the members this handler
+/// accepts, so the two lists are held apart. Nothing
 /// in the model derives that list, so the sentence is held here as the one text the
 /// service states, and the members a request may actually ask a change through stay
 /// [`UPDATABLE_MEMBERS`] — a caller reading the message gets the service's own
@@ -1207,7 +1207,7 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
 /// DynamoDB.
 const EMPTY_UPDATE_MESSAGE: &str = "At least one of ProvisionedThroughput, BillingMode, \
      UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, \
-     MultiAccountReplicaReady, ReplicaTransitRoleArn, \
+     MultiAccountReplicaReady, ReplicaTransitRoleArn, MultiRegionConsistency, \
      DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required";
 
 /// Whether this request asks DynamoDB for work that OUTLIVES the call, which is the
