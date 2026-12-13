@@ -380,16 +380,18 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The whole refusal is decided — and the borrow of the definition it is
-            // rendered through taken and dropped — BEFORE the await below:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across that
-            // await would make this future non-`Send`.
-            if let Some(refused) = quoting_refusal::<Op>(svc, req, &self.stated) {
-                return (self.stated.answered_as)(refused);
-            }
-            (self.stated.answered_as)(self.operation.run(svc, req, ctx).await)
-        })
+        // The whole refusal is decided — and the borrow of the definition it is rendered
+        // through taken and dropped — BEFORE any await: `&dyn ErasedServiceDefinition` is
+        // not `Sync`, so holding one across one would make this future non-`Send`. Deciding
+        // it before the future is built also keeps this layer one compiled state machine
+        // for every operation it wraps ([`crate::served_future`]).
+        if let Some(refused) = quoting_refusal::<Op>(svc, req, &self.stated) {
+            return crate::served_future::answered((self.stated.answered_as)(refused));
+        }
+        crate::served_future::answered_through(
+            self.operation.run(svc, req, ctx),
+            self.stated.answered_as,
+        )
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not
@@ -429,7 +431,13 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move { (self.answered_as)(self.operation.run(svc, req, ctx).await) })
+        // One compiled state machine for every operation this layer wraps, rather than one
+        // per operation: what it rewrites is the data this carries, not the type it is
+        // generic over ([`crate::served_future`]).
+        crate::served_future::answered_through(
+            self.operation.run(svc, req, ctx),
+            self.answered_as,
+        )
     }
 
     /// The wrapped operation's modelled auth schemes, for the same reason as above.

@@ -236,42 +236,59 @@ pub fn refusal_of(operation: &str) -> Refusal {
 /// One operation of this service, served behind its own refusal of a value outside a
 /// modelled constraint.
 ///
-/// A request that breaks nothing the layer states reaches the operation untouched, and the
-/// modelled auth schemes stay the operation's own, so wrapping changes neither which
+/// A request that breaks nothing the layer states reaches what is behind it untouched, and
+/// the modelled auth schemes stay that operation's own, so wrapping changes neither which
 /// requests are served nor which schemes sign them.
-pub struct Refusing<O> {
-    /// The operation behind the layer.
-    operation: O,
+///
+/// `O` names the operation whose INPUT SCHEMA the collecting walk reads; `I` is what is
+/// served once the layer admits the request, which is that same operation ([`Refusing::new`])
+/// or another layer in front of it ([`Refusing::in_front_of`], how an operation standing
+/// behind the V2 authorization decision is served: the input checks precede that decision).
+pub struct Refusing<O, I = O> {
+    /// What is served once this layer admits the request.
+    operation: I,
     /// How this operation refuses such a value ([`refusal_of`]).
     refusal: Refusal,
+    /// The operation whose input schema the walk reads, which is a TYPE and not a value.
+    schema: ::std::marker::PhantomData<fn() -> O>,
 }
 
-impl<O> Refusing<O> {
+impl<O> Refusing<O, O> {
     /// Serve `operation` behind the refusal `refusal` describes.
     pub fn new(operation: O, refusal: Refusal) -> Self {
+        Self::in_front_of(operation, refusal)
+    }
+}
+
+impl<O, I> Refusing<O, I> {
+    /// Serve `operation` — `O` itself, or another layer in front of it — behind the refusal
+    /// `refusal` describes, reading `O`'s input schema for the violations.
+    pub fn in_front_of(operation: I, refusal: Refusal) -> Self {
         Self {
             operation,
             refusal,
+            schema: ::std::marker::PhantomData,
         }
     }
 }
 
-impl<O: Operation + ErasedOperation> ErasedOperation for Refusing<O> {
+impl<O: Operation, I: ErasedOperation> ErasedOperation for Refusing<O, I> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The answer is computed in one call that reads, uses and drops the codec:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            match self.answer(svc, req) {
-                Some(response) => response,
-                None => self.operation.run(svc, req, ctx).await,
-            }
-        })
+        // The answer is computed in one call that reads, uses and drops the codec, before
+        // the future is built: `&dyn ErasedServiceDefinition` is not `Sync`, so holding it
+        // across an await would make this future non-`Send`. It is also what keeps this
+        // layer a branch rather than one state machine per operation it serves
+        // (`service_common::served_future`): a request it admits is served by the future
+        // what stands behind it built.
+        match self.answer(svc, req) {
+            Some(response) => ::service_common::served_future::answered(response),
+            None => self.operation.run(svc, req, ctx),
+        }
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
@@ -281,7 +298,7 @@ impl<O: Operation + ErasedOperation> ErasedOperation for Refusing<O> {
     }
 }
 
-impl<O: Operation> Refusing<O> {
+impl<O: Operation, I> Refusing<O, I> {
     /// This layer's answer to `req`, or `None` when it breaks nothing the layer states — in
     /// which case the operation behind it is served, and a violation the layer declines is
     /// refused by the framework's own walk exactly as it was before.

@@ -10,11 +10,14 @@
 //! for the current Amazon Web Services Region", `smithy_query(query="doc",
 //! shape="EnableSecurityHubV2")`), which [`crate::state::HubV2`] holds. An account that has
 //! not enabled the service holds nothing for those operations to work in, so a V2 call from
-//! it is refused for WHO is asking rather than for what the request carries — and the
-//! decision is taken ahead of the request's own checks, so the same call is refused the same
-//! way whatever its payload says. A caller that put a value outside a modelled bound in the
-//! body of a call it may not make at all learns that it may not make the call; it does not
-//! learn about its body.
+//! it is refused for WHO is asking rather than for what the request carries.
+//!
+//! The decision rests on a resource of the service, so it is reached only by a request the
+//! service can read: a value outside a constraint the model declares is refused for THAT
+//! value first ([`super::validation`], the layer in FRONT of this one), whatever the
+//! account's subscription says. A caller that put a page size past a published ceiling in a
+//! call it may not make at all learns about the page size; only a request whose own
+//! parameters the model admits reaches this decision.
 //!
 //! The refusal is the modelled `AccessDeniedException` at HTTP 403 — "You don't have
 //! permission to perform the action specified in the request" — which is the only refusal of
@@ -154,9 +157,8 @@ pub fn not_authorized(principal: &str, action: &str) -> String {
 /// the operation's own, so wrapping changes neither which requests are served nor which
 /// schemes sign them.
 pub struct Authorizing<I, Eng> {
-    /// What is served once the gate admits the call — for every operation of this service
-    /// that is the validation layer, so authorization is decided BEFORE a value outside a
-    /// modelled constraint is refused.
+    /// What is served once the gate admits the call — the operation itself, which the
+    /// validation layer in front of this one has already read the request for.
     inner: I,
     /// The IAM action this operation authorizes against ([`authorized_action`]).
     action: &'static str,
@@ -183,15 +185,16 @@ impl<I: ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation for Authori
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The refusal is computed in one call that reads, uses and drops both the store
-            // guard and the codec: `&dyn ErasedServiceDefinition` is not `Sync`, so holding
-            // it across the await below would make this future non-`Send`.
-            match self.refused(svc, req, ctx) {
-                Some(response) => response,
-                None => self.inner.run(svc, req, ctx).await,
-            }
-        })
+        // The refusal is computed in one call that reads, uses and drops both the store
+        // guard and the codec, before the future is built: `&dyn ErasedServiceDefinition`
+        // is not `Sync`, so holding it across an await would make this future non-`Send`.
+        // It is also what keeps this gate a branch rather than one state machine per
+        // operation it serves (`service_common::served_future`): a call it admits is served
+        // by the future the operation behind it built.
+        match self.refused(svc, req, ctx) {
+            Some(response) => ::service_common::served_future::answered(response),
+            None => self.inner.run(svc, req, ctx),
+        }
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change

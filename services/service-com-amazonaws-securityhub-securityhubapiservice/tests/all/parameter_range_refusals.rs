@@ -54,11 +54,10 @@ impl Answer {
 }
 
 impl Harness {
-    /// One emulator whose account has ENABLED the Security Hub V2 service, which is what
-    /// lets a V2 row read that operation's own answer: the authorization decision in front
-    /// of the V2 surface is settled before anything the request carries is looked at, so a
-    /// V2 call from an account that never enabled the service is refused for THAT and never
-    /// reaches the refusal this suite is about.
+    /// One emulator whose account has ENABLED the Security Hub V2 service, so a V2 row's
+    /// answer is that operation's own whatever it carries: a value outside a modelled
+    /// constraint is refused for THAT ahead of the authorization decision in front of the V2
+    /// surface, and enabling the service settles that decision too.
     async fn subscribed() -> Self {
         let harness = Self::new();
         let answer = harness.call("POST", "/hubv2", Some(json!({}))).await;

@@ -275,11 +275,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // protocol: restJson1 renders a refusal as HTTP 400, which is
         // `BadRequestException`'s modelled status.
         //
-        // The value half of a clause about a member the model marks `@sensitive`, the value
-        // half of a clause about a `@range` bound, and the expression a `@pattern` clause
-        // quotes are all the same module's decision ([`requirement_clauses`]) as that
-        // layer's, so one member is never disclosed — and one clause never worded two ways —
-        // by whichever of the two seams worded the refusal.
+        // The value half of a clause about a member the model marks `@sensitive` and the
+        // expression a `@pattern` clause quotes are both the same module's decision
+        // ([`requirement_clauses`]) as that layer's, so one member is never disclosed — and
+        // one clause never worded two ways — by whichever of the two seams worded the
+        // refusal.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: "BadRequestException".to_string(),

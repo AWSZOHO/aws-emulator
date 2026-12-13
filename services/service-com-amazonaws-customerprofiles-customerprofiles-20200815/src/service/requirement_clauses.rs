@@ -31,16 +31,14 @@
 //!
 //! ## The clauses that state no value
 //!
-//! A clause states the value the request carried, except where this service is recorded
-//! stating none:
-//!
-//! * a violation of a `@range` bound — the member and the bound it broke, and no number.
-//!   That is a property of the CONSTRAINT CLASS and not of a member: the same member states
-//!   its value for a `@pattern` or an enumerated set and withholds it for a bound;
-//! * a member the model marks `@sensitive`, whose value the service never discloses
-//!   ([`super::modelled_refusal::withholds_value`], read off the model itself).
+//! A clause states the value the request carried, whatever constraint class it broke — a
+//! `@range` bound included, where the recorded refusals quote the number that broke it
+//! (`Value '0' at 'maxResults' failed to satisfy constraint: Member must have value greater
+//! than or equal to 1`). The ONE exception is a member the model marks `@sensitive`, whose
+//! value the service never discloses ([`super::modelled_refusal::withholds_value`], read off
+//! the model itself).
 
-use smithy_server_runtime::{Violation, ViolationKind};
+use smithy_server_runtime::Violation;
 
 /// The modelled `@pattern` expressions this service does NOT publish as the snapshot writes
 /// them, each with the expression its own refusals quote: `(the model's, the service's)`.
@@ -65,24 +63,17 @@ pub fn published_pattern(modelled: &str) -> String {
         .map_or_else(|| modelled.to_string(), |(_, published)| (*published).to_string())
 }
 
-/// Whether the clause for `violation` states NO value: a `@range` bound, whatever member
-/// broke it, and a member the model marks `@sensitive` (see the module docs).
+/// Whether the clause for `violation` states NO value: only a member the model marks
+/// `@sensitive` (see the module docs), whatever constraint class it broke.
 #[must_use]
 pub fn withholds_value(violation: &Violation) -> bool {
-    bounded_value(violation) || super::modelled_refusal::withholds_value(&violation.path)
-}
-
-/// Whether `violation` is a `@range` bound — the constraint class whose clause this service
-/// states without the number that broke it.
-fn bounded_value(violation: &Violation) -> bool {
-    matches!(
-        violation.kind,
-        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
-    )
+    super::modelled_refusal::withholds_value(&violation.path)
 }
 
 #[cfg(test)]
 mod tests {
+    use smithy_server_runtime::ViolationKind;
+
     use super::*;
 
     /// RULE: the expression a clause quotes is the one the service publishes for the type
@@ -131,14 +122,15 @@ mod tests {
         }
     }
 
-    /// RULE: a `@range` clause states no value, whatever member broke the bound, and every
-    /// other class states the value the request carried.
+    /// RULE: a clause states the value the request carried whatever constraint class it
+    /// broke — a `@range` bound included — and only a member the model marks `@sensitive`
+    /// withholds it.
     #[test]
-    fn only_a_bound_and_a_sensitive_member_withhold_the_value() {
+    fn only_a_sensitive_member_withholds_the_value() {
         // (case, the violation, whether its clause states no value)
         for (case, kind, withheld) in [
-            ("a page size above the ceiling", ViolationKind::MaxValue("100".to_string()), true),
-            ("a retention below the floor", ViolationKind::MinValue("1".to_string()), true),
+            ("a page size above the ceiling", ViolationKind::MaxValue("100".to_string()), false),
+            ("a retention below the floor", ViolationKind::MinValue("1".to_string()), false),
             (
                 "a value outside its pattern",
                 ViolationKind::Pattern("^[a-zA-Z0-9_-]+$".to_string()),

@@ -1199,6 +1199,10 @@ pub mod signer_input_refusals;
 /// a service whose wire shows that layer separately from the one that WEIGHS the values it
 /// read answers with the reading layer's error type and no modelled payload.
 pub mod serialization_refusal;
+/// The future a per-operation LAYER hands back, in one compiled copy for every operation it
+/// serves — so a layer a service wraps a hundred operations in carries one state machine
+/// rather than a hundred.
+pub mod served_future;
 /// The ONE `pyspark` package this emulator puts on a caller-supplied Spark program's
 /// import path, for every service whose data plane RUNS one.
 pub mod spark_runtime;

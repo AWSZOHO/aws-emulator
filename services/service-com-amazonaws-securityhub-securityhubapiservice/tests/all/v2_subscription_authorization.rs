@@ -7,15 +7,16 @@
 //! request's Region is refused with the modelled `AccessDeniedException` (HTTP 403) — the
 //! only refusal of an unpermitted call those operations declare — worded as IAM words one:
 //! `User: <principal> is not authorized to perform: securityhub:<action>`, where the action
-//! is the one the operation's own documentation says it authorizes against. The decision is
-//! taken BEFORE anything the request carries is looked at, so the same call is refused the
-//! same way whatever its payload says, and only a caller past it reaches the input checks.
+//! is the one the operation's own documentation says it authorizes against. The decision
+//! rests on a resource of the service, so it is reached only by a request whose own
+//! parameters the model admits: a value outside a constraint the model declares is refused
+//! for THAT value first, whatever the account's subscription says.
 //!
 //! The rule is about the V2 SURFACE and about the ORDER, not about one operation or one
 //! member: the rows below span the operations behind that decision, both bindings a
-//! parameter travels in, and the payload classes that would otherwise be refused first — a
-//! value past a published ceiling, one below a published floor, an unparseable timestamp, an
-//! absent required member, and a payload with nothing wrong with it at all.
+//! parameter travels in, and the payload classes that decide the order — a value past a
+//! published ceiling, one below a published floor, an unparseable timestamp, an absent
+//! required member, and a payload with nothing wrong with it at all.
 //!
 //! Every case drives the real restJson1 wire path through `MultiServiceRouter`, so a status,
 //! a header or a serialized member that is wrong on the wire fails here.
@@ -145,8 +146,8 @@ struct Addressed {
     path: &'static str,
     body: Option<Value>,
     /// The sentence the operation's OWN input checks state for this request, where the
-    /// payload breaks a constraint the model declares — what the caller would have read if
-    /// the order were the other way round.
+    /// payload breaks a constraint the model declares — which is what such a request is
+    /// refused with, subscribed or not, because those checks precede this decision.
     refused_for_its_payload: Option<&'static str>,
 }
 
@@ -253,6 +254,19 @@ fn addressed() -> Vec<Addressed> {
             ),
         },
         Addressed {
+            operation: "GetResourcesTrendsV2",
+            action: "GetResourcesTrendsV2",
+            payload: "a window and a page size with nothing wrong with them",
+            method: "POST",
+            path: "/resourcesTrendsv2",
+            body: Some(json!({
+                "StartTime": 1_764_547_200,
+                "EndTime": 1_765_238_400,
+                "MaxResults": 10,
+            })),
+            refused_for_its_payload: None,
+        },
+        Addressed {
             operation: "ListExportJobsV2",
             action: "ListExportJobsV2",
             payload: "a page size past its own ceiling, in the query string",
@@ -262,6 +276,15 @@ fn addressed() -> Vec<Addressed> {
             refused_for_its_payload: Some(
                 "Invalid parameter 'MaxResults'. '21' is greater than maximum value: 20.",
             ),
+        },
+        Addressed {
+            operation: "ListExportJobsV2",
+            action: "ListExportJobsV2",
+            payload: "no parameter at all",
+            method: "GET",
+            path: "/exportjobsv2",
+            body: None,
+            refused_for_its_payload: None,
         },
         Addressed {
             operation: "ListAutomationRulesV2",
@@ -370,13 +393,23 @@ fn assert_refused_as_unauthorized(case: &str, answer: &Answer, action: &str) {
     );
 }
 
-/// RULE: every V2 call from an account that has not enabled the V2 service is refused with
-/// the modelled access-denied exception naming the principal and the operation's own IAM
-/// action — whatever the payload carries, and whether or not the payload is well formed.
+/// Every addressed call whose payload breaks no constraint the model's own checks state a
+/// sentence for — the calls whose answer the authorization decision owns.
+fn addressed_without_a_payload_refusal() -> Vec<Addressed> {
+    addressed()
+        .into_iter()
+        .filter(|call| call.refused_for_its_payload.is_none())
+        .collect()
+}
+
+/// RULE: a V2 call from an account that has not enabled the V2 service is refused with the
+/// modelled access-denied exception naming the principal and the operation's own IAM
+/// action — whatever the payload carries, and whether or not the payload is well formed,
+/// once the request's own parameters are admitted.
 #[tokio::test]
 async fn a_v2_call_from_an_account_that_never_enabled_the_service_is_refused_as_unauthorized() {
     let harness = Harness::new();
-    for call in addressed() {
+    for call in addressed_without_a_payload_refusal() {
         let case = format!("{} with {}", call.operation, call.payload);
         let answer = harness
             .call_in(REGION, call.method, call.path, call.body.clone())
@@ -385,15 +418,16 @@ async fn a_v2_call_from_an_account_that_never_enabled_the_service_is_refused_as_
     }
 }
 
-/// RULE (the ORDER): the decision is taken before the request's payload decides anything —
-/// a payload that breaks a constraint the model declares is refused for THAT only once the
-/// call is admitted, never before.
+/// RULE (the ORDER): the request's own parameters decide first — a payload that breaks a
+/// constraint the model declares is refused for THAT, whether or not the account ever
+/// enabled the service, because the authorization decision rests on a resource of the
+/// service and is reached only by a request the model admits.
 ///
-/// The rows are every call above whose payload breaks such a constraint: unsubscribed it
-/// reads the authorization refusal, subscribed it reads the parameter refusal. Nothing else
-/// about the request changes between the two halves.
+/// The rows are every call above whose payload breaks such a constraint: it reads the same
+/// parameter refusal unsubscribed and subscribed. Nothing else about the request changes
+/// between the two halves.
 #[tokio::test]
-async fn a_payload_refusal_is_reached_only_once_the_call_is_admitted() {
+async fn a_payload_refusal_precedes_the_authorization_decision() {
     let refusable: Vec<Addressed> = addressed()
         .into_iter()
         .filter(|call| call.refused_for_its_payload.is_some())
@@ -406,34 +440,36 @@ async fn a_payload_refusal_is_reached_only_once_the_call_is_admitted() {
     );
 
     let harness = Harness::new();
-    for call in &refusable {
-        let case = format!("{} with {} (not subscribed)", call.operation, call.payload);
-        let answer = harness
-            .call_in(REGION, call.method, call.path, call.body.clone())
-            .await;
-        assert_refused_as_unauthorized(&case, &answer, call.action);
-    }
-
-    harness.enable_v2_in(REGION).await;
-    for call in &refusable {
-        let case = format!("{} with {} (subscribed)", call.operation, call.payload);
-        let expected = call
-            .refused_for_its_payload
-            .expect("every row here breaks a modelled constraint");
-        let answer = harness
-            .call_in(REGION, call.method, call.path, call.body.clone())
-            .await;
-        assert_eq!(
-            answer.status, 400,
-            "case {case:?}: expected the payload refusal at 400, got {} with {}",
-            answer.status, answer.body
-        );
-        let actual = answer.member("Message");
-        assert_eq!(
-            actual, expected,
-            "case {case:?}: expected the parameter refusal {expected:?}, got {actual:?} in {}",
-            answer.body
-        );
+    for subscribed in [false, true] {
+        if subscribed {
+            harness.enable_v2_in(REGION).await;
+        }
+        for call in &refusable {
+            let case = format!(
+                "{} with {} ({}subscribed)",
+                call.operation,
+                call.payload,
+                if subscribed { "" } else { "not " }
+            );
+            let expected = call
+                .refused_for_its_payload
+                .expect("every row here breaks a modelled constraint");
+            let answer = harness
+                .call_in(REGION, call.method, call.path, call.body.clone())
+                .await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: expected the payload refusal at 400, got {} with {}",
+                answer.status, answer.body
+            );
+            let actual = answer.member("Message");
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the parameter refusal {expected:?}, got {actual:?} \
+                 in {}",
+                answer.body
+            );
+        }
     }
 }
 
@@ -469,7 +505,7 @@ async fn enabling_the_service_admits_every_call_behind_the_decision() {
 async fn the_decision_is_taken_per_region() {
     let harness = Harness::new();
     harness.enable_v2_in(REGION).await;
-    for call in addressed() {
+    for call in addressed_without_a_payload_refusal() {
         let case = format!(
             "{} with {} signed for {OTHER_REGION}",
             call.operation, call.payload
@@ -518,15 +554,18 @@ async fn an_operation_outside_the_v2_service_is_not_refused_by_the_decision() {
     }
 }
 
-/// Every operation the service gates is covered by a case above: the table is held to the
-/// crate's own set, so an operation added to it without a case fails here.
+/// Every operation the service gates is covered by a case above, with a payload the model
+/// admits so the authorization decision is what answers it: the table is held to the crate's
+/// own set, so an operation added to it without such a case fails here.
 #[test]
 fn every_gated_operation_is_addressed_by_a_case() {
     for operation in REQUIRING_THE_V2_SUBSCRIPTION {
         assert!(
-            addressed().iter().any(|call| call.operation == *operation),
-            "case {operation}: every operation behind the decision is addressed by a case, \
-             and this one is not"
+            addressed_without_a_payload_refusal()
+                .iter()
+                .any(|call| call.operation == *operation),
+            "case {operation}: every operation behind the decision is addressed by a case \
+             whose payload the model admits, and this one is not"
         );
     }
 }

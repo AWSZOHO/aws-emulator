@@ -11,7 +11,7 @@
 //! * a value the model's own constraints refuse is stated in AWS's validation envelope,
 //!   `<n> validation error(s) detected: Value '<value>' at '<member path>' failed to
 //!   satisfy constraint: <requirement>`, with the value withheld for a member the model
-//!   marks `@sensitive` and for a `@range` bound, an enumerated type's value set listed in
+//!   marks `@sensitive`, an enumerated type's value set listed in
 //!   the order the layer in front of the service walks its own table of the admissible
 //!   values, and a `@pattern` quoted as the service publishes it for the violated member's
 //!   target type;
@@ -83,15 +83,14 @@ fn clause(value: &str, member: &str, requirement: &str) -> String {
 }
 
 /// The clause that states NO value: the form this service words a clause about a member the
-/// model marks `@sensitive` in, and the form it words every `@range` bound in.
+/// model marks `@sensitive` in.
 fn withheld_clause(member: &str, requirement: &str) -> String {
     format!("Value at '{member}' failed to satisfy constraint: {requirement}")
 }
 
-/// RULE over the `@range` class, on both halves of a request: the clause names the member
-/// path and the modelled bound it broke and states NO value — that half is what a `@range`
-/// violation of this service withholds, where a `@pattern`, an enumerated set and a
-/// `@length` all quote the value the request carried.
+/// RULE over the `@range` class, on both halves of a request: the clause names the value the
+/// request carried, the member path and the modelled bound it broke — the same value half a
+/// `@pattern`, an enumerated set and a `@length` clause state.
 ///
 /// The rows differ along which bound was broken (floor, ceiling), where the value travels
 /// (an `@httpQuery` parameter, a body member), and which operation carries it —
@@ -139,7 +138,7 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
                 method: "GET",
                 path,
                 body: None,
-                message: one_error(&withheld_clause("maxResults", requirement)),
+                message: one_error(&clause(submitted, "maxResults", requirement)),
             });
         }
     }
@@ -156,7 +155,11 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
             "Member must have value less than or equal to 1098",
         ),
     ] {
-        let message = one_error(&withheld_clause("defaultExpirationDays", requirement));
+        let message = one_error(&clause(
+            &submitted.to_string(),
+            "defaultExpirationDays",
+            requirement,
+        ));
         rows.push(Row {
             case,
             method: "POST",

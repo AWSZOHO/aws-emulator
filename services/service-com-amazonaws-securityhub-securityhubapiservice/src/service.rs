@@ -106,8 +106,8 @@ macro_rules! serve_behind_the_validation_layer {
 
 /// Add `operation` to `table` behind this service's validation layer, carrying the refusal
 /// that operation states ([`validation::refusal_of`], read once here rather than per
-/// request) — and, for an operation that requires one, behind the authorization decision in
-/// front of it ([`authorization::gate_of`], read once here too).
+/// request) — and, for an operation that requires one, in front of the authorization
+/// decision it stands behind ([`authorization::gate_of`], read once here too).
 ///
 /// Keyed by the operation's own [`Operation::NAME`] — the model-derived shape name the
 /// generated table is keyed by — so a wrapped operation cannot be filed under a key the
@@ -117,18 +117,18 @@ fn serve<Eng: Send + Sync + 'static, O: Operation + ErasedOperation + 'static>(
     engine: &Arc<Eng>,
     operation: O,
 ) {
-    let validating = validation::Refusing::new(operation, validation::refusal_of(O::NAME));
-    // The AUTHORIZATION decision an operation stands behind, where it stands behind one
-    // ([`authorization::gate_of`]), wraps the validation layer rather than the other way
-    // round: whether the caller may use the V2 service at all is settled before anything the
-    // request carries is looked at, so one call is refused one way whatever its payload says.
+    let refusal = validation::refusal_of(O::NAME);
+    // The validation layer stands in FRONT of the AUTHORIZATION decision an operation stands
+    // behind, where it stands behind one ([`authorization::gate_of`]): a request carrying a
+    // value outside a constraint the model declares is refused for THAT value whatever the
+    // account's subscription says, so the decision about who may use the V2 service is
+    // reached only by a request whose own parameters the model admits.
     let served: Box<dyn ErasedOperation> = match authorization::gate_of(O::NAME) {
-        Some(action) => Box::new(authorization::Authorizing::new(
-            validating,
-            action,
-            Arc::clone(engine),
+        Some(action) => Box::new(validation::Refusing::<O, _>::in_front_of(
+            authorization::Authorizing::new(operation, action, Arc::clone(engine)),
+            refusal,
         )),
-        None => Box::new(validating),
+        None => Box::new(validation::Refusing::new(operation, refusal)),
     };
     table.add_operation(O::NAME, served);
 }

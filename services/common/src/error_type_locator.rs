@@ -359,6 +359,14 @@ pub struct QualifiedErrorTypeLayer<O> {
     operation: O,
 }
 
+/// What `served` answered, with its error shape qualified by `locator` — the one compiled
+/// state machine [`QualifiedErrorTypeLayer`] hands back for every operation it wraps, since
+/// nothing in it is about that operation's own type ([`crate::served_future`] states the rule
+/// and holds the two shapes that need no value of their own).
+fn locating<'r>(served: BoxFuture<'r, RtResponse>, locator: String) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move { with_error_type_locator(served.await, &locator) })
+}
+
 impl<O> QualifiedErrorTypeLayer<O> {
     /// Serve `operation` with the error shape of whatever it answers qualified.
     #[must_use]
@@ -400,13 +408,12 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Read off the definition BEFORE any await: `&dyn ErasedServiceDefinition` is not
-            // `Sync`, so holding one across an await would make this future non-`Send`.
-            let locator = shape_locator(svc.definition().identity().shape_id());
-            let served = self.operation.run(svc, req, ctx).await;
-            with_error_type_locator(served, &locator)
-        })
+        // Read off the definition BEFORE the future is built: `&dyn ErasedServiceDefinition`
+        // is not `Sync`, so holding one across an await would make this future non-`Send`.
+        // Handing the locator to one non-generic body is also what keeps this layer a single
+        // compiled state machine for every operation it wraps ([`crate::served_future`]).
+        let locator = shape_locator(svc.definition().identity().shape_id());
+        locating(self.operation.run(svc, req, ctx), locator)
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
@@ -473,8 +480,11 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(
-            async move { without_error_shape_in_body(self.operation.run(svc, req, ctx).await) },
+        // One compiled state machine for every operation this layer wraps, rather than one
+        // per operation ([`crate::served_future`]).
+        crate::served_future::answered_through(
+            self.operation.run(svc, req, ctx),
+            without_error_shape_in_body,
         )
     }
 

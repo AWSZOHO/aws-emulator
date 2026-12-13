@@ -131,7 +131,9 @@ impl<O: ErasedOperation> ErasedOperation for StatedRequestIdOperation<O> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move { report(self.operation.run(svc, req, ctx).await) })
+        // One compiled state machine for every operation this layer wraps, rather than one
+        // per operation (`service_common::served_future`).
+        ::service_common::served_future::answered_through(self.operation.run(svc, req, ctx), report)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {

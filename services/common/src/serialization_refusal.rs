@@ -138,7 +138,9 @@ impl<O: ErasedOperation> ErasedOperation for ServingWithoutThePayload<O> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move { without_the_payload(self.inner.run(svc, req, ctx).await) })
+        // One compiled state machine for every operation this layer wraps, rather than one
+        // per operation ([`crate::served_future`]).
+        crate::served_future::answered_through(self.inner.run(svc, req, ctx), without_the_payload)
     }
 
     /// Whatever the layer behind this wrapper defers to, so its model-declared schemes decide

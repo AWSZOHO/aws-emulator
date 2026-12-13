@@ -298,12 +298,14 @@ impl<O: ErasedOperation> ErasedOperation for ContentLengthCapped<O> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            if over_content_length_cap(req, self.limit) {
-                return content_length_exceeded_response(self.limit);
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        // The cap is read before the future is built, so this layer compiles to a branch
+        // rather than to one state machine per operation it wraps
+        // ([`crate::served_future`]): a body within the cap is served by the future the
+        // operation behind the door built, which this hands straight back.
+        if over_content_length_cap(req, self.limit) {
+            return crate::served_future::answered(content_length_exceeded_response(self.limit));
+        }
+        self.operation.run(svc, req, ctx)
     }
 
     /// The wrapped operation's modelled auth schemes: capping what a request may carry must
@@ -357,7 +359,7 @@ impl ErasedOperation for UnroutedRoute {
         _req: &'r RtRequest,
         _ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move { unrouted_route_response() })
+        crate::served_future::answered(unrouted_route_response())
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -686,16 +688,16 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The door's own answer is computed in one call that reads, uses and drops
-            // the protocol: `&dyn ErasedServiceDefinition` is not `Sync`, so holding it
-            // across the await below would make this future non-`Send`.
-            let refused = self.refusal(svc, req);
-            if let Some(response) = refused {
-                return response;
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        // The door's own answer is computed in one call that reads, uses and drops
+        // the protocol: `&dyn ErasedServiceDefinition` is not `Sync`, so holding it
+        // across an await would make this future non-`Send`. Taking it before the future
+        // is built is also what keeps this layer one branch per operation instead of one
+        // state machine per operation ([`crate::served_future`]): a request the door
+        // admits is served by the future the operation behind it built.
+        match self.refusal(svc, req) {
+            Some(response) => crate::served_future::answered(response),
+            None => self.operation.run(svc, req, ctx),
+        }
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not

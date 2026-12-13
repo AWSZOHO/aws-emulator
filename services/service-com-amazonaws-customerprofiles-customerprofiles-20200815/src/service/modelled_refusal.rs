@@ -61,10 +61,7 @@
 //!   member's target type** ([`super::requirement_clauses::published_pattern`]), which is
 //!   the modelled expression for every type but the ones that module records. Like the
 //!   order above it is a property of the TYPE, so every member targeting one type is stated
-//!   alike. The CHECK always runs the model's pattern as written; only the quoting differs;
-//! * **a clause about a `@range` bound states NO value** — the member and the bound it
-//!   broke ([`super::requirement_clauses::withholds_value`]), a property of the constraint
-//!   CLASS, where every other class states the value the request carried.
+//!   alike. The CHECK always runs the model's pattern as written; only the quoting differs.
 //!
 //! THE ONE HALF OF A CLAUSE THAT IS NEITHER: a member the model marks `@sensitive` is one
 //! the service never discloses, so its clause names the member and the requirement and
@@ -330,16 +327,19 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The protocol is read fresh at each use rather than held across the await
-            // below: a `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across
-            // it would make this future non-`Send`.
-            if let Some(message) = refusal::<O>(svc.definition().protocol(), req) {
-                return bad_request(svc.definition().protocol(), message);
-            }
-            let answered = self.operation.run(svc, req, ctx).await;
-            restated(svc.definition().protocol(), answered)
-        })
+        // The protocol is read, used and dropped before the future is built rather than
+        // held across an await: a `&dyn ErasedServiceDefinition` is not `Sync`, so holding
+        // one would make this future non-`Send`. It is also what keeps this layer ONE
+        // compiled state machine for the whole service instead of one per operation
+        // (`service_common::served_future`): the refusal needs none at all, and the
+        // restatement's is the one `restating` carries.
+        if let Some(message) = refusal::<O>(svc.definition().protocol(), req) {
+            return service_common::served_future::answered(bad_request(
+                svc.definition().protocol(),
+                message,
+            ));
+        }
+        restating(self.operation.run(svc, req, ctx), svc)
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
@@ -387,10 +387,10 @@ fn constraint_refusal<O: Operation>(
         .map(|violation| in_hashed_enum_order(&violation))
         .collect();
     // The envelope, the member paths, the clause and every requirement are the shared
-    // renderer's and the framework's; the `@pattern` quoting and the value half of a
-    // `@range` clause are the one module's ([`super::requirement_clauses`]), passed in rather
-    // than applied here so this layer and the service-level seam cannot word one clause two
-    // ways. Only the MESSAGE is
+    // renderer's and the framework's; the `@pattern` quoting and the members whose value a
+    // clause withholds are the one module's ([`super::requirement_clauses`]), passed in
+    // rather than applied here so this layer and the service-level seam cannot word one
+    // clause two ways. Only the MESSAGE is
     // taken: the code that renderer travels with is `ValidationException`, a shape this
     // model does not declare, and the code this service answers with is decided in
     // `bad_request` for every layer alike.
@@ -422,6 +422,20 @@ fn bad_request(protocol: &dyn ServerHttpProtocol, message: String) -> RtResponse
             BAD_REQUEST_STATUS,
         )
         .unwrap_or_else(|_| written_directly(refused.message.as_deref().unwrap_or_default()))
+}
+
+/// What the operation behind the wrapper answered, as this service sends it ([`restated`]) —
+/// one compiled state machine for every operation of this service, because nothing in it is
+/// about the operation's own type.
+///
+/// The protocol is resolved AFTER the await, from the `&dyn Service` this holds: nothing
+/// borrowed from the service definition is held across it, which is what keeps the future
+/// `Send`.
+fn restating<'r>(served: BoxFuture<'r, RtResponse>, svc: &'r dyn Service) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        let answered = served.await;
+        restated(svc.definition().protocol(), answered)
+    })
 }
 
 /// `answered` as this service sends it: a 400 the framework rendered OUTSIDE the modelled

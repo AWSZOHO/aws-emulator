@@ -132,12 +132,13 @@ impl<O: ErasedOperation> ErasedOperation for XmlCarriageReturns<O> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The wrapped operation's own answer, rendered so the text of every member
-            // reaches the client as the handler wrote it. Nothing is awaited after the
-            // sequence this drives.
-            with_carriage_return_references(self.operation.run(svc, req, ctx).await)
-        })
+        // The wrapped operation's own answer, rendered so the text of every member reaches
+        // the client as the handler wrote it — in one compiled state machine for every
+        // operation this layer wraps ([`crate::served_future`]).
+        crate::served_future::answered_through(
+            self.operation.run(svc, req, ctx),
+            with_carriage_return_references,
+        )
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {

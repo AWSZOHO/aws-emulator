@@ -904,7 +904,9 @@ impl<O: ErasedOperation> ErasedOperation for RequestIdReportingOperation<O> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move { (self.report)(self.operation.run(svc, req, ctx).await) })
+        // One compiled state machine for every operation this layer wraps: the report is
+        // data this carries, not a type it is generic over ([`crate::served_future`]).
+        crate::served_future::answered_through(self.operation.run(svc, req, ctx), self.report)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
