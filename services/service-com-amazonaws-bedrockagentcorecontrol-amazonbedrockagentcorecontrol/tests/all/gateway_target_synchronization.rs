@@ -22,12 +22,18 @@
 //!    serving no tool listing at all (an HTTP or an inference target) — is refused 400
 //!    `ValidationException` naming what is not supported, with nothing about the target
 //!    changed.
-//! 2. An accepted synchronization records the instant it attempted the fetch in
-//!    `lastSynchronizedAt`: absent until the first attempt, reported by the
-//!    synchronization's own answer, by a later read and by the listing row alike, and
-//!    advanced by each later attempt. `updatedAt` is untouched — a synchronization
-//!    refreshes what the target serves rather than reconfiguring it, which is why the shape
-//!    carries the two instants separately.
+//! 2. `lastSynchronizedAt` reports the instant a fetch of the target's tool definitions
+//!    last READ its endpoint, and moves on the same clock-owed span the status does: while
+//!    an attempted fetch is still under way the target — and the synchronization's own
+//!    answer — still reports the instant the last SETTLED fetch established, so a second
+//!    synchronization made while the first is under way answers with that same instant
+//!    rather than a fresh one, and each settled fetch advances it. The create's own fetch
+//!    of a target whose tools are DISCOVERED from its endpoint is such a read, so a target
+//!    created with an MCP server endpoint reports an instant once that create has settled,
+//!    while a target that declares its tools in its own configuration reads no endpoint and
+//!    reports none at all. A read and the listing row report whatever the target reports.
+//!    `updatedAt` is untouched — a synchronization refreshes what the target serves rather
+//!    than reconfiguring it, which is why the shape carries the two instants separately.
 //! 3. The fetch's outcome is owed by the clock, not by the call: the call answers 202
 //!    reporting `SYNCHRONIZING`, a caller acting straight after still sees that status, and
 //!    the target then settles into what the fetch achieved. An endpoint nothing in this
@@ -436,8 +442,8 @@ async fn synchronization_applies_to_targets_that_discover_their_tool_definitions
         assert_eq!(
             member(&answer.body, "lastSynchronizedAt"),
             Value::Null,
-            "case {:?}: a freshly created target has been synchronized by nothing, so \
-             lastSynchronizedAt must be absent, got {}",
+            "case {:?}: the create's own fetch has not settled, so the create reports no \
+             lastSynchronizedAt yet, got {}",
             row.case,
             answer.body
         );
@@ -509,6 +515,13 @@ async fn synchronization_applies_to_targets_that_discover_their_tool_definitions
                 row.case
             );
             let stamped = member(reported, "lastSynchronizedAt");
+            assert_eq!(
+                stamped,
+                member(&before.body, "lastSynchronizedAt"),
+                "case {:?}: this fetch is still under way, so the answer reports the \
+                 instant the last settled fetch established, got {reported}",
+                row.case
+            );
             assert!(
                 stamped.is_string(),
                 "case {:?}: lastSynchronizedAt is a date-time string on this wire, got \
@@ -606,20 +619,21 @@ async fn synchronization_applies_to_targets_that_discover_their_tool_definitions
             settled.body
         );
         assert_fetch_failure(case, &settled.body);
-        assert_eq!(
-            member(&settled.body, "lastSynchronizedAt"),
-            *stamped,
-            "case {case:?}: the recorded attempt instant does not move on its own, got {}",
+        assert!(
+            timestamp_after(&member(&settled.body, "lastSynchronizedAt"), stamped),
+            "case {case:?}: the settled fetch advances the instant past the {stamped} the \
+             synchronization answered with, got {}",
             settled.body
         );
     }
 }
 
-/// Rule 2 as an invariant: each attempted synchronization of one target reports an instant
-/// strictly after the one before it, and every reader of the target reports the latest one
-/// — a target the previous attempt left FAILED included.
+/// Rule 2 as an invariant: an attempted synchronization reports the instant the last
+/// SETTLED fetch established while its own fetch is under way, and every settled fetch
+/// advances it — a target a previous attempt left FAILED included. Every reader of the
+/// target reports the one instant the target reports.
 #[tokio::test]
-async fn each_synchronization_advances_the_recorded_instant() {
+async fn each_settled_fetch_advances_the_recorded_instant() {
     let router = router();
     let gateway = settled_gateway(&router, "syncadvancegateway").await;
     let configuration = json!({"mcp": {"mcpServer": {
@@ -639,16 +653,17 @@ async fn each_synchronization_advances_the_recorded_instant() {
     let target_id = text(&created.body, "targetId");
 
     // The create's own fetch is the clock's too: the target is read again until it reports
-    // a status it settles into.
+    // a status it settles into, and that fetch READ the target's endpoint, so the instant
+    // it read it at is what the target reports from then on.
     let before = settled_target(&router, &gateway, &target_id).await;
-    assert_eq!(
-        member(&before.body, "lastSynchronizedAt"),
-        Value::Null,
-        "case \"before any synchronization\": lastSynchronizedAt must be absent, got {}",
+    let mut settled_instant = member(&before.body, "lastSynchronizedAt");
+    assert!(
+        settled_instant.is_string(),
+        "case \"the create's own fetch\": the instant it read the endpoint at is reported \
+         once it settles, got {}",
         before.body
     );
 
-    let mut previous = Value::Null;
     for round in 1..=3u32 {
         let case = format!("synchronization round {round}");
         let answer = synchronize(&router, &gateway, &[target_id.as_str()]).await;
@@ -665,22 +680,17 @@ async fn each_synchronization_advances_the_recorded_instant() {
             .cloned()
             .unwrap_or(Value::Null);
         let stamped = member(&reported, "lastSynchronizedAt");
-        assert!(
-            stamped.is_string(),
-            "case {case:?}: the answer reports the instant it fetched at, got {reported}"
+        assert_eq!(
+            stamped, settled_instant,
+            "case {case:?}: this fetch is still under way, so the answer reports the \
+             instant the last settled fetch established, got {reported}"
         );
-        if !previous.is_null() {
-            assert!(
-                timestamp_after(&stamped, &previous),
-                "case {case:?}: expected an instant strictly after {previous}, got {stamped}"
-            );
-        }
 
         let read = get_target(&router, &gateway, &target_id).await;
         assert_eq!(
             member(&read.body, "lastSynchronizedAt"),
             stamped,
-            "case {case:?}: the read reports the latest recorded instant, got {}",
+            "case {case:?}: the read reports the instant the target reports, got {}",
             read.body
         );
         let listing = list_targets(&router, &gateway).await;
@@ -702,10 +712,9 @@ async fn each_synchronization_advances_the_recorded_instant() {
             listing.body
         );
 
-        previous = stamped;
         // The clock owes each attempt its outcome before the next round starts: the target
-        // is read again until it reports a status it settles into, which is also what makes
-        // the next attempt's instant a later one.
+        // is read again until it reports a status it settles into, which is when the
+        // instant this attempt read the endpoint at becomes the one it reports.
         let settled = settled_target(&router, &gateway, &target_id).await;
         assert_eq!(
             text(&settled.body, "status"),
@@ -715,6 +724,13 @@ async fn each_synchronization_advances_the_recorded_instant() {
             settled.body
         );
         assert_fetch_failure(&case, &settled.body);
+        let advanced = member(&settled.body, "lastSynchronizedAt");
+        assert!(
+            timestamp_after(&advanced, &settled_instant),
+            "case {case:?}: expected the settled fetch to advance the instant past \
+             {settled_instant}, got {advanced}"
+        );
+        settled_instant = advanced;
     }
 }
 
@@ -734,14 +750,18 @@ async fn synchronization_is_refused_for_resources_it_cannot_address() {
     )
     .await;
     let target_id = text(&created.body, "targetId");
-    // The target's own transition is the clock's too: read it again until it reports the
-    // status this row starts from, rather than waiting a fixed time for it.
-    let started = Instant::now();
-    while text(&get_target(&router, &gateway, &target_id).await.body, "status") != "READY"
-        && started.elapsed() <= POLL_DEADLINE
-    {
-        tokio::time::sleep(POLL_PAUSE).await;
-    }
+    // The target's own transition is the clock's too: read it again until it reports a
+    // status it settles into, rather than waiting a fixed time for one. Its endpoint is one
+    // nothing here serves, so the create's own fetch settles it FAILED — and the instant
+    // that fetch read the endpoint at is the one the refused calls below must leave alone.
+    let settled = settled_target(&router, &gateway, &target_id).await;
+    let before_refusals = member(&settled.body, "lastSynchronizedAt");
+    assert!(
+        before_refusals.is_string(),
+        "case \"before the refused synchronizations\": the create's own fetch read this \
+         target's endpoint, so its instant is reported, got {}",
+        settled.body
+    );
 
     // A gateway identifier naming no stored gateway, and a target id naming no target of a
     // stored gateway, are each the modelled 404 — the target is addressed only through its
@@ -779,11 +799,12 @@ async fn synchronization_is_refused_for_resources_it_cannot_address() {
         );
     }
 
-    // The target the rows above never reached is untouched.
+    // The target the rows above never reached is untouched: a refused synchronization
+    // reads no endpoint, so the instant the last settled fetch established still stands.
     let read = get_target(&router, &gateway, &target_id).await;
     assert_eq!(
         member(&read.body, "lastSynchronizedAt"),
-        Value::Null,
+        before_refusals,
         "case \"after the refused synchronizations\": nothing was written, got {}",
         read.body
     );

@@ -233,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // below: a lock is not held across an await, and the Lambda the new
         // configuration names is resolved only for a request that would
         // otherwise be written.
-        let defined_credential_provider_configurations = {
+        let (defined_credential_provider_configurations, fetch_credential) = {
             let mut store = state.lock();
             // A gateway whose deletion the clock has already made due is gone
             // before this call looks for it, and its targets with it.
@@ -320,7 +320,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            defined
+            // What the gateway presents when it reads the reconfigured target's
+            // endpoint: its own role and Region, with the credential provider the target
+            // will carry — the one this body defines, or the stored one a body that
+            // defines none leaves in place.
+            let configured = defined.clone().unwrap_or_else(|| {
+                gateway
+                    .targets
+                    .get(&input.target_id)
+                    .map(|target| target.credential_provider_configurations.clone())
+                    .unwrap_or_default()
+            });
+            let fetch_credential = crate::state::FetchCredential::of(gateway, &configured);
+            (defined, fetch_credential)
         };
 
         // The cross-service check `CreateGatewayTarget` makes, for the same
@@ -343,8 +355,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::fetch_tool_definitions`, which reaches only an MCP endpoint
         // this emulator publishes and serves, over the in-process transport). Made
         // with no store guard held, like the resolution above.
-        let fetched =
-            crate::state::fetch_tool_definitions(ctx, &input.target_configuration).await;
+        let fetched = crate::state::fetch_tool_definitions(
+            &*self.engine,
+            ctx,
+            &input.target_configuration,
+            &fetch_credential,
+        )
+        .await;
 
         let mut store = state.lock();
         // The gateway and the target are read again under the guard that WRITES:
@@ -412,6 +429,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.name = name;
         }
         record.updated_at = now;
+        // The instant the last SETTLED fetch read this target's endpoint at, read
+        // before this call re-arms the clock: it is what the target reports while
+        // this call's own fetch is under way
+        // (`crate::state::GatewayTargetRecord::last_synchronized_at_at`).
+        record.last_synchronized_at = record.last_synchronized_at_at(now);
         // An updated target is not ready again at once: the transition out of
         // `UPDATING` is owed by the clock, not by this call, and what it
         // transitions INTO is what this call's own fetch of the reconfigured
@@ -419,6 +441,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.transient_status = crate::state::STATUS_UPDATING.to_string();
         record.settled_status = fetched.settled_status.to_string();
         record.settles_at = now + crate::state::GATEWAY_SETTLE_DELAY;
+        // The instant this call's own fetch read the reconfigured target's endpoint
+        // at, reported as `lastSynchronizedAt` once the clock makes that fetch's
+        // outcome due. A configuration that declares its tools was read from no
+        // endpoint, so it synchronizes nothing and the instant above stands.
+        record.settled_last_synchronized_at = fetched.read_the_endpoint.then_some(now);
         // Why it settles there, for a fetch that did not complete; empty for a
         // target that settles ready. Whatever an earlier operation left behind —
         // the reason a failed fetch of the PREVIOUS configuration carried — is not

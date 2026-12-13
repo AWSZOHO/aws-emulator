@@ -207,6 +207,11 @@ struct Shape {
     /// whose tools are DISCOVERED from the endpoint it names settles on what that fetch
     /// achieved — `FAILED` for an endpoint nothing in this emulator serves.
     settled_status: &'static str,
+    /// Whether the create's own fetch READ this target's endpoint, which is what
+    /// `lastSynchronizedAt` reports the instant of: true for the one shape whose tools are
+    /// discovered from the endpoint it names, and false for every shape that declares its
+    /// tools in its own configuration and so synchronizes nothing.
+    reads_its_endpoint: bool,
 }
 
 /// Every target configuration shape the model admits, with the `TargetType` the summary
@@ -232,6 +237,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an MCP target with an inline Smithy model",
@@ -242,6 +248,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an MCP Lambda target",
@@ -263,6 +270,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an MCP server target with neither listingMode nor resourcePriority",
@@ -274,6 +282,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: Some(1000),
             listing_mode: None,
             settled_status: "FAILED",
+            reads_its_endpoint: true,
         },
         Shape {
             case: "an MCP server target naming both of them",
@@ -290,6 +299,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: Some(7),
             listing_mode: Some("DYNAMIC"),
             settled_status: "FAILED",
+            reads_its_endpoint: true,
         },
         Shape {
             case: "an API Gateway stage target",
@@ -308,6 +318,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an MCP connector target",
@@ -318,6 +329,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an HTTP AgentCore Runtime target",
@@ -333,6 +345,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an HTTP passthrough target",
@@ -348,6 +361,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an HTTP connector target",
@@ -358,6 +372,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an inference connector target",
@@ -368,6 +383,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
         Shape {
             case: "an inference provider target",
@@ -378,6 +394,7 @@ fn shapes() -> Vec<Shape> {
             resource_priority: None,
             listing_mode: None,
             settled_status: "READY",
+            reads_its_endpoint: false,
         },
     ]
 }
@@ -457,9 +474,11 @@ async fn every_target_shape_is_listed_as_its_own_summary() {
             "case {case:?}: expected listingMode {:?}, got {listed_mode:?}",
             row.listing_mode
         );
-        assert!(
-            summary["lastSynchronizedAt"].is_null(),
-            "case {case:?}: nothing has synchronized this target, got {}",
+        assert_eq!(
+            summary["lastSynchronizedAt"].is_string(),
+            row.reads_its_endpoint,
+            "case {case:?}: lastSynchronizedAt is reported for a target whose endpoint the \
+             create's own fetch read and for no other, got {}",
             summary["lastSynchronizedAt"]
         );
         // `DateTimestamp` carries `@timestampFormat("date-time")`, so every timestamp of a

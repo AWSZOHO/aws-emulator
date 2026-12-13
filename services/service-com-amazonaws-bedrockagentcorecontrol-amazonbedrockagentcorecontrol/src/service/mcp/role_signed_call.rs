@@ -65,7 +65,7 @@ const ROLE_SESSION_NAME: &str = "gateway-session-invocation";
 
 /// What one call a gateway made on a target's behalf came to.
 #[derive(Debug)]
-pub(super) enum Answer {
+pub(crate) enum Answer {
     /// The endpoint ANSWERED, with the status and the body it answered — whether it served
     /// the call or refused it.
     Answered { status: u16, body: Vec<u8> },
@@ -74,9 +74,41 @@ pub(super) enum Answer {
     Unreached(String),
 }
 
+/// Make `request` carrying NO credential at all, and report what answered.
+///
+/// What a call of a target whose configured credential provider this emulator presents
+/// nothing for is: it holds nothing of the caller's and nothing of this service's, so it
+/// observes exactly what the endpoint serves to everyone — an endpoint that authorizes
+/// nothing answers it, and one that requires a credential answers its own refusal, which is
+/// reported as the answer it is.
+///
+/// The transport and the reading of what came back are [`send`]'s own, so a call made with a
+/// credential and one made without cannot differ on what an answer means.
+pub(crate) async fn send_unsigned(
+    ctx: &OperationContext<'_>,
+    request: ::http::Request<Vec<u8>>,
+    timeout: Duration,
+) -> Answer {
+    use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
+
+    let (parts, payload) = request.into_parts();
+    let request = ::http::Request::from_parts(
+        parts,
+        ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(payload)),
+    );
+    match ::aws_smithy_runtime_api::http::Request::try_from(request) {
+        Err(error) => Answer::Unreached(format!("the address is not a request ({error})")),
+        Ok(request) => {
+            let dialled =
+                ::tokio::time::timeout(timeout, ctx.callback().http_connector().call(request));
+            answered(dialled.await, timeout)
+        }
+    }
+}
+
 /// Make `request` as a session of `role_arn`, signed under `signing_name` for `region`, and
 /// report what answered.
-pub(super) async fn send<Eng: Send + Sync + 'static>(
+pub(crate) async fn send<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
     signing_name: &str,

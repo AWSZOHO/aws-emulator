@@ -118,7 +118,12 @@ pub(crate) use connector::unprovided_operation_refusal;
 
 /// The ONE in-process caller every call a gateway makes on a target's behalf goes out by:
 /// the session of the gateway's role it presents, and what the called endpoint answered.
-mod role_signed_call;
+///
+/// `pub(crate)` because the gateway's fetch of a target's TOOL DEFINITIONS
+/// (`crate::state::fetch_tool_definitions`) is one of those calls: it reads the target's own
+/// endpoint as the credential provider the target configures, so it goes out by this seam
+/// rather than by a second reading of the transport and of what an answer means.
+pub(crate) mod role_signed_call;
 
 /// The INTERCEPTORS a gateway runs around a call on this surface: what each configured
 /// interceptor is handed and what the gateway does with what it answers; in a file of its

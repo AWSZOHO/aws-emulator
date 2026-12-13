@@ -221,6 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let now = ::std::time::SystemTime::now();
+        // What this request configures the target to authenticate to its endpoint with,
+        // read once: the fetch below presents it, and the record stores it.
+        let credential_provider_configurations =
+            crate::state::effective_credential_provider_configurations(
+                input.credential_provider_configurations.clone(),
+            );
 
         // The resource the PATH addresses is resolved BEFORE this operation's own
         // judgement of the body: a `gatewayIdentifier` naming no gateway is the
@@ -234,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here, and the store guard is DROPPED before the cross-service call
         // below: a lock is not held across an await, and the Lambda the target
         // names is resolved only for a request that would otherwise be written.
-        let (gateway_arn, name) = {
+        let (gateway_arn, name, fetch_credential) = {
             let mut store = state.lock();
             // A gateway whose deletion the clock has already made due is gone
             // before this call looks for it.
@@ -307,7 +313,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            (gateway.gateway_arn.clone(), name)
+            (
+                gateway.gateway_arn.clone(),
+                name,
+                // What the gateway presents when it reads this target's endpoint: its own
+                // role and Region, with what the request configures the target to
+                // authenticate to that endpoint with.
+                crate::state::FetchCredential::of(gateway, &credential_provider_configurations),
+            )
         };
 
         // The cross-service check: a Lambda MCP target must name a function that
@@ -328,13 +341,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the outcome of that fetch and not of this call
         // (`crate::state::fetch_tool_definitions`). A target whose tools its
         // configuration declares has nothing to fetch and settles ready. The fetch
-        // reaches only an MCP endpoint THIS EMULATOR publishes and serves, over the
+        // reaches only an endpoint THIS EMULATOR publishes and serves, over the
         // in-process transport — it opens no socket and resolves no name, so no
-        // address a request body names is reached over the network — and it is made
+        // address a request body names is reached over the network — presents what the
+        // target is configured to authenticate to its endpoint with, and is made
         // with no store guard held. Its outcome is stored on the record below, never
         // slept on.
-        let fetched =
-            crate::state::fetch_tool_definitions(ctx, &input.target_configuration).await;
+        let fetched = crate::state::fetch_tool_definitions(
+            &*self.engine,
+            ctx,
+            &input.target_configuration,
+            &fetch_credential,
+        )
+        .await;
+        // The instant that fetch read the target's endpoint at, for a target whose
+        // tools are DISCOVERED there: that read IS a synchronization of this target's
+        // tool definitions, so it is the instant `lastSynchronizedAt` reports once the
+        // clock has made this create's outcome due. A configuration that declares its
+        // tools was read from no endpoint and synchronizes nothing, so it reports none.
+        let synchronized_at = fetched.read_the_endpoint.then_some(now);
 
         let mut store = state.lock();
         // The gateway is read again under the guard that WRITES: the guard was
@@ -374,17 +399,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // target that settles ready.
             settled_status_reasons: fetched.settled_status_reasons,
             target_configuration: input.target_configuration,
-            credential_provider_configurations:
-                crate::state::effective_credential_provider_configurations(
-                    input.credential_provider_configurations,
-                ),
+            credential_provider_configurations,
             metadata_configuration: input.metadata_configuration,
             private_endpoint: input.private_endpoint,
             certificate_configurations: input.certificate_configurations,
-            // Nothing has synchronized this target yet:
-            // `SynchronizeGatewayTargets` is what fetches its tool definitions
-            // and stamps the instant it did.
+            // Nothing SETTLED has read this target's tool definitions yet: the
+            // create's own fetch is still under way, and the instant it read the
+            // endpoint at is reported once the clock makes its outcome due.
             last_synchronized_at: None,
+            settled_last_synchronized_at: synchronized_at,
             // Nothing has deleted this target: `DeleteGatewayTarget` is what
             // arms the clock-owed removal.
             removal_due_at: None,

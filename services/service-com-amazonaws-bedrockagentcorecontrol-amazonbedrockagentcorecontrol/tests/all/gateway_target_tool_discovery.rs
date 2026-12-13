@@ -23,6 +23,12 @@
 //! tools are DECLARED in its own configuration — a static tool schema, an OpenAPI schema, a
 //! Smithy model, a Lambda tool schema — has nothing to fetch and settles `READY`.
 //!
+//! The fetch presents what the TARGET is configured to authenticate to its endpoint with
+//! (`credentialProviderConfigurations`): a target whose IAM credential provider names the
+//! service to sign for is read as a session of the gateway's own role, so an endpoint that
+//! admits only a caller presenting IAM credentials serves that fetch and refuses one
+//! presenting none.
+//!
 //! The endpoints the rows span are real ones: this emulator serves the Model Context
 //! Protocol on the `gatewayUrl` a `READY` gateway publishes, so a target pointed at such an
 //! endpoint is one whose handshake completes, and an address nothing here serves is one that
@@ -39,6 +45,11 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 
 /// The region the rows sign for.
 const REGION: &str = "us-east-1";
+
+/// The SigV4 signing name of the service that answers at a gateway's own endpoint, which is
+/// what a target reaching one names as "the target Amazon Web Services service name used
+/// for SigV4 signing" (`smithy_query(query="shape",shape="IamCredentialProvider")`).
+const SIGNING_NAME: &str = "bedrock-agentcore";
 
 /// A role ARN inside `RoleArn`'s pattern `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/GatewayRole";
@@ -197,15 +208,45 @@ async fn settled_gateway(
     (gateway_id, url)
 }
 
-/// A `CreateGatewayTarget` body for `configuration`. Every target carries the gateway's own
-/// IAM role as its credential provider (`CredentialProviderType`'s `GATEWAY_IAM_ROLE`),
-/// which the fetch does not vary along.
-fn create_body(name: &str, configuration: &Value) -> Value {
+/// A `CreateGatewayTarget` body for `configuration`, with the credential provider
+/// configuration `credentials` names: what the target authenticates to its endpoint with,
+/// which is what the fetch of its tool definitions presents
+/// (`smithy_query(query="shape",shape="CredentialProviderConfiguration")`).
+fn create_body_with(name: &str, configuration: &Value, credentials: &Value) -> Value {
     json!({
         "name": name,
         "targetConfiguration": configuration,
-        "credentialProviderConfigurations": [{"credentialProviderType": "GATEWAY_IAM_ROLE"}],
+        "credentialProviderConfigurations": [credentials],
     })
+}
+
+/// The gateway's own IAM role, with nothing more: a provider naming no service to sign
+/// for, so the fetch presents no credential.
+fn gateway_role() -> Value {
+    json!({"credentialProviderType": "GATEWAY_IAM_ROLE"})
+}
+
+/// The gateway's own IAM role, signing for `service` in `region` when one is named: the
+/// `service` is "The target Amazon Web Services service name used for SigV4 signing" and
+/// the `region` the Region, which "defaults to the gateway's Region" when it is left out
+/// (`smithy_query(query="shape",shape="IamCredentialProvider")`).
+fn gateway_role_signing_for(service: &str, region: Option<&str>) -> Value {
+    let mut iam = json!({"service": service});
+    if let Some(region) = region {
+        iam["region"] = json!(region);
+    }
+    json!({
+        "credentialProviderType": "GATEWAY_IAM_ROLE",
+        "credentialProvider": {"iamCredentialProvider": iam},
+    })
+}
+
+/// A `CreateGatewayTarget` body for `configuration`. Every target of the configuration
+/// table carries the gateway's own IAM role, naming no service to sign for, which is the
+/// credential that table does not vary along
+/// (`the_fetch_presents_what_the_target_authenticates_with` is the table that does).
+fn create_body(name: &str, configuration: &Value) -> Value {
+    create_body_with(name, configuration, &gateway_role())
 }
 
 /// The reason a target reports when NOTHING in this emulator answered the dial of its
@@ -680,4 +721,75 @@ async fn a_target_whose_fetch_failed_serves_no_tools() {
         "case \"the gateway's tool listing\": only the target whose tools were read is \
          served, got {listed}"
     );
+}
+
+/// The CREDENTIAL half of the rule: the fetch presents what the TARGET is configured to
+/// authenticate to its endpoint with, so one endpoint settles two targets differently when
+/// they differ in nothing else.
+///
+/// The rows differ along that configuration and along what the endpoint demands: an
+/// endpoint that admits only a caller presenting IAM credentials, reached by a target whose
+/// IAM credential provider names the service to sign for (with and without a Region of its
+/// own) and by one that names no service at all, and an endpoint that authorizes nothing,
+/// reached by a target presenting nothing.
+#[tokio::test]
+async fn the_fetch_presents_what_the_target_authenticates_with() {
+    let router = router();
+    let (gateway, _) = settled_gateway(&router, "credentialrowsgateway", "AWS_IAM").await;
+    let (_, served) = settled_gateway(&router, "openmcpgateway", "NONE").await;
+    let (_, guarded) = settled_gateway(&router, "iamguardedgateway", "AWS_IAM").await;
+
+    // (case, the target name, the endpoint fetched, the credential configured, the outcome)
+    let rows: Vec<(&str, &str, &str, Value, Settles)> = vec![
+        (
+            "an IAM credential provider naming the service to sign for",
+            "signedtarget",
+            guarded.as_str(),
+            gateway_role_signing_for(SIGNING_NAME, None),
+            Settles::Ready,
+        ),
+        (
+            "the same provider naming a Region of its own",
+            "signedregiontarget",
+            guarded.as_str(),
+            gateway_role_signing_for(SIGNING_NAME, Some(REGION)),
+            Settles::Ready,
+        ),
+        (
+            "a credential provider naming no service to sign for",
+            "unsignedtarget",
+            guarded.as_str(),
+            gateway_role(),
+            // The endpoint admits only a caller presenting IAM credentials, and this
+            // target presents none, so it answers its own refusal: 401.
+            Settles::Unfinished(401),
+        ),
+        (
+            "an endpoint that authorizes nothing, reached presenting nothing",
+            "opentarget",
+            served.as_str(),
+            gateway_role(),
+            Settles::Ready,
+        ),
+    ];
+
+    let mut created = Vec::new();
+    for (case, name, endpoint, credentials, settles) in rows {
+        let body = create_body_with(
+            name,
+            &json!({"mcp": {"mcpServer": {"endpoint": endpoint}}}),
+            &credentials,
+        );
+        let answer = create_target(&router, &gateway, &body).await;
+        assert_eq!(
+            answer.status, 202,
+            "case {case:?}: expected HTTP 202 from CreateGatewayTarget, got {} ({})",
+            answer.status, answer.body
+        );
+        created.push((case, text(&answer.body, "targetId"), settles));
+    }
+    for (case, target_id, settles) in &created {
+        let settled = settled_target(&router, &gateway, target_id).await;
+        assert_settled(case, *settles, &settled);
+    }
 }

@@ -226,15 +226,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 // The endpoint the fetch is made against is read HERE, off the
                 // stored target, so the outcome written below can be matched to the
-                // configuration it was fetched for.
+                // configuration it was fetched for — and so is what the gateway
+                // presents when it reads that endpoint: its own role and Region, with
+                // the credential provider the target is configured with.
                 let endpoint =
                     crate::state::discovered_tool_endpoint(&target.target_configuration)
                         .unwrap_or_default()
                         .to_string();
+                let credential = crate::state::FetchCredential::of(
+                    gateway,
+                    &target.credential_provider_configurations,
+                );
                 requested.push((
                     target_id.clone(),
                     endpoint,
                     target.target_configuration.clone(),
+                    credential,
                 ));
             }
             requested
@@ -244,12 +251,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint each target names, reaching only an endpoint this emulator
         // publishes and serves, over the in-process transport — it opens no socket and
         // resolves no name, so no address a stored configuration carries is reached
-        // over the network (`crate::state::fetch_tool_definitions`). What the target
+        // over the network — and presenting what the target is configured to
+        // authenticate to its endpoint with
+        // (`crate::state::fetch_tool_definitions`). What the target
         // settles into is what its own endpoint answered rather than a status this call
         // chose.
+        //
+        // How many dials one request can ask for is bounded by the request itself:
+        // `targetIdList` is `@length(min: 1, max: 1)`
+        // (`smithy_query operation=SynchronizeGatewayTargets`), enforced at the boundary
+        // before this handler runs, so this loop makes ONE dial, each bounded in turn by
+        // the fetch's own wall-clock bound.
         let mut fetched = Vec::with_capacity(requested.len());
-        for (target_id, endpoint, configuration) in requested {
-            let outcome = crate::state::fetch_tool_definitions(ctx, &configuration).await;
+        for (target_id, endpoint, configuration, credential) in requested {
+            let outcome = crate::state::fetch_tool_definitions(
+                &*self.engine,
+                ctx,
+                &configuration,
+                &credential,
+            )
+            .await;
             fetched.push((target_id, endpoint, outcome));
         }
 

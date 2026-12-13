@@ -110,8 +110,8 @@ impl GatewayTargetRecord {
     }
 
     /// Record an attempt to fetch this target's tool definitions at `now`: the
-    /// instant the fetch was attempted, and the status the attempt puts the target
-    /// in.
+    /// instant the fetch read the target's endpoint, and the status the attempt
+    /// puts the target in.
     ///
     /// The fetch is a LIVE read of the target's own endpoint
     /// ([`fetch_tool_definitions`], whose outcome `fetched` is), and that outcome
@@ -121,13 +121,19 @@ impl GatewayTargetRecord {
     /// `READY` for an endpoint that served its tool definitions, `FAILED` carrying
     /// the reason for one that did not, never tool definitions nothing read.
     ///
-    /// `lastSynchronizedAt` is the instant of the attempt itself, which is what
-    /// the member reports ("The last synchronization time"), and `updatedAt` is
-    /// untouched: a synchronization refreshes what the target serves rather than
-    /// reconfiguring the target, which is why the shape carries the two instants
-    /// separately.
+    /// `lastSynchronizedAt` moves on the SAME span: until it passes, the target
+    /// still reports the instant the last SETTLED fetch read its endpoint at
+    /// ([`GatewayTargetRecord::last_synchronized_at_at`]), which is why a second
+    /// synchronization made while this one is still under way answers with the
+    /// instant the earlier one established rather than with a fresh one.
+    /// `updatedAt` is untouched: a synchronization refreshes what the target serves
+    /// rather than reconfiguring the target, which is why the shape carries the two
+    /// instants separately.
     pub fn synchronize(&mut self, now: SystemTime, fetched: ToolDefinitionFetch) {
-        self.last_synchronized_at = Some(now);
+        // What the clock has already made due is what the target reports from here
+        // on, so the fetch this call starts supersedes nothing that has settled.
+        self.last_synchronized_at = self.last_synchronized_at_at(now);
+        self.settled_last_synchronized_at = fetched.read_the_endpoint.then_some(now);
         self.transient_status = STATUS_SYNCHRONIZING.to_string();
         self.settled_status = fetched.settled_status.to_string();
         self.settled_status_reasons = fetched.settled_status_reasons;
