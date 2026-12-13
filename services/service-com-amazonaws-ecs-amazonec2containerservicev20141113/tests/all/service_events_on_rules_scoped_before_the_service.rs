@@ -92,7 +92,7 @@ const LOOK_BUDGET: Duration = Duration::from_secs(90);
 /// Amazon ECS, Amazon EC2, EventBridge and Amazon SQS over ONE shared engine: the service
 /// publishes through the in-process callback, EventBridge routes, Amazon SQS holds what
 /// arrived, and the placement is decided against Amazon VPC's own records.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -116,7 +116,7 @@ fn emulator() -> MultiServiceRouter {
 /// A PUBLIC subnet and a security group for it, built through Amazon VPC's own API: the
 /// subnet's route table carries the default route to the internet gateway attached to its
 /// VPC, which is the path a task given a public address fetches a public image over.
-async fn public_placement(
+pub(crate) async fn public_placement(
     router: &MultiServiceRouter,
     case: &str,
     block: &str,
@@ -209,7 +209,7 @@ fn rule_arn(name: &str) -> String {
 
 /// The ARN a client PREDICTS for the service `service` of the cluster `cluster`:
 /// `service/<cluster>/<name>`, the form `Service$serviceArn` carries.
-fn predicted_service_arn(cluster: &str, service: &str) -> String {
+pub(crate) fn predicted_service_arn(cluster: &str, service: &str) -> String {
     format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{cluster}/{service}")
 }
 
@@ -247,7 +247,12 @@ async fn grant_rule_delivery(
 }
 
 /// Register one FARGATE `awsvpc` revision of `family` running `image`, and answer its ARN.
-async fn register(router: &MultiServiceRouter, family: &str, image: &str, case: &str) -> String {
+pub(crate) async fn register(
+    router: &MultiServiceRouter,
+    family: &str,
+    image: &str,
+    case: &str,
+) -> String {
     let body = ok(
         router,
         "RegisterTaskDefinition",
