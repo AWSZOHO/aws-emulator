@@ -39,9 +39,10 @@ use super::destination_and_wireless_device_lifecycle::{call, error_code, router}
 /// rather than imported, so a changed sentence fails this suite.
 const THING_NOT_FOUND: &str = "ThingName doesn't exist";
 
-/// The sentence an `Id` the account holds no wireless device under is refused with, spelled
-/// out for the same reason.
-const DEVICE_NOT_FOUND: &str = "WirelessDevice record not found";
+/// The sentence an `Id` the account holds no wireless device under is refused with by THIS
+/// pair of APIs — the same `<member> doesn't exist` form as the thing refusal above —
+/// spelled out for the same reason.
+const DEVICE_NOT_FOUND: &str = "wirelessDevice doesn't exist";
 
 /// The sentence an association naming a second thing is refused with, spelled out for the same
 /// reason.

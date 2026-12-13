@@ -10,7 +10,8 @@
 //! wrong" and "the account does not hold this one" — stay apart.
 //!
 //! Nothing here reads or writes the store, allocates from a request value, or can panic on
-//! one: the check walks a borrowed string and the refusal carries one fixed sentence.
+//! one: each check walks a borrowed string and each refusal carries the sentence the API
+//! that asks it words a malformed identifier with.
 
 use super::*;
 
@@ -45,6 +46,59 @@ pub fn is_minted_identifier(id: &str) -> bool {
             .hyphenated()
             .encode_lower(&mut buffer)
             .eq_ignore_ascii_case(id)
+    })
+}
+
+/// The form a `WirelessDeviceId` must take, as the refusal of one that does not take it
+/// spells it out: the lower-case hyphenated uuid this service's minter draws.
+///
+/// RECORDED: a membership call carrying a `WirelessDeviceId` that is not in this form is
+/// answered 404 `ResourceNotFoundException` quoting exactly this expression, so the
+/// expression is part of the refusal's text rather than a check written beside it. The
+/// member itself publishes no `@pattern` (`smithy_query(query="shape",
+/// shape="WirelessDeviceId")` is `length 0..256`), so the form is settled here.
+pub const WIRELESS_DEVICE_ID_PATTERN: &str =
+    "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$";
+
+/// Whether `id` is in [`WIRELESS_DEVICE_ID_PATTERN`]: the hyphenated uuid form, written
+/// in lower case.
+///
+/// The `uuid` crate parses the id — the emulator hand-writes no uuid syntax — and the
+/// comparison against the parsed value's lower-case hyphenated rendering narrows that
+/// parser to the one form the expression admits: the shapes it also accepts (the
+/// hyphen-stripped, brace- and urn-wrapped forms) render differently, and so does an id a
+/// caller upper-cased, which the expression's `a-f0-9` classes exclude.
+#[must_use]
+pub fn is_wireless_device_id(id: &str) -> bool {
+    ::uuid::Uuid::try_parse(id).is_ok_and(|parsed| {
+        let mut buffer = ::uuid::Uuid::encode_buffer();
+        parsed.hyphenated().encode_lower(&mut buffer) == id
+    })
+}
+
+/// The `ResourceNotFoundException` body an operation that resolves a device by a
+/// `WirelessDeviceId` must refuse one outside [`WIRELESS_DEVICE_ID_PATTERN`] with, and
+/// `None` for an id whose form leaves it to the store to resolve.
+///
+/// The sentence DIAGNOSES THE FORM — it names the member at fault and quotes the
+/// expression a correct id matches — rather than reporting an absent resource, so a caller
+/// is told to fix the id it sent instead of retrying a lookup that can never resolve. Both
+/// optional members are left unset: the refusal is of the request's syntax, so there is no
+/// resource for them to name.
+///
+/// One function, so every operation that takes that member — the multicast group's and the
+/// FUOTA task's two membership calls each — orders the same form gate ahead of its own
+/// lookup, the way they all already order [`malformed_multicast_group_id`] ahead of
+/// resolving the group.
+#[must_use]
+pub fn malformed_wireless_device_id(id: &str) -> Option<ResourceNotFoundException> {
+    (!is_wireless_device_id(id)).then(|| ResourceNotFoundException {
+        message: Some(format!(
+            "Wireless Device with Wireless Device Id format is not correct, input id should \
+             be in the following format: {WIRELESS_DEVICE_ID_PATTERN}"
+        )),
+        resource_id: None,
+        resource_type: None,
     })
 }
 

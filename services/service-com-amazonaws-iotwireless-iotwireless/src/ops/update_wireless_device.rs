@@ -199,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(device) = store.wireless_devices.get_mut(&input.id) else {
             return Err(
                 UpdateWirelessDeviceErrorModeled::ResourceNotFoundException(
-                    crate::state::wireless_device_not_found(&input.id),
+                    crate::state::wireless_device_not_found(),
                 )
                 .into(),
             );

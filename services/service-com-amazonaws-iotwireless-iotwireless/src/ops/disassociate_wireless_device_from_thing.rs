@@ -150,13 +150,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // `Id` is this operation's `@httpLabel`, so it ADDRESSES the device being updated: an
-        // id the account holds no device under is the modelled 404, worded by the one helper
-        // every device-addressing operation refuses through.
+        // id the account holds no device under is the modelled 404, worded as this pair of
+        // thing-association APIs words an absent resource.
         let mut store = state.lock();
         let device = store.wireless_devices.get_mut(&input.id).ok_or_else(|| {
             DisassociateWirelessDeviceFromThingError::from(
                 DisassociateWirelessDeviceFromThingErrorModeled::ResourceNotFoundException(
-                    crate::state::wireless_device_not_found(&input.id),
+                    crate::state::wireless_device_thing_binding_device_not_found(),
                 ),
             )
         })?;

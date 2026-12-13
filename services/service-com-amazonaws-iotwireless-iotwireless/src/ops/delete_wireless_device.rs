@@ -150,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // missing one with, so two refusals of the same condition cannot drift apart.
             return Err(
                 DeleteWirelessDeviceErrorModeled::ResourceNotFoundException(
-                    crate::state::wireless_device_not_found(&input.id),
+                    crate::state::wireless_device_not_found(),
                 )
                 .into(),
             );

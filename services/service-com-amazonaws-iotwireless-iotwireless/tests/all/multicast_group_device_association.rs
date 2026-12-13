@@ -17,9 +17,10 @@
 //! the page size the filtered list is walked at.
 //!
 //! The refusals belong to the same rule: both ends of the association are resolved
-//! against real state (an absent group or device is a 404 whose `ResourceType`/
-//! `ResourceId` say WHICH end could not be resolved), the membership is single-valued (a
-//! second group for the same device is a 409 naming the device and the group it is
+//! against real state (an absent group or device is a 404 whose sentence names the kind
+//! and the id that could not be resolved, while a device id outside the form the API
+//! publishes is diagnosed on its FORM before any lookup), the membership is single-valued
+//! (a second group for the same device is a 409 naming the device and the group it is
 //! already in), and asking for a membership that already holds is the same success
 //! again, counted once. A refused call persists nothing.
 //!
@@ -33,10 +34,21 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::destination_and_wireless_device_lifecycle::{call, error_code, router};
 
-/// AWS's sentence for a wireless device the account does not hold — wholly fixed text,
-/// spelled out here so the suite pins the wording rather than whatever the service
-/// happens to emit.
-const WIRELESS_DEVICE_NOT_FOUND_MESSAGE: &str = "WirelessDevice record not found";
+/// AWS's sentence for a resource a membership call could not resolve: the template that
+/// spells the resource type and the requested id out, spelled here so the suite pins the
+/// wording rather than whatever the service happens to emit.
+fn unresolved_resource_message(resource_type: &str, resource_id: &str) -> String {
+    format!(
+        "Cannot complete the step because resource is not found, with resource type \
+         {resource_type}, resource Id {resource_id}"
+    )
+}
+
+/// AWS's sentence for a `WirelessDeviceId` outside the form the API publishes: the fixed
+/// text and the expression it quotes, spelled out here for the same reason.
+const MALFORMED_DEVICE_ID_MESSAGE: &str = "Wireless Device with Wireless Device Id format \
+     is not correct, input id should be in the following format: \
+     ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$";
 
 /// `SupportedRfRegion`'s modelled values — the model-generated constant, so the suite
 /// and the service cannot drift apart.
@@ -492,6 +504,18 @@ async fn a_device_already_in_a_group_cannot_join_a_second_one() {
     }
 }
 
+/// One row of the refusal table below: the two ids a call names, and the whole body its
+/// refusal must carry.
+struct AbsentEnd {
+    case: &'static str,
+    group: String,
+    device: String,
+    message: String,
+    /// The `(ResourceId, ResourceType)` pair the answer must report, or `None` when it must
+    /// report neither.
+    members: Option<(String, String)>,
+}
+
 /// Both ends of the association are resolved against real state: an `Id` or a
 /// `WirelessDeviceId` the store does not hold is a 404 that persists nothing.
 #[tokio::test]
@@ -505,51 +529,83 @@ async fn an_absent_group_or_device_is_not_found() {
     )
     .await;
 
-    // (case, the group the call names, the device it names, the end that is missing — the
-    // group is resolved first, so a call naming neither reports the group).
-    let cases: Vec<(&str, String, String, &str)> = vec![
-        (
+    // (case, the group the call names, the device it names, the sentence the refusal must
+    // carry, and the `ResourceId`/`ResourceType` pair it must report — unset wherever the
+    // sentence spells no such pair out. The group is resolved first, so a call naming
+    // neither reports the group.)
+    let absent = |case: &'static str, group: &str, device: &str, kind: &str, id: &str| {
+        AbsentEnd {
+            case,
+            group: group.to_string(),
+            device: device.to_string(),
+            message: unresolved_resource_message(kind, id),
+            members: Some((id.to_string(), kind.to_string())),
+        }
+    };
+    let malformed_device = |case: &'static str, group: &str, device: &str| AbsentEnd {
+        case,
+        group: group.to_string(),
+        device: device.to_string(),
+        message: MALFORMED_DEVICE_ID_MESSAGE.to_string(),
+        members: None,
+    };
+    let unheld_group = "00000000-0000-4000-8000-000000000000";
+    let neither_group = "99999999-9999-4999-8999-999999999999";
+    let absent_device = "11111111-1111-4111-8111-111111111111";
+    let cases = vec![
+        absent(
             "absent group, real device",
-            "00000000-0000-4000-8000-000000000000".to_string(),
-            device_id.clone(),
+            unheld_group,
+            &device_id,
             "MulticastGroup",
+            unheld_group,
         ),
-        (
+        absent(
             "group id in the wrong case",
-            group_id.to_uppercase(),
-            device_id.clone(),
+            &group_id.to_uppercase(),
+            &device_id,
             "MulticastGroup",
+            &group_id.to_uppercase(),
         ),
-        (
+        absent(
             "real group, absent device",
-            group_id.clone(),
-            "11111111-1111-4111-8111-111111111111".to_string(),
+            &group_id,
+            absent_device,
             "WirelessDevice",
+            absent_device,
         ),
-        (
+        // Outside the published device-id form — its classes admit no upper case — so the
+        // refusal diagnoses the FORM rather than reporting an absent device.
+        malformed_device(
             "real group, device id in the wrong case",
-            group_id.clone(),
-            device_id.to_uppercase(),
-            "WirelessDevice",
+            &group_id,
+            &device_id.to_uppercase(),
         ),
-        (
+        malformed_device(
             "real group, device id that is not a uuid",
-            group_id.clone(),
-            "not-a-device".to_string(),
-            "WirelessDevice",
+            &group_id,
+            "not-a-device",
         ),
-        (
-            // The group end is in the minted form, so the call is resolved rather than
-            // refused on the id's form (the `multicast_group_id_form` suite covers that
-            // class); neither end is held.
+        // The group end is in the minted form, so the call is resolved rather than refused
+        // on the id's form (the `multicast_group_id_form` suite covers that class); neither
+        // end is held.
+        absent(
             "neither end exists",
-            "99999999-9999-4999-8999-999999999999".to_string(),
-            "wd-nope".to_string(),
+            neither_group,
+            "wd-nope",
             "MulticastGroup",
+            neither_group,
         ),
     ];
 
-    for (case, group, device, missing) in cases {
+    for AbsentEnd {
+        case,
+        group,
+        device,
+        message: expected_message,
+        members: expected_members,
+    } in cases
+    {
         let (status, answered) = associate(&router, &group, &device).await;
         assert_eq!(
             status,
@@ -561,38 +617,25 @@ async fn an_absent_group_or_device_is_not_found() {
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {answered}"
         );
-        // The refusal says WHICH end of the association could not be resolved: its
-        // `ResourceType`/`ResourceId` name the kind and the id the request supplied for
-        // it, and its message is the one that end's own reader refuses with.
-        assert_eq!(
-            answered["ResourceType"].as_str(),
-            Some(missing),
-            "case {case:?}: expected ResourceType {missing}, got {answered}"
-        );
-        let missing_id = if missing == "MulticastGroup" {
-            group.as_str()
-        } else {
-            device.as_str()
-        };
-        assert_eq!(
-            answered["ResourceId"].as_str(),
-            Some(missing_id),
-            "case {case:?}: expected ResourceId {missing_id}, got {answered}"
-        );
-        // The whole message is the sentence the end that could not be resolved is
-        // refused with, so a reworded prefix fails too.
-        let expected_message = if missing == "MulticastGroup" {
-            format!(
-                "Cannot complete the step because resource is not found, with resource type \
-                 MulticastGroup, resource Id {missing_id}"
-            )
-        } else {
-            WIRELESS_DEVICE_NOT_FOUND_MESSAGE.to_string()
-        };
+        // The whole message is the sentence this API words that failure with, so a
+        // reworded prefix fails too.
         assert_eq!(
             answered["Message"].as_str(),
             Some(expected_message.as_str()),
-            "case {case:?}: expected the {missing} not-found message, got {answered}"
+            "case {case:?}: expected Message {expected_message:?}, got {answered}"
+        );
+        // The two optional members are set exactly where the sentence spells a resource
+        // type and id out, and unset where it does not.
+        assert_eq!(
+            (
+                answered["ResourceId"].as_str(),
+                answered["ResourceType"].as_str()
+            ),
+            (
+                expected_members.as_ref().map(|(id, _)| id.as_str()),
+                expected_members.as_ref().map(|(_, kind)| kind.as_str())
+            ),
+            "case {case:?}: expected members {expected_members:?}, got {answered}"
         );
         assert_eq!(
             group_counts(&router, &group_id).await,

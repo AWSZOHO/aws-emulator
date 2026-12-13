@@ -881,9 +881,16 @@ impl EventConfigurationResource {
     }
 }
 
-/// The `ResourceNotFoundException` body for an event-configuration identifier the account
-/// holds no resource for, worded like the refusal the addressed resource's own reader
-/// gives that identifier.
+/// The `ResourceNotFoundException` body the EVENT-CONFIGURATION operations refuse an
+/// identifier the account holds no resource for with: the kind of resource the
+/// `IdentifierType` addressed, then the identifier the request's `{Identifier}` label
+/// carried, in the sentence this API words that failure with.
+///
+/// Both optional members are left unset, as every refusal of this service's whose sentence
+/// does not spell a `resource type`/`resource Id` pair out ([`resource_not_found`]) leaves
+/// them: the wording is a property of the API that refuses, not of the resource kind, so
+/// this API keeps its own rather than borrowing the sentence the addressed resource's own
+/// reader gives.
 ///
 /// `PartnerAccountId` resolves to a partner account, and nothing associates one yet
 /// (`AssociateAwsAccountWithPartnerAccount` is still scaffolded), so the store holds
@@ -892,18 +899,18 @@ pub fn event_configuration_not_found(
     identifier_type: &str,
     identifier: &str,
 ) -> ResourceNotFoundException {
-    let (resource_type, noun) = match identifier_type {
-        "WirelessDeviceId" | "DevEui" => ("WirelessDevice", "wireless device"),
-        "WirelessGatewayId" | "GatewayEui" => ("WirelessGateway", "wireless gateway"),
-        "PartnerAccountId" => ("PartnerAccount", "partner account"),
+    let noun = match identifier_type {
+        "WirelessDeviceId" | "DevEui" => "Wireless Device",
+        "WirelessGatewayId" | "GatewayEui" => "Wireless Gateway",
+        "PartnerAccountId" => "Partner Account",
         // An identifier kind a later model adds: refused by that kind's own name,
         // rather than claimed to have addressed one of the kinds above.
-        other => (other, "resource"),
+        other => other,
     };
     ResourceNotFoundException {
-        message: Some(format!("No {noun} with {identifier_type} {identifier}")),
-        resource_id: Some(identifier.to_string()),
-        resource_type: Some(resource_type.to_string()),
+        message: Some(format!("{noun} with id {identifier} doesn't exist")),
+        resource_id: None,
+        resource_type: None,
     }
 }
 
@@ -1603,18 +1610,21 @@ pub const WIRELESS_DEVICE_NOT_FOUND_MESSAGE: &str = "WirelessDevice record not f
 pub const WIRELESS_DEVICE_RESOURCE_TYPE: &str = "WirelessDevice";
 
 /// The `ResourceNotFoundException` body for a wireless device the account does not hold,
-/// addressed by `identifier`.
+/// as the operations that address a device by its own identifier word that failure.
 ///
-/// The sentence is [`WIRELESS_DEVICE_NOT_FOUND_MESSAGE`], one wholly fixed text, while
-/// the two optional members report the identifier the request addressed the device by and
-/// the kind of resource it addressed. One function, so every operation that addresses a
-/// wireless device — its reader, its update, its delete, and the association operations
-/// that resolve one — refuses a missing one with the same body.
-pub fn wireless_device_not_found(identifier: &str) -> ResourceNotFoundException {
+/// The sentence is [`WIRELESS_DEVICE_NOT_FOUND_MESSAGE`], one wholly fixed text, and the
+/// two optional members the model merely permits (`ResourceId`, `ResourceType`) are left
+/// unset: a sentence that spells out no `resource type`/`resource Id` pair reports neither
+/// member, the way [`wireless_gateway_not_found`] and [`destination_not_found`] already
+/// answer their own lookups. One function, so the device's reader, its update, its delete
+/// and the log-level overrides that name one refuse a missing device with the same body;
+/// the operations AWS words this failure differently in — the association APIs — keep
+/// their own sentence.
+pub fn wireless_device_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(WIRELESS_DEVICE_NOT_FOUND_MESSAGE.to_string()),
-        resource_id: Some(identifier.to_string()),
-        resource_type: Some(WIRELESS_DEVICE_RESOURCE_TYPE.to_string()),
+        resource_id: None,
+        resource_type: None,
     }
 }
 
@@ -1974,7 +1984,7 @@ pub fn log_level_resource_not_found(
     resource_identifier: &str,
 ) -> ResourceNotFoundException {
     match resource_type {
-        "WirelessDevice" => wireless_device_not_found(resource_identifier),
+        "WirelessDevice" => wireless_device_not_found(),
         "WirelessGateway" => wireless_gateway_not_found(),
         "FuotaTask" => fuota_task_not_found(resource_identifier),
         other => resource_not_found(other, resource_identifier),
@@ -2624,11 +2634,11 @@ impl ComAmazonawsIotwirelessIotwirelessState {
         wireless_gateways: &[String],
         multicast_groups: &[String],
     ) -> Option<ResourceNotFoundException> {
-        if let Some(id) = wireless_devices
+        if wireless_devices
             .iter()
-            .find(|id| !self.wireless_devices.contains_key(id.as_str()))
+            .any(|id| !self.wireless_devices.contains_key(id.as_str()))
         {
-            return Some(wireless_device_not_found(id));
+            return Some(wireless_device_not_found());
         }
         if wireless_gateways
             .iter()

@@ -162,13 +162,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // The FORM of the `WirelessDeviceId` is settled before the store resolves it: an id
+        // outside the published form names no device at all, so the refusal diagnoses the
+        // format and quotes it rather than reporting a device the account does not hold.
+        if let Some(refusal) =
+            crate::state::malformed_wireless_device_id(&input.wireless_device_id)
+        {
+            return Err(
+                AssociateWirelessDeviceWithFuotaTaskErrorModeled::ResourceNotFoundException(
+                    refusal,
+                )
+                .into(),
+            );
+        }
         let device = store
             .wireless_devices
             .get_mut(&input.wireless_device_id)
             .ok_or_else(|| {
                 AssociateWirelessDeviceWithFuotaTaskError::from(
                     AssociateWirelessDeviceWithFuotaTaskErrorModeled::ResourceNotFoundException(
-                        crate::state::wireless_device_not_found(&input.wireless_device_id),
+                        crate::state::resource_not_found(
+                            crate::state::WIRELESS_DEVICE_RESOURCE_TYPE,
+                            &input.wireless_device_id,
+                        ),
                     ),
                 )
             })?;

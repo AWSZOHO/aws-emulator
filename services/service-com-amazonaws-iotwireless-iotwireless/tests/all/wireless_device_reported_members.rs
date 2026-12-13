@@ -39,9 +39,6 @@ use service_com_amazonaws_iotwireless_iotwireless::state::{
 /// happens to emit.
 const WIRELESS_DEVICE_NOT_FOUND_MESSAGE: &str = "WirelessDevice record not found";
 
-/// The `ResourceType` AWS names a wireless device by, spelled out for the same reason.
-const WIRELESS_DEVICE_RESOURCE_TYPE: &str = "WirelessDevice";
-
 /// `PositioningConfigStatus`' modelled values, from the model-generated catalog.
 const POSITIONING_CONFIG_STATUSES: &[&str] =
     service_com_amazonaws_iotwireless_iotwireless::ops::types::POSITIONING_CONFIG_STATUS_VALUES;
@@ -758,18 +755,16 @@ async fn an_unresolved_device_identifier_is_refused_with_one_fixed_sentence() {
             "case {case:?}: expected Message {WIRELESS_DEVICE_NOT_FOUND_MESSAGE:?}, got \
              {answered}"
         );
-        // The sentence is fixed whatever addressed the device, while the two optional
-        // members report the identifier the request supplied and the kind it addressed.
-        assert_eq!(
-            answered["ResourceId"],
-            json!(identifier),
-            "case {case:?}: expected ResourceId {identifier:?}, got {answered}"
+        // The sentence is fixed whatever addressed the device, and because it spells out
+        // no resource type and no id, the two optional members the model merely permits
+        // carry nothing.
+        assert!(
+            answered.get("ResourceId").is_none(),
+            "case {case:?}: expected no ResourceId, got {answered}"
         );
-        assert_eq!(
-            answered["ResourceType"],
-            json!(WIRELESS_DEVICE_RESOURCE_TYPE),
-            "case {case:?}: expected ResourceType {WIRELESS_DEVICE_RESOURCE_TYPE:?}, got \
-             {answered}"
+        assert!(
+            answered.get("ResourceType").is_none(),
+            "case {case:?}: expected no ResourceType, got {answered}"
         );
     }
 }

@@ -153,8 +153,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // `Id` is this operation's `@httpLabel`, so it ADDRESSES the device being updated: an
-        // id the account holds no device under is the modelled 404, worded by the one helper
-        // every device-addressing operation refuses through.
+        // id the account holds no device under is the modelled 404, worded as this pair of
+        // thing-association APIs words an absent resource.
         //
         // The thing binding is also SINGLE-VALUED — one `ThingArn`/`ThingName` per device —
         // and it is released by `DisassociateWirelessDeviceFromThing` rather than overwritten:
@@ -170,7 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let device = store
                 .wireless_devices
                 .get(&input.id)
-                .ok_or_else(|| device_not_found(&input.id))?;
+                .ok_or_else(device_not_found)?;
             if device
                 .thing_arn
                 .as_deref()
@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let device = store
             .wireless_devices
             .get_mut(&input.id)
-            .ok_or_else(|| device_not_found(&input.id))?;
+            .ok_or_else(device_not_found)?;
         if device
             .thing_arn
             .as_deref()
@@ -226,10 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The modelled 404 for an `Id` this account holds no wireless device under.
-fn device_not_found(id: &str) -> AssociateWirelessDeviceWithThingError {
+/// The modelled 404 for an `Id` this account holds no wireless device under, worded as this
+/// PAIR of thing-association APIs words an absent resource — the same form as the refusal of
+/// a thing the registry does not hold, which this operation already answers.
+fn device_not_found() -> AssociateWirelessDeviceWithThingError {
     AssociateWirelessDeviceWithThingErrorModeled::ResourceNotFoundException(
-        crate::state::wireless_device_not_found(id),
+        crate::state::wireless_device_thing_binding_device_not_found(),
     )
     .into()
 }

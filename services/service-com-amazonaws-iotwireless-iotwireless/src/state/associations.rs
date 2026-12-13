@@ -88,6 +88,23 @@ pub fn wireless_device_not_associated_with_multicast_group(
     )
 }
 
+/// The `ResourceNotFoundException` body the THING-association operations refuse a wireless
+/// device the account does not hold with: the device named as this service's association
+/// messages name it, in the sentence this pair of APIs words an absent resource with — the
+/// same `<member> doesn't exist` form as the refusal of a thing the registry does not hold
+/// ([`THING_NOT_FOUND_MESSAGE`]).
+///
+/// Both optional members carry nothing, as every sentence of this service's that spells out
+/// no `resource type`/`resource Id` pair leaves them. One function, so taking the binding
+/// and releasing it refuse a device the store does not hold alike.
+pub fn wireless_device_thing_binding_device_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("{WIRELESS_DEVICE_ASSOCIATION_TYPE} doesn't exist")),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
 /// The sentence this service refuses an association with a second AWS IoT thing with: one
 /// wholly fixed text, naming neither the device nor either thing, which also tells the caller
 /// what to do about it.
