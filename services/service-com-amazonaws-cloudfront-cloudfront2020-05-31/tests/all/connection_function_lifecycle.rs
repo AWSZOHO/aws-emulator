@@ -631,20 +631,27 @@ async fn an_identifier_no_connection_function_answers_to_is_not_found() {
 }
 
 /// CloudFront's published quota bounds the connection function code: code exactly at the
-/// bound is accepted, code past it is refused with `EntitySizeLimitExceeded` (HTTP 413), and
-/// code past the MODELLED bound (`FunctionBlob`, `length 1..40960`) is refused at the
-/// boundary with HTTP 400. Every refusal stores nothing, so the name it named stays unused.
+/// bound is accepted, code past it is refused with `EntitySizeLimitExceeded` (HTTP 413) under
+/// the fixed sentence CloudFront states for that quota, and code past the MODELLED bound
+/// (`FunctionBlob`, `length 1..40960`) is a value the API cannot read — `MalformedXML`
+/// (HTTP 400). Every refusal stores nothing, so the name it named stays unused.
 #[tokio::test]
 async fn code_past_the_published_quota_is_refused() {
     let router = emulator();
 
+    // The sentence CloudFront refuses code past the published quota with, spelled out here so
+    // a wrong constant in the crate cannot make this assertion pass.
+    const CODE_SIZE_EXCEEDED: &str = "Processing your request will cause you to exceed the \
+                                      maximum size allowed for connection function code.";
+
     // Rows: the published bound itself, one byte past it, and one byte past the modelled
     // maximum of `FunctionBlob`.
-    let cases: [(&str, usize, u16, &str); 3] = [
+    let cases: [(&str, usize, u16, &str, &str); 3] = [
         (
             "exactly the published quota",
             MAX_CONNECTION_FUNCTION_CODE_BYTES,
             201,
+            "",
             "",
         ),
         (
@@ -652,11 +659,18 @@ async fn code_past_the_published_quota_is_refused() {
             MAX_CONNECTION_FUNCTION_CODE_BYTES + 1,
             413,
             "EntitySizeLimitExceeded",
+            CODE_SIZE_EXCEEDED,
         ),
-        ("one byte past the modelled maximum", 40_961, 400, ""),
+        (
+            "one byte past the modelled maximum",
+            40_961,
+            400,
+            "MalformedXML",
+            "",
+        ),
     ];
 
-    for (case, size, status, error_code) in cases {
+    for (case, size, status, error_code, message) in cases {
         let name = format!("sized_{size}");
         let create = Create {
             case: "sized code",
@@ -679,6 +693,13 @@ async fn code_past_the_published_quota_is_refused() {
                 error_code,
                 "case {case}: expected {error_code}, got {}",
                 answer.raw
+            );
+        }
+        if !message.is_empty() {
+            let answered = answer.root().find_text("Message").unwrap_or_default();
+            assert_eq!(
+                answered, message,
+                "case {case}: expected the sentence {message:?}, got {answered:?}"
             );
         }
 

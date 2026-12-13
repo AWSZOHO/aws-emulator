@@ -766,6 +766,16 @@ async fn code_past_the_published_quota_is_refused() {
         "case one byte past the published quota: expected EntitySizeLimitExceeded, got {}",
         refused.raw
     );
+    // The same sentence the create path states for the same quota, spelled out here so a
+    // wrong constant in the crate cannot make this assertion pass.
+    let answered = refused.root().find_text("Message").unwrap_or_default();
+    let expected = "Processing your request will cause you to exceed the maximum size allowed \
+                    for connection function code.";
+    assert_eq!(
+        answered, expected,
+        "case one byte past the published quota: expected the sentence {expected:?}, got \
+         {answered:?}"
+    );
     assert_development_unchanged(
         &router,
         "one byte past the published quota",
