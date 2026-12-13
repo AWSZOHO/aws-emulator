@@ -201,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     DescribeDataSharesForProducerErrorModeled::InvalidNamespaceFault(
                         InvalidNamespaceFault {
-                            message: Some(st::invalid_namespace_message(producer_arn)),
+                            message: Some(st::INVALID_NAMESPACE.to_string()),
                         },
                     )
                     .into(),

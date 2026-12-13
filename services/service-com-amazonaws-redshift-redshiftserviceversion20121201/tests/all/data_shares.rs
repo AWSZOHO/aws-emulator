@@ -16,8 +16,10 @@
 //! * every operation that names a NAMESPACE resolves it against the control plane
 //!   that owns it — this one for a provisioned cluster's namespace, Amazon Redshift
 //!   Serverless for one of its namespaces — and an ARN that control plane holds no
-//!   namespace under is the modelled `InvalidNamespaceFault`, while a peer that
-//!   cannot be asked at all establishes nothing and so refuses nothing;
+//!   namespace under is the modelled `InvalidNamespaceFault` — carrying the fixed
+//!   sentence the model states for that fault, with nothing of the request in it —
+//!   while a peer that cannot be asked at all establishes nothing and so refuses
+//!   nothing;
 //! * the reads report the account's datashares, which is an EMPTY page for an
 //!   account that holds none — not a refusal, because the account exists.
 //!
@@ -298,8 +300,8 @@ async fn a_namespace_an_operation_names_is_resolved_where_it_lives() {
                 assert_refused(case, &answer, 400, code);
                 assert_eq!(
                     answer.text("Message").as_deref(),
-                    Some(state::invalid_namespace_message(arn).as_str()),
-                    "case {case}: expected the ARN named in the refusal, got {:?}",
+                    Some(state::INVALID_NAMESPACE),
+                    "case {case}: expected the fault's fixed sentence, got {:?}",
                     answer.text("Message")
                 );
             }
@@ -551,5 +553,96 @@ async fn an_authorization_change_is_recorded_on_the_datashare_it_names() {
             "case {case}: expected an association at {status}, got body {}",
             read.body
         );
+    }
+}
+
+/// One row of the namespace-message table: the action, the member that names the
+/// namespace, and the members the request carries beside it.
+type NamespaceRow<'a> = (&'a str, &'a str, Params<'a>);
+
+/// The sentence the model states for the namespace fault, written out here rather
+/// than read from the crate so a change to the crate's constant fails this case.
+///
+/// Source: `smithy_query(query="shape", shape="InvalidNamespaceFault")` — the
+/// shape's documentation, which is the whole message and has no variable part.
+const INVALID_NAMESPACE_SENTENCE: &str =
+    "The namespace isn't valid because the namespace doesn't exist. Provide a valid namespace.";
+
+/// Whatever namespace a request names, the refusal of a namespace that resolves to
+/// nothing carries the fault's own fixed sentence — never a value of the request.
+///
+/// The rows differ along everything the value can differ along: the guid, the
+/// region, the account, the partition, the two spellings of the resource the
+/// model's namespace-ARN pattern admits, and a value that is no ARN at all; and
+/// the operations span both datashare reads and the association pair that
+/// resolves a namespace on the same shared rule.
+#[tokio::test]
+async fn the_namespace_refusal_carries_the_faults_fixed_sentence() {
+    let (emulator, _namespace) = harness("fixed-namespace-message-cluster").await;
+
+    // (case, the namespace value the request names)
+    let namespaces: [(&str, &str); 7] = [
+        ("the ARN form a cluster's namespace is minted in", ABSENT_NAMESPACE),
+        (
+            "another guid under the same account and region",
+            "arn:aws:redshift:us-west-2:000000000000:namespace:0d8f0bd8-0e63-4f2b-9c67-2a09a36f0e1f",
+        ),
+        (
+            "a namespace of another region",
+            "arn:aws:redshift:eu-central-1:000000000000:namespace:11111111-2222-3333-4444-555555555555",
+        ),
+        (
+            "a namespace of another account",
+            "arn:aws:redshift:us-west-2:000000000001:namespace:11111111-2222-3333-4444-555555555555",
+        ),
+        (
+            "a namespace of another partition",
+            "arn:aws-us-gov:redshift:us-gov-west-1:000000000000:namespace:11111111-2222-3333-4444-555555555555",
+        ),
+        (
+            // The pattern the model states for a namespace ARN admits
+            // `namespace/` as well as `namespace:`.
+            "the slash spelling of the namespace resource",
+            "arn:aws:redshift:us-west-2:000000000000:namespace/11111111-2222-3333-4444-555555555555",
+        ),
+        ("a value that is no ARN at all", "not-a-namespace"),
+    ];
+
+    // (the action, the member it names the namespace with, the members beside it)
+    let operations: Vec<NamespaceRow> = vec![
+        ("DescribeDataSharesForProducer", "ProducerArn", Vec::new()),
+        ("DescribeDataSharesForConsumer", "ConsumerArn", Vec::new()),
+        (
+            "AssociateDataShareConsumer",
+            "ConsumerArn",
+            vec![("DataShareArn", ABSENT_DATASHARE)],
+        ),
+        (
+            "DisassociateDataShareConsumer",
+            "ConsumerArn",
+            vec![("DataShareArn", ABSENT_DATASHARE)],
+        ),
+    ];
+
+    for (action, member, extra) in operations {
+        for (case, namespace) in namespaces {
+            let case = format!("{action} naming {case}");
+            let mut params: Params = extra.clone();
+            params.push((member, namespace));
+            let answer = emulator.call(action, &params).await;
+
+            assert_refused(&case, &answer, 400, "InvalidNamespaceFault");
+            assert_eq!(
+                answer.text("Message").as_deref(),
+                Some(INVALID_NAMESPACE_SENTENCE),
+                "case {case}: expected the fault's fixed sentence, got {:?}",
+                answer.text("Message")
+            );
+            assert!(
+                !answer.body.contains(namespace),
+                "case {case}: expected nothing of the request in the refusal, got body {}",
+                answer.body
+            );
+        }
     }
 }

@@ -101,16 +101,16 @@ pub fn is_valid_consumer_identifier(value: &str) -> bool {
         || super::serverless::serverless_namespace_token(value).is_some()
 }
 
-/// Why a request naming a namespace that resolves to nothing is refused, naming
-/// the ARN the request carried.
+/// Why a request naming a namespace that resolves to nothing is refused.
 ///
-/// `smithy_query(query="shape", shape="InvalidNamespaceFault")` — "The namespace
-/// isn't valid because the namespace doesn't exist. Provide a valid namespace." —
-/// whose own first clause is the fixed text and whose variable part is the ARN the
-/// caller has to recognise.
-pub fn invalid_namespace_message(namespace_arn: &str) -> String {
-    format!("The namespace {namespace_arn} isn't valid because the namespace doesn't exist. Provide a valid namespace.")
-}
+/// `smithy_query(query="shape", shape="InvalidNamespaceFault")` states the whole
+/// sentence — "The namespace isn't valid because the namespace doesn't exist.
+/// Provide a valid namespace." — and it is fixed text end to end: it has no slot
+/// for the ARN the request carried, so nothing of the request is spliced into it.
+/// A caller that branches on the text matches it exactly whichever namespace it
+/// named.
+pub const INVALID_NAMESPACE: &str =
+    "The namespace isn't valid because the namespace doesn't exist. Provide a valid namespace.";
 
 /// What resolving one namespace ARN found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

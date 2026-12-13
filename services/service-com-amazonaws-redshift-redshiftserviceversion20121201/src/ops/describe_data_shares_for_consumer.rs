@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     DescribeDataSharesForConsumerErrorModeled::InvalidNamespaceFault(
                         InvalidNamespaceFault {
-                            message: Some(st::invalid_namespace_message(consumer_arn)),
+                            message: Some(st::INVALID_NAMESPACE.to_string()),
                         },
                     )
                     .into(),
