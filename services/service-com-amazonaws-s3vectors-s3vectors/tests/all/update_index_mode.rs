@@ -20,11 +20,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_s3vectors_s3vectors::state::service_state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vector_lifecycle::{
-    call, error_code, expected_bucket_arn, expected_index_arn, field_list, message_of, ok,
+    before_classic_cutoff, call, classic_cutoff, error_code, expected_bucket_arn,
+    expected_index_arn, field_list, given_bucket_created_at, message_of, ok, router_with_engine,
 };
 
 /// Every value of the model's `IndexMode` enum, from
@@ -36,56 +36,15 @@ const EVERY_MODE: [&str; 2] = ["CLASSIC", "ENHANCED"];
 /// rather than restating the implementation's own constant.
 const SERVICE_ASSIGNED_MODE: &str = "ENHANCED";
 
-/// 2026-09-30T00:00:00Z as a Unix timestamp — the date `UpdateIndexModeInput$indexMode`
-/// publishes for `CLASSIC`
-/// (`smithy_query(query="doc",shape="UpdateIndexModeInput",member="indexMode")`: "you can
-/// specify `CLASSIC` only for a vector index in a vector bucket created before September
-/// 30, 2026"). Written out here, from that sentence, so the rows pin the boundary a
-/// client sees.
-const CUTOFF_UNIX_SECONDS: u64 = 1_790_726_400;
-
-/// [`CUTOFF_UNIX_SECONDS`] as an instant.
-fn cutoff() -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(CUTOFF_UNIX_SECONDS)
-}
-
 /// The sentence the service words a refusal of `CLASSIC` with, for a vector index whose
 /// bucket does not support that mode: the message a client reads, written out here rather
 /// than taken from the crate so the suite pins what goes over the wire.
 const CLASSIC_REFUSAL: &str = "indexMode cannot be set to CLASSIC because the vector bucket \
 does not support CLASSIC mode";
 
-/// The production router with this one service mounted, and the engine it stores into, so
-/// a case can state the creation time a bucket was recorded with.
-fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_s3vectors_s3vectors::EmulatedService::new(Arc::clone(&engine)),
-    );
-    (router, engine)
-}
-
-/// Record that the vector bucket `bucket` was created at `created`.
-///
-/// A bucket this emulator creates carries the instant its create ran, so a case on the
-/// far side of a published date states the creation time directly — the same field
-/// `GetVectorBucket` reports as `creationTime`. Nothing else about the bucket changes,
-/// and no clock is waited on.
-fn given_bucket_created_at(
-    engine: &Arc<engine::InMemoryEngine>,
-    bucket: &str,
-    created: SystemTime,
-) {
-    let state = service_state(&**engine).expect("the S3 Vectors store");
-    let mut store = state.lock();
-    store
-        .buckets
-        .get_mut(bucket)
-        .unwrap_or_else(|| panic!("the fixture must have created the bucket {bucket:?}"))
-        .creation_time = created;
-}
+/// The input member a refused mode is named in, as the model spells it, which is the
+/// `path` of the one `fieldList` entry this refusal carries.
+const CLASSIC_REFUSAL_PATH: &str = "indexMode";
 
 /// A CreateIndex request for `index` in `bucket`, in the smallest form the model takes.
 fn index_request(bucket: &str, index: &str) -> Value {
@@ -187,7 +146,7 @@ async fn an_update_assigns_the_mode_to_the_index_it_addresses_and_to_nothing_els
     for mode in EVERY_MODE {
         let bucket = format!("mode-update-{}", mode.to_lowercase());
         let (router, engine) = fixture(&bucket, &["idx-target", "idx-other"]).await;
-        given_bucket_created_at(&engine, &bucket, cutoff() - Duration::from_secs(86_400));
+        given_bucket_created_at(&engine, &bucket, before_classic_cutoff());
 
         for (case, selector) in [
             (
@@ -255,27 +214,27 @@ async fn classic_is_open_exactly_to_an_index_whose_bucket_predates_the_published
     let rows: Vec<(&str, SystemTime, bool)> = vec![
         (
             "a bucket created a day before the published date",
-            cutoff() - Duration::from_secs(86_400),
+            before_classic_cutoff(),
             true,
         ),
         (
             "a bucket created the second before the published date",
-            cutoff() - Duration::from_secs(1),
+            classic_cutoff() - Duration::from_secs(1),
             true,
         ),
         (
             "a bucket created at the published date itself, which is not before it",
-            cutoff(),
+            classic_cutoff(),
             false,
         ),
         (
             "a bucket created the second after the published date",
-            cutoff() + Duration::from_secs(1),
+            classic_cutoff() + Duration::from_secs(1),
             false,
         ),
         (
             "a bucket created a day after the published date",
-            cutoff() + Duration::from_secs(86_400),
+            classic_cutoff() + Duration::from_secs(86_400),
             false,
         ),
     ];
@@ -332,9 +291,12 @@ async fn classic_is_open_exactly_to_an_index_whose_bucket_predates_the_published
             );
             assert_eq!(
                 field_list(&body),
-                Vec::new(),
-                "case {case:?}: a sentence naming the member itself has no fieldList, \
-                 got {body}"
+                vec![(
+                    CLASSIC_REFUSAL_PATH.to_string(),
+                    CLASSIC_REFUSAL.to_string()
+                )],
+                "case {case:?}: the refusal must name the input member it is about in \
+                 fieldList, got {body}"
             );
             // Nothing changed: the index still carries the mode it had.
             let reported = reported_index_mode(&router, &bucket, "idx-cutoff").await;
@@ -356,7 +318,7 @@ async fn a_bucket_the_service_created_is_judged_by_the_creation_time_it_reports(
     let (router, _engine) = fixture(BUCKET, &["idx-now"]).await;
 
     let created = reported_creation_time(&router, BUCKET).await;
-    let classic_open = created < cutoff();
+    let classic_open = created < classic_cutoff();
     let (status, body) = call(
         &router,
         "UpdateIndexMode",
@@ -395,7 +357,7 @@ async fn an_update_refuses_a_target_it_cannot_resolve() {
     const BUCKET: &str = "mode-unresolved";
     let (router, engine) = fixture(BUCKET, &["idx-unresolved"]).await;
     // Before the published date, so no row below is refused for the mode it names.
-    given_bucket_created_at(&engine, BUCKET, cutoff() - Duration::from_secs(86_400));
+    given_bucket_created_at(&engine, BUCKET, before_classic_cutoff());
 
     let cases: Vec<(&str, Value, u16, &str)> = vec![
         (
@@ -477,7 +439,7 @@ async fn an_update_refuses_a_target_it_cannot_resolve() {
 async fn an_update_a_bucket_policy_denies_is_refused_before_it_changes_anything() {
     const BUCKET: &str = "mode-policy";
     let (router, engine) = fixture(BUCKET, &["idx-policy"]).await;
-    given_bucket_created_at(&engine, BUCKET, cutoff() - Duration::from_secs(86_400));
+    given_bucket_created_at(&engine, BUCKET, before_classic_cutoff());
 
     let request = json!({ "vectorBucketName": BUCKET, "indexName": "idx-policy",
                           "indexMode": "CLASSIC" });

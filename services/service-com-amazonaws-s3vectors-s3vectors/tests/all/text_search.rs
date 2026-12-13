@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vector_lifecycle::{
-    call, error_code, expected_index_arn, field_list, message_of, ok, router,
+    before_classic_cutoff, call, error_code, expected_index_arn, field_list,
+    given_bucket_created_at, message_of, ok, router, router_with_engine,
 };
 
 /// The bucket and index the cases that need only one pair run against.
@@ -796,13 +797,16 @@ async fn a_query_on_a_backfilling_analyzer_is_refused_until_it_is_active() {
 /// configurations than the model's bound allows.
 #[tokio::test]
 async fn an_update_is_refused_outside_the_index_state_it_needs() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     ok(
         &router,
         "CreateVectorBucket",
         &json!({ "vectorBucketName": BUCKET }),
     )
     .await;
+    // A bucket created before the date the model publishes for CLASSIC, so that mode is
+    // open to its indexes and to its default (`crate::vector_lifecycle`).
+    given_bucket_created_at(&engine, BUCKET, before_classic_cutoff());
     // A bucket whose default is CLASSIC gives the index it creates that mode: the modes
     // are `smithy_query(query="shape",shape="IndexMode")`'s two values.
     ok(

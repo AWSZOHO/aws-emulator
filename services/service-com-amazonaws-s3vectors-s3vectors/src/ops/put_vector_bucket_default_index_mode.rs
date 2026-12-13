@@ -189,6 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already holds keeps the mode it was created with. The model marks this
         // operation `@idempotent`, and a put of the mode the bucket already carries is
         // exactly that: the same state, answered the same way.
+        //
+        // A default is the mode new vector indexes in the bucket are assigned, and
+        // "CLASSIC [is only] for a vector index in a vector bucket created before
+        // September 30, 2026", so a mode this bucket's indexes could not be assigned is
+        // not a default it can hold either: the bucket is read first and the mode judged
+        // against its creation time, so the refusal lands before anything is written and
+        // the stored default is left exactly as it was.
+        let bucket_created = store.bucket(&bucket_name).map_err(refusal)?.creation_time;
+        if let Some(error) = crate::state::index_mode::DEFAULT_INDEX_MODE_MEMBER
+            .refusal_if_unsupported(&input.default_index_mode, bucket_created)
+        {
+            return Err(refusal(error));
+        }
         store
             .bucket_mut(&bucket_name)
             .map_err(refusal)?

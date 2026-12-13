@@ -203,7 +203,9 @@ async fn attempt(
         }
         "ListVectorBuckets" => post(json!({})).await,
         "PutVectorBucketDefaultIndexMode" => {
-            post(json!({ "vectorBucketName": BUCKET, "defaultIndexMode": "CLASSIC" })).await
+            // ENHANCED is open to every vector bucket, whatever its creation time, so
+            // this row turns on authorization alone rather than on the mode's own rule.
+            post(json!({ "vectorBucketName": BUCKET, "defaultIndexMode": "ENHANCED" })).await
         }
         "PutVectorBucketPolicy" => {
             post(json!({

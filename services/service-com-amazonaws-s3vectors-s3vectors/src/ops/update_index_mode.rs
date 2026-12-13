@@ -207,12 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and(store.bucket(&bucket_name))
             .map_err(refusal)?
             .creation_time;
-        if input.index_mode == crate::state::INDEX_MODE_CLASSIC
-            && !crate::state::index_mode::classic_available(bucket_created)
+        if let Some(error) = crate::state::index_mode::INDEX_MODE_MEMBER
+            .refusal_if_unsupported(&input.index_mode, bucket_created)
         {
-            return Err(refusal(crate::state::LookupError::invalid_request(
-                crate::state::index_mode::CLASSIC_NOT_SUPPORTED,
-            )));
+            return Err(refusal(error));
         }
 
         // THIS index's mode and nothing else: "this operation doesn't change the default

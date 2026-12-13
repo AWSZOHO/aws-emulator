@@ -260,13 +260,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             // An index with no encryption configuration of its own uses the parent
-            // bucket's, and inherits the bucket's default index mode.
+            // bucket's, and inherits the bucket's default index mode — which only ever
+            // hands it a mode that bucket's indexes can be assigned
+            // (`crate::state::index_mode::inherited_mode`).
             let encryption = crate::state::encryption_record(
                 input.encryption_configuration.as_ref(),
                 bucket.encryption.clone(),
             )
             .map_err(refusal)?;
-            (encryption, bucket.default_index_mode.clone())
+            (
+                encryption,
+                crate::state::index_mode::inherited_mode(
+                    &bucket.default_index_mode,
+                    bucket.creation_time,
+                ),
+            )
         };
 
         // A full-text analyzer is built on an `ENHANCED` index: UpdateMetadataConfiguration

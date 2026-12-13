@@ -9,8 +9,10 @@
 //! table row states the case it covers and every assertion reports the actual value.
 
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_s3vectors_s3vectors::state::service_state;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// A SigV4 `Authorization` header is how a request names the service it is for
@@ -42,13 +44,57 @@ pub(crate) fn expected_index_arn(bucket: &str, index: &str) -> String {
 
 /// The production router with this one service mounted on a fresh shared engine.
 pub(crate) fn router() -> MultiServiceRouter {
+    router_with_engine().0
+}
+
+/// [`router`] together with the engine it stores into, for a suite that has to state what
+/// the store holds — a value the service itself assigns, which no request takes.
+pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_s3vectors_s3vectors::EmulatedService::new(engine),
+        service_com_amazonaws_s3vectors_s3vectors::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
+}
+
+/// 2026-09-30T00:00:00Z as a Unix timestamp — the date the model publishes for `CLASSIC`
+/// (`smithy_query(query="doc",shape="UpdateIndexModeInput",member="indexMode")`: "you can
+/// specify `CLASSIC` only for a vector index in a vector bucket created before September
+/// 30, 2026"). Written out here, from that sentence, so a suite pins the boundary a client
+/// sees rather than restating the crate's own constant.
+pub(crate) const CLASSIC_CUTOFF_UNIX_SECONDS: u64 = 1_790_726_400;
+
+/// [`CLASSIC_CUTOFF_UNIX_SECONDS`] as an instant.
+pub(crate) fn classic_cutoff() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(CLASSIC_CUTOFF_UNIX_SECONDS)
+}
+
+/// An instant a day before [`classic_cutoff`], i.e. one a vector bucket supporting
+/// `CLASSIC` was created at.
+pub(crate) fn before_classic_cutoff() -> SystemTime {
+    classic_cutoff() - Duration::from_secs(86_400)
+}
+
+/// Record that the vector bucket `bucket` was created at `created`.
+///
+/// A bucket this emulator creates carries the instant its create ran, so a case on either
+/// side of a published date states the creation time directly — the same field
+/// `GetVectorBucket` reports as `creationTime`. Nothing else about the bucket changes, and
+/// no clock is waited on.
+pub(crate) fn given_bucket_created_at(
+    engine: &Arc<engine::InMemoryEngine>,
+    bucket: &str,
+    created: SystemTime,
+) {
+    let state = service_state(&**engine).expect("the S3 Vectors store");
+    let mut store = state.lock();
+    store
+        .buckets
+        .get_mut(bucket)
+        .unwrap_or_else(|| panic!("the fixture must have created the bucket {bucket:?}"))
+        .creation_time = created;
 }
 
 /// Call one operation and return its HTTP status and JSON body.

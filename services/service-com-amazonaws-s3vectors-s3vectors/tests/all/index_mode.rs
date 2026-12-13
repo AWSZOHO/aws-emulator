@@ -9,16 +9,22 @@
 //! from that default when it is created — holds a value from the moment the resource
 //! exists, so every read of the resource reports it and no read ever omits it. A
 //! later change of the bucket's default is assigned to the indexes created after it
-//! and to no others.
+//! and to no others, and only a mode the bucket's indexes can be assigned can become
+//! its default: `CLASSIC` is open exactly to a bucket created before the date the
+//! model publishes, and a put of it anywhere else is refused with nothing written.
 //!
 //! Each table row states the case it covers and every assertion reports the actual
 //! value.
+
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vector_lifecycle::{
-    call, error_code, expected_bucket_arn, expected_index_arn, ok, router,
+    before_classic_cutoff, call, call_reporting_errortype, classic_cutoff, error_code,
+    expected_bucket_arn, expected_index_arn, field_list, given_bucket_created_at, message_of, ok,
+    router, router_with_engine,
 };
 
 /// The mode a vector bucket's default carries before anything sets one, which is the
@@ -30,6 +36,16 @@ const SERVICE_ASSIGNED_MODE: &str = "ENHANCED";
 /// Every value of the model's `IndexMode` enum, from
 /// `smithy_query(query="shape",shape="IndexMode")`: `CLASSIC` and `ENHANCED`.
 const EVERY_MODE: [&str; 2] = ["CLASSIC", "ENHANCED"];
+
+/// The sentence the service words a refusal of a `CLASSIC` DEFAULT with, for a vector
+/// bucket that does not support that mode: the message a client reads, written out here
+/// rather than taken from the crate so the suite pins what goes over the wire.
+const DEFAULT_CLASSIC_REFUSAL: &str = "defaultIndexMode cannot be set to CLASSIC because \
+this vector bucket does not support CLASSIC mode";
+
+/// The input member that refusal is about, as the model spells it, which is the `path` of
+/// the one `fieldList` entry it carries.
+const DEFAULT_CLASSIC_REFUSAL_PATH: &str = "defaultIndexMode";
 
 /// The `defaultIndexMode` GetVectorBucket reports for the bucket `request` names.
 ///
@@ -243,7 +259,7 @@ async fn every_created_bucket_and_index_reports_the_mode_the_service_assigns() {
 #[tokio::test]
 async fn a_new_default_applies_to_later_indexes_and_leaves_existing_ones_alone() {
     for mode in EVERY_MODE {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let bucket = format!("mode-switch-{}", mode.to_lowercase());
         ok(
             &router,
@@ -251,6 +267,9 @@ async fn a_new_default_applies_to_later_indexes_and_leaves_existing_ones_alone()
             &json!({ "vectorBucketName": bucket }),
         )
         .await;
+        // Before the published date, so every value of the enum is open to this bucket
+        // and no row below is refused for the mode it names.
+        given_bucket_created_at(&engine, &bucket, before_classic_cutoff());
 
         // An index created BEFORE the put, under the mode the service assigned.
         ok(&router, "CreateIndex", &index_request(&bucket, "idx-before")).await;
@@ -314,13 +333,14 @@ async fn a_new_default_applies_to_later_indexes_and_leaves_existing_ones_alone()
 /// resource, not of how the request named it.
 #[tokio::test]
 async fn every_accepted_selector_reports_and_sets_the_same_mode() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     ok(
         &router,
         "CreateVectorBucket",
         &json!({ "vectorBucketName": "mode-selectors" }),
     )
     .await;
+    given_bucket_created_at(&engine, "mode-selectors", before_classic_cutoff());
     ok(
         &router,
         "CreateIndex",
@@ -436,5 +456,192 @@ async fn a_put_refuses_a_bucket_selector_it_cannot_resolve() {
     assert_eq!(
         reported, SERVICE_ASSIGNED_MODE,
         "a refused put must leave the default alone, got {reported:?}"
+    );
+}
+
+/// `CLASSIC` is open as a vector bucket's DEFAULT exactly to a bucket created BEFORE the
+/// date the model publishes, and `ENHANCED` to every bucket whatever that date says.
+///
+/// A default is "the mode that is automatically assigned to new vector indexes in the
+/// vector bucket", and `CLASSIC` is only for "a vector index in a vector bucket created
+/// before September 30, 2026" — so a mode this bucket's indexes could not be assigned is
+/// not a default it can hold, and the bucket's own creation time decides the put. The
+/// rows walk that boundary: a day before it, the second before it, the instant itself,
+/// the second after it and a day after it. A refusal is the modelled 400
+/// `ValidationException` — on the wire and in the body — names the input member it is
+/// about in `fieldList`, leaves the bucket on the default it already carried, and the
+/// indexes created afterwards still inherit that untouched default.
+#[tokio::test]
+async fn classic_is_open_as_a_default_exactly_to_a_bucket_that_predates_the_published_date() {
+    let rows: Vec<(&str, SystemTime, bool)> = vec![
+        (
+            "a bucket created a day before the published date",
+            before_classic_cutoff(),
+            true,
+        ),
+        (
+            "a bucket created the second before the published date",
+            classic_cutoff() - Duration::from_secs(1),
+            true,
+        ),
+        (
+            "a bucket created at the published date itself, which is not before it",
+            classic_cutoff(),
+            false,
+        ),
+        (
+            "a bucket created the second after the published date",
+            classic_cutoff() + Duration::from_secs(1),
+            false,
+        ),
+        (
+            "a bucket created a day after the published date",
+            classic_cutoff() + Duration::from_secs(86_400),
+            false,
+        ),
+    ];
+
+    for (row, (case, created, classic_open)) in rows.into_iter().enumerate() {
+        let (router, engine) = router_with_engine();
+        let bucket = format!("default-mode-cutoff-{row}");
+        ok(
+            &router,
+            "CreateVectorBucket",
+            &json!({ "vectorBucketName": bucket }),
+        )
+        .await;
+        given_bucket_created_at(&engine, &bucket, created);
+        let selector = json!({ "vectorBucketName": bucket });
+
+        // ENHANCED is open to every vector bucket, whichever side of the date it falls on.
+        put_default_mode(&router, &bucket, "ENHANCED").await;
+        let reported = reported_default_mode(&router, &selector).await;
+        assert_eq!(
+            reported, "ENHANCED",
+            "case {case:?}: ENHANCED must be accepted as any bucket's default, got {reported:?}"
+        );
+
+        let (status, errortype, body) = call_reporting_errortype(
+            &router,
+            "POST",
+            "/PutVectorBucketDefaultIndexMode",
+            Some(&json!({ "vectorBucketName": bucket, "defaultIndexMode": "CLASSIC" })),
+        )
+        .await;
+        let expected_default = if classic_open {
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (200, ""),
+                "case {case:?}: CLASSIC must be accepted as this bucket's default, got \
+                 {status} {body}"
+            );
+            "CLASSIC"
+        } else {
+            assert_eq!(
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    errortype.as_deref(),
+                    message_of(&body).as_str()
+                ),
+                (
+                    400,
+                    "ValidationException",
+                    Some("ValidationException"),
+                    DEFAULT_CLASSIC_REFUSAL
+                ),
+                "case {case:?}: CLASSIC must be refused as invalid, got {status} \
+                 {errortype:?} {body}"
+            );
+            assert_eq!(
+                field_list(&body),
+                vec![(
+                    DEFAULT_CLASSIC_REFUSAL_PATH.to_string(),
+                    DEFAULT_CLASSIC_REFUSAL.to_string()
+                )],
+                "case {case:?}: the refusal must name the input member it is about in \
+                 fieldList, got {body}"
+            );
+            "ENHANCED"
+        };
+
+        // Whatever the put answered, the bucket reports the default it legitimately
+        // holds — a refused put leaves the stored one alone.
+        let reported = reported_default_mode(&router, &selector).await;
+        assert_eq!(
+            reported, expected_default,
+            "case {case:?}: the bucket must report {expected_default:?}, got {reported:?}"
+        );
+
+        // And an index created afterwards inherits exactly that default: CreateIndex
+        // takes no mode, so it can only carry a mode the bucket could legally hold.
+        ok(&router, "CreateIndex", &index_request(&bucket, "idx-after")).await;
+        let inherited = reported_index_mode(
+            &router,
+            &json!({ "vectorBucketName": bucket, "indexName": "idx-after" }),
+        )
+        .await;
+        assert_eq!(
+            inherited, expected_default,
+            "case {case:?}: an index created afterwards must inherit {expected_default:?}, \
+             got {inherited:?}"
+        );
+    }
+}
+
+/// A bucket this emulator created is judged by the creation time it REPORTS, not by
+/// anything in the request: whether `CLASSIC` is open as its default follows from that
+/// recorded instant and the published date, and what the bucket and the indexes created
+/// after it report follows from the put's answer.
+#[tokio::test]
+async fn a_put_on_a_bucket_the_service_created_is_judged_by_the_creation_time_it_reports() {
+    let router = router();
+    const BUCKET: &str = "default-mode-created-now";
+    ok(
+        &router,
+        "CreateVectorBucket",
+        &json!({ "vectorBucketName": BUCKET }),
+    )
+    .await;
+    let selector = json!({ "vectorBucketName": BUCKET });
+
+    let body = ok(&router, "GetVectorBucket", &selector).await;
+    let seconds = body["vectorBucket"]["creationTime"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("GetVectorBucket must report a creationTime, got {body}"));
+    let created = SystemTime::UNIX_EPOCH + Duration::from_secs_f64(seconds);
+    let classic_open = created < classic_cutoff();
+
+    let (status, put_body) = call(
+        &router,
+        "PutVectorBucketDefaultIndexMode",
+        &json!({ "vectorBucketName": BUCKET, "defaultIndexMode": "CLASSIC" }),
+    )
+    .await;
+    let (expected, expected_default) = if classic_open {
+        ((200, ""), "CLASSIC")
+    } else {
+        ((400, "ValidationException"), SERVICE_ASSIGNED_MODE)
+    };
+    assert_eq!(
+        (status, error_code(&put_body).as_str()),
+        expected,
+        "a bucket the service recorded as created at {created:?} must answer a CLASSIC \
+         default with {expected:?}, got {status} {put_body}"
+    );
+    let reported = reported_default_mode(&router, &selector).await;
+    assert_eq!(
+        reported, expected_default,
+        "the bucket must report {expected_default:?} after that answer, got {reported:?}"
+    );
+    ok(&router, "CreateIndex", &index_request(BUCKET, "idx-now")).await;
+    let inherited = reported_index_mode(
+        &router,
+        &json!({ "vectorBucketName": BUCKET, "indexName": "idx-now" }),
+    )
+    .await;
+    assert_eq!(
+        inherited, expected_default,
+        "an index created afterwards must inherit {expected_default:?}, got {inherited:?}"
     );
 }
