@@ -913,15 +913,18 @@ const BOT_SEGMENT: &str = "bot";
 /// `…/channel/<id>`), and every other family member's resources carry a different resource
 /// type altogether, so neither reads as this service's.
 ///
-/// The question is about the resource TYPE the ARN names, never about the id it carries:
-/// which store can resolve an ARN is settled by whose resource type it spells, so EVERY
-/// spelling of this service's own types is this store's to resolve — the two id-separator
-/// forms (`app-instance/<id>`, `app-instance:<id>`), and the forms that carry a type with
-/// no id at all (`app-instance`, `app-instance/`, `…/user`, `…/user/`). The store is then
-/// what says whether it holds a resource under that ARN, and no id is the id of no
-/// resource — so "this service holds nothing under it" and "another member's resource,
-/// which this service cannot check" stay different answers, and an id-less ARN of this
-/// service's own type earns the first.
+/// The question is about the resource TYPE and the child SEGMENT the ARN names, never about
+/// what the path carries BELOW them: which store can resolve an ARN is settled by whose
+/// resource space its path is spelled in, so EVERY spelling of this service's own space is
+/// this store's to resolve — the two id-separator forms (`app-instance/<id>`,
+/// `app-instance:<id>`), the forms that carry a type or an identity segment with no id at
+/// all (`app-instance`, `app-instance/`, `…/user`, `…/user/`), and a path running DEEPER
+/// than an identity (`…/user/<id>/<extra>`), which hangs under this service's own identity
+/// segment and at which no member of the family mints a resource. The store is then what
+/// says whether it holds a resource under that ARN, and a path no create here can mint, like
+/// no id at all, is the path of no resource — so "this service holds nothing under it" and
+/// "another member's resource, which this service cannot check" stay different answers, and
+/// an id-less or deeper ARN of this service's own space earns the first.
 pub fn names_identity_resource(arn: &str) -> bool {
     if ::service_common::arn::resource_type(arn) != Some(APP_INSTANCE_RESOURCE_TYPE) {
         return false;
@@ -939,11 +942,12 @@ pub fn names_identity_resource(arn: &str) -> bool {
         tokens.as_slice(),
         // The app instance itself, …
         [_]
-            // … and either of its two identity children, with its id segment or without
-            // it. A child under any other segment belongs to a sibling member, and a path
-            // deeper than an identity names no resource of this service.
-            | [_, USER_SEGMENT | BOT_SEGMENT]
-            | [_, USER_SEGMENT | BOT_SEGMENT, _]
+            // … and everything in the space of either of its two identity children: the
+            // child with its id segment, the child segment with no id at all, and a path
+            // running deeper than an identity, which this service mints no resource at and
+            // which is in its space to resolve all the same. A child under any other segment
+            // belongs to a sibling member.
+            | [_, USER_SEGMENT | BOT_SEGMENT, ..]
     )
 }
 
@@ -1003,15 +1007,16 @@ pub fn identity_kind(arn: &str) -> Option<IdentityKind> {
 /// instance.
 ///
 /// An identity of an app instance is a CHILD of it that this service mints, so the answer
-/// is both halves: the ARN hangs under this instance, and it names one of this service's
-/// identity resources ([`names_identity_resource`]). A child under any other segment hangs
-/// off the same instance but belongs to a sibling service (Chime SDK Messaging's
-/// `…/channel/<id>`) and names no identity; so does the instance's own ARN, and so does a
-/// deeper path under an identity segment.
+/// is both halves: the ARN hangs under this instance, and it names one of the two identity
+/// KINDS ([`identity_kind`]). A child under any other segment hangs off the same instance
+/// but belongs to a sibling service (Chime SDK Messaging's `…/channel/<id>`) and names no
+/// identity; so does the instance's own ARN, so does an identity segment carrying no id, and
+/// so does a deeper path under an identity segment. The kind rather than
+/// [`names_identity_resource`], which answers the WIDER question of whose store resolves an
+/// ARN at all and so holds for every path in this service's space, identities and the paths
+/// below them alike.
 pub fn names_identity_of(app_instance_arn: &str, arn: &str) -> bool {
-    arn != app_instance_arn
-        && arn_is_at_or_under(arn, app_instance_arn)
-        && names_identity_resource(arn)
+    arn_is_at_or_under(arn, app_instance_arn) && identity_kind(arn).is_some()
 }
 
 /// Whether `arn` is `prefix` itself or names a resource UNDER it.

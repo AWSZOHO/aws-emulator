@@ -42,10 +42,11 @@
 //! and `a_tag_write_cannot_outlive_the_delete_of_the_resource_it_names`.
 //!
 //! And so is the question those three answer first: WHOSE store resolves the `ResourceARN`.
-//! That is settled by the resource TYPE the ARN's resource path names and never by the id it
-//! carries, so every spelling of one of this service's own types — an empty id and no id
-//! segment among them — is resolved here and refused when this store holds no resource under
-//! it (`a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries`).
+//! That is settled by the resource TYPE and child SEGMENT the ARN's resource path names and
+//! never by what that path carries below them, so every path spelled in one of this service's
+//! own spaces — an empty id, no id segment and a path running deeper than an identity among
+//! them — is resolved here and refused when this store holds no resource under it
+//! (`a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries`).
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -935,24 +936,27 @@ async fn list_raw(emulator: &Emulator, arn: &str) -> (u16, Value) {
 struct ArnFormCase {
     case: &'static str,
     arn: String,
-    /// `true` when the resource path names a type this service mints, so the store holding
-    /// no resource under that ARN is what the call is refused for; `false` when the path
-    /// names another member's type, which this service cannot check and so takes at its
-    /// word, or names a resource this store does hold.
+    /// `true` when the resource path is spelled in a space this service mints in, so the
+    /// store holding no resource under that ARN is what the call is refused for; `false` when
+    /// the path is in another member's space, which this service cannot check and so takes at
+    /// its word, or names a resource this store does hold.
     resolved_here: bool,
 }
 
 /// RULE: WHOSE store resolves a tagging call's `ResourceARN` is settled by the resource TYPE
-/// its resource path names, never by the id that path carries — so every spelling of one of
-/// this service's own types is resolved HERE, and one this store holds no resource under is
-/// refused with the `NotFound` code and writes nothing, while an ARN of a resource type this
-/// service does not mint stays another member's and is served.
+/// and child SEGMENT its resource path names, never by what that path carries below them —
+/// so every path spelled in one of this service's own resource spaces is resolved HERE, and
+/// one this store holds no resource under is refused with the `NotFound` code and writes
+/// nothing, while an ARN in a resource space this service does not mint in stays another
+/// member's and is served.
 ///
 /// The table spans what the rule generalises over: the id (one nothing was minted under, an
 /// empty one, none at all), the id SEPARATOR the ARN form allows (`/` and `:`), the DEPTH of
-/// the path (the app instance, each of its two identity children), whether the app instance
+/// the path (the app instance, each of its two identity children, and one and two segments
+/// deeper than an identity — a depth no member of the family mints a resource at, so no
+/// store can ever resolve it), whether the app instance
 /// in the path is live, and whose type the path names (this service's three, a sibling
-/// member's child type, another family member's type). Every row is a value the model's own
+/// member's child type at its own depth and deeper, another family member's type). Every row is a value the model's own
 /// `ChimeArn` admits: its pattern (`smithy_query(query="shape",shape="ChimeArn")`,
 /// `^arn:[a-z0-9-\.]{1,63}:…:[^/].{0,1023}$`) only forbids a resource field that STARTS with
 /// `/`, so an id-less resource path reaches the handler rather than failing validation.
@@ -1033,6 +1037,35 @@ async fn a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries()
             arn: format!("{instance}x/user/"),
             resolved_here: true,
         },
+        // A path that runs DEEPER than an identity: it hangs under one of this service's own
+        // identity segments, so it is in this store's space to resolve, and no create of any
+        // member of the family mints a resource at that depth — so this store holds none
+        // under it, whatever the path above it names.
+        ArnFormCase {
+            case: "a path one segment deeper than a live AppInstanceUser",
+            arn: format!("{user}/extra"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a path one segment deeper than a live AppInstanceBot",
+            arn: format!("{held_bot}/extra"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a path two segments deeper than a user nothing was minted under",
+            arn: format!("{instance}/user/absent/endpoint/e1"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a path deeper than a bot segment carrying an empty identity id",
+            arn: format!("{instance}/bot//extra"),
+            resolved_here: true,
+        },
+        ArnFormCase {
+            case: "a path deeper than a user of a colon-separated app-instance id",
+            arn: format!("{space}:no-such-instance/user/alice/extra"),
+            resolved_here: true,
+        },
         // The live resource of each of the three kinds, which the same store resolves the
         // other way.
         ArnFormCase {
@@ -1061,6 +1094,13 @@ async fn a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries()
         ArnFormCase {
             case: "a sibling member's channel with an empty id",
             arn: format!("{instance}/channel/"),
+            resolved_here: false,
+        },
+        // Depth below a SIBLING's segment is the sibling's too: the segment is what says
+        // whose space the path is in, so a deeper path under it is still not this store's.
+        ArnFormCase {
+            case: "a path deeper than a sibling member's channel",
+            arn: format!("{instance}/channel/c1/message/1"),
             resolved_here: false,
         },
         ArnFormCase {
