@@ -15,6 +15,13 @@
 //! refused with the modelled `EntityNotFoundException` rather than stored. `GetAsset` reads
 //! the record back by the identifier the put stored it under.
 //!
+//! The asset type and each form's form type arrive under EITHER of the two member names this
+//! request is published under for clients — the ones the model snapshot binds
+//! (`AssetTypeIdentifier`, `AssetFormInput$FormTypeIdentifier`) and the ones the service's CLI
+//! and Python SDK are generated against (`AssetTypeId`, `AssetFormInput$FormTypeId`) — and each
+//! is read through one accessor (`crate::state::requested_asset_type_identifier`,
+//! `crate::state::requested_form_type_identifier`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -198,7 +205,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and reported back, which is how this surface already reports the asset type of the
         // Data Catalog entities it indexes as assets
         // (`crate::state::CATALOG_TABLE_ASSET_TYPE_ID`).
-        let asset_type_identifier = match input.asset_type_identifier.clone() {
+        //
+        // It is read under EITHER of the two member names this request is published under
+        // (`crate::state::requested_asset_type_identifier`), so a client generated from either
+        // of the service's published surfaces states its asset type the way its own model
+        // spells the member.
+        let asset_type_identifier = match crate::state::requested_asset_type_identifier(&input)
+            .map(str::to_string)
+        {
             Some(identifier) => identifier,
             None => {
                 return Err(PutAssetErrorModeled::InvalidInputException(
@@ -243,7 +257,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut forms: ::std::collections::BTreeMap<String, AssetFormEntry> =
             ::std::collections::BTreeMap::new();
         for (form_name, form) in &input.forms {
-            if let Some(form_type_identifier) = form.form_type_identifier.as_deref() {
+            let requested_form_type = crate::state::requested_form_type_identifier(form);
+            if let Some(form_type_identifier) = requested_form_type {
                 if store.form_type_by_reference(form_type_identifier).is_none() {
                     return Err(PutAssetErrorModeled::EntityNotFoundException(
                         EntityNotFoundException {
@@ -257,14 +272,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             // The request's `AssetFormInput` and the `AssetFormEntry` every read of the
-            // asset reports carry the same pair of values under the two names the model
-            // gives them (`FormTypeIdentifier` on the way in, `FormTypeId` on the way out),
-            // so the entry is stored as the reported shape and nothing is converted on a
-            // read.
+            // asset reports carry the same pair of values, so the entry is stored as the
+            // reported shape and nothing is converted on a read. The form type is read under
+            // either of the member names the entry is published under
+            // (`crate::state::requested_form_type_identifier`) and stored under the one every
+            // read reports it as.
             forms.insert(
                 form_name.clone(),
                 AssetFormEntry {
-                    form_type_id: form.form_type_identifier.clone(),
+                    form_type_id: requested_form_type.map(str::to_string),
                     content: form.content.clone(),
                 },
             );

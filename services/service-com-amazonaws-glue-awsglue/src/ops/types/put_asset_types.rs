@@ -11,23 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#PutAssetRequest")]
-#[derive(Debug, Clone, Default)]
-pub struct PutAssetInput {
-    pub asset_type_identifier: Option<String>,
-    pub identifier: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub forms: std::collections::HashMap<String, AssetFormInput>,
-    pub client_token: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#AssetFormInput")]
-#[derive(Debug, Clone, Default)]
-pub struct AssetFormInput {
-    pub form_type_identifier: Option<String>,
-    pub content: Option<String>,
-}
+// `PutAssetInput` and the `AssetFormInput` its `Forms` map holds are declared from this crate's
+// OVERLAY model instead (`crate::service::types_local::recorded_catalog_shapes`, re-exported
+// below): each takes one value under TWO member names — the asset type and a form's form type
+// are published for clients under their target shape's name beside the member name the snapshot
+// binds, and the recorded traffic of this surface carries that spelling — and the derive admits
+// only members the model it is given declares. Everything else about this operation's types is
+// rendered here from the snapshot as before.
+pub use crate::service::types_local::recorded_catalog_shapes::{
+    AssetFormInput, PutAssetInput, ASSET_FORM_INPUT_SCHEMA, PUT_ASSET_INPUT_SCHEMA,
+};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#PutAssetResponse")]
 #[derive(Debug, Clone, Default)]

@@ -490,6 +490,79 @@ pub fn asset_type_identifier_required_message() -> String {
     "AssetTypeIdentifier is required".to_string()
 }
 
+/// The asset type the `PutAsset` request `input` names, or `None` where it names none.
+///
+/// TWO member names spell this ONE value, exactly as two spell the catalog export's encryption
+/// ([`requested_export_encryption`]): the `AssetTypeIdentifier` the model snapshot binds, and
+/// the `AssetTypeId` the same member is published under by the client surface this service's CLI
+/// and Python SDK are generated from. A request carrying either states its asset type; a request
+/// carrying both is answered by the member name the snapshot binds, the newer of the two
+/// spellings. Read through this ONE accessor by the put that stores the asset, so the two
+/// spellings cannot be read differently.
+pub fn requested_asset_type_identifier(
+    input: &crate::ops::types::PutAssetInput,
+) -> Option<&str> {
+    input
+        .asset_type_identifier
+        .as_deref()
+        .or(input.asset_type_id.as_deref())
+}
+
+/// The form type the `PutAsset` form entry `form` names, or `None` where it names none — read
+/// under either of the two member names that surface publishes it as, exactly as the asset type
+/// beside it is ([`requested_asset_type_identifier`]).
+pub fn requested_form_type_identifier(
+    form: &crate::ops::types::AssetFormInput,
+) -> Option<&str> {
+    form.form_type_identifier
+        .as_deref()
+        .or(form.form_type_id.as_deref())
+}
+
+/// The form type the `PutAttachment` request `input` names, or `None` where it names none — read
+/// under either of the two member names that surface publishes it as, exactly as the form type
+/// of a form the asset's own put stores is ([`requested_form_type_identifier`]).
+pub fn requested_attachment_form_type_identifier(
+    input: &crate::ops::types::PutAttachmentInput,
+) -> Option<&str> {
+    input
+        .form_type_identifier
+        .as_deref()
+        .or(input.form_type_id.as_deref())
+}
+
+/// The message the catalog refuses an ATTACHMENT write whose form type this account has not
+/// registered with: the value of that refusal's `InvalidInputException$Message`.
+///
+/// The metadata-form surface reports the type it could not resolve by the reference it addresses
+/// a form type of a catalog by — the kind of type, the catalog that would hold it
+/// ([`CATALOG_QUALIFIER_PREFIX`] and the account), and the name within it — and states that no
+/// such type is registered. Its variable parts are the account this emulator serves and the form
+/// type identifier the request named, taken verbatim; everything else is fixed text.
+///
+/// The form a put stores ON the asset resolves against the same registry and is refused the way
+/// the form type's own reader refuses a miss ([`form_type_not_found_message`]): that one is an
+/// entity the request addressed, while this one is the content of an attachment being held to a
+/// schema it names.
+pub fn unknown_form_type_message(form_type_identifier: &str) -> String {
+    format!(
+        "Unknown form type: Type Form#{CATALOG_QUALIFIER_PREFIX}{}#{form_type_identifier} is not \
+         registered",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// The message the catalog refuses a `DeleteAttachment` of an attachment name the asset does not
+/// hold with: the value of that refusal's `EntityNotFoundException$Message`.
+///
+/// This surface carries its refusal text as a JSON DOCUMENT ([`catalog_refusal_document`]), and
+/// for this miss the document carries no sentence at all — so what a client reads under
+/// `Message` is the empty document and nothing about the request is restated in it. It has no
+/// variable part.
+pub fn attachment_not_found_message() -> String {
+    ::serde_json::json!({}).to_string()
+}
+
 /// The message this surface refuses a request that targets an item inside an iterable form
 /// an asset does not carry with: the value of that refusal's
 /// `EntityNotFoundException$Message`.

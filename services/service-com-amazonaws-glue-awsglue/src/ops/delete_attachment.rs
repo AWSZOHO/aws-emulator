@@ -245,16 +245,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // on the asset, so the delete is that map's own removal. A name the asset holds no
         // attachment under addresses an entity that does not exist and is refused with the
         // modelled `EntityNotFoundException`, leaving every attachment the asset does hold
-        // where it is. Wording for this miss is pinned by no recording or doc, so it is
-        // derived from the request: it names the attachment and the asset it was looked for
-        // on, the way this surface words a miss inside an asset.
+        // where it is. The refusal carries this surface's refusal document with no sentence in
+        // it (`crate::state::attachment_not_found_message`), so it restates nothing about the
+        // request.
         if asset.remove_attachment(&input.attachment_name).is_none() {
             return Err(DeleteAttachmentErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(format!(
-                        "Attachment {} not found on asset {}",
-                        input.attachment_name, input.asset_identifier
-                    )),
+                    message: Some(crate::state::attachment_not_found_message()),
                     from_federation_source: None,
                 },
             )

@@ -11,17 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#PutAttachmentRequest")]
-#[derive(Debug, Clone, Default)]
-pub struct PutAttachmentInput {
-    pub asset_identifier: String,
-    pub iterable_form_name: Option<String>,
-    pub item_identifier: Option<String>,
-    pub attachment_name: String,
-    pub content: String,
-    pub form_type_identifier: Option<String>,
-    pub client_token: Option<String>,
-}
+// `PutAttachmentInput` is declared from this crate's OVERLAY model instead
+// (`crate::service::types_local::recorded_catalog_shapes`, re-exported below): the attachment's
+// form type is published for clients under its target shape's name (`FormTypeId`) beside the
+// member name the snapshot binds, and the derive admits only members the model it is given
+// declares. Everything else about this operation's types is rendered here from the snapshot as
+// before.
+pub use crate::service::types_local::recorded_catalog_shapes::{
+    PutAttachmentInput, PUT_ATTACHMENT_INPUT_SCHEMA,
+};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#PutAttachmentResponse")]
 #[derive(Debug, Clone, Default)]

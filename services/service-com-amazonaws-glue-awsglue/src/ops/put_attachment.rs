@@ -6,12 +6,18 @@
 //! `AttachmentName` ([`crate::state::AssetEntry::attachments`]), so a later `GetAsset` of
 //! that asset reports the attachment as the entry its name keys. "If an attachment with the
 //! same name already exists, it is overwritten", so one name holds one attachment however
-//! many writes land on it. The `FormTypeId` names a form type in the SAME store, by the
+//! many writes land on it. The form type names a form type in the SAME store, by the
 //! `FormTypeId` the catalog minted for it or by the `FormTypeName` it was registered under,
-//! so a write naming an asset or a form type this account does not hold is refused with the
-//! modelled `EntityNotFoundException` rather than stored. The asset is the resource this
+//! so a write naming an asset this account does not hold is refused with the modelled
+//! `EntityNotFoundException`, and one naming a form type it has not registered with the
+//! modelled `InvalidInputException`, rather than stored. The asset is the resource this
 //! write ADDRESSES, so it is resolved before the form type the attachment references: a
 //! request whose asset and whose form type are both absent is refused naming the asset.
+//!
+//! The form type arrives under EITHER of the two member names this request is published under
+//! for clients — the `FormTypeIdentifier` the model snapshot binds and the `FormTypeId` the
+//! service's CLI and Python SDK are generated against — read through one accessor
+//! (`crate::state::requested_attachment_form_type_identifier`).
 //!
 //! ## Shape of an operation
 //!
@@ -266,17 +272,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The identifier of the form type for this attachment": the form type is a
         // REFERENCE the attachment carries, not the resource the request addresses, so it is
-        // resolved after the target above. It resolves against this store's form types,
-        // exactly as the form type a form of an asset names does (`src/ops/put_asset.rs`), so
-        // a write naming a form type that was never registered is refused with the modelled
-        // `EntityNotFoundException` rather than stored. The member carries no `@required`
-        // trait, so a write that names no form type at all stores the attachment without one
-        // and there is nothing to resolve.
-        if let Some(form_type_identifier) = input.form_type_identifier.as_deref() {
+        // resolved after the target above. It resolves against this store's form types, and a
+        // write naming a form type that was never registered is refused with the modelled
+        // `InvalidInputException` naming the type it could not resolve
+        // (`crate::state::unknown_form_type_message`): the attachment's content is being held
+        // to a schema the request names, so an unregistered name makes the request itself
+        // unservable rather than addressing an entity that is not there — which is what the
+        // form type identifier of a form the asset's own put stores does
+        // (`src/ops/put_asset.rs`). The member carries no `@required` trait, so a write that
+        // names no form type at all stores the attachment without one and there is nothing to
+        // resolve. It is read under either of the two member names this request is published
+        // under (`crate::state::requested_attachment_form_type_identifier`).
+        let requested_form_type = crate::state::requested_attachment_form_type_identifier(&input);
+        if let Some(form_type_identifier) = requested_form_type {
             if store.form_type_by_reference(form_type_identifier).is_none() {
-                return Err(PutAttachmentErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::form_type_not_found_message(
+                return Err(PutAttachmentErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::unknown_form_type_message(
                             form_type_identifier,
                         )),
                         from_federation_source: None,
@@ -327,7 +339,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(stored) = asset.put_attachment(
             &input.attachment_name,
             crate::state::AssetAttachment {
-                form_type_id: input.form_type_identifier.clone(),
+                form_type_id: requested_form_type.map(str::to_string),
                 content: input.content.clone(),
                 client_token: input.client_token.clone(),
             },

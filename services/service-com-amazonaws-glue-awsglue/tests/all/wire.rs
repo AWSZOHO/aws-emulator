@@ -246,6 +246,24 @@ pub fn qualified_asset_type_id(name: &str) -> String {
     format!("glue_{ACCOUNT_ID}::{name}")
 }
 
+/// The `Message` this surface answers a miss it restates nothing about the request in with:
+/// its refusal document ([`constraint_message`] is the other member a refusal may carry a
+/// wording in) carrying no sentence at all.
+///
+/// One copy, shared: the attachment delete answers a name the asset holds nothing under with
+/// it, and a suite that drives that refusal reads the same expectation.
+pub const EMPTY_REFUSAL_DOCUMENT: &str = "{}";
+
+/// The `Message` the metadata-form surface refuses a write whose form type this account has
+/// not registered with: the type it could not resolve, addressed as a form type OF this
+/// account's catalog, and the statement that no such type is registered.
+///
+/// One copy, shared by every suite that drives that refusal, so none of them can disagree
+/// about how the one refusal is worded. `identifier` is the form type the request named.
+pub fn expected_unknown_form_type(identifier: &str) -> String {
+    format!("Unknown form type: Type Form#glue_{ACCOUNT_ID}#{identifier} is not registered")
+}
+
 /// The `PutAsset`/`PutAttachment` body for a row written in the spelling a READ of the asset
 /// reports: the asset type under `AssetTypeId` and each form's form type under `FormTypeId`.
 ///

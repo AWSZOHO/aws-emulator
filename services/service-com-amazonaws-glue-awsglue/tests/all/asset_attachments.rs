@@ -542,9 +542,11 @@ async fn a_delete_removes_the_one_attachment_its_name_keys() {
             error_code(&body).contains("EntityNotFoundException"),
             "case {case}: expected EntityNotFoundException, got {body}"
         );
-        assert!(
-            error_message(&body).contains(*name),
-            "case {case}: the refusal must name the attachment, got {body}"
+        assert_eq!(
+            error_message(&body),
+            crate::wire::EMPTY_REFUSAL_DOCUMENT,
+            "case {case}: the repeated delete must carry this surface's empty refusal \
+             document, got {body}"
         );
     }
 
@@ -605,7 +607,10 @@ async fn an_attachment_write_refuses_references_that_resolve_to_nothing() {
                 "FormTypeId": "NeverRegistered",
                 "Content": "{}",
             }),
-            "EntityNotFoundException",
+            // The form type is a reference the attachment's CONTENT is held to, not an entity
+            // the request addressed, so the write is refused as invalid input
+            // (`tests/all/asset_form_request_member_names.rs` pins its wording).
+            "InvalidInputException",
         ),
         (
             "an iterable form named without an item",

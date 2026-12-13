@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The shapes this service answers with that carry a member the model SNAPSHOT does not
-//! declare.
+//! The shapes this service answers with, and the requests it accepts, that carry a member the
+//! model SNAPSHOT does not declare.
 //!
 //! The snapshot in `smithy-model/` is kept exactly as shipped, and the derive admits only
 //! members the model it is given declares — so each of these shapes is declared here instead,
@@ -19,6 +19,7 @@
 //! | `Session` | `Timeout` — the span a session was created with |
 //! | `PrincipalPermissions`, `ErrorDetail` | `__type` — the awsJson type discriminator the Data Catalog writes onto these nested structures |
 //! | `PutDataCatalogExportConfigurationInput` | `ExportSetting`, `EncryptionConfiguration` — the catalog-wide export setting and the export's encryption, which this write states at the top of the request |
+//! | `PutAssetRequest`, `AssetFormInput`, `PutAttachmentRequest` | `AssetTypeId`, `FormTypeId` — the second name the asset type and the form type of a metadata form are published under for clients, which is the spelling the recorded traffic of this surface carries |
 //!
 //! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
 //! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
@@ -277,4 +278,65 @@ pub struct PutDataCatalogExportConfigurationInput {
     pub data_quality: Option<DataQualityExport>,
     pub export_setting: Option<String>,
     pub encryption_configuration: Option<ExportEncryptionConfiguration>,
+}
+
+/// The INPUT of `PutAsset`, which takes the asset type under TWO member names: the
+/// `AssetTypeIdentifier` the snapshot binds, and the `AssetTypeId` the same member is published
+/// under by the client surface the service's own CLI and Python SDK are generated from — the
+/// one the recorded traffic of this surface carries, because that is the spelling the client
+/// that recorded it puts on the wire.
+///
+/// A member nothing declares is dropped by awsJson1_1 before any handler runs, so without the
+/// second name a client that spells the member that way states no asset type at all and its put
+/// is refused for a member it did send. The member is read through ONE accessor
+/// ([`crate::state::requested_asset_type_identifier`]), so the two spellings cannot be read
+/// differently, and nothing else about the request changes: the asset type is still optional on
+/// the wire, and the requirement its documentation states is the handler's.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#PutAssetRequest",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct PutAssetInput {
+    pub asset_type_identifier: Option<String>,
+    pub identifier: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub forms: std::collections::HashMap<String, AssetFormInput>,
+    pub client_token: Option<String>,
+    pub asset_type_id: Option<String>,
+}
+
+/// One form of a `PutAsset`, which names its form type under the two member names that surface
+/// publishes it as, for the reason [`PutAssetInput`] takes the asset type under two
+/// ([`crate::state::requested_form_type_identifier`] reads whichever the request carried).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#AssetFormInput",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct AssetFormInput {
+    pub form_type_identifier: Option<String>,
+    pub content: Option<String>,
+    pub form_type_id: Option<String>,
+}
+
+/// The INPUT of `PutAttachment`, which names the attachment's form type under the same two
+/// member names, for the reason [`PutAssetInput`] takes the asset type under two
+/// ([`crate::state::requested_attachment_form_type_identifier`] reads whichever the request
+/// carried).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#PutAttachmentRequest",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct PutAttachmentInput {
+    pub asset_identifier: String,
+    pub iterable_form_name: Option<String>,
+    pub item_identifier: Option<String>,
+    pub attachment_name: String,
+    pub content: String,
+    pub form_type_identifier: Option<String>,
+    pub client_token: Option<String>,
+    pub form_type_id: Option<String>,
 }

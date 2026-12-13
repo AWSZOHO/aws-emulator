@@ -12,7 +12,8 @@
 //! inside it the request addresses, before any other reference the request names, so a
 //! request whose asset is absent is refused naming the ASSET however many of its other
 //! references are absent too — while a request whose asset resolves is still refused on the
-//! reference that does not.
+//! reference that does not (the attachment's form type as invalid input, a glossary term the
+//! same way).
 //!
 //! The suites are tables whose rows differ along what the rule generalises over: which
 //! operation is addressed to the asset, how the asset identifier misses (never stored, a
@@ -92,12 +93,6 @@ async fn glossary_term(router: &MultiServiceRouter, glossary_id: &str, name: &st
 /// `Message` key, with the identifier from the request as its one variable part.
 fn expected_asset_miss(identifier: &str) -> String {
     format!(r#"{{"Message":"Asset not found: {identifier}"}}"#)
-}
-
-/// The `Message` this surface refuses an identifier it holds no form type under with, in the
-/// same document form.
-fn expected_form_type_miss(identifier: &str) -> String {
-    format!(r#"{{"Message":"Metadata form type {identifier} not found."}}"#)
 }
 
 /// The `Message` an association refuses a term id it holds no live term under with, in the
@@ -215,20 +210,35 @@ async fn an_attachment_write_resolves_the_asset_before_the_form_type() {
     }
 
     // An asset that RESOLVES leaves the form type the thing that does not: the reference is
-    // still resolved, and still reported, once the target is found.
-    assert_entity_miss(
+    // still resolved, and still reported, once the target is found — as the invalid input an
+    // attachment naming a form type nothing registered is.
+    let (status, body) = call(
         &router,
-        "a stored asset with a form type that was never registered",
         "PutAttachment",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "AssetIdentifier": "stored-asset",
             "AttachmentName": "audit",
             "FormTypeId": "NeverRegisteredFormType",
             "Content": "{}",
-        }),
-        &expected_form_type_miss("NeverRegisteredFormType"),
+        })),
     )
     .await;
+    assert_eq!(
+        status, 400,
+        "case a stored asset with a form type that was never registered: expected 400, got \
+         {status} with {body}"
+    );
+    assert!(
+        error_code(&body).contains("InvalidInputException"),
+        "case a stored asset with a form type that was never registered: expected \
+         InvalidInputException, got {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        crate::wire::expected_unknown_form_type("NeverRegisteredFormType"),
+        "case a stored asset with a form type that was never registered: expected the unknown \
+         form type refusal, got {body}"
+    );
 
     // Both resolve: the write is served, so the refusals above are orderings of real misses
     // and not a broken lookup.

@@ -719,6 +719,118 @@
     "com.amazonaws.glue#ExportEncryptionConfiguration": { "type": "structure", "members": {} },
     "com.amazonaws.glue#AssetsExport": { "type": "structure", "members": {} },
     "com.amazonaws.glue#LineageExport": { "type": "structure", "members": {} },
-    "com.amazonaws.glue#DataQualityExport": { "type": "structure", "members": {} }
+    "com.amazonaws.glue#DataQualityExport": { "type": "structure", "members": {} },
+
+    "com.amazonaws.glue#PutAssetRequest": {
+      "type": "structure",
+      "members": {
+        "AssetTypeIdentifier": { "target": "com.amazonaws.glue#AssetTypeId" },
+        "Identifier": {
+          "target": "com.amazonaws.glue#AssetId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Name": {
+          "target": "com.amazonaws.glue#AssetName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Description": { "target": "com.amazonaws.glue#AssetDescription" },
+        "Forms": {
+          "target": "com.amazonaws.glue#AssetFormInputMap",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ClientToken": {
+          "target": "com.amazonaws.glue#HashString",
+          "traits": { "smithy.api#idempotencyToken": {} }
+        },
+        "AssetTypeId": { "target": "com.amazonaws.glue#AssetTypeId" }
+      }
+    },
+    "com.amazonaws.glue#AssetFormInputMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#AssetFormKey" },
+      "value": { "target": "com.amazonaws.glue#AssetFormInput" }
+    },
+    "com.amazonaws.glue#AssetFormInput": {
+      "type": "structure",
+      "members": {
+        "FormTypeIdentifier": { "target": "com.amazonaws.glue#FormTypeId" },
+        "Content": { "target": "com.amazonaws.glue#FormContent" },
+        "FormTypeId": { "target": "com.amazonaws.glue#FormTypeId" }
+      }
+    },
+    "com.amazonaws.glue#PutAttachmentRequest": {
+      "type": "structure",
+      "members": {
+        "AssetIdentifier": {
+          "target": "com.amazonaws.glue#AssetId",
+          "traits": { "smithy.api#httpLabel": {}, "smithy.api#required": {} }
+        },
+        "IterableFormName": { "target": "com.amazonaws.glue#IterableFormName" },
+        "ItemIdentifier": { "target": "com.amazonaws.glue#ItemIdentifier" },
+        "AttachmentName": {
+          "target": "com.amazonaws.glue#AttachmentName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Content": {
+          "target": "com.amazonaws.glue#FormContent",
+          "traits": { "smithy.api#required": {} }
+        },
+        "FormTypeIdentifier": { "target": "com.amazonaws.glue#FormTypeId" },
+        "ClientToken": {
+          "target": "com.amazonaws.glue#HashString",
+          "traits": { "smithy.api#idempotencyToken": {} }
+        },
+        "FormTypeId": { "target": "com.amazonaws.glue#FormTypeId" }
+      }
+    },
+    "com.amazonaws.glue#AssetId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1087 },
+        "smithy.api#pattern": "^[a-zA-Z0-9\\-\\:\\/\\.\\_\\*]+$"
+      }
+    },
+    "com.amazonaws.glue#AssetName": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 256 } }
+    },
+    "com.amazonaws.glue#AssetDescription": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 2048 } }
+    },
+    "com.amazonaws.glue#AssetTypeId": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 256 } }
+    },
+    "com.amazonaws.glue#AssetFormKey": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 128 } }
+    },
+    "com.amazonaws.glue#FormTypeId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^(?![\\.:])([\\w.]+(::))?[A-Z]\\w*$"
+      }
+    },
+    "com.amazonaws.glue#FormContent": { "type": "string" },
+    "com.amazonaws.glue#AttachmentName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+      }
+    },
+    "com.amazonaws.glue#IterableFormName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^[a-zA-Z][a-zA-Z0-9_]*(::[a-zA-Z][a-zA-Z0-9_]*)?$"
+      }
+    },
+    "com.amazonaws.glue#ItemIdentifier": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1087 } }
+    }
   }
 }
