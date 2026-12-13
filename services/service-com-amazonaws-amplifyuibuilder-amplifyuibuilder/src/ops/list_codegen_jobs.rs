@@ -153,7 +153,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListCodegenJobsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -180,8 +179,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The only write a read performs: it applies the transitions the clock
         // already owed at this instant, which were owed whether or not anybody
         // called. A job's `modifiedAt` is part of its summary, so a page reports
-        // the instant its transition was due.
-        store.settle_codegen_jobs(::std::time::SystemTime::now());
+        // the instant its transition was due. Applying one RUNS that job's code
+        // generation, which publishes the generated project at an address of this
+        // emulator, so the settle is handed this request's own signer.
+        store.settle_codegen_jobs(
+            ::std::time::SystemTime::now(),
+            &crate::state::ArtifactAddress::of(ctx),
+        );
 
         // One page of this app environment's codegen jobs, through the service's
         // one page walk (`crate::state::page_of`): it resumes where the token

@@ -11,9 +11,10 @@
 //!    under a fresh `Uuid`, for ANY configuration the model admits.
 //! 2. A started job is reported `in_progress` and reaches a TERMINAL status
 //!    (`failed`/`succeeded`) because the CLOCK made the transition due — never because
-//!    somebody read it. A job that ended `succeeded` carries the asset its run
-//!    published; this emulator performs no code generation run, so the status it owes is
-//!    the modelled `failed` with a reason and no asset.
+//!    somebody read it. Materialising that transition runs the code generation, so a job
+//!    over an app environment the generator rendered ends `succeeded` carrying the asset
+//!    its run published and the packages the generated project needs; the published
+//!    outcome has its own suite, `codegen_job_run.rs`.
 //! 3. `clientToken` is an `@idempotencyToken`: one token names one job.
 //! 4. An id naming no job ANYWHERE is the modelled `ResourceNotFoundException`
 //!    (HTTP 404), not an empty success. An id that resolves under another app
@@ -42,13 +43,13 @@ const SUCCEEDED: &str = "succeeded";
 /// The two statuses a codegen job never leaves, out of the catalog above.
 const TERMINAL_STATUSES: &[&str] = &[FAILED, SUCCEEDED];
 
-/// A wait shorter than the span the emulator takes to make a job's terminal status due, so
-/// a job read after it is still the transient `in_progress`. Kept well under that span so
-/// several polls in a row still land before the due instant on a loaded machine.
-const WITHIN_THE_DUE_INSTANT: std::time::Duration = std::time::Duration::from_millis(20);
+/// How long a case waits for the clock to make a job's terminal status due before giving
+/// up. Far longer than the span the emulator takes, so a loaded host does not decide the
+/// outcome: what the case asserts is the status the job reaches, never how fast it does.
+const WAIT_FOR_A_TERMINAL_STATUS: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// A wait longer than that span, so the clock has made the terminal status due.
-const PAST_THE_DUE_INSTANT: std::time::Duration = std::time::Duration::from_millis(800);
+/// How often the job is polled while it is still running.
+const LOOK_AGAIN_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// `JSModule`'s declared values, from
 /// `smithy_query(query="shape",shape="JSModule")` — `["es2020", "esnext"]`.
@@ -486,36 +487,37 @@ async fn a_started_codegen_job_is_read_back_from_what_was_stored() {
     }
 }
 
-/// A started job is non-terminal, so the CLOCK owes it a terminal status: reading it
-/// before the transition is due reports `in_progress` however often it is polled, and
-/// after the due instant it reports a terminal status that then never moves again. This
-/// emulator runs no code generator, so the status it owes is the modelled `failed`,
-/// carrying the reason and publishing no asset.
+/// A started job is non-terminal, so the CLOCK owes it a terminal status: every read
+/// before the transition is due reports `in_progress` and moves nothing, and once the due
+/// instant has passed the job reports a terminal status that never moves again.
+///
+/// Materialising that transition is what RUNS the code generation, so the status the job
+/// reaches is the run's outcome: a run that generated the project ends `succeeded` and
+/// reports the asset it published, the packages the project needs and the document saying
+/// what the run did.
 #[tokio::test]
 async fn a_codegen_job_reaches_a_terminal_status_the_clock_owes() {
     let router = emulator();
 
-    // Rows differ in the configuration started and in how often the job is polled before
-    // the transition falls due: neither changes when the status moves.
-    let cases: Vec<(&str, Value, usize)> = vec![
-        ("the minimal configuration, polled once", minimal_data(), 1),
+    // Rows differ in the configuration started: none of them changes that the clock, and
+    // not a reader, is what moves the status.
+    let cases: Vec<(&str, Value)> = vec![
+        ("the minimal configuration", minimal_data()),
         (
-            "a schema-driven configuration, polled four times",
+            "a schema-driven configuration",
             json!({
                 "renderConfig": {"react": {"script": JS_SCRIPTS[1], "module": JS_MODULES[1]}},
                 "genericDataSchema": generic_data_schema(),
                 "autoGenerateForms": true
             }),
-            4,
         ),
         (
-            "a tagged configuration, never polled before the due instant",
+            "a tagged configuration",
             json!({"renderConfig": {"react": {}}, "tags": {"team": "ui"}}),
-            0,
         ),
     ];
 
-    for (case, data, polls) in cases {
+    for (case, data) in cases {
         let started = start(&router, data).await;
         let id = started.id();
         assert_eq!(
@@ -525,31 +527,11 @@ async fn a_codegen_job_reaches_a_terminal_status_the_clock_owes() {
             started.body["status"]
         );
 
-        for poll in 0..polls {
-            tokio::time::sleep(WITHIN_THE_DUE_INSTANT).await;
-            let polled = get(&router, &id).await;
-            assert_eq!(
-                polled.job_status(),
-                IN_PROGRESS,
-                "case {case:?}: poll {poll} before the due instant must still report \
-                 {IN_PROGRESS:?}, got {:?}",
-                polled.body["status"]
-            );
-            assert_eq!(
-                polled.body["modifiedAt"], started.body["modifiedAt"],
-                "case {case:?}: poll {poll} must not move modifiedAt, got {:?} against {:?}",
-                polled.body["modifiedAt"], started.body["modifiedAt"]
-            );
-        }
-
-        tokio::time::sleep(PAST_THE_DUE_INSTANT).await;
-        let settled = get(&router, &id).await;
+        // Polled until the clock has made the transition due. Every answer before that
+        // instant is the transient status with the stamps the start left: a read reports
+        // what the clock already made due and advances nothing itself.
+        let settled = polled_until_terminal(&router, case, &started, &id).await;
         let status = settled.job_status();
-        assert!(
-            TERMINAL_STATUSES.contains(&status.as_str()),
-            "case {case:?}: past the due instant the job must hold one of \
-             {TERMINAL_STATUSES:?}, got {status:?}"
-        );
 
         // The transition is a change to the resource, so it moves `modifiedAt` past
         // `createdAt` — and it was due at the instant the clock made it due, not at the
@@ -567,37 +549,34 @@ async fn a_codegen_job_reaches_a_terminal_status_the_clock_owes() {
              {modified_at} against {created_at}"
         );
 
-        if status == SUCCEEDED {
-            // Unreachable against this emulator, and asserted so it stays that way: a
-            // `succeeded` job is one whose RUN published an artifact, so it may only be
-            // reported with the asset that run produced.
-            let download_url = settled.body["asset"]["downloadUrl"].as_str();
-            assert!(
-                download_url.is_some_and(|url| !url.is_empty()),
-                "case {case:?}: a {SUCCEEDED:?} job publishes the asset its run produced, \
-                 got {:?}",
-                settled.body["asset"]
-            );
-        }
-
-        // This emulator runs no Amplify UI code generator, so the terminal status it owes
-        // is the modelled failure, carrying the reason and publishing no asset — never a
-        // success with a download URL nothing serves.
+        // The run generated the project for every configuration above, so the status it
+        // earned is the success — and a success is reported with the artifact that run
+        // published and the packages the generated code needs.
         assert_eq!(
-            status, FAILED,
-            "case {case:?}: a job whose code generation run was never performed must end \
-             {FAILED:?}, got {status:?}"
-        );
-        let reason = settled.body["statusMessage"].as_str();
-        assert!(
-            reason.is_some_and(|text| !text.is_empty()),
-            "case {case:?}: a {FAILED:?} job says why it failed, got {:?}",
+            status, SUCCEEDED,
+            "case {case:?}: a job whose code generation run generated the project must end \
+             {SUCCEEDED:?}, got {status:?} with {:?}",
             settled.body["statusMessage"]
         );
+        let download_url = settled.body["asset"]["downloadUrl"].as_str();
         assert!(
-            settled.body.get("asset").is_none(),
-            "case {case:?}: a {FAILED:?} job published no asset, got {:?}",
+            download_url.is_some_and(|url| !url.is_empty()),
+            "case {case:?}: a {SUCCEEDED:?} job publishes the asset its run produced, got {:?}",
             settled.body["asset"]
+        );
+        assert!(
+            settled.body["dependencies"]
+                .as_array()
+                .is_some_and(|packages| !packages.is_empty()),
+            "case {case:?}: a {SUCCEEDED:?} job reports the packages the generated project \
+             needs, got {:?}",
+            settled.body["dependencies"]
+        );
+        let reported = settled.body["statusMessage"].as_str();
+        assert!(
+            reported.is_some_and(|text| !text.is_empty()),
+            "case {case:?}: a settled job says what its run did, got {:?}",
+            settled.body["statusMessage"]
         );
 
         // Reading a settled job changes nothing: the status a reader sees is the one the
@@ -608,6 +587,50 @@ async fn a_codegen_job_reaches_a_terminal_status_the_clock_owes() {
             "case {case:?}: a second read must report the same record, got {:?} against {:?}",
             again.body, settled.body
         );
+    }
+}
+
+/// Poll one job until the clock has made its terminal status due, and answer the first
+/// reading that carries one.
+///
+/// The wait is for the CONDITION rather than for a span: while the job is still running
+/// every answer must be the transient status carrying the stamps the start left, which is
+/// what shows that polling a job neither advances it nor dates it.
+async fn polled_until_terminal(
+    router: &MultiServiceRouter,
+    case: &str,
+    started: &Answer,
+    id: &str,
+) -> Answer {
+    let give_up_at = std::time::Instant::now() + WAIT_FOR_A_TERMINAL_STATUS;
+    loop {
+        let polled = get(router, id).await;
+        assert_eq!(
+            polled.status, 200,
+            "case {case:?}: GetCodegenJob must answer 200, got {} with {:?}",
+            polled.status, polled.body
+        );
+        let status = polled.job_status();
+        if TERMINAL_STATUSES.contains(&status.as_str()) {
+            return polled;
+        }
+        assert_eq!(
+            status, IN_PROGRESS,
+            "case {case:?}: a job the clock has not settled must report {IN_PROGRESS:?}, \
+             got {status:?}"
+        );
+        assert_eq!(
+            polled.body["modifiedAt"], started.body["modifiedAt"],
+            "case {case:?}: a poll before the due instant must not move modifiedAt, got {:?} \
+             against {:?}",
+            polled.body["modifiedAt"], started.body["modifiedAt"]
+        );
+        assert!(
+            std::time::Instant::now() < give_up_at,
+            "case {case:?}: job {id} must reach one of {TERMINAL_STATUSES:?} within \
+             {WAIT_FOR_A_TERMINAL_STATUS:?}, and still reports {status:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_EVERY).await;
     }
 }
 

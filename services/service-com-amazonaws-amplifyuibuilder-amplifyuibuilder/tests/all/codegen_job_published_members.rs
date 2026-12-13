@@ -14,13 +14,13 @@
 //! exactly what it carries, down to the optional members of `CodegenJobAsset` and
 //! `CodegenDependency`.
 //!
-//! This emulator runs no Amplify UI code generator, so no job it starts ever publishes an
-//! artifact — `codegen_job_lifecycle.rs` pins that outcome end to end, and every case here
-//! re-checks it for the job it starts. What a record that DOES carry a published outcome
-//! reports is the projection's own rule, and it is asserted by writing that outcome onto
-//! the stored record — this service's own store — and then reading the job back over HTTP,
-//! through both readers of a job: `GetCodegenJob`, and the `StartCodegenJob` a replayed
-//! `clientToken` answers from the same record.
+//! A job this emulator starts is still running when the start answers, so it publishes
+//! neither member yet — `codegen_job_run.rs` pins what its RUN then publishes, end to end.
+//! What a record that carries a published outcome reports is the projection's own rule,
+//! and it is asserted by writing that outcome onto the stored record — this service's own
+//! store — and then reading the job back over HTTP, through both readers of a job:
+//! `GetCodegenJob`, and the `StartCodegenJob` a replayed `clientToken` answers from the
+//! same record.
 
 use std::sync::Arc;
 
@@ -143,7 +143,9 @@ async fn get(router: &MultiServiceRouter, id: &str) -> Answer {
 
 /// Write onto the stored record what a code generation run would have published, so the
 /// projection has a record to read these two members from. Nothing else about the record
-/// is touched.
+/// is touched, except that the record is taken out of the CLOCK's hands: the transition it
+/// still owed would run the generator and publish that run's own outcome over this write,
+/// so what the readers below report is exactly what this function left.
 fn publish(
     probed: &Probed,
     case: &str,
@@ -159,6 +161,7 @@ fn publish(
         .unwrap_or_else(|| panic!("case {case:?}: the store holds codegen job {id}"));
     job.asset = asset;
     job.dependencies = dependencies;
+    job.next_status_due = None;
 }
 
 /// One dependency, spelled through the members
@@ -193,7 +196,7 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            what: "nothing published, as a job of this emulator is left",
+            what: "nothing published, as a job still running is left",
             asset: None,
             dependencies: None,
             reported_asset: Value::Null,
@@ -285,13 +288,13 @@ async fn a_reported_codegen_job_publishes_what_its_record_holds() {
             "case {what:?}: StartCodegenJob must answer 200, got {} and {:?}",
             started.status, started.body
         );
-        // The job this emulator starts has run nothing, so it publishes neither member —
-        // whatever the case goes on to write onto its record.
+        // The job this emulator starts is still running when the start answers, so it has
+        // published neither member — whatever the case goes on to write onto its record.
         for member in ["asset", "dependencies"] {
             assert_eq!(
                 started.member(member),
                 Value::Null,
-                "case {what:?}: a job whose run was never performed reports no {member}, got {:?}",
+                "case {what:?}: a job whose run has not ended reports no {member}, got {:?}",
                 started.member(member)
             );
         }

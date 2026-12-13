@@ -4,10 +4,11 @@
 //!
 //! Starts a code generation job for one Amplify app environment: the job is minted with
 //! the configuration the request supplied, reported `in_progress`, and moved to its
-//! terminal status by the CLOCK — see [`crate::state::StoredCodegenJob`]. The code
-//! generation RUN itself is not performed by this emulator, so the job settles into the
-//! modelled failure status carrying [`crate::state::CODEGEN_JOB_NOT_RUN`] as its reason
-//! rather than reporting an artifact nothing produced.
+//! terminal status by the CLOCK — see [`crate::state::StoredCodegenJob`]. Materialising
+//! that transition is what RUNS the code generation over the app environment addressed,
+//! so the status the job reaches, the artifact it publishes and the dependency packages
+//! it reports are that run's own outcome
+//! (`crate::state::ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::settle_codegen_jobs`).
 //!
 //! ## Shape of an operation
 //!
@@ -146,7 +147,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(StartCodegenJobErrorModeled::InternalServerException(
                 InternalServerException {
@@ -170,8 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Report what the clock has already made due before answering, so the job a
         // replayed token names carries the status it is owed rather than the one it
-        // was started with.
-        store.settle_codegen_jobs(now);
+        // was started with. Materialising such a transition RUNS that job's code
+        // generation, which publishes the generated project at an address of this
+        // emulator, so the settle is handed this request's own signer.
+        store.settle_codegen_jobs(now, &crate::state::ArtifactAddress::of(ctx));
 
         // `clientToken` is an `@idempotencyToken` — "the idempotency token used to
         // ensure that the code generation job request completes only once" — so the
@@ -227,20 +229,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::CODEGEN_JOB_IN_PROGRESS.to_string(),
             status_message: None,
             // What a code generation RUN publishes: the location its artifact is
-            // downloaded from, and the packages it found the generated code needs.
-            // Starting the job is not running it, so a job this call mints has
-            // published neither; this emulator performs no run at all (see
-            // [`crate::state::CODEGEN_JOB_NOT_RUN`]), so nothing fills them later
-            // either — rather than a URL nothing serves or a dependency list
-            // nothing computed.
+            // downloaded from, the packages it found the generated code needs, and
+            // the archive that address leads to. Starting the job is not running it,
+            // so a job this call mints has published none of them; the run happens
+            // when the clock makes the job's transition due
+            // (`crate::state::ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::settle_codegen_jobs`).
             asset: None,
             dependencies: None,
+            artifact: None,
             created_at: now,
             modified_at: now,
-            next_status_due: Some((
-                now + crate::state::CODEGEN_JOB_TRANSITION_DELAY,
-                crate::state::CODEGEN_JOB_FAILED,
-            )),
+            // The clock owes this job its terminal status a span from now. WHICH
+            // status it reaches is its run's own outcome, decided when that
+            // transition is materialised.
+            next_status_due: Some(now + crate::state::CODEGEN_JOB_TRANSITION_DELAY),
             cursor,
         };
 

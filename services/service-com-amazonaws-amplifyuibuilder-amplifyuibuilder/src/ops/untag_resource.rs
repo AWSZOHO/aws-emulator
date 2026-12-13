@@ -152,7 +152,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UntagResourceErrorModeled::InternalServerException(
                 InternalServerException {
@@ -171,10 +170,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was already due at the instant it owned the store.
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
+        // Materialising a codegen job's owed transition RUNS its code generation, which
+        // publishes the generated project at an address of this emulator, so the settle
+        // is handed this request's own signer.
+        let address = crate::state::ArtifactAddress::of(ctx);
         let removed = crate::state::with_resource_tags_mut(
             &mut store,
             &input.resource_arn,
             now,
+            &address,
             |tags| {
                 for key in &input.tag_keys {
                     tags.remove(key);

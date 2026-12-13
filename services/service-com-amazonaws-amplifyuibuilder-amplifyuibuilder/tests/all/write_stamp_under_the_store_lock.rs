@@ -301,7 +301,7 @@ fn stored_stamps(emulator: &Emulator, case: &str, kind: Kind, id: &str) -> Store
             Stored {
                 created_at: job.created_at,
                 modified_at: job.modified_at,
-                next_status_due: job.next_status_due.map(|(due, _)| due),
+                next_status_due: job.next_status_due,
             }
         }
     }

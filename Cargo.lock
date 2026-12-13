@@ -11301,11 +11301,13 @@ dependencies = [
  "hex",
  "http",
  "percent-encoding",
+ "semver",
  "serde_json",
  "service-common",
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "zip",
 ]
 
 [[package]]

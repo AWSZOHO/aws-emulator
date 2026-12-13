@@ -47,7 +47,10 @@
 //!   and returns it from this seam rather than returning `None`, only so that it, too,
 //!   is finished through [`front_door`]: a response that named no operation declares
 //!   the same media type and carries the same kind of validator as one that did. See
-//!   the inline note on that method.
+//!   the inline note on that method. It also answers for the one plane this service
+//!   serves outside the model — the artifact a settled codegen job published, claimed
+//!   through `override_operation` (see [`codegen_artifacts`]) — when a request to such an
+//!   address is not the presigned read that plane serves.
 //! - `override_framework_error` — how this service words a transport-level
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
 //!   body). The default returns `None`, keeping the entry's protocol-correct
@@ -63,6 +66,7 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod codegen_artifacts;
 pub mod front_door;
 pub mod request_validation;
 pub mod untyped_errors;
@@ -88,6 +92,10 @@ const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The route serving the ARTIFACT a settled codegen job published. Claimed through
+    /// [`Service::override_operation`], which hands it the requests it claims (see
+    /// [`codegen_artifacts`]), and built once because that seam returns a borrow of it.
+    codegen_artifacts: codegen_artifacts::CodegenArtifactRoute<Eng>,
     /// The wrapper `override_operation` hands back for every routable request,
     /// built once because that seam returns a reference to it. It holds the same
     /// modelled operations the generated table holds, each served behind the layer that
@@ -103,6 +111,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             untyped: untyped_errors::UntypedErrorOperation::new(request_validation::table(&engine)),
+            codegen_artifacts: codegen_artifacts::CodegenArtifactRoute::new(Arc::clone(&engine)),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -117,6 +126,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
+        // A request that FOLLOWS the address a settled codegen job published is claimed by
+        // this service: the address is presigned, so the request carries no `Authorization`
+        // header for the route key to be read from, and its path binds no modelled
+        // operation, so nothing modelled is diverted here. Whether it is SERVED — the
+        // presigned presentation, the method, and whether the address names an artifact
+        // this store holds — is decided after the framework has verified the signature
+        // (see [`codegen_artifacts`]).
+        if crate::state::parse_codegen_artifact_path(parts.uri.path()).is_some() {
+            return true;
+        }
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
@@ -130,6 +149,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The DOWNLOAD of the artifact a settled codegen job published, which the generated
+        // table cannot serve: the model binds no operation to that path, because the
+        // artifact is what a `CodegenJobAsset` member points at rather than an API call.
+        // Claimed here so that the framework's own request authentication verifies the
+        // presigned signature of the address before the route runs (see
+        // [`codegen_artifacts`]).
+        if self
+            .codegen_artifacts
+            .claims(req, self.entry.identity().signing_name())
+            .is_some()
+        {
+            return Some(&self.codegen_artifacts as &dyn ErasedOperation);
+        }
         // Every routable request is served through the wrapper: it runs the
         // operation its own routing key names, served behind the layer that validates
         // the request's BODY against that operation's input schema
@@ -204,6 +236,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // than by returning `None` only so that it, too, leaves through this
         // service's front door — the media type and the `ETag` AWS's fronting layer
         // puts on every response it serves, including one that named no operation.
+        // A request to an artifact address this route declined — a method other than the
+        // read of a document, or a read stating no presigned authorization for the
+        // location — is exactly this case by construction, so the plane answers for its
+        // own addresses rather than leaving the modelled routing failure to speak for
+        // them.
+        if crate::state::parse_codegen_artifact_path(::service_common::request_path(req.uri()))
+            .is_some()
+        {
+            return Some(codegen_artifacts::declined(req));
+        }
         Some(front_door::served(self.entry.routing_error_response(req)))
     }
 

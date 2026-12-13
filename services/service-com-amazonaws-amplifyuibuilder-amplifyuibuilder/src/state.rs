@@ -25,6 +25,14 @@
 //! which each codegen handler calls first: a read reports what the clock has
 //! already made due and never advances a job because it was polled.
 //!
+//! Materialising that transition is what RUNS the code generator: the app
+//! environment the job addresses is rendered into project sources
+//! ([`codegen_sources`]), the sources are archived and published at an address of
+//! this emulator, and the job reaches the status its run earned — see
+//! [`codegen_artifact`], which holds the outcome a settle writes onto the record.
+//! A job's own `asset`, `dependencies` and `statusMessage` are that outcome, read
+//! off the record like every other reported member.
+//!
 //! Every handler that stamps a record — and every one that settles what the
 //! clock has made due — reads the clock AFTER taking the store lock, never
 //! before it. The instant a record keeps is then the instant observed while its
@@ -119,6 +127,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
+
+mod codegen_artifact;
+mod codegen_sources;
+
+pub use codegen_artifact::*;
 
 use crate::ops::types::{
     CodegenDependency, CodegenFeatureFlags, CodegenJob, CodegenJobAsset,
@@ -298,17 +311,6 @@ pub const CODEGEN_JOB_TERMINAL_STATUSES: &[&str] = &[CODEGEN_JOB_FAILED, CODEGEN
 /// reading the job straight after starting it still observes `in_progress`.
 /// Nothing sleeps for it: the due instant is stored and compared to the clock.
 pub const CODEGEN_JOB_TRANSITION_DELAY: Duration = Duration::from_millis(500);
-
-/// Why a codegen job this emulator accepts ends `failed`.
-///
-/// `StartCodegenJob` starts a RUN of the Amplify UI code generator, which renders
-/// the app's components, forms and themes into React sources and publishes them
-/// as the artifact `CodegenJob$asset.downloadUrl` points at. This emulator has no
-/// such generator and no artifact store to serve a download from, so the run is
-/// not performed: the job reaches the service's modelled failure status carrying
-/// this reason, rather than reporting a success nothing computed.
-pub const CODEGEN_JOB_NOT_RUN: &str = "this emulator does not run the Amplify UI code generator, \
-     so no code was generated and no asset was published for this job";
 
 /// How many codegen jobs the store holds before `StartCodegenJob` refuses.
 ///
@@ -581,19 +583,25 @@ pub struct StoredCodegenJob {
     /// Both are held HERE because the response reports both, so the record stays
     /// the one place a reported member is read from. A job publishes what its own
     /// run published and nothing else: neither is filled while the job is still
-    /// running, and this emulator performs no run at all (see
-    /// [`CODEGEN_JOB_NOT_RUN`]), so a job it settles publishes neither.
+    /// running, and a run the generator reported errors from publishes neither
+    /// (see [`codegen_artifact`]).
     pub asset: Option<CodegenJobAsset>,
     /// The other half of what the run published — see [`StoredCodegenJob::asset`].
     pub dependencies: Option<Vec<CodegenDependency>>,
+    /// The archive the run produced, held so that the address
+    /// [`StoredCodegenJob::asset`] reports leads to the very bytes that run
+    /// generated. `None` for a job whose run published no artifact.
+    pub artifact: Option<CodegenArtifact>,
     pub created_at: SystemTime,
     /// When the job last changed. Starting it is the change that first set it, so
     /// it begins at [`StoredCodegenJob::created_at`] and moves to the instant the
     /// status transition below was due.
     pub modified_at: SystemTime,
-    /// The status the clock owes this job, and the instant it is owed from.
-    /// `None` for a job in a terminal status, which owes nothing further.
-    pub next_status_due: Option<(SystemTime, &'static str)>,
+    /// The instant the clock owes this job its terminal status from. WHICH status
+    /// it reaches is the run's own outcome, decided when the transition is
+    /// materialised ([`codegen_artifact`]). `None` for a job in a terminal status,
+    /// which owes nothing further.
+    pub next_status_due: Option<SystemTime>,
     /// The position this job holds in its environment's start order.
     ///
     /// It is what a `ListCodegenJobs` page token indexes into: drawn from the
@@ -610,24 +618,24 @@ impl StoredCodegenJob {
         CODEGEN_JOB_TERMINAL_STATUSES.contains(&self.status.as_str())
     }
 
-    /// Apply the owed status transition when the clock has already made it due.
+    /// Write the outcome of this job's code generation run onto the record.
     ///
-    /// Only a change that was owed at `now` whether or not anybody called is
-    /// applied here, so calling this from a reporting operation does not move a
-    /// job the clock has not moved yet.
-    fn settle(&mut self, now: SystemTime) {
-        let Some((due, next)) = self.next_status_due else {
+    /// Called only for a job whose transition the clock had ALREADY made due (see
+    /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::settle_codegen_jobs`]),
+    /// so a reporting operation never moves a job the clock has not moved yet.
+    /// Everything the run decided — the status, the
+    /// message reporting it, the artifact and its address, the dependency list —
+    /// is written together, so a reported member and the record can never
+    /// disagree about what the run did.
+    fn settle(&mut self, published: PublishedRun) {
+        let Some(due) = self.next_status_due.take() else {
             return;
         };
-        if now < due {
-            return;
-        }
-        self.status = next.to_string();
-        // The reason is DERIVED from the status reached, so the two can never
-        // disagree: `failed` says why the run did not happen, and a job that
-        // reached any other status carries no failure reason.
-        self.status_message = (next == CODEGEN_JOB_FAILED).then(|| CODEGEN_JOB_NOT_RUN.to_string());
-        self.next_status_due = None;
+        self.status = published.status.to_string();
+        self.status_message = Some(published.status_message);
+        self.asset = published.asset;
+        self.dependencies = published.dependencies;
+        self.artifact = published.artifact;
         // The transition is the change, and it was due at `due` — not at the
         // instant somebody happened to read the job.
         self.modified_at = due;
@@ -1226,13 +1234,50 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         self.mint_unused_id(key, |store| &store.components, |component| &component.id)
     }
 
-    /// Materialise every codegen-job status transition the clock has already made
+    /// Materialise the codegen-job status transitions the clock has already made
     /// due. Call this FIRST in every codegen handler, including a read: it only
     /// applies a change that was owed at `now` whether or not anybody called.
-    pub fn settle_codegen_jobs(&mut self, now: SystemTime) {
-        for jobs in self.codegen_jobs.values_mut() {
-            for job in jobs.iter_mut() {
-                job.settle(now);
+    ///
+    /// Materialising one job's transition RUNS its code generation over the app
+    /// environment the job addresses, so the run reads the records as they stand
+    /// at this instant and the job publishes what it produced (see
+    /// [`codegen_artifact`]). `address` is what lets the run publish an address of
+    /// this emulator for the artifact; a handler builds one from its request
+    /// context.
+    ///
+    /// At most [`MAX_CODEGEN_RUNS_PER_CALL`] of them are materialised here, the
+    /// EARLIEST due first, which is what bounds the work one call can drive: a
+    /// caller can start every job the store holds inside one transition delay, so
+    /// without that cap one read would run the generator once per job. The clock
+    /// still owes every job left its transition, and the next call that reaches the
+    /// store materialises the next few.
+    pub fn settle_codegen_jobs(&mut self, now: SystemTime, address: &ArtifactAddress) {
+        // Which jobs the clock has already moved is settled first: the run then
+        // reads the whole store, which it cannot do while a job is held mutably.
+        // The earliest due is taken first — and, among jobs owed from the same
+        // instant, the one started first — so which jobs a call materialises is
+        // the store's own order rather than a hash map's.
+        let mut due: Vec<(SystemTime, u64, EnvironmentKey, String)> = self
+            .codegen_jobs
+            .iter()
+            .flat_map(|(key, jobs)| {
+                jobs.iter().filter_map(|job| {
+                    job.next_status_due
+                        .filter(|owed| now >= *owed)
+                        .map(|owed| (owed, job.cursor, key.clone(), job.id.clone()))
+                })
+            })
+            .collect();
+        due.sort_unstable_by_key(|owed| (owed.0, owed.1));
+        due.truncate(MAX_CODEGEN_RUNS_PER_CALL);
+        for (_, _, (app_id, environment_name), id) in due {
+            let Some(job) = self.codegen_job(&app_id, &environment_name, &id) else {
+                continue;
+            };
+            let job = job.clone();
+            let published = self.published_codegen_run(&job, address);
+            if let Some(job) = self.codegen_job_mut(&app_id, &environment_name, &id) {
+                job.settle(published);
             }
         }
     }
@@ -2868,11 +2913,12 @@ fn classify_tagged_miss(
 fn settle_tagged_records(
     state: &mut ComAmazonawsAmplifyuibuilderAmplifyuibuilderState,
     now: SystemTime,
+    address: &ArtifactAddress,
 ) {
     // The codegen job is the only record kind of this service the clock owes a
     // status transition — a component, a form and a theme owe none — so settling
     // the jobs settles everything a tagging call can reach.
-    state.settle_codegen_jobs(now);
+    state.settle_codegen_jobs(now, address);
 }
 
 /// The tags the resource `arn` names carries, or — when this store holds no such
@@ -2891,8 +2937,9 @@ pub fn resource_tags(
     state: &mut ComAmazonawsAmplifyuibuilderAmplifyuibuilderState,
     arn: &str,
     now: SystemTime,
+    address: &ArtifactAddress,
 ) -> Result<HashMap<String, String>, IdMiss> {
-    settle_tagged_records(state, now);
+    settle_tagged_records(state, now, address);
     let Some(resource) = parse_resource_arn(arn) else {
         return Err(IdMiss::Absent);
     };
@@ -2931,9 +2978,10 @@ pub fn with_resource_tags_mut<R>(
     state: &mut ComAmazonawsAmplifyuibuilderAmplifyuibuilderState,
     arn: &str,
     now: SystemTime,
+    address: &ArtifactAddress,
     change: impl FnOnce(&mut HashMap<String, String>) -> R,
 ) -> Result<R, IdMiss> {
-    settle_tagged_records(state, now);
+    settle_tagged_records(state, now, address);
     let Some(resource) = parse_resource_arn(arn) else {
         return Err(IdMiss::Absent);
     };

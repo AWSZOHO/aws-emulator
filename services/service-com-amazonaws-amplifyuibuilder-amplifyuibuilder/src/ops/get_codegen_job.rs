@@ -150,7 +150,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetCodegenJobErrorModeled::InternalServerException(
                 InternalServerException {
@@ -164,8 +163,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // The only write a read performs: it applies the transition the clock already
-        // owed at this instant, which was owed whether or not anybody called.
-        store.settle_codegen_jobs(::std::time::SystemTime::now());
+        // owed at this instant, which was owed whether or not anybody called. Applying
+        // it RUNS the job's code generation, which publishes the generated project at an
+        // address of this emulator, so the settle is handed this request's own signer.
+        store.settle_codegen_jobs(
+            ::std::time::SystemTime::now(),
+            &crate::state::ArtifactAddress::of(ctx),
+        );
 
         let Some(job) = store.codegen_job(&input.app_id, &input.environment_name, &input.id) else {
             // Two different failures, told apart by where the id resolves — the same

@@ -30,6 +30,12 @@ tracing = { workspace = true }
 # `state::mint_component_id`.
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The archive a codegen job's run publishes as its artifact: see
+# `state::codegen_artifact`.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# Whether a dependency version a codegen job reports is a semantic-versioning
+# requirement (`CodegenDependency$isSemVer`): see `state::codegen_artifact`.
+semver = "1"
 
 [dev-dependencies]
 # Declares one suite module per `tests/all/<name>.rs` for the `tests/all/main.rs` target.

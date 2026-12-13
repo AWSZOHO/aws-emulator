@@ -169,8 +169,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taken, as every settling handler of this service reads it.
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
-        let tags =
-            crate::state::resource_tags(&mut store, &input.resource_arn, now).map_err(|miss| {
+        // Materialising a codegen job's owed transition RUNS its code generation, which
+        // publishes the generated project at an address of this emulator, so the settle
+        // is handed this request's own signer.
+        let address = crate::state::ArtifactAddress::of(ctx);
+        let tags = crate::state::resource_tags(&mut store, &input.resource_arn, now, &address)
+            .map_err(|miss| {
                 // An ARN carries the (appId, environmentName, id) triple this store keys
                 // every resource by, so the miss is classified exactly as the resource's
                 // own reader classifies it; what is this operation's own is which error

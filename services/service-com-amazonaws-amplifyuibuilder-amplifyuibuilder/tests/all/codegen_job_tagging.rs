@@ -752,10 +752,12 @@ fn make_the_transition_due(probed: &Probed, case: &str, id: &str) {
     let job = store
         .codegen_job_mut(APP_ID, ENVIRONMENT, id)
         .unwrap_or_else(|| panic!("case {case:?}: the store holds codegen job {id}"));
-    let (_, next) = job.next_status_due.unwrap_or_else(|| {
-        panic!("case {case:?}: a started job owes a transition, got {:?}", job.status)
-    });
-    job.next_status_due = Some((SystemTime::now() - PAST_THE_DUE_INSTANT, next));
+    assert!(
+        job.next_status_due.is_some(),
+        "case {case:?}: a started job owes a transition, got {:?}",
+        job.status
+    );
+    job.next_status_due = Some(SystemTime::now() - PAST_THE_DUE_INSTANT);
 }
 
 /// The job's record as the store holds it. Reading it here settles nothing, which is what
@@ -771,7 +773,7 @@ fn stored_job(probed: &Probed, case: &str, environment: &str, id: &str) -> Store
         status: job.status.clone(),
         created_at: job.created_at,
         modified_at: job.modified_at,
-        next_status_due: job.next_status_due.map(|(due, _)| due),
+        next_status_due: job.next_status_due,
     }
 }
 
