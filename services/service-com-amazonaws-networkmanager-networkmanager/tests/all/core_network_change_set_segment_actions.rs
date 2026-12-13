@@ -105,8 +105,8 @@ fn create_route(segment: &str, prefixes: &[&str], destinations: &[&str]) -> Valu
 
 /// The values a change reports for the segment `name` at `location`: its name and that edge
 /// location, plus the segments its routes are shared with and the service insertion actions
-/// acting on it where the document declares any (`[]` stands for "none", which the change
-/// leaves absent rather than reporting as an empty list).
+/// acting on it — both reported as lists whether or not the document declares any, so `[]`
+/// stands for "none" rather than for an absent member.
 ///
 /// Each `insertions` entry is an action name beside the groups it names, which the change
 /// reports through `ServiceInsertionAction$Action` and `Via$NetworkFunctionGroups`
@@ -118,27 +118,28 @@ fn segment_values(
     insertions: &[(&str, &[&str])],
 ) -> Value {
     let mut values = json!({ "SegmentName": name, "EdgeLocations": [location] });
-    if !shared.is_empty() {
-        values["SharedSegments"] = json!(shared);
-    }
-    if !insertions.is_empty() {
-        values["ServiceInsertionActions"] = json!(insertions
-            .iter()
-            .map(|(action, groups)| json!({
-                "Action": action,
-                "NetworkFunctionGroups": groups,
-            }))
-            .collect::<Vec<Value>>());
-    }
+    values["SharedSegments"] = json!(shared);
+    values["ServiceInsertionActions"] = json!(insertions
+        .iter()
+        .map(|(action, groups)| json!({
+            "Action": action,
+            "NetworkFunctionGroups": groups,
+        }))
+        .collect::<Vec<Value>>());
     values
 }
+
+/// What a row of the table below writes where it expects the CORE NETWORK the change
+/// belongs to: the id is minted per case, so [`summary`] substitutes this for the id it
+/// finds and leaves any other value as reported.
+const CORE_NETWORK: &str = "{the core network}";
 
 /// The change one version makes to the segment `name` at `location`.
 fn segment_change(action: &str, location: &str, name: &str, previous: Value, new: Value) -> Value {
     let mut change = json!({
         "Type": "CORE_NETWORK_SEGMENT",
         "Action": action,
-        "Identifier": name,
+        "Identifier": CORE_NETWORK,
         "IdentifierPath": format!("CORE_NETWORK_SEGMENT/{location}/{name}"),
     });
     if action != "ADD" {
@@ -165,7 +166,7 @@ fn route_change(action: &str, segment: &str, prefix: &str, destination: &str) ->
     let mut change = json!({
         "Type": "ATTACHMENT_ROUTE_STATIC",
         "Action": action,
-        "Identifier": prefix,
+        "Identifier": CORE_NETWORK,
         "IdentifierPath":
             format!("ATTACHMENT_ROUTE_STATIC/{segment}/{prefix}/{destination}"),
     });
@@ -221,11 +222,19 @@ fn values_summary(values: &Value) -> Value {
 }
 
 /// One reported change, reduced to the members this suite asserts on.
-fn summary(change: &Value) -> Value {
+fn summary(change: &Value, core_network_id: &str) -> Value {
     let mut picked = Map::new();
     for key in ["Type", "Action", "Identifier", "IdentifierPath"] {
         if !change[key].is_null() {
-            picked.insert(key.to_string(), change[key].clone());
+            // Every change reports the core network it belongs to, whose id is minted per
+            // case: it reads back as [`CORE_NETWORK`] so a row can state it, and any other
+            // value is left as reported.
+            let held = if key == "Identifier" && change[key] == json!(core_network_id) {
+                json!(CORE_NETWORK)
+            } else {
+                change[key].clone()
+            };
+            picked.insert(key.to_string(), held);
         }
     }
     for side in ["PreviousValues", "NewValues"] {
@@ -260,7 +269,7 @@ async fn change_set(
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: no CoreNetworkChanges array in {body}"))
         .iter()
-        .map(summary)
+        .map(|change| summary(change, core_network_id))
         .collect()
 }
 
@@ -625,8 +634,10 @@ async fn a_version_differing_in_its_segment_actions_reports_what_it_changes() {
             case.name
         );
 
-        // The change events of that version describe the SAME objects: one event per change,
-        // in the same order.
+        // Those changes are STAGED: nothing has executed this version's change set, so it
+        // has no change EVENTS yet — an event is the record of an execution. The events of
+        // an executed change set are the `crate::core_network_change_events` suite's own
+        // subject.
         let (status, events) = emulator
             .get(&format!(
                 "/core-networks/{core_network_id}/core-network-change-events/{version_id}"
@@ -643,14 +654,10 @@ async fn a_version_differing_in_its_segment_actions_reports_what_it_changes() {
             .iter()
             .map(|event| event["IdentifierPath"].clone())
             .collect();
-        let expected: Vec<Value> = case
-            .changes
-            .iter()
-            .map(|change| change["IdentifierPath"].clone())
-            .collect();
         assert_eq!(
-            paths, expected,
-            "case {:?}: expected one event per change, got {paths:?}",
+            paths,
+            Vec::<Value>::new(),
+            "case {:?}: a change set nothing executed has no events, got {paths:?}",
             case.name
         );
     }

@@ -593,3 +593,332 @@ async fn a_global_network_that_is_not_stored_is_refused_on_every_registration_op
         );
     }
 }
+
+/// The Region the gateway below is created in, which is the Region its ARN names and the one
+/// the inventory reports for it.
+const GATEWAY_REGION: &str = "us-west-2";
+
+/// The EC2 API version a client sends in an ec2Query body.
+const EC2_API_VERSION: &str = "2016-11-15";
+
+/// The resource type the inventory lists a registered transit gateway under, from the
+/// enumeration in `GetNetworkResourcesRequest$ResourceType`'s own documentation.
+const TRANSIT_GATEWAY_TYPE: &str = "transit-gateway";
+
+/// Amazon EC2 and this service over ONE shared engine, as `router/src/lib.rs` mounts them —
+/// so the inventory's in-process hop into EC2 reaches this very EC2 store.
+///
+/// The gateway a registration names is EC2's resource, so the service that OWNS it is
+/// mounted beside this one here, exactly as the EC2 crate's own suites mount the services
+/// that own what its handlers reach for.
+fn emulator_with_ec2() -> ::smithy_server_runtime::MultiServiceRouter {
+    let engine: ::std::sync::Arc<engine::InMemoryEngine> =
+        ::std::sync::Arc::new(engine::InMemoryEngine::new());
+    let mut router = ::smithy_server_runtime::MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+        ::std::sync::Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_networkmanager_networkmanager::EmulatedService::new(
+            ::std::sync::Arc::clone(&engine),
+        ),
+    );
+    router
+}
+
+/// One raw request through `router`, answered with the status and the body as text.
+///
+/// `service` is the signing name the `Authorization` header is scoped to, which is what
+/// routes the request to the service that serves it.
+async fn call(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    method: &str,
+    service: &str,
+    uri: &str,
+    content_type: &str,
+    body: Vec<u8>,
+) -> (u16, String) {
+    let request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", format!("{service}.{GATEWAY_REGION}.amazonaws.com"))
+        .header("content-type", content_type)
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{GATEWAY_REGION}/{service}/aws4_request, \
+                 SignedHeaders=host, Signature=abc"
+            ),
+        )
+        .body(bytes::Bytes::from(body))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (
+        status,
+        String::from_utf8_lossy(response.into_body().as_ref()).to_string(),
+    )
+}
+
+/// The text of the first `<name>` element of an ec2Query answer, which is how this suite
+/// reads an id or an ARN out of one.
+fn element(body: &str, name: &str) -> String {
+    body.split(&format!("<{name}>"))
+        .nth(1)
+        .and_then(|tail| tail.split(&format!("</{name}>")).next())
+        .unwrap_or_else(|| panic!("expected a <{name}> element in {body}"))
+        .to_string()
+}
+
+/// One Network Manager call through `router`, answered with the parsed JSON body.
+async fn networkmanager(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let payload = body.map_or_else(Vec::new, |value| {
+        serde_json::to_vec(&value).expect("the request body must serialize")
+    });
+    let (status, text) = call(
+        router,
+        method,
+        "networkmanager",
+        uri,
+        "application/json",
+        payload,
+    )
+    .await;
+    let parsed = if text.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap_or(Value::String(text))
+    };
+    (status, parsed)
+}
+
+/// The `NetworkResources` the inventory of `global_network_id` reports for the gateways
+/// reached through `gateway_arn`.
+async fn gateway_resources(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+    gateway_arn: &str,
+) -> Vec<Value> {
+    let (status, body) = networkmanager(
+        router,
+        "GET",
+        &format!(
+            "/global-networks/{global_network_id}/network-resources\
+             ?resourceType={TRANSIT_GATEWAY_TYPE}&registeredGatewayArn={}",
+            escape(gateway_arn)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetNetworkResources expected 200, got {status} with {body}"
+    );
+    body["NetworkResources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no NetworkResources array in {body}"))
+        .clone()
+}
+
+/// Look again until the inventory holds `wanted` resources for `gateway_arn`, answering
+/// them: the registration taking effect, and later going away, are both transitions the
+/// clock owes, so this waits for the CONDITION and never for a span.
+async fn resources_settle(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+    gateway_arn: &str,
+    wanted: usize,
+) -> Vec<Value> {
+    let started = ::std::time::Instant::now();
+    loop {
+        let held = gateway_resources(router, case, global_network_id, gateway_arn).await;
+        if held.len() == wanted {
+            return held;
+        }
+        assert!(
+            started.elapsed() < ::std::time::Duration::from_secs(60),
+            "case {case:?}: the inventory never held {wanted} resource(s) for {gateway_arn}, last read {held:?}"
+        );
+        tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_registered_transit_gateway_is_the_network_resource_amazon_ec2_holds() {
+    let router = emulator_with_ec2();
+
+    // Each row: the tags the gateway is created with, which the inventory reports as the
+    // resource's own tags — a gateway carrying some, and one carrying none.
+    for (case, tags) in [
+        (
+            "a gateway carrying tags",
+            vec![("Name", "oregon"), ("Tier", "edge")],
+        ),
+        ("a gateway carrying none", Vec::new()),
+    ] {
+        let mut created_with = format!("Action=CreateTransitGateway&Version={EC2_API_VERSION}");
+        if !tags.is_empty() {
+            created_with
+                .push_str(&format!("&TagSpecification.1.ResourceType={TRANSIT_GATEWAY_TYPE}"));
+            for (index, (key, value)) in tags.iter().enumerate() {
+                let position = index + 1;
+                created_with.push_str(&format!(
+                    "&TagSpecification.1.Tag.{position}.Key={key}\
+                     &TagSpecification.1.Tag.{position}.Value={value}"
+                ));
+            }
+        }
+        let (status, gateway) = call(
+            &router,
+            "POST",
+            "ec2",
+            "/",
+            "application/x-www-form-urlencoded",
+            created_with.into_bytes(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateTransitGateway expected 200, got {status} with {gateway}"
+        );
+        let gateway_id = element(&gateway, "transitGatewayId");
+        let gateway_arn = element(&gateway, "transitGatewayArn");
+        let owner = element(&gateway, "ownerId");
+
+        let (status, created) = networkmanager(
+            &router,
+            "POST",
+            "/global-networks",
+            Some(json!({ "Description": case })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateGlobalNetwork expected 200, got {status} with {created}"
+        );
+        let global_network_id = created["GlobalNetwork"]["GlobalNetworkId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no GlobalNetworkId in {created}"))
+            .to_string();
+
+        // Before the registration the gateway is none of this global network's business.
+        let before = gateway_resources(&router, case, &global_network_id, &gateway_arn).await;
+        assert!(
+            before.is_empty(),
+            "case {case:?}: an unregistered gateway is no resource of the global network, got {before:?}"
+        );
+
+        let (status, registered) = networkmanager(
+            &router,
+            "POST",
+            &format!("/global-networks/{global_network_id}/transit-gateway-registrations"),
+            Some(json!({ "TransitGatewayArn": gateway_arn })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: RegisterTransitGateway expected 200, got {status} with {registered}"
+        );
+
+        // Once the registration has taken effect the gateway is in the inventory, with every
+        // member taken from the record EC2 holds for it.
+        let reported =
+            resources_settle(&router, case, &global_network_id, &gateway_arn, 1).await;
+        let resource = reported[0].clone();
+        let expected_tags: Vec<Value> = tags
+            .iter()
+            .map(|(key, value)| json!({ "Key": key, "Value": value }))
+            .collect();
+        for (member, expected) in [
+            ("ResourceType", json!(TRANSIT_GATEWAY_TYPE)),
+            ("ResourceId", json!(gateway_id)),
+            ("ResourceArn", json!(gateway_arn)),
+            ("RegisteredGatewayArn", json!(gateway_arn)),
+            ("AccountId", json!(owner)),
+            ("AwsRegion", json!(GATEWAY_REGION)),
+            ("Tags", Value::Array(expected_tags)),
+        ] {
+            assert_eq!(
+                resource[member], expected,
+                "case {case:?}: expected {member} {expected}, got {resource}"
+            );
+        }
+        assert!(
+            resource["DefinitionTimestamp"]
+                .as_f64()
+                .is_some_and(|at| at > 0.0 && at.fract() == 0.0),
+            "case {case:?}: expected the whole-second instant the definition was read, got {resource}"
+        );
+
+        // The definition is EC2's own description of that gateway, so it names it and
+        // carries the options EC2 holds rather than anything this service made up.
+        let definition: Value = serde_json::from_str(
+            resource["Definition"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no Definition in {resource}")),
+        )
+        .unwrap_or_else(|_| panic!("case {case:?}: the Definition must be JSON, got {resource}"));
+        for (member, expected) in [
+            ("TransitGatewayId", json!(gateway_id)),
+            ("TransitGatewayArn", json!(gateway_arn)),
+        ] {
+            assert_eq!(
+                definition[member], expected,
+                "case {case:?}: the definition must describe the registered gateway, got {definition}"
+            );
+        }
+        assert!(
+            definition["Options"]["AmazonSideAsn"].is_number(),
+            "case {case:?}: the definition carries the gateway's options, got {definition}"
+        );
+
+        // The per-type count is taken over the same inventory, so it counts that gateway.
+        let (status, counts) = networkmanager(
+            &router,
+            "GET",
+            &format!("/global-networks/{global_network_id}/network-resource-count"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetNetworkResourceCounts expected 200, got {status} with {counts}"
+        );
+        assert!(
+            counts["NetworkResourceCounts"]
+                .as_array()
+                .is_some_and(|entries| entries
+                    .contains(&json!({ "ResourceType": TRANSIT_GATEWAY_TYPE, "Count": 1 }))),
+            "case {case:?}: expected the registered gateway counted once, got {counts}"
+        );
+
+        // The resources reached through a registration live exactly as long as it does.
+        let (status, removed) = networkmanager(
+            &router,
+            "DELETE",
+            &format!(
+                "/global-networks/{global_network_id}/transit-gateway-registrations/{}",
+                escape(&gateway_arn)
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DeregisterTransitGateway expected 200, got {status} with {removed}"
+        );
+        let after = resources_settle(&router, case, &global_network_id, &gateway_arn, 0).await;
+        assert!(
+            after.is_empty(),
+            "case {case:?}: a deregistered gateway leaves the inventory, got {after:?}"
+        );
+    }
+}

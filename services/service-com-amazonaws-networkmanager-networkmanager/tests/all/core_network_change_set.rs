@@ -12,8 +12,10 @@
 //! only the policy in force configured is `REMOVE`, one both configure differently is
 //! `MODIFY` carrying both sets of values, and one both configure the same way is no change;
 //! the first version of a core network was submitted against no policy, so its change set
-//! adds every object it configures. A policy version the core network does not hold is a
-//! 404, never an empty change set. These are the SAME changes `GetCoreNetworkChangeEvents`
+//! adds every object it configures. Every change reports the CORE NETWORK it belongs to as
+//! its `Identifier`, the scoped detail travelling in `IdentifierPath` alone. A policy
+//! version the core network does not hold is refused, never answered with an empty change
+//! set. These are the SAME changes `GetCoreNetworkChangeEvents`
 //! reports as the events of that version's execution.
 //!
 //! The table below spans that class: documents differing in how many edge locations they
@@ -26,7 +28,12 @@
 use serde_json::{json, Map, Value};
 
 use crate::core_network_lifecycle::create_core_network;
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator};
+
+/// What a row of the table below writes where it expects the CORE NETWORK the change
+/// belongs to: the id is minted per case, so [`summary`] substitutes this for the id it
+/// finds and leaves any other value as reported.
+const CORE_NETWORK: &str = "{the core network}";
 
 /// One row of the change-set table: a policy document and the change set its version
 /// describes.
@@ -68,7 +75,7 @@ fn change_set_cases() -> Vec<ChangeSetCase> {
                 {
                     "Type": "CORE_NETWORK_EDGE",
                     "Action": "ADD",
-                    "Identifier": "us-west-2",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_EDGE/us-west-2",
                     "NewValues": {
                         "EdgeLocations": ["us-west-2"],
@@ -79,7 +86,7 @@ fn change_set_cases() -> Vec<ChangeSetCase> {
                 {
                     "Type": "CORE_NETWORK_SEGMENT",
                     "Action": "ADD",
-                    "Identifier": "shared",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_SEGMENT/us-west-2/shared",
                     "NewValues": { "SegmentName": "shared", "EdgeLocations": ["us-west-2"] },
                 },
@@ -104,35 +111,43 @@ fn change_set_cases() -> Vec<ChangeSetCase> {
                 {
                     "Type": "CORE_NETWORK_EDGE",
                     "Action": "ADD",
-                    "Identifier": "eu-west-1",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_EDGE/eu-west-1",
-                    "NewValues": { "EdgeLocations": ["eu-west-1"], "Asn": 64513 },
+                    "NewValues": {
+                        "EdgeLocations": ["eu-west-1"],
+                        "Asn": 64513,
+                        "InsideCidrBlocks": [],
+                    },
                 },
                 {
                     "Type": "CORE_NETWORK_EDGE",
                     "Action": "ADD",
-                    "Identifier": "us-east-1",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_EDGE/us-east-1",
-                    "NewValues": { "EdgeLocations": ["us-east-1"], "Asn": 64512 },
+                    "NewValues": {
+                        "EdgeLocations": ["us-east-1"],
+                        "Asn": 64512,
+                        "InsideCidrBlocks": [],
+                    },
                 },
                 {
                     "Type": "CORE_NETWORK_SEGMENT",
                     "Action": "ADD",
-                    "Identifier": "dev",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_SEGMENT/eu-west-1/dev",
                     "NewValues": { "SegmentName": "dev", "EdgeLocations": ["eu-west-1"] },
                 },
                 {
                     "Type": "CORE_NETWORK_SEGMENT",
                     "Action": "ADD",
-                    "Identifier": "dev",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_SEGMENT/us-east-1/dev",
                     "NewValues": { "SegmentName": "dev", "EdgeLocations": ["us-east-1"] },
                 },
                 {
                     "Type": "CORE_NETWORK_SEGMENT",
                     "Action": "ADD",
-                    "Identifier": "prod",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_SEGMENT/us-east-1/prod",
                     "NewValues": { "SegmentName": "prod", "EdgeLocations": ["us-east-1"] },
                 },
@@ -153,21 +168,25 @@ fn change_set_cases() -> Vec<ChangeSetCase> {
                 {
                     "Type": "CORE_NETWORK_EDGE",
                     "Action": "ADD",
-                    "Identifier": "ap-south-1",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_EDGE/ap-south-1",
-                    "NewValues": { "EdgeLocations": ["ap-south-1"], "Asn": 64520 },
+                    "NewValues": {
+                        "EdgeLocations": ["ap-south-1"],
+                        "Asn": 64520,
+                        "InsideCidrBlocks": [],
+                    },
                 },
                 {
                     "Type": "CORE_NETWORK_SEGMENT",
                     "Action": "ADD",
-                    "Identifier": "core",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_SEGMENT/ap-south-1/core",
                     "NewValues": { "SegmentName": "core", "EdgeLocations": ["ap-south-1"] },
                 },
                 {
                     "Type": "NETWORK_FUNCTION_GROUP",
                     "Action": "ADD",
-                    "Identifier": "inspection",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "NETWORK_FUNCTION_GROUP/ap-south-1/inspection",
                     "NewValues": {
                         "NetworkFunctionGroupName": "inspection",
@@ -192,24 +211,33 @@ fn change_set_cases() -> Vec<ChangeSetCase> {
                 {
                     "Type": "CORE_NETWORK_EDGE",
                     "Action": "ADD",
-                    "Identifier": "ca-central-1",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_EDGE/ca-central-1",
-                    "NewValues": { "EdgeLocations": ["ca-central-1"], "Asn": 64512 },
+                    "NewValues": {
+                        "EdgeLocations": ["ca-central-1"],
+                        "Asn": 64512,
+                        "InsideCidrBlocks": [],
+                    },
                 },
                 {
                     "Type": "CORE_NETWORK_EDGE",
                     "Action": "ADD",
-                    "Identifier": "sa-east-1",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_EDGE/sa-east-1",
-                    "NewValues": { "EdgeLocations": ["sa-east-1"], "Asn": 64514 },
+                    "NewValues": {
+                        "EdgeLocations": ["sa-east-1"],
+                        "Asn": 64514,
+                        "InsideCidrBlocks": [],
+                    },
                 },
             ]),
         },
         ChangeSetCase {
             name: "a document that configures attachment policies",
             // The `attachment-policies` block configures no object of its own, so the
-            // change it makes names none: one change for the block, carrying neither an
-            // `Identifier` nor any values. The rule's own key names
+            // change it makes names none of a document's named entries: one change for the
+            // block, carrying the core network it belongs to as every change does and no
+            // values. The rule's own key names
             // (`rule-number`, `conditions`, `type`, `action`, `association-method`) are
             // the published policy schema's, as `crate::attachment_acceptance` spells them.
             document: json!({
@@ -229,19 +257,24 @@ fn change_set_cases() -> Vec<ChangeSetCase> {
                 {
                     "Type": "ATTACHMENT_POLICIES_CONFIGURATION",
                     "Action": "ADD",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "ATTACHMENT_POLICIES_CONFIGURATION",
                 },
                 {
                     "Type": "CORE_NETWORK_EDGE",
                     "Action": "ADD",
-                    "Identifier": "us-west-1",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_EDGE/us-west-1",
-                    "NewValues": { "EdgeLocations": ["us-west-1"], "Asn": 64512 },
+                    "NewValues": {
+                        "EdgeLocations": ["us-west-1"],
+                        "Asn": 64512,
+                        "InsideCidrBlocks": [],
+                    },
                 },
                 {
                     "Type": "CORE_NETWORK_SEGMENT",
                     "Action": "ADD",
-                    "Identifier": "shared",
+                    "Identifier": CORE_NETWORK,
                     "IdentifierPath": "CORE_NETWORK_SEGMENT/us-west-1/shared",
                     "NewValues": { "SegmentName": "shared", "EdgeLocations": ["us-west-1"] },
                 },
@@ -294,11 +327,20 @@ async fn core_network_with(emulator: &Emulator, case: &str, document: &Value) ->
 /// the policy in force gave the member it changes (`PreviousValues`) beside the ones the
 /// submitted policy gives it (`NewValues`). A member the change leaves absent is left out,
 /// so a row of the tables below spells only what the change carries.
-fn summary(change: &Value) -> Value {
+fn summary(change: &Value, core_network_id: &str) -> Value {
     let mut picked = Map::new();
     for key in ["Type", "Action", "Identifier", "IdentifierPath"] {
         if !change[key].is_null() {
-            picked.insert(key.to_string(), change[key].clone());
+            // The identifier a change reports is the core network the changed object
+            // belongs to, whose id is minted per case: it reads back as [`CORE_NETWORK`] so
+            // a row can state it, and any OTHER value is left as reported so a change
+            // keying itself by Region or by segment name fails the comparison.
+            let held = if key == "Identifier" && change[key] == json!(core_network_id) {
+                json!(CORE_NETWORK)
+            } else {
+                change[key].clone()
+            };
+            picked.insert(key.to_string(), held);
         }
     }
     for side in ["PreviousValues", "NewValues"] {
@@ -324,12 +366,12 @@ fn summary(change: &Value) -> Value {
 }
 
 /// The summaries of every change in a `GetCoreNetworkChangeSet` response.
-fn summaries(case: &str, body: &Value) -> Vec<Value> {
+fn summaries(case: &str, body: &Value, core_network_id: &str) -> Vec<Value> {
     body["CoreNetworkChanges"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: expected a CoreNetworkChanges array in {body}"))
         .iter()
-        .map(summary)
+        .map(|change| summary(change, core_network_id))
         .collect()
 }
 
@@ -346,7 +388,7 @@ async fn the_change_set_of_a_policy_version_is_derived_from_its_policy_document(
             case.name
         );
         assert_eq!(
-            Value::Array(summaries(case.name, &body)),
+            Value::Array(summaries(case.name, &body, &core_network_id)),
             case.changes,
             "case {:?}: expected the change set the document describes, got {body}",
             case.name
@@ -389,7 +431,7 @@ async fn the_change_set_pages_through_every_change_exactly_once() {
                 status, 200,
                 "case {page_size}-per-page: expected 200, got {status} with {body}"
             );
-            let page = summaries(case.name, &body);
+            let page = summaries(case.name, &body, &core_network_id);
             assert!(
                 page.len() <= page_size,
                 "case {page_size}-per-page: a page must hold at most {page_size} changes, got {body}"
@@ -430,26 +472,32 @@ async fn the_change_set_is_a_property_of_the_version_not_of_the_core_network_sta
         status, 200,
         "while CREATING: expected 200, got {status} with {creating}"
     );
-    tokio::time::sleep(PAST_SETTLE).await;
+    // Look again until the core network reports the state the clock owed it, rather than
+    // waiting a span.
+    poll_until("once AVAILABLE", || async {
+        let (_, read) = emulator.get(&format!("/core-networks/{core_network_id}")).await;
+        read["CoreNetwork"]["State"] == json!("AVAILABLE")
+    })
+    .await;
     let (status, available) = emulator.get(&change_set_uri(&core_network_id, 1)).await;
     assert_eq!(
         status, 200,
         "once AVAILABLE: expected 200, got {status} with {available}"
     );
     assert_eq!(
-        summaries(case.name, &creating),
-        summaries(case.name, &available),
+        summaries(case.name, &creating, &core_network_id),
+        summaries(case.name, &available, &core_network_id),
         "the change set must not depend on the core network's state, got {creating} then {available}"
     );
     assert_eq!(
-        Value::Array(summaries(case.name, &available)),
+        Value::Array(summaries(case.name, &available, &core_network_id)),
         case.changes,
         "expected the change set the document describes, got {available}"
     );
 }
 
 #[tokio::test]
-async fn a_change_set_the_core_network_does_not_hold_is_not_found() {
+async fn a_change_set_the_core_network_does_not_hold_is_refused() {
     let emulator = Emulator::new();
     let case = change_set_cases()
         .into_iter()
@@ -458,34 +506,37 @@ async fn a_change_set_the_core_network_does_not_hold_is_not_found() {
     let core_network_id = core_network_with(&emulator, case.name, &case.document).await;
 
     // A version number the core network does not hold: the one past its only version, the
-    // one below it, and one far beyond.
+    // one below it, and one far beyond. Each is a request invalid against the policy
+    // history rather than a missing resource, so each is refused HTTP 400.
     for version in [0_i64, 2, 97] {
         let (status, body) = emulator
             .get(&change_set_uri(&core_network_id, version))
             .await;
         assert_eq!(
-            status, 404,
-            "case version {version}: expected 404, got {status} with {body}"
+            status, 400,
+            "case version {version}: expected 400, got {status} with {body}"
         );
         assert_eq!(
             error_code(&body),
-            "ResourceNotFoundException",
-            "case version {version}: expected ResourceNotFoundException, got {body}"
+            "ValidationException",
+            "case version {version}: expected ValidationException, got {body}"
         );
         assert_eq!(
-            body["ResourceType"],
-            json!("core-network-policy"),
-            "case version {version}: the refusal must name the policy, got {body}"
+            body["Message"],
+            json!(format!(
+                "CloudWanCoreNetworkPolicy:{core_network_id} does not have a version-{version} policy."
+            )),
+            "case version {version}: the refusal must name the core network and the version asked for, got {body}"
         );
         assert_eq!(
-            body["ResourceId"],
-            json!(format!("{core_network_id}/{version}")),
-            "case version {version}: the refusal must name the version asked for, got {body}"
+            body["Fields"][0]["Name"],
+            json!("policyVersionId"),
+            "case version {version}: the refusal must name the version member, got {body}"
         );
     }
 
     // A core network created without a policy document holds no policy version at all, so
-    // even version 1 is not found there.
+    // even version 1 is refused there.
     let network_id = emulator.create_global_network("no policy document").await;
     let (status, created) = create_core_network(
         &emulator,
@@ -502,17 +553,14 @@ async fn a_change_set_the_core_network_does_not_hold_is_not_found() {
         .to_string();
     let (status, body) = emulator.get(&change_set_uri(&bare_id, 1)).await;
     assert_eq!(
-        status, 404,
-        "case no policy document: expected 404, got {status} with {body}"
+        status, 400,
+        "case no policy document: expected 400, got {status} with {body}"
     );
     assert_eq!(
-        body["ResourceType"],
-        json!("core-network-policy"),
-        "case no policy document: the refusal must name the policy, got {body}"
-    );
-    assert_eq!(
-        body["ResourceId"],
-        json!(format!("{bare_id}/1")),
+        body["Message"],
+        json!(format!(
+            "CloudWanCoreNetworkPolicy:{bare_id} does not have a version-1 policy."
+        )),
         "case no policy document: the refusal must name the version asked for, got {body}"
     );
 
@@ -615,7 +663,7 @@ async fn the_edge_locations_one_entry_restricts_itself_to_are_capped() {
         status, 200,
         "case at the bound: expected 200, got {status} with {body}"
     );
-    let changes = summaries("at the bound", &body);
+    let changes = summaries("at the bound", &body, &core_network_id);
     assert_eq!(
         changes.len(),
         MAX_ENTRY_EDGE_LOCATIONS + 1,
@@ -675,7 +723,7 @@ async fn the_edge_locations_one_entry_restricts_itself_to_are_capped() {
         "case a location at its cap: expected 200, got {status} with {body}"
     );
     assert_eq!(
-        summaries("a location at its cap", &body).len(),
+        summaries("a location at its cap", &body, &core_network_id).len(),
         2,
         "case a location at its cap: expected the edge and the segment it restricts itself to, got {body}"
     );
@@ -751,27 +799,35 @@ async fn a_submitted_version_reports_its_differences_from_the_policy_in_force() 
         "case {case:?}: expected 200, got {status} with {body}"
     );
     assert_eq!(
-        Value::Array(summaries(case, &body)),
+        Value::Array(summaries(case, &body, &core_network_id)),
         json!([
             {
                 "Type": "CORE_NETWORK_EDGE",
                 "Action": "MODIFY",
-                "Identifier": "eu-west-1",
+                "Identifier": CORE_NETWORK,
                 "IdentifierPath": "CORE_NETWORK_EDGE/eu-west-1",
-                "PreviousValues": { "EdgeLocations": ["eu-west-1"], "Asn": 64513 },
-                "NewValues": { "EdgeLocations": ["eu-west-1"], "Asn": 64520 },
+                "PreviousValues": {
+                    "EdgeLocations": ["eu-west-1"],
+                    "Asn": 64513,
+                    "InsideCidrBlocks": [],
+                },
+                "NewValues": {
+                    "EdgeLocations": ["eu-west-1"],
+                    "Asn": 64520,
+                    "InsideCidrBlocks": [],
+                },
             },
             {
                 "Type": "CORE_NETWORK_SEGMENT",
                 "Action": "REMOVE",
-                "Identifier": "legacy",
+                "Identifier": CORE_NETWORK,
                 "IdentifierPath": "CORE_NETWORK_SEGMENT/eu-west-1/legacy",
                 "PreviousValues": { "SegmentName": "legacy", "EdgeLocations": ["eu-west-1"] },
             },
             {
                 "Type": "CORE_NETWORK_SEGMENT",
                 "Action": "ADD",
-                "Identifier": "dev",
+                "Identifier": CORE_NETWORK,
                 "IdentifierPath": "CORE_NETWORK_SEGMENT/us-west-2/dev",
                 "NewValues": { "SegmentName": "dev", "EdgeLocations": ["us-west-2"] },
             },
@@ -787,7 +843,7 @@ async fn a_submitted_version_reports_its_differences_from_the_policy_in_force() 
         status, 200,
         "case {case:?}: the live version's change set expected 200, got {status} with {first}"
     );
-    let first_paths: Vec<Value> = summaries(case, &first)
+    let first_paths: Vec<Value> = summaries(case, &first, &core_network_id)
         .iter()
         .map(|change| change["IdentifierPath"].clone())
         .collect();
@@ -803,9 +859,102 @@ async fn a_submitted_version_reports_its_differences_from_the_policy_in_force() 
         "case {case:?}: the first version adds every member it describes, got {first}"
     );
     assert!(
-        summaries(case, &first)
+        summaries(case, &first, &core_network_id)
             .iter()
             .all(|change| change["Action"] == json!("ADD")),
         "case {case:?}: nothing precedes the first policy, so every change adds, got {first}"
     );
+}
+
+#[tokio::test]
+async fn an_edge_change_reports_the_switches_the_submitted_configuration_sets() {
+    let emulator = Emulator::new();
+
+    // Each row: what the `core-network-configuration` states for the three switches it
+    // carries, and what a change to the edge it configures must then report. A row stating
+    // nothing takes the published Cloud WAN policy schema's defaults — `vpn-ecmp-support`
+    // and `dns-support` on, `security-group-referencing-support` off — and every other row
+    // takes exactly what it states, never the Boolean shape's own `false`.
+    //
+    // The rows span the class: nothing stated, every switch on, every switch off, and both
+    // mixtures of the two documented-as-on switches.
+    for (case, stated, expected) in [
+        ("nothing stated", json!({}), json!([true, true, false])),
+        (
+            "every switch on",
+            json!({
+                "vpn-ecmp-support": true,
+                "dns-support": true,
+                "security-group-referencing-support": true,
+            }),
+            json!([true, true, true]),
+        ),
+        (
+            "every switch off",
+            json!({
+                "vpn-ecmp-support": false,
+                "dns-support": false,
+                "security-group-referencing-support": false,
+            }),
+            json!([false, false, false]),
+        ),
+        (
+            "ECMP off, DNS on",
+            json!({ "vpn-ecmp-support": false, "dns-support": true }),
+            json!([false, true, false]),
+        ),
+        (
+            "ECMP on, DNS off",
+            json!({ "vpn-ecmp-support": true, "dns-support": false }),
+            json!([true, false, false]),
+        ),
+    ] {
+        let mut configuration = json!({
+            "asn-ranges": ["64512-64555"],
+            "edge-locations": [{ "location": "us-west-2" }],
+        });
+        for (key, value) in stated.as_object().expect("the row states an object") {
+            configuration[key] = value.clone();
+        }
+        let document = json!({
+            "version": "2021.12",
+            "core-network-configuration": configuration,
+            "segments": [{ "name": "shared" }],
+        });
+        let core_network_id = core_network_with(&emulator, case, &document).await;
+        let (status, body) = emulator.get(&change_set_uri(&core_network_id, 1)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCoreNetworkChangeSet expected 200, got {status} with {body}"
+        );
+        let edge = body["CoreNetworkChanges"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no CoreNetworkChanges array in {body}"))
+            .iter()
+            .find(|change| change["Type"] == json!("CORE_NETWORK_EDGE"))
+            .unwrap_or_else(|| panic!("case {case:?}: no edge change in {body}"))
+            .clone();
+        assert_eq!(
+            json!([
+                edge["NewValues"]["VpnEcmpSupport"],
+                edge["NewValues"]["DnsSupport"],
+                edge["NewValues"]["SecurityGroupReferencingSupport"],
+            ]),
+            expected,
+            "case {case:?}: expected the switches the configuration states {expected}, got {edge}"
+        );
+        // The edge carries no inside CIDR blocks here, and the member is still reported —
+        // as the empty list the edge holds.
+        assert_eq!(
+            edge["NewValues"]["InsideCidrBlocks"],
+            json!([]),
+            "case {case:?}: an edge given no inside CIDR blocks reports an empty list, got {edge}"
+        );
+        // And the change names the resource it belongs to, not the edge location.
+        assert_eq!(
+            edge["Identifier"],
+            json!(core_network_id),
+            "case {case:?}: a change's Identifier is the core network it belongs to, got {edge}"
+        );
+    }
 }

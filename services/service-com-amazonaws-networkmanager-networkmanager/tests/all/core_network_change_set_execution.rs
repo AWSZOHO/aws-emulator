@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::core_network_policy_versions::{core_network_with_policy, get_policy, policy};
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::resource_not_found_message::assert_not_found_answer;
 
 /// The `ChangeSetState` members a stored version reports (`smithy_query
@@ -525,12 +525,19 @@ async fn executing_a_change_set_puts_its_policy_version_in_force() {
         prepared.push((case, core_network_id, version_id));
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (case, core_network_id, version_id) in &prepared {
         // A put only PREPARED the change set: the submitted version is merely the LATEST
-        // one, waiting, and the document in force is still the one the create executed.
-        let waiting = policy_version(&emulator, case.name, core_network_id, *version_id).await;
+        // one, waiting, and the document in force is still the one the create executed. The
+        // change set reaching READY_TO_EXECUTE is the condition this waits for — looked at
+        // again until it holds, never for a span.
+        let waiting = poll_change_set_state(
+            &emulator,
+            case.name,
+            core_network_id,
+            *version_id,
+            READY_TO_EXECUTE,
+        )
+        .await;
         assert_eq!(
             waiting["ChangeSetState"],
             json!(READY_TO_EXECUTE),
@@ -567,8 +574,8 @@ async fn executing_a_change_set_puts_its_policy_version_in_force() {
             change_event_statuses(&emulator, case.name, core_network_id, *version_id).await;
         assert_eq!(
             waiting_statuses,
-            BTreeSet::from(["NOT_STARTED".to_string()]),
-            "case {:?}: the changes of an unexecuted change set have not started, got {waiting_statuses:?}",
+            BTreeSet::new(),
+            "case {:?}: a change set nothing executed has no events to report a status for, got {waiting_statuses:?}",
             case.name
         );
 
@@ -637,16 +644,16 @@ async fn executing_a_change_set_puts_its_policy_version_in_force() {
         );
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (case, core_network_id, version_id) in &prepared {
-        let settled = core_network(&emulator, case.name, core_network_id).await;
-        assert_eq!(
-            settled["State"],
-            json!("AVAILABLE"),
-            "case {:?}: past the deployment span the core network is AVAILABLE again, got {settled}",
-            case.name
-        );
+        // The deployment settling is the condition, so this looks again until the core
+        // network reports it rather than waiting a span.
+        let settled = poll_core_network_state(
+            &emulator,
+            case.name,
+            core_network_id,
+            "AVAILABLE",
+        )
+        .await;
         assert_eq!(
             settled["Edges"], case.edges,
             "case {:?}: the executed document stays in force, got {settled}",

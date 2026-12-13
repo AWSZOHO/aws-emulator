@@ -26,11 +26,9 @@ use crate::core_network_policy_versions::{
 use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
 use crate::resource_not_found_message::assert_not_found_answer;
 
-/// The `ResourceType` a refusal reports for a core network and for one of its policy
-/// versions: the ARN resource types this service holds.
+/// The `ResourceType` a refusal reports for a core network: the ARN resource type this
+/// service holds it under.
 const CORE_NETWORK: &str = "core-network";
-/// See [`CORE_NETWORK`].
-const CORE_NETWORK_POLICY: &str = "core-network-policy";
 
 /// The alias the version `version_id` of a history of `held` versions carries: `LIVE` for
 /// the version in force (version 1, the document the create executed), `LATEST` for the
@@ -188,7 +186,7 @@ async fn every_selector_answers_the_version_it_addresses() {
 }
 
 #[tokio::test]
-async fn a_read_of_a_resource_the_store_does_not_hold_is_a_not_found() {
+async fn a_read_of_a_version_the_history_does_not_hold_is_refused() {
     let emulator = Emulator::new();
     let core_network_id =
         core_network_with_policy(&emulator, "unknown selectors", &document_of_version(1)).await;
@@ -196,23 +194,40 @@ async fn a_read_of_a_resource_the_store_does_not_hold_is_a_not_found() {
 
     // Version ids this core network never minted, on either side of the history it holds
     // (1..3): the id below its first version, a negative id, the id the next put would
-    // take, and one far past the history.
+    // take, and one far past the history. The core network exists, so each is a request
+    // invalid against its policy history — HTTP 400 `ValidationException` naming the
+    // version member — rather than a missing resource.
     for (case, version_id) in [
         ("the id below the first version", 0),
         ("a negative version id", -1),
         ("the id the next put would mint", 4),
         ("an id far past the history", 97),
     ] {
-        assert_not_found_answer(
+        let (status, body) = get_policy(
             &emulator,
-            case,
-            "GET",
-            &policy_uri(&core_network_id, &format!("?policyVersionId={version_id}")),
-            None,
-            &format!("{core_network_id}/{version_id}"),
-            CORE_NETWORK_POLICY,
+            &core_network_id,
+            &format!("?policyVersionId={version_id}"),
         )
         .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case}: expected ValidationException, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!("Policy not found."),
+            "case {case}: expected the constant policy-not-found message, got {body}"
+        );
+        assert_eq!(
+            body["Fields"][0]["Name"],
+            json!("policyVersionId"),
+            "case {case}: the refusal must name the version member, got {body}"
+        );
     }
 
     // A core network id this service never minted: the refusal names the CORE NETWORK,
@@ -336,4 +351,114 @@ async fn a_selector_outside_the_model_is_refused_before_any_version_is_read() {
         json!(document_of_version(1)),
         "the refused selectors must leave the live document untouched, got {live}"
     );
+}
+
+/// How long a poll for the change set a put stages may keep looking, and how long it waits
+/// between two looks.
+///
+/// Generous beside the span itself: the loop waits for the CONDITION (the change set
+/// generated) and never for a duration, so a loaded host makes it slower and never red.
+const POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+/// See [`POLL_DEADLINE`].
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+#[tokio::test]
+async fn a_read_naming_no_selector_answers_the_newest_version_while_nothing_is_in_force() {
+    let emulator = Emulator::new();
+    // A core network created WITHOUT a policy document holds no version in force: every
+    // version it is given waits to be executed, and the policy it HAS is the newest one
+    // submitted.
+    let global_network_id = emulator.create_global_network("nothing in force").await;
+    let (status, created) = emulator
+        .post(
+            "/core-networks",
+            json!({ "GlobalNetworkId": global_network_id, "Description": "nothing in force" }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateCoreNetwork without a document: expected 200, got {status} with {created}"
+    );
+    let core_network_id = created["CoreNetwork"]["CoreNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no CoreNetworkId in {created}"))
+        .to_string();
+
+    // The rows walk the history forward: one staged version, a second staged on top of it,
+    // and the second one deleted again — so the newest version held changes under the same
+    // selector each time.
+    let staged = append_versions(&emulator, "nothing in force", &core_network_id, 2).await;
+    assert_eq!(
+        staged,
+        vec![1, 2],
+        "the puts must mint versions 1 and 2, got {staged:?}"
+    );
+    for (case, expected_version) in [("two staged versions", 2), ("the newest one deleted", 1)] {
+        if case == "the newest one deleted" {
+            let (status, deleted) = emulator
+                .delete(&format!(
+                    "/core-networks/{core_network_id}/core-network-policy-versions/2"
+                ))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: DeleteCoreNetworkPolicyVersion expected 200, got {status} with {deleted}"
+            );
+            assert_eq!(
+                policy(&deleted)["Alias"],
+                json!("LATEST"),
+                "case {case}: the delete must report the alias the removed version carried, got {deleted}"
+            );
+        }
+
+        // No selector at all: the version in force, and — while none is — the newest
+        // version held, carrying the LATEST alias.
+        let (status, read) = get_policy(&emulator, &core_network_id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case}: GetCoreNetworkPolicy with no selector expected 200, got {status} with {read}"
+        );
+        assert_eq!(
+            policy(&read)["PolicyVersionId"],
+            json!(expected_version),
+            "case {case}: expected the newest version held, got {read}"
+        );
+        assert_eq!(
+            policy(&read)["Alias"],
+            json!("LATEST"),
+            "case {case}: the newest version of a history with nothing in force is LATEST, got {read}"
+        );
+
+        // The change set a put stages settles to READY_TO_EXECUTE, which is the state that
+        // version keeps until something executes it.
+        let started = std::time::Instant::now();
+        loop {
+            let (status, read) = get_policy(&emulator, &core_network_id, "").await;
+            assert_eq!(
+                status, 200,
+                "case {case}: GetCoreNetworkPolicy expected 200, got {status} with {read}"
+            );
+            if policy(&read)["ChangeSetState"] == json!("READY_TO_EXECUTE") {
+                break;
+            }
+            assert!(
+                started.elapsed() < POLL_DEADLINE,
+                "case {case}: version {expected_version}'s change set never became ready, last read {read}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+
+        // An EXPLICIT `LIVE` still resolves to the version in force and to nothing else, so
+        // a history with none is refused rather than answered with the newest version.
+        let (status, refused) = get_policy(&emulator, &core_network_id, "?alias=LIVE").await;
+        assert_eq!(
+            status, 400,
+            "case {case}: an explicit LIVE on a history with nothing in force expected 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused["Message"],
+            json!("Policy not found."),
+            "case {case}: expected the constant policy-not-found message, got {refused}"
+        );
+    }
 }

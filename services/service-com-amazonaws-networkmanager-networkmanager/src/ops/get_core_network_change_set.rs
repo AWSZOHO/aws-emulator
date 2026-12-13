@@ -172,10 +172,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .policy_versions
             .get(&input.policy_version_id)
             .ok_or_else(|| {
-                GetCoreNetworkChangeSetErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(
-                        crate::state::CORE_NETWORK_POLICY_KIND,
-                        &crate::state::policy_version_resource_id(
+                // A version this core network does not hold — which includes every version
+                // id on a core network created without a policy document — is a request
+                // invalid against the policy history rather than a missing resource, so it
+                // is refused with the modelled `ValidationException` (HTTP 400) this crate
+                // words once (`crate::state::policy_version_rejection`), and NOT with an
+                // empty change set, which would read as "that version changes nothing".
+                GetCoreNetworkChangeSetErrorModeled::ValidationException(
+                    crate::state::policy_version_rejection(
+                        crate::state::change_set_version_not_found_message(
                             &input.core_network_id,
                             input.policy_version_id,
                         ),

@@ -45,6 +45,37 @@ const HOST: &str = "networkmanager.us-west-2.amazonaws.com";
 /// for the `PENDING` -> `AVAILABLE` transition the clock owes is not racing it.
 pub(crate) const PAST_SETTLE: Duration = Duration::from_millis(900);
 
+/// How long a wait for a transition the clock owes may take before a suite gives up, and
+/// how long it waits between two looks.
+///
+/// Shared with the other suites of this target, which reach it as
+/// `crate::global_network_lifecycle::poll_until`: a wait on a CONDITION — a created resource
+/// reaching the state the clock owes it — looks again until that state holds rather than
+/// sleeping for a span, so a loaded or a faster host changes nothing about what is asserted.
+/// The deadline is generous beside the span itself.
+pub(crate) const POLL_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`POLL_DEADLINE`].
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Look again until `holds` answers true, or [`POLL_DEADLINE`] passes.
+pub(crate) async fn poll_until<Look, Held>(what: &str, mut holds: Look)
+where
+    Look: FnMut() -> Held,
+    Held: std::future::Future<Output = bool>,
+{
+    let started = std::time::Instant::now();
+    loop {
+        if holds().await {
+            return;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {what:?}: the condition did not hold within {POLL_DEADLINE:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The emulator under test: one shared engine, this service, the production dispatch.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
@@ -993,5 +1024,189 @@ async fn creating_past_a_quota_is_refused_with_the_modelled_error_and_stores_not
     assert_eq!(
         status, 200,
         "CreateSite in a sibling of a full global network: expected 200, got {status} with {accepted}"
+    );
+}
+
+/// Every `DateTime` member of this service travels as a WHOLE epoch second, so this is what
+/// one reported timestamp has to satisfy: a JSON number past the epoch with no fractional
+/// part.
+///
+/// `DateTime` carries no `timestampFormat` of its own (`smithy_query shape=DateTime`), so on
+/// this restJson1 service it is serialized as epoch seconds — the unit the shape states, and
+/// a whole number of them.
+fn assert_whole_epoch_second(case: &str, member: &str, reported: &Value) {
+    let at = reported
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {case}: expected a numeric {member}, got {reported}"));
+    assert!(
+        at > 0.0,
+        "case {case}: expected {member} past the epoch, got {at}"
+    );
+    assert!(
+        at.fract() == 0.0,
+        "case {case}: expected {member} as a whole epoch second, got {at}"
+    );
+}
+
+#[tokio::test]
+async fn every_reported_timestamp_is_a_whole_epoch_second() {
+    let emulator = Emulator::new();
+
+    // The rows span the resource kinds this service mints a `CreatedAt` for and the three
+    // ways one is read back: the answer of the call that minted it, the answer of a reader
+    // or listing, and the answer of the delete that removed it.
+    let (status, global_network) = emulator
+        .post("/global-networks", json!({ "Description": "timestamps" }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateGlobalNetwork: expected 200, got {status} with {global_network}"
+    );
+    assert_whole_epoch_second(
+        "CreateGlobalNetwork",
+        "GlobalNetwork.CreatedAt",
+        &global_network["GlobalNetwork"]["CreatedAt"],
+    );
+    let network = global_network["GlobalNetwork"]["GlobalNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no GlobalNetworkId in {global_network}"))
+        .to_string();
+
+    let (status, site) = emulator
+        .post(
+            &format!("/global-networks/{network}/sites"),
+            json!({ "Description": "hq" }),
+        )
+        .await;
+    assert_eq!(status, 200, "CreateSite: expected 200, got {status} with {site}");
+    assert_whole_epoch_second("CreateSite", "Site.CreatedAt", &site["Site"]["CreatedAt"]);
+    let site_id = site["Site"]["SiteId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no SiteId in {site}"))
+        .to_string();
+
+    let device = crate::device_lifecycle::create_device_ok(
+        &emulator,
+        &network,
+        json!({ "Description": "a device", "SiteId": site_id }),
+    )
+    .await;
+    let link = crate::link_lifecycle::create_link_ok(
+        &emulator,
+        &network,
+        &site_id,
+        &crate::link_lifecycle::plain_link(),
+    )
+    .await;
+
+    let (status, core_network) = crate::core_network_lifecycle::create_core_network(
+        &emulator,
+        json!({ "GlobalNetworkId": network, "Description": "timestamps" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateCoreNetwork: expected 200, got {status} with {core_network}"
+    );
+    assert_whole_epoch_second(
+        "CreateCoreNetwork",
+        "CoreNetwork.CreatedAt",
+        &core_network["CoreNetwork"]["CreatedAt"],
+    );
+    let core_network_id = core_network["CoreNetwork"]["CoreNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no CoreNetworkId in {core_network}"))
+        .to_string();
+
+    let policy_document = json!({
+        "version": "2021.12",
+        "core-network-configuration": {
+            "asn-ranges": ["64512-64555"],
+            "edge-locations": [{ "location": "us-west-2" }],
+        },
+        "segments": [{ "name": "shared" }],
+    })
+    .to_string();
+    let (status, put) = emulator
+        .post(
+            &format!("/core-networks/{core_network_id}/core-network-policy"),
+            json!({ "PolicyDocument": policy_document }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "PutCoreNetworkPolicy: expected 200, got {status} with {put}"
+    );
+    assert_whole_epoch_second(
+        "PutCoreNetworkPolicy",
+        "CoreNetworkPolicy.CreatedAt",
+        &put["CoreNetworkPolicy"]["CreatedAt"],
+    );
+
+    // Each row: the read, and the path to the timestamp in its answer.
+    let devices_uri = format!("/global-networks/{network}/devices");
+    let links_uri = format!("/global-networks/{network}/links");
+    let sites_uri = format!("/global-networks/{network}/sites");
+    let core_network_uri = format!("/core-networks/{core_network_id}");
+    let policy_uri = format!("/core-networks/{core_network_id}/core-network-policy");
+    let versions_uri = format!("/core-networks/{core_network_id}/core-network-policy-versions");
+    let reads = [
+        ("GetSites", sites_uri.as_str(), &["Sites", "0", "CreatedAt"][..]),
+        ("GetDevices", devices_uri.as_str(), &["Devices", "0", "CreatedAt"][..]),
+        ("GetLinks", links_uri.as_str(), &["Links", "0", "CreatedAt"][..]),
+        (
+            "GetCoreNetwork",
+            core_network_uri.as_str(),
+            &["CoreNetwork", "CreatedAt"][..],
+        ),
+        (
+            "GetCoreNetworkPolicy",
+            policy_uri.as_str(),
+            &["CoreNetworkPolicy", "CreatedAt"][..],
+        ),
+        (
+            "ListCoreNetworkPolicyVersions",
+            versions_uri.as_str(),
+            &["CoreNetworkPolicyVersions", "0", "CreatedAt"][..],
+        ),
+    ];
+    for (case, uri, path) in reads {
+        let (status, body) = emulator.get(uri).await;
+        assert_eq!(status, 200, "case {case}: expected 200, got {status} with {body}");
+        // The path walks the answer by member name, and by index inside a listing.
+        let mut reported = &body;
+        for step in path {
+            reported = match step.parse::<usize>() {
+                Ok(index) => &reported[index],
+                Err(_) => &reported[*step],
+            };
+        }
+        assert_whole_epoch_second(case, &path.join("."), reported);
+    }
+
+    // A delete answers the record it removed, with the same timestamp shape.
+    let (status, deleted_link) = emulator
+        .delete(&format!("/global-networks/{network}/links/{link}"))
+        .await;
+    assert_eq!(
+        status, 200,
+        "DeleteLink: expected 200, got {status} with {deleted_link}"
+    );
+    assert_whole_epoch_second(
+        "DeleteLink",
+        "Link.CreatedAt",
+        &deleted_link["Link"]["CreatedAt"],
+    );
+    let (status, deleted_device) = emulator
+        .delete(&format!("/global-networks/{network}/devices/{device}"))
+        .await;
+    assert_eq!(
+        status, 200,
+        "DeleteDevice: expected 200, got {status} with {deleted_device}"
+    );
+    assert_whole_epoch_second(
+        "DeleteDevice",
+        "Device.CreatedAt",
+        &deleted_device["Device"]["CreatedAt"],
     );
 }

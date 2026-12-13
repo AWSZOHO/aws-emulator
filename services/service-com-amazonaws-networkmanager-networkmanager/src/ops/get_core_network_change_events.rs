@@ -2,11 +2,13 @@
 
 //! @op GetCoreNetworkChangeEvents
 //!
-//! Reports the change events of ONE policy version's change set: one event per change the
-//! change set carries — the difference between the policy that was in force when the
-//! version was stored and the version's own document — each reporting the status that
+//! Reports the change events of ONE policy version's EXECUTION: one event per change the
+//! executed change set carries — the difference between the policy that was in force when
+//! the version was stored and the version's own document — each reporting the status that
 //! change's execution is in and the instant it last entered that status
-//! ([`crate::state::CoreNetworkPolicyRecord::change_events_at`]). The changes themselves
+//! ([`crate::state::CoreNetworkPolicyRecord::change_events_at`]). A version whose change set
+//! has not been executed has no events at all, so this reports an empty list until
+//! `ExecuteCoreNetworkChangeSet` is called for it. The changes themselves
 //! are recorded where the version is stored, so this read computes nothing from a document
 //! and writes nothing.
 //!
@@ -175,16 +177,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )
             })?;
-        // A version id is unique only inside its core network, so the missing policy
-        // version is named by the pair.
         let version = core_network
             .policy_versions
             .get(&input.policy_version_id)
             .ok_or_else(|| {
-                GetCoreNetworkChangeEventsErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(
-                        crate::state::CORE_NETWORK_POLICY_KIND,
-                        &crate::state::policy_version_resource_id(
+                // A version this core network does not hold is a request invalid against the
+                // policy history rather than a missing resource, refused with the modelled
+                // `ValidationException` (HTTP 400) this crate words once
+                // (`crate::state::policy_version_rejection`), exactly as the paired
+                // `GetCoreNetworkChangeSet` refuses one.
+                GetCoreNetworkChangeEventsErrorModeled::ValidationException(
+                    crate::state::policy_version_rejection(
+                        crate::state::change_events_version_not_found_message(
                             &input.core_network_id,
                             input.policy_version_id,
                         ),

@@ -3,13 +3,15 @@
 //! End-to-end coverage of `GetCoreNetworkChangeEvents`, driven over HTTP through the real
 //! router (the harness lives in `crate::global_network_lifecycle`).
 //!
-//! The rule under test: the change events of a policy version are one event per object the
-//! version's document and the policy that was in force when that version was stored
+//! The rule under test: the change events of a policy version are the record of that
+//! version's EXECUTION — one event per object the version's document and the policy that was
+//! in force when that version was stored
 //! configure differently — an object only the new document configures is `ADD`ed, one only
 //! the policy in force configured is `REMOVE`d, one both configure differently is
 //! `MODIFY`ed, one both configure the same way is no change at all — each event naming that
 //! object in its `IdentifierPath` and reporting the status the execution of that version's
-//! change set is in. Nothing here reaches into `crate::state`: every event is read back
+//! change set is in. A version whose change set has never been executed has NO events at
+//! all. Nothing here reaches into `crate::state`: every event is read back
 //! through the operation.
 //!
 //! The tables below span that class — documents differing in which kind of object changed
@@ -21,7 +23,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator, POLL_DEADLINE, POLL_INTERVAL};
 
 /// The three Regions the documents below configure edges in. Any Region code satisfies
 /// `ExternalRegionCode` (`smithy_query shape=CoreNetworkEdge member=EdgeLocation`: length
@@ -113,6 +115,33 @@ async fn put_policy(emulator: &Emulator, case: &str, core_network_id: &str, docu
     body["CoreNetworkPolicy"]["PolicyVersionId"]
         .as_i64()
         .unwrap_or_else(|| panic!("case {case:?}: no PolicyVersionId in {body}"))
+}
+
+/// Execute `version_id`'s change set, which is what gives that version its change EVENTS.
+///
+/// `ExecuteCoreNetworkChangeSet` is refused while the change set is still being generated
+/// and while the core network is being deployed to, both spans the clock owes, so this looks
+/// again until the execution is ACCEPTED rather than waiting for a duration.
+async fn execute_change_set(emulator: &Emulator, case: &str, core_network_id: &str, version_id: i64) {
+    let started = std::time::Instant::now();
+    loop {
+        let (status, body) = emulator
+            .post(
+                &format!(
+                    "/core-networks/{core_network_id}/core-network-change-sets/{version_id}/execute"
+                ),
+                json!({}),
+            )
+            .await;
+        if status == 200 {
+            return;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: version {version_id}'s change set never became executable, last answer {status} with {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// `GetCoreNetworkChangeEvents` for `version_id`, with the query string `query`.
@@ -372,6 +401,15 @@ async fn change_events_report_every_object_the_two_policies_configure_differentl
     for (case, in_force, submitted, expected) in table {
         let core_network_id = core_network(&emulator, case, Some(&in_force)).await;
         let version_id = put_policy(&emulator, case, &core_network_id, &submitted).await;
+        // A put only STAGES the change set, and a staged change set is no execution, so the
+        // version has no events until this executes it.
+        let staged = rendered_events(&emulator, case, &core_network_id, version_id).await;
+        assert_eq!(
+            staged,
+            Vec::<String>::new(),
+            "case {case:?}: a change set nothing executed has no events, got {staged:?}"
+        );
+        execute_change_set(&emulator, case, &core_network_id, version_id).await;
         let events = rendered_events(&emulator, case, &core_network_id, version_id).await;
         assert_eq!(
             events, expected,
@@ -416,10 +454,13 @@ async fn the_first_version_of_a_policy_adds_every_object_its_document_configures
 
     for (case, document, by_create, expected) in table {
         let core_network_id = if by_create {
+            // The document a create carries is executed by the create itself, so its events
+            // are there at once.
             core_network(&emulator, case, Some(&document)).await
         } else {
             let core_network_id = core_network(&emulator, case, None).await;
-            put_policy(&emulator, case, &core_network_id, &document).await;
+            let version_id = put_policy(&emulator, case, &core_network_id, &document).await;
+            execute_change_set(&emulator, case, &core_network_id, version_id).await;
             core_network_id
         };
         let events = rendered_events(&emulator, case, &core_network_id, 1).await;
@@ -444,7 +485,7 @@ async fn a_change_event_reports_the_status_of_the_execution_of_its_change_set() 
     );
     let (_, before) = get_change_events(&emulator, &core_network_id, 1, "").await;
 
-    let case = "a put only prepares a change set, so its changes have not started";
+    let case = "a put only prepares a change set, so it is no execution and has no events";
     let pending = put_policy(
         &emulator,
         case,
@@ -460,13 +501,18 @@ async fn a_change_event_reports_the_status_of_the_execution_of_its_change_set() 
     let not_started = statuses(&emulator, case, &core_network_id, pending).await;
     assert_eq!(
         not_started,
-        BTreeSet::from(["NOT_STARTED".to_string()]),
-        "case {case:?}: expected every change NOT_STARTED for an unexecuted change set, got {not_started:?}"
+        BTreeSet::new(),
+        "case {case:?}: expected no events at all for an unexecuted change set, got {not_started:?}"
     );
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     let case = "once the execution has succeeded its changes are complete";
+    // Look again until the execution the create started has settled, rather than waiting a
+    // span: the deadline is generous and nothing here depends on the host's speed.
+    poll_until(case, || async {
+        statuses(&emulator, case, &core_network_id, 1).await
+            == BTreeSet::from(["COMPLETE".to_string()])
+    })
+    .await;
     let complete = statuses(&emulator, case, &core_network_id, 1).await;
     assert_eq!(
         complete,
@@ -474,15 +520,15 @@ async fn a_change_event_reports_the_status_of_the_execution_of_its_change_set() 
         "case {case:?}: expected every change COMPLETE once the execution succeeded, got {complete:?}"
     );
 
-    let case = "an unexecuted change set stays not started however long it waits";
+    let case = "an unexecuted change set stays event-free however long it waits";
     let still_waiting = statuses(&emulator, case, &core_network_id, pending).await;
     assert_eq!(
         still_waiting,
-        BTreeSet::from(["NOT_STARTED".to_string()]),
-        "case {case:?}: expected every change still NOT_STARTED, got {still_waiting:?}"
+        BTreeSet::new(),
+        "case {case:?}: expected still no events, got {still_waiting:?}"
     );
 
-    let case = "the status change moved the event time forward";
+    let case = "the status change left the event time no earlier than the one before it";
     let (_, after) = get_change_events(&emulator, &core_network_id, 1, "").await;
     for (executing, complete) in events_of(case, &before)
         .iter()
@@ -492,9 +538,12 @@ async fn a_change_event_reports_the_status_of_the_execution_of_its_change_set() 
             executing["EventTime"].as_f64().unwrap_or_default(),
             complete["EventTime"].as_f64().unwrap_or_default(),
         );
+        // `EventTime` is whole epoch seconds and the execution settles inside one second of
+        // starting, so the settled instant is at or after the one the execution began at;
+        // the STATUS each event reports is what says the execution moved on.
         assert!(
-            settled > started,
-            "case {case:?}: expected the completed event later than the in-progress one, got {settled} and {started} in {complete}"
+            settled >= started,
+            "case {case:?}: expected the completed event no earlier than the in-progress one, got {settled} and {started} in {complete}"
         );
     }
 
@@ -536,7 +585,11 @@ async fn change_events_page_every_event_exactly_once_for_each_page_size() {
         ),
     )
     .await;
-    let whole = rendered_events(&emulator, case, &core_network_id, version_id).await;
+    let whole = {
+        // The put stages the change set; executing it is what gives the version its events.
+        execute_change_set(&emulator, case, &core_network_id, version_id).await;
+        rendered_events(&emulator, case, &core_network_id, version_id).await
+    };
     assert_eq!(
         whole.len(),
         9,
@@ -590,20 +643,20 @@ async fn an_unknown_core_network_version_or_token_is_refused() {
             "ResourceNotFoundException",
         ),
         (
-            "a version this core network does not hold is not found",
+            "a version this core network does not hold is refused",
             core_network_id.clone(),
             7,
             String::new(),
-            404,
-            "ResourceNotFoundException",
+            400,
+            "ValidationException",
         ),
         (
-            "a version id below the first one is not found either",
+            "a version id below the first one is refused either way",
             core_network_id.clone(),
             0,
             String::new(),
-            404,
-            "ResourceNotFoundException",
+            400,
+            "ValidationException",
         ),
         (
             "a token this service did not mint is refused",

@@ -156,41 +156,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // Which version the request addresses: the one it NAMES outright, else the one its
-        // alias selects — `LATEST` the newest version held, `LIVE` (and an absent alias)
-        // the version in force. A named `PolicyVersionId` takes precedence over `Alias`,
-        // because the id addresses exactly one version while an alias only describes a
-        // position in the history: a request carrying both is answered with the version it
-        // named, never with some other one. A core network that holds no such version is
-        // answered with the modelled `ResourceNotFoundException` (HTTP 404), which is also
-        // the answer for a core network that holds no policy version at all.
+        // alias selects — `LATEST` the newest version held, `LIVE` the version in force. A
+        // named `PolicyVersionId` takes precedence over `Alias`, because the id addresses
+        // exactly one version while an alias only describes a position in the history: a
+        // request carrying both is answered with the version it named, never with some other
+        // one. A request that selects by NEITHER is answered with the version in force, and,
+        // while none is, with the newest version held: a core network whose change set has
+        // never been executed still holds the policy a caller last submitted, and that
+        // staged version — `READY_TO_EXECUTE`, carrying the `LATEST` alias — is the policy
+        // this core network has. A core network that holds no version at all is answered
+        // with the modelled `ResourceNotFoundException` (HTTP 404), which is also the answer
+        // for a version id or an alias this core network holds nothing for.
         let version_id = match input.policy_version_id {
             Some(named) => Some(named),
             None if alias == Some(crate::state::POLICY_ALIAS_LATEST) => {
                 core_network.latest_policy_version()
             }
-            None => core_network.live_policy_version,
+            None if alias == Some(crate::state::POLICY_ALIAS_LIVE) => {
+                core_network.live_policy_version
+            }
+            None => core_network
+                .live_policy_version
+                .or_else(|| core_network.latest_policy_version()),
         };
         let policy = version_id
             .and_then(|version_id| core_network.policy_shape(version_id, now))
             .ok_or_else(|| {
-                GetCoreNetworkPolicyErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(
-                        crate::state::CORE_NETWORK_POLICY_KIND,
-                        // The missing resource is named by the selector the request used,
-                        // so the reported id always reads `<CoreNetworkId>/<selector>`
-                        // beside this `ResourceType`: the version id where the request
-                        // named one, otherwise the alias it selected by (`LIVE` when it
-                        // named neither), which this core network holds no version for.
-                        &match version_id {
-                            Some(version_id) => crate::state::policy_version_resource_id(
-                                &input.core_network_id,
-                                version_id,
-                            ),
-                            None => crate::state::policy_alias_resource_id(
-                                &input.core_network_id,
-                                alias.unwrap_or(crate::state::POLICY_ALIAS_LIVE),
-                            ),
-                        },
+                // A version the history does not hold — never minted, since deleted, or an
+                // alias this core network has no version for — is a request invalid against
+                // that history rather than a missing resource, so it is refused with the
+                // modelled `ValidationException` (HTTP 400) this crate words once
+                // (`crate::state::policy_version_rejection`). The core network itself was
+                // found above; it is the selector that resolves to no version of it.
+                GetCoreNetworkPolicyErrorModeled::ValidationException(
+                    crate::state::policy_version_rejection(
+                        crate::state::policy_not_found_message(),
                     ),
                 )
             })?;

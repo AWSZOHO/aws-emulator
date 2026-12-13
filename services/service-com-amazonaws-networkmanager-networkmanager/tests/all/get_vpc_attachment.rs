@@ -34,7 +34,7 @@ use crate::attachment_lifecycle::{
 // `crate::attachment_routing_policy_label`.
 use crate::attachment_routing_policy_label::PENDING_ACCEPTANCE;
 use crate::global_network_lifecycle::{
-    error_code, expected_arn, is_minted_id, Emulator, PAST_SETTLE,
+    error_code, expected_arn, is_minted_id, poll_until, Emulator,
 };
 use crate::resource_tagging::list_tags;
 // The `VpcOptions` and `SubnetArns` accessors, the `Options` request body and the bound on
@@ -477,11 +477,15 @@ async fn get_vpc_attachment_reports_the_stored_record_of_every_kind_of_vpc_attac
         created.push((case, id, subnets, at_create));
     }
 
-    // Past the settle span every row's `CREATING` -> `AVAILABLE` transition has fallen due,
-    // and the read reports it although no call made it.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // Once every row's `CREATING` -> `AVAILABLE` transition has fallen due — looked for
+    // rather than waited out — the read reports it although no call made it.
     for (case, id, subnets, at_create) in &created {
         let name = case.name;
+        poll_until(name, || async {
+            let (_, read) = read_vpc(&emulator, id).await;
+            read["VpcAttachment"]["Attachment"]["State"] == json!(AVAILABLE)
+        })
+        .await;
         let (status, read) = read_vpc(&emulator, id).await;
         assert_eq!(
             status, 200,
@@ -496,9 +500,11 @@ async fn get_vpc_attachment_reports_the_stored_record_of_every_kind_of_vpc_attac
         );
         let created_at = attachment["CreatedAt"].as_f64().unwrap_or_default();
         let updated_at = attachment["UpdatedAt"].as_f64().unwrap_or_default();
+        // Whole epoch seconds, and the settle span is shorter than one, so the settled
+        // instant is at or after the create's; the state above says the transition happened.
         assert!(
-            updated_at > created_at,
-            "case {name:?}: the settle transition is a change, so UpdatedAt ({updated_at}) must be past CreatedAt ({created_at}), got {attachment}"
+            updated_at >= created_at,
+            "case {name:?}: the settle transition is no earlier than the create, so UpdatedAt ({updated_at}) must be at or past CreatedAt ({created_at}), got {attachment}"
         );
         assert_eq!(
             subnets_of(shape),

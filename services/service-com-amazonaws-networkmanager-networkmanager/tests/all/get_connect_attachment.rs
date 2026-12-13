@@ -31,7 +31,7 @@ use crate::attachment_lifecycle::{
     vpc_arn,
 };
 use crate::global_network_lifecycle::{
-    error_code, expected_arn, is_minted_id, Emulator, PAST_SETTLE,
+    error_code, expected_arn, is_minted_id, poll_until, Emulator,
 };
 use crate::resource_tagging::list_tags;
 
@@ -476,11 +476,15 @@ async fn get_connect_attachment_reports_the_stored_record_of_every_kind_of_conne
         created.push((case, id, transport, at_create));
     }
 
-    // Past the settle span every row's `CREATING` -> `AVAILABLE` transition has fallen due,
-    // and the read reports it although no call made it.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // Once every row's `CREATING` -> `AVAILABLE` transition has fallen due — looked for
+    // rather than waited out — the read reports it although no call made it.
     for (case, id, transport, at_create) in &created {
         let name = case.name;
+        poll_until(name, || async {
+            let (_, read) = read_connect(&emulator, id).await;
+            read["ConnectAttachment"]["Attachment"]["State"] == json!(AVAILABLE)
+        })
+        .await;
         let (status, read) = read_connect(&emulator, id).await;
         assert_eq!(
             status, 200,
@@ -495,9 +499,11 @@ async fn get_connect_attachment_reports_the_stored_record_of_every_kind_of_conne
         );
         let created_at = attachment["CreatedAt"].as_f64().unwrap_or_default();
         let updated_at = attachment["UpdatedAt"].as_f64().unwrap_or_default();
+        // Whole epoch seconds, and the settle span is shorter than one, so the settled
+        // instant is at or after the create's; the state above says the transition happened.
         assert!(
-            updated_at > created_at,
-            "case {name:?}: the settle transition is a change, so UpdatedAt ({updated_at}) must be past CreatedAt ({created_at}), got {attachment}"
+            updated_at >= created_at,
+            "case {name:?}: the settle transition is no earlier than the create, so UpdatedAt ({updated_at}) must be at or past CreatedAt ({created_at}), got {attachment}"
         );
         assert_eq!(
             shape["TransportAttachmentId"],

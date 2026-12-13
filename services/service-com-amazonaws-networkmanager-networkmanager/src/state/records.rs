@@ -376,20 +376,28 @@ impl CoreNetworkPolicyRecord {
         }
     }
 
-    /// The change events of this version's change set as of `now`, each keyed by its
+    /// The change events of this version's EXECUTION as of `now`, each keyed by its
     /// `IdentifierPath` — in that key's order, which is the order
     /// [`policy_changes`] records the changes in.
     ///
-    /// One event per change the change set carries, reporting the status that change's
-    /// execution is in as of `now` and the instant it last entered that status: the version
-    /// was stored (nothing executed yet), the execution began, or the execution succeeded.
-    /// Both are functions of stored instants and the clock, so reading them writes nothing
-    /// and two reads of an execution that has settled report the same events.
+    /// A change event is the record of an execution, so a version whose change set has
+    /// never been executed has NO events at all: the events appear once
+    /// `ExecuteCoreNetworkChangeSet` starts applying the change set
+    /// ([`CoreNetworkRecord::execute_policy_version`]), and until then the change set is
+    /// readable as a change SET ([`Self::change_set`]) and as nothing else. Projecting the
+    /// staged changes as events would tell a client polling for an execution to begin that
+    /// one already had, and it would skip the execute it still owes.
+    ///
+    /// Once the execution has begun there is one event per change the change set carries,
+    /// reporting the status that change's execution is in as of `now` and the instant it
+    /// last entered that status: the execution began, or the execution succeeded. Both are
+    /// functions of stored instants and the clock, so reading them writes nothing and two
+    /// reads of an execution that has settled report the same events.
     pub fn change_events_at(&self, now: SystemTime) -> Vec<(String, CoreNetworkChangeEvent)> {
         let (status, event_time) = match self.executed_at {
             Some(_) if now >= self.settled_at => (CHANGE_STATUS_COMPLETE, self.settled_at),
             Some(started_at) => (CHANGE_STATUS_IN_PROGRESS, started_at),
-            None => (CHANGE_STATUS_NOT_STARTED, self.created_at),
+            None => return Vec::new(),
         };
         self.changes
             .iter()
@@ -414,7 +422,12 @@ impl CoreNetworkPolicyRecord {
     pub fn change_set(&self) -> Vec<(String, CoreNetworkChange)> {
         self.changes
             .iter()
-            .map(|change| (change.identifier_path(), change.to_core_network_change()))
+            .map(|change| {
+                (
+                    change.identifier_path(),
+                    change.to_core_network_change(&self.core_network_id),
+                )
+            })
             .collect()
     }
 
@@ -617,8 +630,9 @@ pub fn customer_gateway_association_key(global_network_id: &str, customer_gatewa
 pub struct TransitGatewayRegistrationRecord {
     pub global_network_id: String,
     /// The ARN of the transit gateway, as the request carried it: the gateway belongs to
-    /// Amazon VPC, so this service stores the reference and holds no record of the gateway
-    /// itself (see [`ec2_resource_region`]).
+    /// Amazon EC2, so this service stores the reference and holds no record of the gateway
+    /// itself (see [`ec2_resource_region`]) — a read that reports the gateway resolves it
+    /// against the service that owns it ([`registered_gateway_resources`]).
     pub transit_gateway_arn: String,
     /// The instant the `PENDING` -> `AVAILABLE` transition the clock owes becomes due.
     pub available_at: SystemTime,
@@ -1097,12 +1111,21 @@ impl CoreNetworkRecord {
     /// — carries no topology, and every other state carries the one derived from the stored
     /// policy document. A policy being deployed over it (`UPDATING`) does not take the
     /// topology away: a policy IS in force there, the one that execution put in force.
+    ///
+    /// `Segments` and `Edges` are optional members with no default (`smithy_query
+    /// shape=CoreNetwork`), and a core network whose policy configures neither — one whose
+    /// first change set has not been executed yet — reports NEITHER MEMBER rather than an
+    /// empty list: presence is how a client tells "the topology has been computed and holds
+    /// nothing" from "no topology has been computed yet", and an empty structure would read
+    /// as the first to a caller waiting for the first edge to appear.
     pub fn to_shape_with_state(&self, state: &str) -> CoreNetwork {
         let topology = if state == STATE_DELETING {
             &NO_POLICY_IN_FORCE
         } else {
             self.topology()
         };
+        let segments = topology.to_segments();
+        let edges = topology.edges.clone();
         CoreNetwork {
             global_network_id: Some(self.global_network_id.clone()),
             core_network_id: Some(self.id.clone()),
@@ -1110,9 +1133,9 @@ impl CoreNetworkRecord {
             description: self.description.clone(),
             created_at: Some(epoch_seconds(self.created_at)),
             state: Some(state.to_string()),
-            segments: Some(topology.to_segments()),
+            segments: (!segments.is_empty()).then_some(segments),
             network_function_groups: Some(topology.to_network_function_groups()),
-            edges: Some(topology.edges.clone()),
+            edges: (!edges.is_empty()).then_some(edges),
             tags: Some(self.tags.clone()),
         }
     }

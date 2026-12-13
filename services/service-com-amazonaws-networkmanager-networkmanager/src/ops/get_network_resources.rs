@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata.
+        // request metadata only.
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetNetworkResourcesErrorModeled::InternalServerException(InternalServerException {
@@ -168,30 +168,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = ::std::time::SystemTime::now();
-        let store = state.lock();
-        // The resource the path addresses is checked first: an unknown global network is
-        // not found whatever the query string carries. Unlike `GetNetworkResourceCounts`,
-        // this operation DOES model `ResourceNotFoundException`
-        // (`smithy_query operation=GetNetworkResources`), so the refusal is the 404.
-        if !store.global_networks.contains_key(&input.global_network_id) {
-            return Err(GetNetworkResourcesErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::GLOBAL_NETWORK_KIND,
-                    &input.global_network_id,
-                ),
-            )
-            .into());
-        }
+        // This service's store is read inside a BLOCK, so its guard is gone before the
+        // gateways are resolved against the store that owns them: no two stores are held at
+        // once.
+        let (held, registered) = {
+            let store = state.lock();
+            // The resource the path addresses is checked first: an unknown global network is
+            // not found whatever the query string carries. Unlike `GetNetworkResourceCounts`,
+            // this operation DOES model `ResourceNotFoundException`
+            // (`smithy_query operation=GetNetworkResources`), so the refusal is the 404.
+            if !store.global_networks.contains_key(&input.global_network_id) {
+                return Err(GetNetworkResourcesErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::GLOBAL_NETWORK_KIND,
+                        &input.global_network_id,
+                    ),
+                )
+                .into());
+            }
 
-        // A `ResourceType` outside the set the member's documentation enumerates
-        // (`crate::state::NETWORK_RESOURCE_TYPES`) names no resource kind at all, so it is
-        // refused on the member rather than answered with an empty page — the same rule
-        // `GetNetworkResourceCounts` applies to the same member, which is why the check and
-        // its refusal are the shared `crate::state::check_network_resource_type`. The
-        // modelled `ConstrainedString` only bounds the length, so this is the operation's
-        // own check.
-        crate::state::check_network_resource_type(input.resource_type.as_deref())
-            .map_err(GetNetworkResourcesErrorModeled::ValidationException)?;
+            // A `ResourceType` outside the set the member's documentation enumerates
+            // (`crate::state::NETWORK_RESOURCE_TYPES`) names no resource kind at all, so it
+            // is refused on the member rather than answered with an empty page — the same
+            // rule `GetNetworkResourceCounts` applies to the same member, which is why the
+            // check and its refusal are the shared
+            // `crate::state::check_network_resource_type`. The modelled `ConstrainedString`
+            // only bounds the length, so this is the operation's own check.
+            crate::state::check_network_resource_type(input.resource_type.as_deref())
+                .map_err(GetNetworkResourcesErrorModeled::ValidationException)?;
+
+            // The resources this service holds itself, and the registrations whose gateways
+            // belong to Amazon EC2 and are therefore resolved against the service that OWNS
+            // them, below.
+            (
+                store.network_resources_of(&input.global_network_id, now),
+                store.registered_gateways_of(&input.global_network_id, now),
+            )
+        };
+        let reached = crate::state::registered_gateway_resources(&*self.engine, &registered, now);
 
         let after = crate::state::page_start_or_reject(Self::NAME, input.next_token.as_deref())
             .map_err(GetNetworkResourcesErrorModeled::ValidationException)?;
@@ -201,7 +215,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself reports, so a value no stored resource carries selects nothing rather
         // than being silently ignored. `AwsRegion` is reported for every kind whose own
         // reader names the single Region it sits at — the edge location of an attachment, a
-        // peering or a Connect peer — and is absent for a kind held under the global
+        // peering or a Connect peer, and the Region a registered transit gateway's ARN names
+        // — and is absent for a kind held under the global
         // network itself or spanning a LIST of edges (a core network, a Direct Connect
         // gateway attachment), which this filter therefore selects none of.
         let selects = |want: Option<&str>, reported: Option<&str>| {
@@ -218,9 +233,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource_arn_filter = crate::state::optional_reference(input.resource_arn.as_deref());
         let gateway_filter =
             crate::state::optional_reference(input.registered_gateway_arn.as_deref());
-        let entries: Vec<(String, NetworkResource)> = store
-            .network_resources_of(&input.global_network_id, now)
+        let mut entries: Vec<(String, NetworkResource)> = held
             .into_iter()
+            .chain(reached)
             .filter(|(_, resource)| {
                 selects(
                     input.resource_type.as_deref(),
@@ -235,7 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     && selects(gateway_filter, resource.registered_gateway_arn.as_deref())
             })
             .collect();
-        drop(store);
+        // One listing in ONE key order, whichever component the resource came from: the
+        // page token a caller follows names a key offset into this list ([`paginate`]).
+        entries.sort_by(|(left, _), (right, _)| left.cmp(right));
 
         let page = crate::state::paginate(Self::NAME, entries, after.as_deref(), input.max_results);
         Ok(GetNetworkResourcesOutput {

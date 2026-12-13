@@ -649,46 +649,24 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
         })
     }
 
-    /// How many resources of `resource_type` the global network `global_network_id`
-    /// holds, for the network-resource inventory.
+    /// Every network resource the global network `global_network_id` holds ITSELF, as of
+    /// `now`, keyed by [`network_resource_key`] so the listing is ordered and a page token
+    /// can name an offset into it.
     ///
-    /// `resource_type` must be one of [`NETWORK_RESOURCE_TYPES`] (the caller refuses
-    /// anything else). Only the kinds this service stores can be non-zero; a kind whose
-    /// creating operation is still a scaffold stub is held nowhere, so the count reported
-    /// for it is the zero the store really holds, not a placeholder.
-    pub fn network_resource_count(&self, global_network_id: &str, resource_type: &str) -> i32 {
-        let held = match resource_type {
-            SITE_KIND => self.site_count_of(global_network_id),
-            LINK_KIND => self.link_count_of_network(global_network_id),
-            DEVICE_KIND => self.device_count_of(global_network_id),
-            CONNECTION_KIND => self.connection_count_of(global_network_id),
-            CORE_NETWORK_KIND => self.core_network_count_of(global_network_id),
-            PEERING_KIND => self.peering_count_of_global_network(global_network_id),
-            ATTACHMENT_KIND => self.attachment_count_of_global_network(global_network_id),
-            CONNECT_PEER_KIND => self.connect_peer_count_of_global_network(global_network_id),
-            _ => 0,
-        };
-        i32::try_from(held).unwrap_or(i32::MAX)
-    }
-
-    /// Every network resource the global network `global_network_id` holds, as of `now`,
-    /// keyed by [`network_resource_key`] so the listing is ordered and a page token can
-    /// name an offset into it.
-    ///
-    /// The inventory is the same one [`Self::network_resource_count`] counts, branch for
-    /// branch — attachments, Connect peers, connections, core networks, devices, links and
-    /// sites — so the count of a type and the resources listed for it can never disagree. A
-    /// kind whose creating operation is still a scaffold stub is held nowhere and therefore
-    /// contributes nothing, not a placeholder. A connection registered with a global
-    /// network only for its telemetry lives in a different store
-    /// ([`Self::telemetry_resources`]) that [`Self::network_resource_count`] does not count
-    /// either, so the two agree on those registrations as well: a connection's session is
-    /// reported by `GetNetworkTelemetry` alone, while the resource the registration hangs
-    /// off — the Connect peer, or the attachment that attached the VPN connection — is what
-    /// this inventory lists. A
-    /// transit gateway registered with the global network
-    /// ([`Self::transit_gateway_registrations`]) is a resource of Amazon VPC rather than one
-    /// this service holds, so it is not part of this inventory either.
+    /// This is the half of the inventory this service OWNS — attachments, Connect peers,
+    /// connections, core networks, devices, links and sites — and it is also what the counts
+    /// of those types are derived from, so the count of a type and the resources listed for
+    /// it can never disagree. A kind whose creating operation is still a scaffold stub is
+    /// held nowhere and therefore contributes nothing, not a placeholder. A connection
+    /// registered with a global network only for its telemetry lives in a different store
+    /// ([`Self::telemetry_resources`]) that contributes nothing either: a connection's
+    /// session is reported by `GetNetworkTelemetry` alone, while the resource the
+    /// registration hangs off — the Connect peer, or the attachment that attached the VPN
+    /// connection — is what this inventory lists. The resources reached THROUGH a transit
+    /// gateway registered with the global network
+    /// ([`Self::transit_gateway_registrations`]) belong to Amazon EC2, so they are not here:
+    /// they are resolved against the service that owns them and merged into the inventory by
+    /// the reader ([`registered_gateway_resources`]).
     pub fn network_resources_of(
         &self,
         global_network_id: &str,

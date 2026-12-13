@@ -168,50 +168,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let after = crate::state::page_start_or_reject(Self::NAME, input.next_token.as_deref())
             .map_err(GetNetworkResourceCountsErrorModeled::ValidationException)?;
 
-        let store = state.lock();
-        // The resource the path addresses is checked next. This operation models no
-        // `ResourceNotFoundException` (`smithy_query operation=GetNetworkResourceCounts`
-        // lists only AccessDenied / InternalServer / Throttling / Validation), so an
-        // unknown global network is refused on the `GlobalNetworkId` member with the
-        // modelled 400 — reporting an inventory for a global network the store does not
-        // hold would state a resource tree that does not exist. The refusal is built by
-        // `crate::state::unknown_reference`, this crate's single construction for a
-        // reference that names no stored resource, so the member it reports is the
-        // service's own lowerCamelCase field name and the prose is the one constant every
-        // other operation of this service answers for the same unresolvable member.
-        if !store.global_networks.contains_key(&input.global_network_id) {
-            return Err(GetNetworkResourceCountsErrorModeled::ValidationException(
-                crate::state::unknown_reference(
-                    crate::state::FIELD_GLOBAL_NETWORK_ID,
-                    crate::state::GLOBAL_NETWORK_KIND,
-                ),
-            )
-            .into());
-        }
-
-        // With a `ResourceType` the answer is that one type's count; without one it is
-        // every supported type, which is what `MaxResults`/`NextToken` page over. Either
-        // way each count comes from the store, so a type this service holds none of
-        // reports the zero it really holds.
-        let types: Vec<&str> = match requested_type {
-            Some(resource_type) => vec![resource_type],
-            None => crate::state::NETWORK_RESOURCE_TYPES.to_vec(),
-        };
-        let entries: Vec<(String, NetworkResourceCount)> = types
-            .into_iter()
-            .map(|resource_type| {
-                (
-                    resource_type.to_string(),
-                    NetworkResourceCount {
-                        resource_type: Some(resource_type.to_string()),
-                        count: Some(
-                            store.network_resource_count(&input.global_network_id, resource_type),
-                        ),
-                    },
+        let now = ::std::time::SystemTime::now();
+        // This service's store is read inside a BLOCK, so its guard is gone before the
+        // gateways are resolved against the store that owns them: no two stores are held at
+        // once.
+        let (mut held, registered) = {
+            let store = state.lock();
+            // The resource the path addresses is checked next. This operation models no
+            // `ResourceNotFoundException` (`smithy_query operation=GetNetworkResourceCounts`
+            // lists only AccessDenied / InternalServer / Throttling / Validation), so an
+            // unknown global network is refused on the `GlobalNetworkId` member with the
+            // modelled 400 — reporting an inventory for a global network the store does not
+            // hold would state a resource tree that does not exist. The refusal is built by
+            // `crate::state::unknown_reference`, this crate's single construction for a
+            // reference that names no stored resource, so the member it reports is the
+            // service's own lowerCamelCase field name and the prose is the one constant every
+            // other operation of this service answers for the same unresolvable member.
+            if !store.global_networks.contains_key(&input.global_network_id) {
+                return Err(GetNetworkResourceCountsErrorModeled::ValidationException(
+                    crate::state::unknown_reference(
+                        crate::state::FIELD_GLOBAL_NETWORK_ID,
+                        crate::state::GLOBAL_NETWORK_KIND,
+                    ),
                 )
-            })
-            .collect();
-        drop(store);
+                .into());
+            }
+
+            (
+                store.network_resources_of(&input.global_network_id, now),
+                store.registered_gateways_of(&input.global_network_id, now),
+            )
+        };
+
+        // With a `ResourceType` the answer is that one type's count. Without one it is the
+        // types this global network actually HOLDS, each with its count: the call whose
+        // purpose is "what does this global network contain" answers with its inventory, so
+        // a type nothing is registered for is no entry at all — a roster of every documented
+        // type at zero puts the counts that do exist wherever that roster happens to put
+        // them, and tells a client indexing the list the wrong type. Either way each count
+        // is derived from the very inventory `GetNetworkResources` reports, so the count of a
+        // type and the resources listed for it can never disagree: the resources reached
+        // through a registered transit gateway are counted here too, which is why the
+        // gateways are resolved against the service that owns them.
+        held.extend(crate::state::registered_gateway_resources(
+            &*self.engine,
+            &registered,
+            now,
+        ));
+
+        let mut counted: ::std::collections::BTreeMap<String, i32> =
+            ::std::collections::BTreeMap::new();
+        for (_, resource) in held {
+            if let Some(resource_type) = resource.resource_type {
+                let count = counted.entry(resource_type).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+        let entries: Vec<(String, NetworkResourceCount)> = match requested_type {
+            Some(resource_type) => vec![(
+                resource_type.to_string(),
+                NetworkResourceCount {
+                    resource_type: Some(resource_type.to_string()),
+                    count: Some(counted.get(resource_type).copied().unwrap_or(0)),
+                },
+            )],
+            None => counted
+                .into_iter()
+                .map(|(resource_type, count)| {
+                    (
+                        resource_type.clone(),
+                        NetworkResourceCount {
+                            resource_type: Some(resource_type),
+                            count: Some(count),
+                        },
+                    )
+                })
+                .collect(),
+        };
 
         let page = crate::state::paginate(Self::NAME, entries, after.as_deref(), input.max_results);
         Ok(GetNetworkResourceCountsOutput {

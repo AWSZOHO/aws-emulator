@@ -31,7 +31,7 @@ use crate::attachment_lifecycle::{
     attachment_id, create_connect_attachment, create_vpc_attachment, subnet_arn, vpc_arn,
 };
 use crate::core_network_lifecycle::create_core_network;
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator, PAST_SETTLE};
 
 /// The state an attachment waiting for its acceptance is in, and the two the clock decides.
 /// All three are `AttachmentState` values (`smithy_query shape=AttachmentState`).
@@ -470,9 +470,15 @@ async fn attachment_acceptance_follows_the_rule_of_the_policy_that_claimed_the_a
         }
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (name, id) in &accepted {
+        // Look again until the transition the acceptance owed has fallen due, rather than
+        // waiting a span: the deadline is generous and nothing here depends on how fast the
+        // host runs.
+        poll_until(name, || async {
+            let (_, read) = read_vpc(&emulator, id).await;
+            read["VpcAttachment"]["Attachment"]["State"] == json!(AVAILABLE)
+        })
+        .await;
         let (status, read) = read_vpc(&emulator, id).await;
         assert_eq!(
             status, 200,
@@ -486,9 +492,12 @@ async fn attachment_acceptance_follows_the_rule_of_the_policy_that_claimed_the_a
         );
         let created_at = attachment["CreatedAt"].as_f64().unwrap_or_default();
         let updated_at = attachment["UpdatedAt"].as_f64().unwrap_or_default();
+        // Both members are whole epoch seconds, and the transition the acceptance owed falls
+        // due inside one second of it, so the later instant is at or after the earlier one
+        // rather than strictly past it; the STATE above is what says the change happened.
         assert!(
-            updated_at > created_at,
-            "case {name:?}: becoming available is a later change than the create, got CreatedAt {created_at} and UpdatedAt {updated_at}"
+            updated_at >= created_at,
+            "case {name:?}: becoming available is no earlier than the create, got CreatedAt {created_at} and UpdatedAt {updated_at}"
         );
     }
 }

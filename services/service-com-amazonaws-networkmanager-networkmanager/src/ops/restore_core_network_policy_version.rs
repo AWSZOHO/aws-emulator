@@ -212,6 +212,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "Restores a previous policy version as a new, immutable version of a core network
+        // policy. A subsequent change set is created showing the differences between the
+        // LIVE policy and restored policy" (`smithy_query query="doc"
+        // shape="RestoreCoreNetworkPolicyVersion"`). That comparison needs a LIVE policy to
+        // compare the restored document against, so a core network that has none — one
+        // whose versions are all still waiting to be executed, which is every core network
+        // until `ExecuteCoreNetworkChangeSet` puts one in force — has no previous policy to
+        // restore: no change set of its policy has reached EXECUTION_SUCCEEDED, which is
+        // what this refusal reports as the invalid change-set state
+        // (`crate::state::change_set_state_invalid`, the modelled `ValidationException`,
+        // HTTP 400). It is answered BEFORE anything is appended, so a refused restore leaves
+        // the history exactly as it was.
+        if core_network.live_policy_version.is_none() {
+            return Err(
+                RestoreCoreNetworkPolicyVersionErrorModeled::ValidationException(
+                    crate::state::change_set_state_invalid(),
+                )
+                .into(),
+            );
+        }
+
         let document = restored.document.clone();
         // The description travels with the document: restoring reproduces that version's
         // submission, and this call carries no description of its own to replace it with.

@@ -9,6 +9,11 @@ build = "build.rs"
 [dependencies]
 # Opaque pagination tokens: this service encodes the key offset a `NextToken` names.
 hex = { workspace = true }
+# A transit gateway registered with a global network is Amazon EC2's resource: the
+# network-resource inventory reports the record THAT service holds for it
+# (`src/state/registered_gateways.rs`) by reading its own state accessor, rather than keeping
+# a second copy of the gateway beside the registration.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # `sha2`: the digest a context store's context-entry VERSION id is, so the id a read reports
 # is a function of the entries it reported.
 sha2 = { workspace = true }
@@ -36,6 +41,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The Amazon EC2 service is a dependency above (the inventory reads its store), and the
+# registration suite drives its real operations to create the gateway a registration names,
+# mounted beside this one on a single engine exactly as the assembled emulator does.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

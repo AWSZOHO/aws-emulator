@@ -27,7 +27,7 @@
 
 use serde_json::{json, Value};
 
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator};
 
 /// How many policy versions one core network may hold: the cap
 /// `state::MAX_POLICY_VERSIONS_PER_CORE_NETWORK` fixes, which a put and a restore share.
@@ -388,13 +388,28 @@ async fn restoring_a_policy_version_appends_its_document_as_the_next_version() {
         histories.push((case, core_network_id, versions));
     }
 
-    // One wait for the change-set generation the clock owes every submitted version, and
-    // for the execution the create owes version 1.
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (case, core_network_id, versions) in &histories {
         let latest = versions.len();
         for (index, held) in versions.iter().enumerate() {
+            // Version 1 is the one the create executed; every other version was only
+            // submitted, so its change set is ready to execute once generated.
+            let expected_state = if held.version_id == 1 {
+                "EXECUTION_SUCCEEDED"
+            } else {
+                "READY_TO_EXECUTE"
+            };
+            // The state the clock owes this version is the CONDITION: look again until it
+            // holds rather than waiting a span.
+            poll_until(case.name, || async {
+                let (_, read) = get_policy(
+                    &emulator,
+                    core_network_id,
+                    &format!("?policyVersionId={}", held.version_id),
+                )
+                .await;
+                read["ChangeSetState"] == json!(expected_state)
+            })
+            .await;
             let (status, read) = get_policy(
                 &emulator,
                 core_network_id,
@@ -406,13 +421,6 @@ async fn restoring_a_policy_version_appends_its_document_as_the_next_version() {
                 "case {:?}: reading version {} expected 200, got {status} with {read}",
                 case.name, held.version_id
             );
-            // Version 1 is the one the create executed; every other version was only
-            // submitted, so its change set is ready to execute once generated.
-            let expected_state = if held.version_id == 1 {
-                "EXECUTION_SUCCEEDED"
-            } else {
-                "READY_TO_EXECUTE"
-            };
             assert_eq!(
                 read["ChangeSetState"],
                 json!(expected_state),
@@ -448,7 +456,8 @@ async fn restoring_a_policy_version_appends_its_document_as_the_next_version() {
         }
 
         // The history is exactly the versions put plus one per restore: the version past
-        // the last one was never minted.
+        // the last one was never minted, so a read of it is a request invalid against this
+        // history (HTTP 400) rather than a missing resource.
         let past_end = i64::try_from(latest).unwrap_or(i64::MAX) + 1;
         let (status, body) = get_policy(
             &emulator,
@@ -457,7 +466,7 @@ async fn restoring_a_policy_version_appends_its_document_as_the_next_version() {
         )
         .await;
         assert_eq!(
-            status, 404,
+            status, 400,
             "case {:?}: version {past_end} was never minted, got {status} with {body}",
             case.name
         );
@@ -648,5 +657,99 @@ async fn a_restore_past_the_history_cap_is_refused_and_appends_nothing() {
         body["CoreNetworkPolicy"]["PolicyVersionId"],
         json!(MAX_POLICY_VERSIONS + 1),
         "case {case:?}: a version id is never reused, got {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_restore_is_refused_while_the_core_network_has_no_policy_in_force() {
+    let emulator = Emulator::new();
+
+    // A core network created WITHOUT a policy document has nothing in force: a restore
+    // creates a change set between the LIVE policy and the restored one, and there is no
+    // LIVE policy to compare against. The rows are the two shapes such a history takes —
+    // one staged version, and two of them — so neither "the only version" nor "an older
+    // version" is restorable while nothing has been executed.
+    for (case, staged) in [("one staged version", 1_i64), ("two staged versions", 2)] {
+        let core_network_id = core_network_with_policy(&emulator, case, None).await;
+        for version_id in 1..=staged {
+            let (status, body) = emulator
+                .post(
+                    &format!("/core-networks/{core_network_id}/core-network-policy"),
+                    json!({
+                        "PolicyDocument": document_of_version(version_id),
+                        "Description": description_of_version(version_id),
+                    }),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: PutCoreNetworkPolicy expected 200, got {status} with {body}"
+            );
+            assert_eq!(
+                body["CoreNetworkPolicy"]["PolicyVersionId"],
+                json!(version_id),
+                "case {case:?}: the put must mint version {version_id}, got {body}"
+            );
+        }
+
+        for version_id in 1..=staged {
+            let (status, refused) = restore(&emulator, &core_network_id, version_id).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}, restoring {version_id}: expected 400, got {status} with {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {case:?}, restoring {version_id}: expected ValidationException, got {refused}"
+            );
+            assert_eq!(
+                refused["Message"],
+                json!("Change set state for policy is invalid."),
+                "case {case:?}, restoring {version_id}: wrong message in {refused}"
+            );
+            assert_eq!(
+                refused["Reason"],
+                json!("FieldValidationFailed"),
+                "case {case:?}, restoring {version_id}: wrong reason in {refused}"
+            );
+            assert_eq!(
+                refused["Fields"],
+                json!([{
+                    "Name": "changeSetState",
+                    "Message": "Change set state for policy is invalid.",
+                }]),
+                "case {case:?}, restoring {version_id}: the refusal must name the change-set state, got {refused}"
+            );
+        }
+
+        // The refusals appended nothing: the history is still exactly the versions put.
+        let (status, latest) = get_policy(&emulator, &core_network_id, "?alias=LATEST").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCoreNetworkPolicy(LATEST) expected 200, got {status} with {latest}"
+        );
+        assert_eq!(
+            latest["PolicyVersionId"],
+            json!(staged),
+            "case {case:?}: a refused restore must append nothing, got {latest}"
+        );
+    }
+
+    // On a core network whose create carried a document — which executes it — the same
+    // restore IS accepted, so the refusal above is about the policy in force and not about
+    // the restore itself.
+    let live_document = document_of_version(1);
+    let in_force = core_network_with_policy(&emulator, "a live policy", Some(&live_document)).await;
+    put_version(&emulator, "a live policy", &in_force, 2).await;
+    let (status, restored) = restore(&emulator, &in_force, 2).await;
+    assert_eq!(
+        status, 200,
+        "case a live policy: restoring version 2 expected 200, got {status} with {restored}"
+    );
+    assert_eq!(
+        restored["CoreNetworkPolicy"]["PolicyVersionId"],
+        json!(3),
+        "case a live policy: the restore must append the next version, got {restored}"
     );
 }

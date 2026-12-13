@@ -22,7 +22,7 @@
 use serde_json::{json, Value};
 
 use crate::attachment_lifecycle::{attachment_id, core_network_at, subnet_arn, vpc_arn};
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator, PAST_SETTLE};
 use crate::vpc_attachment_lifecycle::{options_body, options_of, subnets_of};
 
 /// The Region the core networks here configure an edge location in, and so the Region the
@@ -194,10 +194,14 @@ async fn an_update_whose_options_spell_the_flags_the_attachment_has_changes_noth
         created.push((index, id));
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (row, (case, stored, asked)) in pairs.iter().enumerate() {
         let (index, id) = &created[row];
+        // The settle transition is looked for rather than waited out.
+        poll_until(case, || async {
+            let (_, read) = emulator.get(&format!("/vpc-attachments/{id}")).await;
+            read["VpcAttachment"]["Attachment"]["State"] == json!("AVAILABLE")
+        })
+        .await;
         let (status, settled) = emulator.get(&format!("/vpc-attachments/{id}")).await;
         assert_eq!(
             status, 200,
@@ -256,12 +260,15 @@ async fn an_update_whose_options_spell_the_flags_the_attachment_has_changes_noth
             "case {case:?}: a change to other flags leaves the attachment UPDATING, got {changed}"
         );
         let created_at = settled["VpcAttachment"]["Attachment"]["CreatedAt"].as_f64();
+        // Whole epoch seconds: a change inside one second of the create reports the same
+        // second, so the member never goes BACK; the UPDATING state above says the change
+        // was accepted.
         assert!(
             changed["VpcAttachment"]["Attachment"]["UpdatedAt"]
                 .as_f64()
                 .zip(created_at)
-                .is_some_and(|(updated_at, created_at)| updated_at > created_at),
-            "case {case:?}: a change advances UpdatedAt past CreatedAt, got {changed}"
+                .is_some_and(|(updated_at, created_at)| updated_at >= created_at),
+            "case {case:?}: a change leaves UpdatedAt at or past CreatedAt, got {changed}"
         );
         // The attachment the control changed is left out of the rest of the suite; the
         // subnets it holds are the ones the create gave it, untouched by either call.

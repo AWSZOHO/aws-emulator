@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use crate::connection_lifecycle::{create_connection_ok, fixture, id_of};
 use crate::core_network_lifecycle::create_core_network;
 use crate::device_lifecycle::create_device_ok;
-use crate::global_network_lifecycle::{error_code, ids_of, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, ids_of, poll_until, Emulator, PAST_SETTLE};
 use crate::link_lifecycle::create_link_ok;
 
 /// The transitional state an outstanding reconfiguration puts a resource in.
@@ -386,7 +386,8 @@ async fn an_update_answers_the_resource_updating_and_it_settles_back_to_availabl
 }
 
 /// One row of the create-state table: the policy document the create carries (or none),
-/// and the topology it configures.
+/// and the topology it configures — `Value::Null` where it configures none, since a core
+/// network with no topology leaves both members OUT of the answer.
 struct CreateCase {
     case: &'static str,
     document: Option<Value>,
@@ -407,8 +408,8 @@ async fn a_created_core_network_is_available_at_once_and_stays_available() {
         CreateCase {
             case: "a create carrying no policy document",
             document: None,
-            edges: json!([]),
-            segments: json!([]),
+            edges: Value::Null,
+            segments: Value::Null,
         },
     ];
 
@@ -451,9 +452,20 @@ async fn a_created_core_network_is_available_at_once_and_stays_available() {
         ));
     }
 
-    // A resource answered ready stays ready: no span of the clock moves it anywhere.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // A resource answered ready stays ready: no span of the clock moves it anywhere. Rather
+    // than waiting out a span, each row waits for a transition the clock DOES owe — the
+    // change set of the policy the create executed reaching `EXECUTION_SUCCEEDED` — so the
+    // span has demonstrably passed by the time the core network is read again.
     for (row, id) in &created {
+        if row.document.is_some() {
+            poll_until(row.case, || async {
+                let (_, read) = emulator
+                    .get(&format!("/core-networks/{id}/core-network-policy?alias=LIVE"))
+                    .await;
+                read["CoreNetworkPolicy"]["ChangeSetState"] == json!("EXECUTION_SUCCEEDED")
+            })
+            .await;
+        }
         let (status, body) = emulator.get(&format!("/core-networks/{id}")).await;
         assert_eq!(
             status, 200,

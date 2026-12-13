@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use crate::attachment_acceptance::{accept, core_network_with};
 use crate::attachment_lifecycle::core_network_at;
 use crate::global_network_lifecycle::{
-    error_code, expected_arn, is_minted_id, Emulator, PAST_SETTLE,
+    error_code, expected_arn, is_minted_id, poll_until, Emulator, PAST_SETTLE,
 };
 use crate::resource_tagging::tags_uri;
 
@@ -335,10 +335,14 @@ async fn a_site_to_site_vpn_attachment_round_trips_through_stored_state() {
         created.push((case, id, created_shape.clone()));
     }
 
-    // Past the settle span the transition the clock owed has fallen due, and nothing the
-    // request supplied moved with it.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // Once the transition the clock owed has fallen due — looked for rather than waited out
+    // — nothing the request supplied has moved with it.
     for (case, id, at_create) in &created {
+        poll_until(case.name, || async {
+            let (_, read) = emulator.get(&get_uri(id)).await;
+            read["SiteToSiteVpnAttachment"]["Attachment"]["State"] == json!(AVAILABLE)
+        })
+        .await;
         let (status, read) = emulator.get(&get_uri(id)).await;
         assert_eq!(
             status, 200,
@@ -354,9 +358,11 @@ async fn a_site_to_site_vpn_attachment_round_trips_through_stored_state() {
         );
         let created_at = attachment["CreatedAt"].as_f64().unwrap_or_default();
         let updated_at = attachment["UpdatedAt"].as_f64().unwrap_or_default();
+        // Whole epoch seconds, and the settle span is shorter than one, so the settled
+        // instant is at or after the create's; the state above says the transition happened.
         assert!(
-            updated_at > created_at,
-            "case {:?}: the settle transition is a change, so UpdatedAt ({updated_at}) must be past CreatedAt ({created_at}), got {attachment}",
+            updated_at >= created_at,
+            "case {:?}: the settle transition is no earlier than the create, so UpdatedAt ({updated_at}) must be at or past CreatedAt ({created_at}), got {attachment}",
             case.name
         );
         for member in [

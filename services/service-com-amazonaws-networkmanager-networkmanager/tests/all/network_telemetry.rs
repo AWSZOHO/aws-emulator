@@ -32,7 +32,7 @@ use service_com_amazonaws_networkmanager_networkmanager::state::{
     TELEMETRY_RESOURCE_TYPES, TRANSIT_GATEWAY_CONNECT_PEER_TYPE, VPN_CONNECTION_TYPE,
 };
 
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator, PAST_SETTLE};
 use crate::resource_tagging::escape;
 
 /// The account this emulator's own resources belong to, written out because `AccountId` is
@@ -721,11 +721,12 @@ async fn pagination_walks_every_registration_exactly_once_whatever_the_page_size
     }
 }
 
-/// `at` as the epoch-seconds a restJson1 `DateTime` travels as.
+/// `at` as the WHOLE epoch second a restJson1 `DateTime` of this service travels as (the
+/// unit the shape carries, so a reported timestamp is the second its instant falls in).
 fn epoch_seconds(at: SystemTime) -> f64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .expect("the clock must be past the epoch")
-        .as_secs_f64()
+        .as_secs() as f64
 }
 
 /// The `Health.Timestamp` of the one entry an answer carries.
@@ -795,7 +796,12 @@ async fn health_comes_up_once_the_session_settles_and_reading_telemetry_changes_
         );
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The session coming up is the condition the test waits on, so it looks again for it.
+    poll_until("the session comes up", || async {
+        let (_, body) = emulator.get(&telemetry_uri(&network, "")).await;
+        single_health(&body).0 == CONNECTION_STATUS_UP
+    })
+    .await;
     let (status, body) = emulator.get(&telemetry_uri(&network, "")).await;
     assert_eq!(
         status, 200,
@@ -810,8 +816,11 @@ async fn health_comes_up_once_the_session_settles_and_reading_telemetry_changes_
         (up_timestamp - connected_at).abs() < 0.05,
         "case once settled: the timestamp is the instant the session came up, expected {connected_at}, got {up_timestamp}"
     );
+    // Whole epoch seconds, and the session comes up inside one second of the registration,
+    // so the instant the status took effect is at or after the registration's rather than
+    // strictly past it; the STATUS above is what says the session came up.
     assert!(
-        up_timestamp > down_timestamp,
-        "case once settled: the status took effect after the registration, got {up_timestamp} and {down_timestamp}"
+        up_timestamp >= down_timestamp,
+        "case once settled: the status took effect no earlier than the registration, got {up_timestamp} and {down_timestamp}"
     );
 }

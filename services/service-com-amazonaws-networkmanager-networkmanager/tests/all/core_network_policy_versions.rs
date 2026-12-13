@@ -23,7 +23,7 @@
 
 use serde_json::{json, Value};
 
-use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, poll_until, Emulator};
 
 /// A policy document naming `segments` in `locations`.
 ///
@@ -238,14 +238,24 @@ async fn policy_version_history_round_trips_through_stored_state() {
         "the description must be stored with the version, got {put}"
     );
 
-    // The transitions the clock owes both fall due, and neither needed a caller.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The transitions the clock owes both fall due, and neither needed a caller: each is a
+    // CONDITION this looks again for rather than a span it waits out.
+    poll_until("the live version's execution succeeds", || async {
+        let (_, live) = get_policy(&emulator, &core_network_id, "?alias=LIVE").await;
+        policy(&live)["ChangeSetState"] == json!("EXECUTION_SUCCEEDED")
+    })
+    .await;
     let (_, live) = get_policy(&emulator, &core_network_id, "?alias=LIVE").await;
     assert_eq!(
         policy(&live)["ChangeSetState"],
         json!("EXECUTION_SUCCEEDED"),
         "once the settle span elapsed the live version's change set must have succeeded, got {live}"
     );
+    poll_until("the staged version's change set is generated", || async {
+        let (_, latest) = get_policy(&emulator, &core_network_id, "?alias=LATEST").await;
+        policy(&latest)["ChangeSetState"] == json!("READY_TO_EXECUTE")
+    })
+    .await;
     let (_, latest) = get_policy(&emulator, &core_network_id, "?alias=LATEST").await;
     assert_eq!(
         policy(&latest)["ChangeSetState"],
@@ -312,13 +322,13 @@ async fn policy_version_history_round_trips_through_stored_state() {
     );
     let (status, gone) = get_policy(&emulator, &core_network_id, "?policyVersionId=2").await;
     assert_eq!(
-        status, 404,
+        status, 400,
         "a deleted version must be gone, got {status} with {gone}"
     );
     assert_eq!(
         error_code(&gone),
-        "ResourceNotFoundException",
-        "a deleted version must read as a missing resource, got {gone}"
+        "ValidationException",
+        "a read of a version the history no longer holds is refused against that history, got {gone}"
     );
 
     // With the newest version gone, LATEST falls back to the version in force, which
@@ -506,7 +516,7 @@ async fn a_delete_removes_exactly_the_version_it_names() {
         )
         .await;
         assert_eq!(
-            status, 404,
+            status, 400,
             "case {:?}: the deleted version must be gone, got {status} with {gone}",
             case.name
         );
@@ -558,8 +568,15 @@ async fn a_delete_removes_exactly_the_version_it_names() {
         settled.push((case, core_network_id.clone()));
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
     for (case, core_network_id) in &settled {
+        // The core network settling is the condition, so this looks again for it.
+        poll_until(case.name, || async {
+            let (_, read) = emulator
+                .get(&format!("/core-networks/{core_network_id}"))
+                .await;
+            read["CoreNetwork"]["State"] == json!("AVAILABLE")
+        })
+        .await;
         let (status, core_network) = emulator
             .get(&format!("/core-networks/{core_network_id}"))
             .await;
@@ -656,27 +673,24 @@ async fn a_policy_version_delete_is_refused_where_the_version_is_not_deletable()
         .as_str()
         .unwrap_or_else(|| panic!("no CoreNetworkId in {created}"))
         .to_string();
-    // Each row: the selector, and the `<CoreNetworkId>/<selector>` id the 404 names it by.
-    for (query, selector) in [
-        ("", "LIVE"),
-        ("?alias=LIVE", "LIVE"),
-        ("?alias=LATEST", "LATEST"),
-        ("?policyVersionId=1", "1"),
-    ] {
+    // Each row: a selector that resolves to no version of an empty history. The core
+    // network exists, so each is a request invalid against that history (HTTP 400) rather
+    // than a missing resource.
+    for query in ["", "?alias=LIVE", "?alias=LATEST", "?policyVersionId=1"] {
         let (status, body) = get_policy(&emulator, &bare_id, query).await;
         assert_eq!(
-            status, 404,
-            "case {query:?}: a core network with no policy version must answer 404, got {status} with {body}"
+            status, 400,
+            "case {query:?}: a core network with no policy version must answer 400, got {status} with {body}"
         );
         assert_eq!(
-            body["ResourceType"],
-            json!("core-network-policy"),
-            "case {query:?}: the 404 must name the policy as the missing resource, got {body}"
+            error_code(&body),
+            "ValidationException",
+            "case {query:?}: expected ValidationException, got {body}"
         );
         assert_eq!(
-            body["ResourceId"],
-            json!(format!("{bare_id}/{selector}")),
-            "case {query:?}: the 404 must name the core network and the selector, got {body}"
+            body["Message"],
+            json!("Policy not found."),
+            "case {query:?}: expected the constant policy-not-found message, got {body}"
         );
     }
     let (status, body) = delete_version(&emulator, &bare_id, 1).await;
@@ -734,7 +748,7 @@ async fn a_put_appends_once_per_request_and_is_guarded_by_its_version_check() {
     );
     let (status, unminted) = get_policy(&emulator, &core_network_id, "?policyVersionId=3").await;
     assert_eq!(
-        status, 404,
+        status, 400,
         "a retried put must not append a second version, got {status} with {unminted}"
     );
 
@@ -1158,7 +1172,7 @@ async fn a_put_guard_refuses_every_version_id_that_is_not_the_stored_latest() {
         assert_guard_refusal(case, status, &body);
         let (status, nothing) = get_policy(&emulator, &bare_id, "?alias=LATEST").await;
         assert_eq!(
-            status, 404,
+            status, 400,
             "case {case:?}: a refused put must leave the history empty, got {status} with {nothing}"
         );
     }

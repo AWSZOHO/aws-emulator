@@ -128,6 +128,7 @@ mod nat;
 mod network_scopes;
 mod policy;
 mod records;
+mod registered_gateways;
 mod routes;
 mod sse;
 mod store;
@@ -141,6 +142,7 @@ pub use nat::*;
 pub use network_scopes::*;
 pub use policy::*;
 pub use records::*;
+pub use registered_gateways::*;
 pub use routes::*;
 pub use sse::*;
 
@@ -1130,16 +1132,44 @@ pub const CHANGE_SET_EXECUTION_SUCCEEDED: &str = "EXECUTION_SUCCEEDED";
 /// See [`CHANGE_SET_PENDING_GENERATION`].
 pub const CHANGE_SET_OUT_OF_DATE: &str = "OUT_OF_DATE";
 
+/// The name a refusal reports when a request is invalid against the CHANGE SET STATE of the
+/// policy version it addresses rather than against any value the request carried.
+///
+/// `ChangeSetState` is a member of the policy version, not of the request, so there is no
+/// request member to name: the fault is reported under the member of the addressed policy
+/// whose state the request is invalid against, in the same lowerCamelCase spelling every
+/// other reported name uses ([`FIELD_GLOBAL_NETWORK_ID`]).
+pub const FIELD_CHANGE_SET_STATE: &str = "changeSetState";
+
+/// The modelled `ValidationException` (HTTP 400) for a request the CHANGE SET STATE of the
+/// policy version it addresses does not admit.
+///
+/// The prose is entirely fixed — it carries nothing from the request, which was read
+/// perfectly well, and nothing from the state, which is the version's own and readable
+/// through `GetCoreNetworkPolicy` — and the fault is reported as the member failure
+/// [`REASON_FIELD_VALIDATION_FAILED`] naming [`FIELD_CHANGE_SET_STATE`] in `Fields`, the way
+/// every other member failure of this service reports one ([`field_rejection`]). Stated once
+/// here so every operation that gates on a version's change-set state answers one body.
+pub fn change_set_state_invalid() -> ValidationException {
+    field_rejection(
+        FIELD_CHANGE_SET_STATE,
+        REASON_FIELD_VALIDATION_FAILED,
+        "Change set state for policy is invalid.".to_string(),
+    )
+}
+
 /// The members of `ChangeStatus` one change of a stored policy version's change set
 /// reports (`smithy_query shape=ChangeStatus`: NOT_STARTED, IN_PROGRESS, COMPLETE, FAILED
 /// — mirrored in `ops::types::CHANGE_STATUS_VALUES`).
 ///
-/// A change waits in [`CHANGE_STATUS_NOT_STARTED`] while its version's change set has not
-/// been executed, reads [`CHANGE_STATUS_IN_PROGRESS`] while that execution is under way
-/// and [`CHANGE_STATUS_COMPLETE`] once it has succeeded — the same clock the version's own
-/// `ChangeSetState` follows ([`CoreNetworkPolicyRecord::change_set_state_at`]). `FAILED` is
-/// unreachable here because a document that does not pass [`validate_policy_document`] is
-/// refused synchronously and never stored, so no stored change set can fail.
+/// A change of an execution that has begun reads [`CHANGE_STATUS_IN_PROGRESS`] while that
+/// execution is under way and [`CHANGE_STATUS_COMPLETE`] once it has succeeded — the same
+/// clock the version's own `ChangeSetState` follows
+/// ([`CoreNetworkPolicyRecord::change_set_state_at`]). `NOT_STARTED` and `FAILED` are
+/// unreachable here: a change set that has not been executed has no events at all
+/// ([`CoreNetworkPolicyRecord::change_events_at`]), and a document that does not pass
+/// [`validate_policy_document`] is refused synchronously and never stored, so no stored
+/// change set can fail.
 pub const CHANGE_STATUS_NOT_STARTED: &str = "NOT_STARTED";
 /// See [`CHANGE_STATUS_NOT_STARTED`].
 pub const CHANGE_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
@@ -1204,6 +1234,57 @@ pub fn policy_version_resource_id(core_network_id: &str, version_id: i32) -> Str
 /// same `ResourceType` ([`CORE_NETWORK_POLICY_KIND`]).
 pub fn policy_alias_resource_id(core_network_id: &str, alias: &str) -> String {
     format!("{core_network_id}/{alias}")
+}
+
+/// The modelled `ValidationException` (HTTP 400) a READ of one policy version of a core
+/// network answers when that core network holds no such version.
+///
+/// A read addressed at a version the history does not hold is a request invalid against the
+/// state of the policy it names rather than a missing resource: the core network it names
+/// exists, and the version id (or the alias) it selects by names no version of that
+/// network's history. So the answer is this operation's `ValidationException` naming
+/// [`FIELD_POLICY_VERSION_ID`], not
+/// `ResourceNotFoundException` — a caller is told the request cannot be satisfied against
+/// this history, and no retry of it can be.
+///
+/// `Fields` names [`FIELD_POLICY_VERSION_ID`], the member whose value resolves to no
+/// version of this history: the core network id resolved, so the version selector is what
+/// the request could not be satisfied on, and the entry carries the same prose as the
+/// message, the way every member failure of this service reports one
+/// ([`field_rejection`]).
+///
+/// `message` is the prose the read answers, which each read of a policy version words for
+/// what it addresses ([`policy_not_found_message`] and friends); only the addressed core
+/// network and version come from the request.
+pub fn policy_version_rejection(message: String) -> ValidationException {
+    field_rejection(
+        FIELD_POLICY_VERSION_ID,
+        REASON_FIELD_VALIDATION_FAILED,
+        message,
+    )
+}
+
+/// The prose `GetCoreNetworkPolicy` answers for a policy version — or an aliased policy —
+/// the addressed core network holds none of: entirely fixed, since the read names the
+/// selector it used nowhere in it.
+pub fn policy_not_found_message() -> String {
+    "Policy not found.".to_string()
+}
+
+/// The prose `GetCoreNetworkChangeSet` answers for a change set of a policy version the
+/// addressed core network holds none of: the addressed core network and version, which are
+/// the request's own.
+pub fn change_set_version_not_found_message(core_network_id: &str, version_id: i32) -> String {
+    format!(
+        "CloudWanCoreNetworkPolicy:{core_network_id} does not have a version-{version_id} policy."
+    )
+}
+
+/// The prose `GetCoreNetworkChangeEvents` answers for the change events of a policy version
+/// the addressed core network holds none of. See [`change_set_version_not_found_message`]:
+/// each read of a policy version words this for what it addresses.
+pub fn change_events_version_not_found_message(core_network_id: &str, version_id: i32) -> String {
+    format!("{core_network_id} does not have policy version {version_id}")
 }
 
 /// How a paginated listing of a core network's policy versions keys ONE version.
@@ -2449,14 +2530,16 @@ pub fn metadata_shape(
 /// `Edges`, a Direct Connect gateway attachment's `EdgeLocations`), which a single-valued
 /// member cannot carry.
 ///
-/// One member is deliberately left absent, because nothing in the store holds it:
+/// One member is deliberately left absent for the kinds built through here, because nothing
+/// in the store holds it:
 ///
 /// * `RegisteredGatewayArn` — only a resource reached THROUGH a registered gateway carries
-///   one, and every resource of this inventory is one this service holds in its own right.
-///   Registering a transit gateway with a global network records that registration alone:
-///   the resources reached through the gateway belong to Amazon VPC, of which this service
-///   holds no inventory. Associating a customer gateway with a device does not register one
-///   either: it ties a gateway the global network already holds to a device of it.
+///   one, and every resource built through here is one this service holds in its own right.
+///   The resources reached through a registered transit gateway belong to Amazon EC2 and are
+///   resolved against it instead, carrying the ARN of the registration they are reached
+///   through ([`registered_gateway_resources`]). Associating a customer gateway with a device
+///   registers no gateway either: it ties a gateway the global network already holds to a
+///   device of it.
 ///
 /// `Metadata` defaults to absent here too and is filled in by
 /// [`ComAmazonawsNetworkmanagerNetworkmanagerState::network_resources_of`] for a resource
@@ -3526,6 +3609,22 @@ const POLICY_CONFIGURATION: &str = "core-network-configuration";
 const POLICY_ASN_RANGES: &str = "asn-ranges";
 /// See [`POLICY_VERSION`].
 const POLICY_EDGE_LOCATIONS: &str = "edge-locations";
+/// See [`POLICY_VERSION`]: the three switches a `core-network-configuration` carries for the
+/// whole core network — whether Equal Cost Multipath is enabled over its attachments,
+/// whether public DNS support is enabled, and whether security group referencing is.
+///
+/// Each is reported for every edge the configuration declares, as the `VpnEcmpSupport`,
+/// `DnsSupport` and `SecurityGroupReferencingSupport` of a change to that edge
+/// ([`EdgeConfiguration`]). `vpn-ecmp-support` and `dns-support` default to TRUE where the
+/// document states neither (the published schema's own defaults, which the model repeats for
+/// the member reporting one: "Indicates whether public DNS support is supported. The default
+/// is true", `smithy_query query="doc" shape="CoreNetworkChangeValues" member="DnsSupport"`),
+/// and `security-group-referencing-support` defaults to false.
+const POLICY_VPN_ECMP_SUPPORT: &str = "vpn-ecmp-support";
+/// See [`POLICY_VPN_ECMP_SUPPORT`].
+const POLICY_DNS_SUPPORT: &str = "dns-support";
+/// See [`POLICY_VPN_ECMP_SUPPORT`].
+const POLICY_SECURITY_GROUP_REFERENCING_SUPPORT: &str = "security-group-referencing-support";
 /// See [`POLICY_VERSION`].
 const POLICY_LOCATION: &str = "location";
 /// See [`POLICY_VERSION`].
@@ -3950,12 +4049,22 @@ pub fn malformed_transit_gateway_connect_peer_arn(member: &str) -> ValidationExc
     )
 }
 
-/// `SystemTime` as a Smithy timestamp (epoch seconds, sub-second part kept).
+/// `SystemTime` as the WHOLE epoch second it falls in: the one reading of the clock every
+/// `DateTime` member of this service is written through.
+///
+/// `DateTime` is a plain timestamp with no `timestampFormat` of its own (`smithy_query
+/// shape=DateTime`), so on this restJson1 service it travels as epoch SECONDS — a whole
+/// number, the unit the shape is serialized in. The reading is therefore truncated here,
+/// once, rather than per handler: a sub-second fraction is a value of a finer unit than the
+/// member carries, so a client that reads the member as epoch seconds would re-render a
+/// different instant than the one this service holds. Truncating (rather than rounding)
+/// keeps the reported instant at or before the real one, so an instant never reads as having
+/// happened before a timestamp taken earlier.
 pub fn epoch_seconds(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let secs = at
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0.0, |since| since.as_secs_f64());
-    ::aws_smithy_types::DateTime::from_secs_f64(secs)
+        .map_or(0, |since| since.as_secs());
+    ::aws_smithy_types::DateTime::from_secs(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 
 /// The modelled error list of a stored resource whose every request this service took

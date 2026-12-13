@@ -8,9 +8,11 @@
 //! count is built from the resources the test created through `CreateSite` / `CreateLink`.
 //!
 //! The rule under test: a `ResourceType` outside the set the member's documentation
-//! enumerates is refused with HTTP 400 / `ValidationException`, and a supported one is
+//! enumerates is refused with HTTP 400 / `ValidationException`; a supported one is
 //! answered with the number of resources of that type the addressed global network holds
-//! in the store.
+//! in the store; and a request naming NO type is answered with the types that global
+//! network actually holds, each with its count, rather than with a roster of every
+//! documented type at zero.
 
 use serde_json::Value;
 
@@ -26,9 +28,8 @@ use crate::resource_tagging::escape;
 /// (`customer-gateway`, `transit-gateway`, `transit-gateway-attachment`,
 /// `transit-gateway-connect-peer`, `transit-gateway-route-table`, `vpn-connection`).
 ///
-/// Written here in lexicographic order, which is the order a request that names no
-/// `ResourceType` pages them in. Shared with the `network_resources` suite, which reports
-/// resources of these same types.
+/// Written here in lexicographic order. Shared with the `network_resources` suite, which
+/// reports resources of these same types.
 pub(crate) const SUPPORTED_TYPES: [&str; 17] = [
     "attachment",
     "connect-peer",
@@ -172,74 +173,76 @@ async fn every_supported_type_reports_the_count_its_own_global_network_holds() {
 }
 
 #[tokio::test]
-async fn omitting_the_resource_type_reports_every_supported_type_once_whatever_the_page_size() {
+async fn omitting_the_resource_type_reports_exactly_the_types_the_global_network_holds() {
     let emulator = Emulator::new();
-    let network = emulator.create_global_network("inventory").await;
-    let site = emulator.create_site(&network, "hq").await;
-    create_link_ok(&emulator, &network, &site, &plain_link()).await;
-    create_link_ok(&emulator, &network, &site, &plain_link()).await;
 
-    // `MaxResults` is modelled `range 1..500`, so the rows are no page size at all, each
-    // published bound, and sizes either side of the catalogue's own length.
-    for page_size in [None, Some(1), Some(2), Some(16), Some(17), Some(18), Some(500)] {
-        let mut collected: Vec<(String, i64)> = Vec::new();
-        let mut token: Option<String> = None;
-        let mut pages = 0;
-        loop {
-            let mut query: Vec<String> = Vec::new();
-            if let Some(size) = page_size {
-                query.push(format!("maxResults={size}"));
-            }
-            if let Some(next) = &token {
-                query.push(format!("nextToken={}", escape(next)));
-            }
-            let (status, body) = emulator.get(&counts_uri(&network, &query.join("&"))).await;
-            assert_eq!(
-                status, 200,
-                "case maxResults={page_size:?}: expected 200, got {status} with {body}"
-            );
-            let page = counts_of(&body);
-            assert!(
-                !page.is_empty(),
-                "case maxResults={page_size:?}: a page while items remain is never empty, got {body}"
-            );
-            if let Some(size) = page_size {
-                assert!(
-                    page.len() <= size,
-                    "case maxResults={page_size:?}: page of {} exceeds the requested size, got {body}",
-                    page.len()
-                );
-            }
-            collected.extend(page);
-            pages += 1;
-            assert!(
-                pages <= SUPPORTED_TYPES.len() + 1,
-                "case maxResults={page_size:?}: pagination did not terminate after {pages} pages"
-            );
-            token = body["NextToken"].as_str().map(str::to_string);
-            if token.is_none() {
-                break;
+    // The rows differ in the inventory the global network holds: nothing at all, one kind,
+    // and two kinds with different counts — so the answer is the types PRESENT with their
+    // counts, never a roster of every documented type at zero.
+    for (case, sites, links_per_site) in [
+        ("an empty global network", 0, 0),
+        ("sites only", 2, 0),
+        ("sites and links", 1, 2),
+    ] {
+        let network = emulator.create_global_network(case).await;
+        let mut expected: Vec<(String, i64)> = Vec::new();
+        let mut links = 0;
+        for index in 0..sites {
+            let site = emulator.create_site(&network, &format!("{case}-{index}")).await;
+            for _ in 0..links_per_site {
+                create_link_ok(&emulator, &network, &site, &plain_link()).await;
+                links += 1;
             }
         }
+        // In key order, which is the order the listing pages over.
+        if links > 0 {
+            expected.push(("link".to_string(), links));
+        }
+        if sites > 0 {
+            expected.push(("site".to_string(), i64::from(sites)));
+        }
 
-        let listed: Vec<String> = collected
-            .iter()
-            .map(|(resource_type, _)| resource_type.clone())
-            .collect();
-        let expected_types: Vec<String> = SUPPORTED_TYPES.iter().map(|t| (*t).to_string()).collect();
-        assert_eq!(
-            listed, expected_types,
-            "case maxResults={page_size:?}: expected every documented type exactly once in order, got {listed:?}"
-        );
-        for (resource_type, count) in &collected {
-            let expected = match resource_type.as_str() {
-                "site" => 1,
-                "link" => 2,
-                _ => 0,
-            };
+        // `MaxResults` is modelled `range 1..500`, so the rows are no page size at all, each
+        // published bound, and sizes either side of the inventory's own length.
+        for page_size in [None, Some(1), Some(2), Some(17), Some(500)] {
+            let mut collected: Vec<(String, i64)> = Vec::new();
+            let mut token: Option<String> = None;
+            let mut pages = 0;
+            loop {
+                let mut query: Vec<String> = Vec::new();
+                if let Some(size) = page_size {
+                    query.push(format!("maxResults={size}"));
+                }
+                if let Some(next) = &token {
+                    query.push(format!("nextToken={}", escape(next)));
+                }
+                let (status, body) = emulator.get(&counts_uri(&network, &query.join("&"))).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case}/maxResults={page_size:?}: expected 200, got {status} with {body}"
+                );
+                let page = counts_of(&body);
+                if let Some(size) = page_size {
+                    assert!(
+                        page.len() <= size,
+                        "case {case}/maxResults={page_size:?}: page of {} exceeds the requested size, got {body}",
+                        page.len()
+                    );
+                }
+                collected.extend(page);
+                pages += 1;
+                assert!(
+                    pages <= SUPPORTED_TYPES.len() + 1,
+                    "case {case}/maxResults={page_size:?}: pagination did not terminate after {pages} pages"
+                );
+                token = body["NextToken"].as_str().map(str::to_string);
+                if token.is_none() {
+                    break;
+                }
+            }
             assert_eq!(
-                *count, expected,
-                "case maxResults={page_size:?}/{resource_type}: expected {expected}, got {count}"
+                collected, expected,
+                "case {case}/maxResults={page_size:?}: expected exactly the types held with their counts {expected:?}, got {collected:?}"
             );
         }
     }

@@ -20,7 +20,9 @@ use serde_json::{json, Value};
 // The ARN shapes, the policy document and the global-network + core-network setup are the
 // ones `crate::attachment_lifecycle` already owns, so the two suites cannot drift on them.
 use crate::attachment_lifecycle::{core_network_at, subnet_arn, vpc_arn};
-use crate::global_network_lifecycle::{error_code, expected_arn, is_minted_id, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{
+    error_code, expected_arn, is_minted_id, poll_until, Emulator, PAST_SETTLE,
+};
 
 /// The Region the core networks here configure an edge location in, and so the Region the
 /// attached VPCs and their subnets live in.
@@ -285,11 +287,17 @@ async fn an_update_applies_exactly_the_change_it_names_to_the_stored_attachment(
         created.push((case, base, attachment_id, created_at));
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (case, base, attachment_id, created_at) in &created {
-        // The transition the clock owed has fallen due, so the attachment is AVAILABLE and
-        // the refused update above left it exactly as the create stored it.
+        // The transition the clock owed has fallen due — looked for rather than waited out —
+        // so the attachment is AVAILABLE and the refused update above left it exactly as the
+        // create stored it.
+        poll_until(case.name, || async {
+            let (_, read) = emulator
+                .get(&format!("/vpc-attachments/{attachment_id}"))
+                .await;
+            read["VpcAttachment"]["Attachment"]["State"] == json!("AVAILABLE")
+        })
+        .await;
         let (status, body) = emulator
             .get(&format!("/vpc-attachments/{attachment_id}"))
             .await;
@@ -355,11 +363,14 @@ async fn an_update_applies_exactly_the_change_it_names_to_the_stored_attachment(
             "case {:?}: an update must not rewrite CreatedAt, got {updated}",
             case.name
         );
+        // Whole epoch seconds: an update inside one second of the create reports the same
+        // second, so the member never goes BACK; the UPDATING state above is what says the
+        // change was accepted.
         assert!(
             updated["Attachment"]["UpdatedAt"]
                 .as_f64()
-                .is_some_and(|at| at > *created_at),
-            "case {:?}: an accepted change advances UpdatedAt past CreatedAt, got {updated}",
+                .is_some_and(|at| at >= *created_at),
+            "case {:?}: an accepted change leaves UpdatedAt at or past CreatedAt, got {updated}",
             case.name
         );
         // Everything the update did not name is untouched.
@@ -414,9 +425,15 @@ async fn an_update_applies_exactly_the_change_it_names_to_the_stored_attachment(
         );
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (case, base, attachment_id, _) in &created {
+        // The update's own transition is looked for rather than waited out.
+        poll_until(case.name, || async {
+            let (_, read) = emulator
+                .get(&format!("/vpc-attachments/{attachment_id}"))
+                .await;
+            read["VpcAttachment"]["Attachment"]["State"] == json!("AVAILABLE")
+        })
+        .await;
         let (status, body) = emulator
             .get(&format!("/vpc-attachments/{attachment_id}"))
             .await;

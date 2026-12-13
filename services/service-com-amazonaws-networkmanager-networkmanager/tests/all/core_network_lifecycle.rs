@@ -27,9 +27,12 @@ struct PolicyCase {
     name: &'static str,
     /// The policy document the create carries, or `None` for a create without one.
     document: Option<Value>,
-    /// The `Edges` the document describes, in the order the document lists them.
+    /// The `Edges` the document describes, in the order the document lists them —
+    /// `Value::Null` where it configures none, since the member is then left OUT of the
+    /// answer rather than reported as an empty list.
     edges: Value,
-    /// The `Segments` the document describes.
+    /// The `Segments` the document describes. `Value::Null` where it names none, for the
+    /// same reason as [`Self::edges`].
     segments: Value,
     /// The `NetworkFunctionGroups` the document describes.
     network_function_groups: Value,
@@ -118,7 +121,8 @@ fn policy_cases() -> Vec<PolicyCase> {
                 { "EdgeLocation": "ap-southeast-2", "Asn": 64512 },
                 { "EdgeLocation": "ca-central-1", "Asn": 64514 },
             ]),
-            segments: json!([]),
+            // A document naming no segment configures none, so the member is absent.
+            segments: Value::Null,
             network_function_groups: json!([]),
         },
         PolicyCase {
@@ -205,7 +209,8 @@ fn policy_cases() -> Vec<PolicyCase> {
                 { "EdgeLocation": "us-west-2", "Asn": 9_223_372_036_854_775_807_i64 },
                 { "EdgeLocation": "us-east-2" },
             ]),
-            segments: json!([]),
+            // A document naming no segment configures none, so the member is absent.
+            segments: Value::Null,
             network_function_groups: json!([]),
         },
         PolicyCase {
@@ -231,8 +236,10 @@ fn policy_cases() -> Vec<PolicyCase> {
         PolicyCase {
             name: "no policy document at all",
             document: None,
-            edges: json!([]),
-            segments: json!([]),
+            // No policy is in force, so the core network has no topology at all: both
+            // members are left OUT of the answer rather than reported as empty lists.
+            edges: Value::Null,
+            segments: Value::Null,
             network_function_groups: json!([]),
         },
     ]
@@ -781,4 +788,91 @@ async fn a_core_network_needs_a_parent_and_blocks_its_deletion() {
         json!(1),
         "the stored core network must be counted, got {counts}"
     );
+}
+
+#[tokio::test]
+async fn a_core_network_with_no_topology_in_force_omits_segments_and_edges_entirely() {
+    let emulator = Emulator::new();
+
+    // Each row: how the core network got its policy, and whether a topology is in force on
+    // it. `Segments` and `Edges` are optional members with no default (`smithy_query
+    // shape=CoreNetwork`), so a core network whose policy configures neither leaves both
+    // OUT of the body — presence is how a client tells "the topology holds nothing" from
+    // "no topology has been computed yet".
+    for (case, document, in_force) in [
+        ("a create carrying no policy document", None, false),
+        (
+            "a policy version staged by a put, not executed",
+            Some(json!({
+                "version": "2021.12",
+                "core-network-configuration": {
+                    "asn-ranges": ["64512-64555"],
+                    "edge-locations": [{ "location": "us-west-2" }],
+                },
+                "segments": [{ "name": "shared" }],
+            })),
+            false,
+        ),
+        (
+            "a create carrying a policy document, which executes it",
+            Some(json!({
+                "version": "2021.12",
+                "core-network-configuration": {
+                    "asn-ranges": ["64512-64555"],
+                    "edge-locations": [{ "location": "us-west-2" }],
+                },
+                "segments": [{ "name": "shared" }],
+            })),
+            true,
+        ),
+    ] {
+        let network_id = emulator.create_global_network(case).await;
+        let mut request = json!({ "GlobalNetworkId": network_id, "Description": case });
+        if in_force {
+            if let Some(document) = &document {
+                request["PolicyDocument"] = json!(document.to_string());
+            }
+        }
+        let (status, created) = create_core_network(&emulator, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateCoreNetwork expected 200, got {status} with {created}"
+        );
+        let core_network_id = created["CoreNetwork"]["CoreNetworkId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no CoreNetworkId in {created}"))
+            .to_string();
+        if !in_force {
+            if let Some(document) = &document {
+                let (status, put) = emulator
+                    .post(
+                        &format!("/core-networks/{core_network_id}/core-network-policy"),
+                        json!({ "PolicyDocument": document.to_string() }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: PutCoreNetworkPolicy expected 200, got {status} with {put}"
+                );
+            }
+        }
+
+        let (status, body) = emulator
+            .get(&format!("/core-networks/{core_network_id}"))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCoreNetwork expected 200, got {status} with {body}"
+        );
+        let reported = body["CoreNetwork"]
+            .as_object()
+            .unwrap_or_else(|| panic!("case {case:?}: no CoreNetwork object in {body}"));
+        for member in ["Segments", "Edges"] {
+            assert_eq!(
+                reported.contains_key(member),
+                in_force,
+                "case {case:?}: expected {member} present={in_force}, got {body}"
+            );
+        }
+    }
 }

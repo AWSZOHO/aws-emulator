@@ -36,7 +36,9 @@ mod sse_connect_attachments;
 use serde_json::{json, Value};
 
 use crate::core_network_lifecycle::create_core_network;
-use crate::global_network_lifecycle::{error_code, expected_arn, is_minted_id, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{
+    error_code, expected_arn, is_minted_id, poll_until, Emulator,
+};
 use crate::resource_tagging::{list_tags, tag, tags_uri};
 
 /// The id prefix and ARN resource type of an attachment: the model's own
@@ -442,8 +444,6 @@ async fn attachments_are_created_at_an_edge_of_their_core_network_and_read_back_
         created.push((case, transport, connect, vpc));
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for (case, transport, connect, vpc) in &created {
         let name = case.name;
         let transport_arn = expected_arn(ATTACHMENT, transport);
@@ -457,6 +457,13 @@ async fn attachments_are_created_at_an_edge_of_their_core_network_and_read_back_
                 &transport_arn,
             ),
         ] {
+            // Look again until the settle transition the clock owes has fallen due, rather
+            // than waiting a span: nothing here depends on how fast the host runs.
+            poll_until(name, || async {
+                let (_, body) = emulator.get(&format!("/{reader}/{id}")).await;
+                body[wrapper_member]["Attachment"]["State"] == json!("AVAILABLE")
+            })
+            .await;
             let (status, body) = emulator.get(&format!("/{reader}/{id}")).await;
             assert_eq!(
                 status, 200,
@@ -474,9 +481,12 @@ async fn attachments_are_created_at_an_edge_of_their_core_network_and_read_back_
             let attachment = &wrapper["Attachment"];
             let created_at = attachment["CreatedAt"].as_f64().unwrap_or_default();
             let updated_at = attachment["UpdatedAt"].as_f64().unwrap_or_default();
+            // Both members are whole epoch seconds and the settle span is shorter than one,
+            // so the settled instant is at or after the create's rather than strictly past
+            // it; the AVAILABLE state asserted above is what says the transition happened.
             assert!(
-                updated_at > created_at,
-                "case {name:?}/{attachment_type}: the settle transition is a change, so UpdatedAt ({updated_at}) must be past CreatedAt ({created_at}), got {attachment}"
+                updated_at >= created_at,
+                "case {name:?}/{attachment_type}: the settle transition is no earlier than the create, so UpdatedAt ({updated_at}) must be at or past CreatedAt ({created_at}), got {attachment}"
             );
         }
     }

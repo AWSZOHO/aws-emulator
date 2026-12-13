@@ -408,6 +408,9 @@ pub fn policy_rejection(errors: Vec<CoreNetworkPolicyError>) -> CoreNetworkPolic
 pub struct PolicyTopology {
     /// One entry per `core-network-configuration.edge-locations[]` of the document.
     pub edges: Vec<CoreNetworkEdge>,
+    /// The three switches the document's `core-network-configuration` sets for the whole
+    /// core network, as every edge of it is configured by them ([`EdgeSupport`]).
+    pub support: EdgeSupport,
     /// One entry per named `segments[]` of the document.
     pub segments: Vec<NamedGroup>,
     /// One entry per named `network-function-groups[]` of the document.
@@ -436,6 +439,7 @@ pub struct PolicyTopology {
 /// [`CoreNetworkRecord::topology`] can hand a reference back.
 pub static NO_POLICY_IN_FORCE: PolicyTopology = PolicyTopology {
     edges: Vec::new(),
+    support: EdgeSupport::DEFAULT,
     segments: Vec::new(),
     network_function_groups: Vec::new(),
     attachment_policies: Vec::new(),
@@ -1173,8 +1177,65 @@ impl SegmentInsertion {
     }
 }
 
+/// The three switches a policy document's `core-network-configuration` sets for the whole
+/// core network: whether Equal Cost Multipath is enabled over its attachments, whether
+/// public DNS support is enabled, and whether security group referencing is.
+///
+/// They configure every edge the document declares — a change to an edge reports them as
+/// `VpnEcmpSupport`, `DnsSupport` and `SecurityGroupReferencingSupport` — so a document that
+/// flips one configures each of those edges differently and MODIFIES it
+/// ([`EdgeConfiguration`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeSupport {
+    /// The configuration's `vpn-ecmp-support`.
+    pub vpn_ecmp: bool,
+    /// The configuration's `dns-support`.
+    pub dns: bool,
+    /// The configuration's `security-group-referencing-support`.
+    pub security_group_referencing: bool,
+}
+
+impl EdgeSupport {
+    /// What a `core-network-configuration` that states none of the three sets: the published
+    /// defaults of the policy schema ([`POLICY_VPN_ECMP_SUPPORT`]).
+    pub const DEFAULT: Self = Self {
+        vpn_ecmp: true,
+        dns: true,
+        security_group_referencing: false,
+    };
+
+    /// What `configuration` — the document's `core-network-configuration` object, absent for
+    /// a document that carries none — sets, each switch defaulting as [`Self::DEFAULT`] does
+    /// where the object states it with no boolean.
+    pub(super) fn of(
+        configuration: Option<&::serde_json::Map<String, ::serde_json::Value>>,
+    ) -> Self {
+        let stated = |key: &str, default: bool| {
+            configuration
+                .and_then(|configuration| configuration.get(key))
+                .and_then(::serde_json::Value::as_bool)
+                .unwrap_or(default)
+        };
+        Self {
+            vpn_ecmp: stated(POLICY_VPN_ECMP_SUPPORT, Self::DEFAULT.vpn_ecmp),
+            dns: stated(POLICY_DNS_SUPPORT, Self::DEFAULT.dns),
+            security_group_referencing: stated(
+                POLICY_SECURITY_GROUP_REFERENCING_SUPPORT,
+                Self::DEFAULT.security_group_referencing,
+            ),
+        }
+    }
+}
+
+impl Default for EdgeSupport {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// How one policy document configures one edge, beyond the edge location that identifies
-/// it: the ASN that edge peers with and the inside CIDR blocks it carries.
+/// it: the ASN that edge peers with, the inside CIDR blocks it carries and the three
+/// switches its `core-network-configuration` sets over it ([`EdgeSupport`]).
 ///
 /// Compared for equality to decide whether two documents configure the same edge
 /// differently, and reported as the values a change to that edge replaces or puts in place.
@@ -1187,24 +1248,36 @@ pub struct EdgeConfiguration {
     pub asn: Option<i64>,
     /// The edge's inside CIDR blocks, empty where the document gives it none.
     pub inside_cidr_blocks: Vec<String>,
+    /// What the document's `core-network-configuration` switches on over this edge.
+    pub support: EdgeSupport,
 }
 
 impl EdgeConfiguration {
-    /// How `edge` is configured.
-    pub(super) fn of(edge: &CoreNetworkEdge) -> Self {
+    /// How `edge` is configured by a document whose configuration sets `support`.
+    pub(super) fn of(edge: &CoreNetworkEdge, support: EdgeSupport) -> Self {
         Self {
             asn: edge.asn,
             inside_cidr_blocks: edge.inside_cidr_blocks.clone().unwrap_or_default(),
+            support,
         }
     }
 
     /// The modelled change values for an edge configured this way at `edge_location`.
+    ///
+    /// `InsideCidrBlocks` is always PRESENT — empty for an edge the document gives no
+    /// blocks — because the member is the list of blocks this edge carries and that list is
+    /// a fact of every edge: an absent member would leave a client that iterates it with
+    /// nothing to iterate. The three switches come from the document's own
+    /// `core-network-configuration` rather than from the shape's `false` default, so what a
+    /// change reports for an edge is what the submitted policy states about it.
     pub(super) fn to_change_values(&self, edge_location: &str) -> CoreNetworkChangeValues {
         CoreNetworkChangeValues {
             edge_locations: Some(vec![edge_location.to_string()]),
             asn: self.asn,
-            inside_cidr_blocks: (!self.inside_cidr_blocks.is_empty())
-                .then(|| self.inside_cidr_blocks.clone()),
+            inside_cidr_blocks: Some(self.inside_cidr_blocks.clone()),
+            vpn_ecmp_support: self.support.vpn_ecmp,
+            dns_support: self.support.dns,
+            security_group_referencing_support: self.support.security_group_referencing,
             ..CoreNetworkChangeValues::default()
         }
     }
@@ -1238,19 +1311,6 @@ impl PolicyChange {
         path
     }
 
-    /// The resource this change acts on: the prefix for a change to one static route, which
-    /// is what names a route in its segment's route table, the changed segment's or network
-    /// function group's own name, the edge location for an edge, and nothing for a change to
-    /// an object none of a policy's named entries identifies (the `attachment-policies`
-    /// block as a whole).
-    pub(super) fn identifier(&self) -> Option<String> {
-        self.route
-            .as_ref()
-            .map(|route| route.prefix.clone())
-            .or_else(|| self.name.clone())
-            .or_else(|| self.edge_location.clone())
-    }
-
     /// The values the object this change acts on holds under one of the two policies: its
     /// identity, plus what `configured` says that policy states about it. `None` for a
     /// change to an object no member of the shape names, as [`Self::to_change_event`]
@@ -1271,8 +1331,12 @@ impl PolicyChange {
             }
             (CHANGE_TYPE_CORE_NETWORK_SEGMENT, Some(location), Some(name)) => {
                 // What the `segment-actions` of that side's document declare for this
-                // segment. A segment no such action acts on is shared with nothing and
-                // served by nothing, so each list is absent rather than empty.
+                // segment. Both lists are always PRESENT — empty for a segment no such
+                // action acts on, which is shared with nothing and served by nothing — the
+                // way an edge's `InsideCidrBlocks` is
+                // ([`EdgeConfiguration::to_change_values`]): what a segment is shared with
+                // and what serves it is a fact of every segment, so a client that iterates
+                // either member never finds it missing.
                 let segment = match configured {
                     Some(ChangedObject::Segment(held)) => Some(held),
                     _ => None,
@@ -1280,17 +1344,19 @@ impl PolicyChange {
                 Some(CoreNetworkChangeValues {
                     segment_name: Some(name.to_string()),
                     edge_locations: Some(vec![location.to_string()]),
-                    shared_segments: segment
-                        .map(|held| held.shared_segments.clone())
-                        .filter(|shared| !shared.is_empty()),
-                    service_insertion_actions: segment
-                        .map(|held| {
-                            held.service_insertions
-                                .iter()
-                                .map(SegmentInsertion::to_shape)
-                                .collect::<Vec<_>>()
-                        })
-                        .filter(|actions| !actions.is_empty()),
+                    shared_segments: Some(
+                        segment.map(|held| held.shared_segments.clone()).unwrap_or_default(),
+                    ),
+                    service_insertion_actions: Some(
+                        segment
+                            .map(|held| {
+                                held.service_insertions
+                                    .iter()
+                                    .map(SegmentInsertion::to_shape)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default(),
+                    ),
                     ..CoreNetworkChangeValues::default()
                 })
             }
@@ -1323,11 +1389,22 @@ impl PolicyChange {
     /// Nothing precedes an addition and nothing follows a removal, so an
     /// [`CHANGE_ACTION_ADD`] carries no previous values and a [`CHANGE_ACTION_REMOVE`] no
     /// new ones; a [`CHANGE_ACTION_MODIFY`] carries both.
-    pub fn to_core_network_change(&self) -> CoreNetworkChange {
+    ///
+    /// `core_network_id` is the core network whose change set carries this change, and it is
+    /// what the change reports as its `Identifier`: "the resource identifier" (`smithy_query
+    /// shape=CoreNetworkChange member=Identifier`). Every object a change set carries a
+    /// change to — an edge, a segment at an edge location, a network function group, a
+    /// static route of a segment, the `attachment-policies` block — is part of that ONE
+    /// resource, so that is the resource each of its changes acts on. What tells the changes
+    /// of one change set apart is the scoped [`Self::identifier_path`], which "uniquely
+    /// identifies the path for a change within the changeset"; reporting the last component
+    /// of that path as the identifier would key the changes of one core network by Region or
+    /// by segment name, which identifies no resource.
+    pub fn to_core_network_change(&self, core_network_id: &str) -> CoreNetworkChange {
         CoreNetworkChange {
             r#type: Some(self.change_type.to_string()),
             action: Some(self.action.to_string()),
-            identifier: self.identifier(),
+            identifier: Some(core_network_id.to_string()),
             previous_values: (self.action != CHANGE_ACTION_ADD)
                 .then(|| self.to_change_values(self.previous.as_ref()))
                 .flatten(),
@@ -1422,10 +1499,15 @@ pub fn policy_changes(in_force: &PolicyTopology, submitted: &PolicyTopology) -> 
     let edges_before = edges_by_location(in_force);
     let edges_after = edges_by_location(submitted);
     for location in edges_before.keys().chain(edges_after.keys()).collect::<BTreeSet<_>>() {
-        // An edge is configured by its ASN and its inside CIDR blocks, so a difference in
-        // either is what makes the change a modification rather than no change.
-        let previous_edge = edges_before.get(location).map(|edge| EdgeConfiguration::of(edge));
-        let new_edge = edges_after.get(location).map(|edge| EdgeConfiguration::of(edge));
+        // An edge is configured by its ASN, its inside CIDR blocks and the switches its
+        // document's `core-network-configuration` sets over it, so a difference in any of
+        // them is what makes the change a modification rather than no change.
+        let previous_edge = edges_before
+            .get(location)
+            .map(|edge| EdgeConfiguration::of(edge, in_force.support));
+        let new_edge = edges_after
+            .get(location)
+            .map(|edge| EdgeConfiguration::of(edge, submitted.support));
         let action = match (&previous_edge, &new_edge) {
             (None, Some(_)) => CHANGE_ACTION_ADD,
             (Some(_), None) => CHANGE_ACTION_REMOVE,
@@ -1654,6 +1736,7 @@ pub fn policy_topology(document: &str) -> PolicyTopology {
     // and groups it names are ones the document declares.
     let actions = segment_actions(root, &segments, &network_function_groups);
     PolicyTopology {
+        support: EdgeSupport::of(configuration),
         segments,
         network_function_groups,
         edges,
