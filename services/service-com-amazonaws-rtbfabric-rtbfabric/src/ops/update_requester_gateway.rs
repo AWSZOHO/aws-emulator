@@ -11,6 +11,9 @@
 //! reports it as pending and the clock owes the gateway its way back to `ACTIVE`;
 //! a call that states no `description` at all asks for no change, so it leaves the
 //! record exactly as it stands — its description, its status and its `updatedAt`.
+//! An accepted change is also a record in that gateway's update ledger, a
+//! `GATEWAY_CONFIG_UPDATE` `ListUpdates` and `GetUpdate` then report, exactly as
+//! the same change to a responder gateway is.
 //! A gateway
 //! moving through a lifecycle of its own — coming up after its create — has no
 //! configuration in service to change, so the modelled `ConflictException` refuses
@@ -263,10 +266,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A call that stated no configuration member asked for no change, so the
         // record keeps the description, the status and the `updatedAt` it already had,
         // and the status reported below is the one it stands in.
+        let gateway_id = gateway.gateway_id.clone();
+        let status = gateway.status.clone();
 
-        Ok(UpdateRequesterGatewayOutput {
-            gateway_id: gateway.gateway_id.clone(),
-            status: gateway.status.clone(),
-        })
+        if configured {
+            // A change to a gateway's own configuration was accepted, so it is a
+            // record in that gateway's update ledger — the only place this service
+            // holds that a change was accepted and whether it has committed, and
+            // what `ListUpdates` and `GetUpdate` answer from. The append states the
+            // maximum number of records that gateway's ledger may hold afterwards,
+            // so it cannot grow the store past it: `record_update` lets go of that
+            // gateway's oldest records first. The id it mints is not answered here —
+            // this operation's output carries no `updateId` member — so the record of
+            // the `clientToken` stays on the gateway above, which is what a retry
+            // that mints nothing is answered from.
+            store.record_update(
+                &gateway_id,
+                crate::state::UPDATE_TYPE_GATEWAY_CONFIG,
+                crate::state::Change::default(),
+                crate::state::UPDATES_RETAINED_PER_GATEWAY,
+                now,
+            );
+        }
+
+        Ok(UpdateRequesterGatewayOutput { gateway_id, status })
     }
 }

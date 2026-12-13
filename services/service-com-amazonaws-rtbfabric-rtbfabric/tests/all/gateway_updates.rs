@@ -6,7 +6,8 @@
 //! The rules under test are about state, not about one recorded request. Every
 //! call this service accepts that changes a gateway, a link one of its ends is,
 //! or a routing rule of such a link mints an `updateId` and records the change on
-//! the gateway it was addressed to; the change is `IN_PROGRESS` while it is in
+//! the gateway it was addressed to — whether or not the call's own output carries
+//! that id; the change is `IN_PROGRESS` while it is in
 //! flight and `SUCCESSFUL` once the clock has made its commit due. `ListUpdates`
 //! reports those records, filtered by the link, the rule, the kind and the status
 //! the caller states — a filter the caller leaves out selects every record — and
@@ -15,7 +16,7 @@
 //! stored is not found rather than an empty page.
 //!
 //! The tables span what those rules generalise over: every operation of this
-//! service that mints an update id, every member of the modelled `UpdateType` and
+//! service that records an update, every member of the modelled `UpdateType` and
 //! of `UpdateStatus` as a filter, both kinds of resource a change is recorded
 //! against (a link, and the gateway itself), and each published bound of the
 //! modelled `maxResults` range.
@@ -297,6 +298,26 @@ impl Fabric {
         (update.status.clone(), update.settles_at.is_some())
     }
 
+    /// The id of the NEWEST record of kind `update_type` in `gateway_id`'s ledger,
+    /// read straight out of the store.
+    ///
+    /// How a change accepted by a call that answers no `updateId` is addressed:
+    /// `UpdateRequesterGateway`'s modelled output carries no such member
+    /// (`smithy_query(query="operation", operation="UpdateRequesterGateway")`), so
+    /// the record it appended is addressed through the ledger it was appended to.
+    fn newest_recorded(&self, gateway_id: &str, update_type: &str) -> String {
+        let state = self.engine.state::<ComAmazonawsRtbfabricRtbfabricState>();
+        let store = state.lock();
+        store
+            .updates
+            .iter()
+            .rfind(|update| update.gateway_id == gateway_id && update.update_type == update_type)
+            .map(|update| update.update_id.clone())
+            .unwrap_or_else(|| {
+                panic!("expected {gateway_id} to have recorded a {update_type} change")
+            })
+    }
+
     /// How many update records the store holds in all, read straight out of state:
     /// what bounds the ledger is a property of the store rather than of one
     /// listing's page.
@@ -307,9 +328,9 @@ impl Fabric {
     }
 }
 
-/// Every call that mints an update id records that change on the gateway it was
-/// addressed to, and `ListUpdates` reports it: in flight at first, committed once
-/// the clock has made the commit due.
+/// Every call that accepts a change records it on the gateway it was addressed
+/// to, and `ListUpdates` reports it: in flight at first, committed once the clock
+/// has made the commit due.
 #[tokio::test]
 async fn every_accepted_change_is_recorded_and_then_commits() {
     let fabric = Fabric::new();
@@ -330,8 +351,8 @@ async fn every_accepted_change_is_recorded_and_then_commits() {
         .await;
     let rule_id = text(&rule, "ruleId");
 
-    // Each row is one operation of this service that mints an update id: the
-    // call, and the kind of change its record is.
+    // Each row is one operation of this service that records a change: the call,
+    // and the kind of change its record is.
     let accepted: Vec<Accepted> = vec![
         {
             let answered = fabric
@@ -454,6 +475,38 @@ async fn every_accepted_change_is_recorded_and_then_commits() {
                 gateway_id: responder_id.clone(),
                 update_id: text(&answered, "updateId"),
                 in_flight: fabric.stored_update(&text(&answered, "updateId")),
+                update_type: UPDATE_TYPE_GATEWAY_CONFIG,
+                link_id: None,
+                rule_id: None,
+            }
+        },
+        {
+            // The same kind of change on the other kind of gateway: a change to a
+            // gateway's own configuration is recorded whichever kind of gateway it
+            // was accepted on. This operation answers no `updateId`, so the record
+            // it appended is addressed through the ledger it was appended to.
+            let answered = fabric
+                .accepted(
+                    "UpdateRequesterGateway",
+                    "POST",
+                    &format!("/requester-gateway/{requester_id}/update"),
+                    json!({
+                        "clientToken": "ledger-requester-gateway",
+                        "description": "a changed description",
+                    }),
+                )
+                .await;
+            assert_eq!(
+                text(&answered, "status"),
+                "PENDING_UPDATE",
+                "case \"UpdateRequesterGateway\": expected the change to be accepted as pending, got {answered:?}"
+            );
+            let update_id = fabric.newest_recorded(&requester_id, UPDATE_TYPE_GATEWAY_CONFIG);
+            Accepted {
+                case: "UpdateRequesterGateway",
+                gateway_id: requester_id.clone(),
+                update_id: update_id.clone(),
+                in_flight: fabric.stored_update(&update_id),
                 update_type: UPDATE_TYPE_GATEWAY_CONFIG,
                 link_id: None,
                 rule_id: None,
