@@ -83,6 +83,93 @@ pub fn product_progress(report: Option<&ProductReport>) -> ProvisioningProgress 
     }
 }
 
+/// How far along the TERMINATION of a project's provisioned product is: Service Catalog
+/// answers nothing about a provisioned product it has terminated — "after the provisioned
+/// product is terminated, subsequent requests to terminate the same provisioned product
+/// fail" — so a product it no longer reports is gone, one it reports `ERROR` ("the
+/// provisioned product exists but the stack is not running") is one the termination did not
+/// take away, and every other status is a termination still in flight.
+pub fn product_teardown_progress(report: Option<&ProductReport>) -> ProvisioningProgress {
+    match report.map(|report| report.status.as_str()) {
+        None => ProvisioningProgress::Ready,
+        Some(PRODUCT_ERROR) => ProvisioningProgress::Failed,
+        _ => ProvisioningProgress::InFlight,
+    }
+}
+
+/// What asking Service Catalog about the product a create names answered.
+#[derive(Debug, Clone)]
+pub enum ProductResolution {
+    /// The catalogue answered: the product is there and this caller can launch it, and these
+    /// are its versions, latest LAST.
+    Launchable(Vec<String>),
+    /// The catalogue ANSWERED that the product is not one this caller can launch — nothing
+    /// stored carries the id, or what does is outside the catalogue this caller reaches.
+    /// That is the create's own refusal ([`product_does_not_resolve`]).
+    Unresolved,
+    /// Nothing could be ASKED: no Service Catalog is mounted beside this service, or the
+    /// read itself did not get an answer. Carries the reason for the log — a deployment this
+    /// service cannot reach its peer in is not a caller naming a bad product, so the create
+    /// goes on and the launch records why it did not happen.
+    Unanswered(String),
+}
+
+/// How SageMaker states that the `ProductId` a create named is not a product it can
+/// provision from: the fixed sentence, with the product id the REQUEST carried as its only
+/// variable part.
+///
+/// One sentence covers both reasons the resolution can fail — the catalogue holds no such
+/// product, and it holds one this caller cannot reach — so a caller cannot learn from the
+/// refusal that a product it has no access to exists, which is how Service Catalog's own
+/// end-user reads word it too.
+pub fn product_does_not_resolve(product_id: &str) -> String {
+    format!("Product {product_id} does not exist or access was denied")
+}
+
+/// Ask Service Catalog about the product a create names, and answer what it said.
+///
+/// The END-USER view of the product is what is read, because that is the view the launch
+/// itself goes through (`ProvisionProduct` resolves the product's launch paths for this
+/// caller), so a product this resolves is a product the launch can reach. The two failures
+/// are kept apart: the catalogue answering that there is no such product for this caller is
+/// the create's refusal, while a read that got no answer at all is a deployment fact and
+/// never becomes a statement about the caller's `ProductId`.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn resolve_project_product(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    product_id: &str,
+) -> ProductResolution {
+    let Some(client) = servicecatalog(ctx, region) else {
+        return ProductResolution::Unanswered(NO_SERVICE_CATALOG.to_string());
+    };
+    let described = match client.describe_product().id(product_id).send().await {
+        Ok(described) => described,
+        Err(error) => {
+            let answered_not_reachable = matches!(
+                error.as_service_error(),
+                Some(
+                    ::aws_sdk_servicecatalog::operation::describe_product::DescribeProductError::ResourceNotFoundException(_)
+                        | ::aws_sdk_servicecatalog::operation::describe_product::DescribeProductError::InvalidParametersException(_)
+                )
+            );
+            if answered_not_reachable {
+                return ProductResolution::Unresolved;
+            }
+            return ProductResolution::Unanswered(product_failure_text(error));
+        }
+    };
+    let mut versions = described.provisioning_artifacts.unwrap_or_default();
+    versions.sort_by_key(|version| version.created_time);
+    ProductResolution::Launchable(
+        versions
+            .into_iter()
+            .filter_map(|version| version.id)
+            .collect(),
+    )
+}
+
 /// Launch the product the project `project_name` names, and answer the handle Service
 /// Catalog minted for it — or why it did not.
 ///
@@ -138,28 +225,40 @@ pub async fn provision_project_product(
 /// ID will default to the latest provisioning artifact ID of the product, if you don't
 /// provide the provisioning artifact ID".
 ///
-/// Read out of the product's own versions, so the default is the catalogue's answer rather
-/// than a value guessed here: the latest is the one created last, and the last in the order
-/// Service Catalog lists them for versions created in the same instant. `None` where Service
-/// Catalog answered nothing, or holds no version for the product — there is no default to
+/// Read out of the product's own versions ([`resolved_product_versions`]), so the default is
+/// the catalogue's answer rather than a value guessed here: the latest is the one created
+/// last, and the last in the order Service Catalog lists them for versions created in the
+/// same instant. `None` where the product holds no version — there is no default to
 /// resolve, and the launch then carries no artifact, which Service Catalog itself refuses.
+pub fn latest_provisioning_artifact(versions: &[String]) -> Option<String> {
+    versions.last().cloned()
+}
+
+/// Terminate the provisioned product `product` a project launched, through the service that
+/// owns it: the project's infrastructure IS that provisioned product, so deleting the
+/// project terminates it and the resources it stood up.
+///
+/// The project's id is the idempotency token of the termination, as it is of the launch
+/// ([`provision_project_product`]): this project's product is terminated once, so a retry of
+/// the same project's deletion is that same termination rather than a second one. Answers
+/// why no termination was submitted when it was not.
 ///
 /// Call it with NO state guard held — it awaits.
-pub async fn latest_provisioning_artifact(
+pub async fn terminate_project_product(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    product_id: &str,
-) -> Option<String> {
-    let client = servicecatalog(ctx, region)?;
-    let listed = client
-        .list_provisioning_artifacts()
-        .product_id(product_id)
+    project_id: &str,
+    product: &ProvisionedProduct,
+) -> Result<(), String> {
+    let client = servicecatalog(ctx, region).ok_or_else(|| NO_SERVICE_CATALOG_TEARDOWN.to_string())?;
+    client
+        .terminate_provisioned_product()
+        .provisioned_product_id(&product.id)
+        .terminate_token(project_id)
         .send()
         .await
-        .ok()?;
-    let mut versions = listed.provisioning_artifact_details.unwrap_or_default();
-    versions.sort_by_key(|version| version.created_time);
-    versions.pop().and_then(|version| version.id)
+        .map_err(product_failure_text)?;
+    Ok(())
 }
 
 /// What Service Catalog answers about the provisioned product `product`, or `None` for a
@@ -204,6 +303,11 @@ pub async fn product_report(
 /// carried for the log, like every other reason a provisioning did not happen.
 const NO_SERVICE_CATALOG: &str =
     "no Service Catalog is mounted beside this service to provision the project's product";
+
+/// Why no product was terminated when this emulator has no Service Catalog to submit to:
+/// carried for the log and for the deletion that could not be carried out.
+const NO_SERVICE_CATALOG_TEARDOWN: &str =
+    "no Service Catalog is mounted beside this service to terminate the project's product";
 
 /// One failed call about a provisioned product as a sentence for the log: the exception
 /// Service Catalog answered, as the SDK layer that made the call renders one.

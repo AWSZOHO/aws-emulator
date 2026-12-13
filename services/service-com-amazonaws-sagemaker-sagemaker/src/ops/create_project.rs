@@ -10,7 +10,10 @@
 //! operation.
 //!
 //! A name the account already holds a project under is refused rather than overwritten, and
-//! a request past the store's bound with the modelled `ResourceLimitExceeded`.
+//! a request past the store's bound with the modelled `ResourceLimitExceeded`. A
+//! `ServiceCatalogProvisioningDetails.ProductId` that does not resolve to a product this
+//! caller can launch is refused too, with a 400 `ValidationException`: the create provisions
+//! that product, so there is no project to mint when it is not there.
 //!
 //! ## Shape of an operation
 //!
@@ -164,6 +167,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::PROJECT_ARN_KIND,
             &input.project_name,
         );
+        // A project whose removal the clock and its own teardown already completed holds its
+        // name no longer: that transition is materialised HERE, from the owning services'
+        // own reads, so what this name is answered with does not depend on whether anybody
+        // described the project in the meantime.
+        crate::state::settle_project_deletion(&state, ctx, &region, &input.project_name).await;
+        // The name identifies the project for every later call, so a second create under a
+        // name already in use is refused rather than silently replacing the stored project.
+        // The refusal names the STORED project's ARN, so the same conflict reads the same
+        // however the second caller signed. This operation's model declares only
+        // `ResourceLimitExceeded` — no conflict error — so the refusal goes out as the
+        // framework's 400 `ValidationException`.
+        //
+        // Judged FIRST, before anything the request names is resolved: the request names a
+        // project that already exists, so there is nothing to provision for it and nothing
+        // about its product or its templates to weigh. A project whose deletion completed
+        // holds its name no longer, so the name is free again and this create takes it.
+        if let Some(stored) = state
+            .lock()
+            .projects
+            .get(&input.project_name)
+            .filter(|stored| !stored.released())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::project_already_exists(&stored.arn),
+            ));
+        }
         // Read from STS's and IAM's own records — other services' stores on the same engine
         // — BEFORE this service's store is reached.
         let created_by = crate::state::caller_user_context(&*self.engine, ctx);
@@ -185,20 +214,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let now = ::std::time::SystemTime::now();
         let id = crate::state::mint_project_id();
+        // The product this project provisions from has to BE a product of the catalogue:
+        // `ServiceCatalogProvisioningDetails$ProductId` is "the ID of the product to
+        // provision", and this create provisions it, so a product that does not resolve for
+        // this caller is refused here rather than accepted as a project whose infrastructure
+        // could never be stood up. Resolved through Service Catalog's own end-user read —
+        // the view the launch itself goes through — with no guard held.
+        //
         // "The provisioning artifact ID will default to the latest provisioning artifact ID
         // of the product, if you don't provide the provisioning artifact ID": resolved ONCE
-        // here, out of the product's own versions, so the record carries the version the
-        // launch really used and every reader reports it. Read with no guard held, before
-        // the store is reached.
+        // out of the SAME answer, so the record carries the version the launch really used
+        // and every reader reports it.
         let mut provisioning_details = input.service_catalog_provisioning_details;
         if let Some(details) = provisioning_details.as_mut() {
-            if details.provisioning_artifact_id.is_none() {
-                details.provisioning_artifact_id = crate::state::latest_provisioning_artifact(
-                    ctx,
-                    &region,
-                    &details.product_id,
-                )
-                .await;
+            match crate::state::resolve_project_product(ctx, &region, &details.product_id).await {
+                crate::state::ProductResolution::Launchable(versions) => {
+                    if details.provisioning_artifact_id.is_none() {
+                        details.provisioning_artifact_id =
+                            crate::state::latest_provisioning_artifact(&versions);
+                    }
+                }
+                // The catalogue ANSWERED that this is not a product this caller can launch.
+                crate::state::ProductResolution::Unresolved => {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::product_does_not_resolve(&details.product_id),
+                    ))
+                }
+                // Nothing could be asked — no Service Catalog beside this service, or a read
+                // that got no answer. That is a fact about this deployment rather than about
+                // the request, so it is never reported to the caller as a bad `ProductId`:
+                // the create goes on, and the launch below records why the project's product
+                // was not provisioned.
+                crate::state::ProductResolution::Unanswered(reason) => ::tracing::warn!(
+                    %region,
+                    product = %details.product_id,
+                    reason = %reason,
+                    "the product this project provisions from could not be resolved, so the \
+                     create was not weighed against the catalogue"
+                ),
             }
         }
         let project_type = crate::state::Project::requested_type(
@@ -207,18 +260,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         {
             let mut store = state.lock();
-            // The name identifies the project for every later call, so a second create
-            // under a name already in use is refused rather than silently replacing the
-            // stored project. The refusal names the STORED project's ARN, so the same
-            // conflict reads the same however the second caller signed. This operation's
-            // model declares only `ResourceLimitExceeded` — no conflict error — so the
-            // refusal goes out as the framework's 400 `ValidationException`.
+            // The race guard for the name this create takes: the check above refused a name
+            // already in use before anything was resolved, and this one refuses a second
+            // create that took the name while this request was resolving its product. The
+            // refusal is worded once, so both read the same.
             //
             // Checked BEFORE the store's bound, so what a duplicate name is answered with
             // does not depend on how full the store happens to be: the request names a
             // project that already exists, which adds nothing to the store and so cannot
             // exceed any limit.
-            if let Some(stored) = store.projects.get(&input.project_name) {
+            if let Some(stored) = store
+                .projects
+                .get(&input.project_name)
+                .filter(|stored| !stored.released())
+            {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     crate::state::project_already_exists(&stored.arn),
                 ));
@@ -275,6 +330,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // update moves this one.
                     last_modified_time: now,
                     created_due_at: now + crate::state::PROJECT_CREATED_AFTER,
+                    // Nothing has asked for this project's removal.
+                    deletion_due_at: None,
                 },
             );
         }

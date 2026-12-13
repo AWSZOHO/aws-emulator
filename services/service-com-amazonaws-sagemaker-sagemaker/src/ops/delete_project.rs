@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Deletes the project `CreateProject` created: the infrastructure the project provisioned
+//! is taken away through the services that OWN each piece — the CloudFormation stack of
+//! every template provider ([`crate::state::project_template`]) and the Service Catalog
+//! provisioned product ([`crate::state::project_product`]) — and the project itself moves to
+//! `DeleteInProgress`, then to the terminal `DeleteCompleted` once those resources are
+//! themselves gone. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The record is KEPT with its terminal status, because `DescribeProject` is what a caller
+//! waiting on the deletion reads it from; the `ProjectName` it held is free again for a new
+//! create once the removal completed. A project whose deletion is already under way cannot
+//! take a second one: that is the modelled `ConflictException`, and a `ProjectName` the
+//! account holds no project under is refused with a 400 `ValidationException` like every
+//! other reader of this resource.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +155,123 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteProject"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let missing = || {
+            crate::scaffolded::Scaffolded::validation(crate::state::project_not_found(
+                &region,
+                &input.project_name,
+            ))
+        };
+
+        // A project whose removal the clock and its own teardown already completed is gone:
+        // that transition is materialised HERE, from the owning services' own reads, so what
+        // this call answers does not depend on whether anybody described the project first.
+        crate::state::settle_project_deletion(&state, ctx, &region, &input.project_name).await;
+
+        // What this project provisioned, read off the record with the guard held and only
+        // for as long as that takes: those are the resources this deletion takes away.
+        let (project_id, stacks, product) = {
+            let store = state.lock();
+            let Some(project) = store.projects.get(&input.project_name) else {
+                return Err(missing());
+            };
+            // A project whose removal COMPLETED holds its name no longer: it is gone for
+            // every writer, so this call has nothing to remove and is answered exactly as a
+            // name the account holds no project under — even though `DescribeProject` goes
+            // on reporting its terminal `DeleteCompleted`, which is what a caller waiting on
+            // the deletion reads.
+            if project.released() {
+                return Err(missing());
+            }
+            // A project the service is already removing cannot take a second deletion at
+            // the same time: that is the conflict this operation models, and it is judged on
+            // the status the record CARRIES. A repeat of this call lands here while the
+            // teardown the first one started is in flight.
+            if project.is_deleting() {
+                return Err(DeleteProjectErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::project_not_deletable(
+                        &project.arn,
+                        &project.status,
+                    )),
+                })
+                .into());
+            }
+            (
+                project.id.clone(),
+                project.provisioned_stacks(),
+                project.provisioned_product.clone(),
+            )
+        };
+
+        // The infrastructure the project provisioned, taken away by the services that own
+        // it, with NO state guard held. Every reason is collected, not the last one: a
+        // project whose stack AND whose product were not taken away did not lose either.
+        let mut standing: Vec<String> = Vec::new();
+        for stack in stacks.iter().flatten() {
+            if let Err(reason) =
+                crate::state::delete_template_provider_stack(ctx, &region, stack).await
+            {
+                standing.push(reason);
+            }
+        }
+        if let Some(product) = &product {
+            if let Err(reason) =
+                crate::state::terminate_project_product(ctx, &region, &project_id, product).await
+            {
+                standing.push(reason);
+            }
+        }
+        // The CodeCommit repository of a `STANDARD` project is left exactly where it is: the
+        // create may have been given an existing repository the caller owns
+        // (`RepositoryConfig`), and the project's source code outliving the project is what
+        // makes that configuration safe to use.
+
+        let mut store = state.lock();
+        let Some(project) = store.projects.get_mut(&input.project_name) else {
+            return Err(missing());
+        };
+        // The guard was released for the teardown hops, so the record is weighed again: a
+        // second delete that took this project while they were in flight has already started
+        // its removal, and this call answers the same conflict it would have taken above
+        // rather than writing a second `DeleteInProgress` over it.
+        if project.released() {
+            return Err(missing());
+        }
+        if project.is_deleting() {
+            return Err(DeleteProjectErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::project_not_deletable(
+                    &project.arn,
+                    &project.status,
+                )),
+            })
+            .into());
+        }
+        // The record is kept with the `DeleteInProgress` this call leaves behind, which is
+        // what a reader answers while the project's infrastructure is being taken away; the
+        // clock owes the removal a span past this call, and the resources themselves have to
+        // be gone before `DescribeProject` settles it as `DeleteCompleted`. Infrastructure
+        // this deletion could not even ask to be taken away is still standing, so the
+        // deletion failed rather than waiting on a teardown nothing started.
+        project.begin_deletion(::std::time::SystemTime::now(), !standing.is_empty());
+        let arn = project.arn.clone();
+        drop(store);
+
+        if !standing.is_empty() {
+            // At `warn`: a deployment where this hop fails is one where the project's
+            // infrastructure is still standing, and this is why its deletion failed.
+            ::tracing::warn!(
+                %region,
+                project = %input.project_name,
+                reason = %standing.join(" "),
+                "the infrastructure of this project was not taken away, so the project's \
+                 deletion failed"
+            );
+        }
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteProjectOutput)
     }
 }

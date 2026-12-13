@@ -62,6 +62,26 @@ pub const PROJECT_STATUS_CREATE_IN_PROGRESS: &str = "CreateInProgress";
 pub const PROJECT_STATUS_CREATE_COMPLETED: &str = "CreateCompleted";
 /// `ProjectStatus`'s terminal member for a creation that did not.
 pub const PROJECT_STATUS_CREATE_FAILED: &str = "CreateFailed";
+/// `ProjectStatus`'s member a project is in while `DeleteProject`'s removal of it and of
+/// the infrastructure it provisioned is under way.
+pub const PROJECT_STATUS_DELETE_IN_PROGRESS: &str = "DeleteInProgress";
+/// `ProjectStatus`'s terminal member for a deletion that completed.
+pub const PROJECT_STATUS_DELETE_COMPLETED: &str = "DeleteCompleted";
+/// `ProjectStatus`'s terminal member for a deletion that did not.
+pub const PROJECT_STATUS_DELETE_FAILED: &str = "DeleteFailed";
+/// `ProjectStatus`'s member for a change to a project that is under way.
+pub const PROJECT_STATUS_UPDATE_IN_PROGRESS: &str = "UpdateInProgress";
+/// `ProjectStatus`'s terminal member for a change that completed.
+pub const PROJECT_STATUS_UPDATE_COMPLETED: &str = "UpdateCompleted";
+/// `ProjectStatus`'s terminal member for a change that did not.
+pub const PROJECT_STATUS_UPDATE_FAILED: &str = "UpdateFailed";
+
+/// How long after `DeleteProject` the clock owes the project's own removal, i.e. the move
+/// out of `DeleteInProgress`. Same shape as [`PROJECT_CREATED_AFTER`]: a caller that
+/// describes the project straight after deleting it still observes the transient status,
+/// one that waits observes the terminal one. Real SageMaker takes minutes; the span is
+/// compressed, never zero.
+pub const PROJECT_DELETED_AFTER: Duration = Duration::from_secs(3);
 
 /// `ProjectType`'s member for "a project that provisions resources from an Amazon Web
 /// Services Service Catalog product or from template providers", which is what a create
@@ -72,8 +92,8 @@ pub const PROJECT_TYPE_CLASSIC: &str = "CLASSIC";
 /// product and no template provider asks for.
 pub const PROJECT_TYPE_STANDARD: &str = "STANDARD";
 
-/// The entity label [`does_not_exist`] names a project by — one word, the way this service
-/// spells the resource type for the kinds whose refusal quotes the ARN.
+/// The entity label the project's not-found sentence names a project by — one word, the way
+/// this service spells the resource type for the kinds whose refusal quotes the ARN.
 pub const PROJECT_ENTITY: &str = "Project";
 
 /// The most of one failed creation's sentence a project keeps, which is what
@@ -125,14 +145,24 @@ pub fn project_already_exists(stored_arn: &str) -> String {
     format!("Project already exists: {stored_arn}")
 }
 
+/// How this service states that the project a delete names cannot be taken away in the
+/// status it is in: the project's ARN and the status the record carries.
+///
+/// Stated once here beside the other project refusals, so the writers of this resource
+/// cannot word the one fact differently — the way the cluster family words its own.
+pub fn project_not_deletable(arn: &str, status: &str) -> String {
+    format!("Project \"{arn}\" cannot be deleted while it is in {status} status.")
+}
+
 /// How every operation that cannot resolve the project a request names states it: the
-/// [`does_not_exist`] sentence over the project's ARN, resolved from the requested
-/// `ProjectName` against the Region the request signed for.
+/// `does not exist.` sentence over the project's ARN — UNQUOTED, as the recorded refusal
+/// words a project's ([`entity_does_not_exist`]) — resolved from the requested `ProjectName`
+/// against the Region the request signed for.
 ///
 /// Stated once here so the readers and the writers of this resource cannot word the one
 /// fact differently.
 pub fn project_not_found(region: &str, project_name: &str) -> String {
-    does_not_exist(
+    entity_does_not_exist(
         PROJECT_ENTITY,
         &resource_arn(region, PROJECT_ARN_KIND, project_name),
     )
@@ -240,7 +270,7 @@ impl ProjectTemplateProvider {
                     crate::ops::types::CfnStackDetail {
                         name: Some(stack.name.clone()),
                         id: Some(stack.id.clone()),
-                        status_message: report.status_message.clone(),
+                        status_message: report.status_message(),
                     }
                 }),
             }),
@@ -290,6 +320,15 @@ pub struct Project {
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
     pub created_due_at: SystemTime,
+    /// The instant the clock owes this project's REMOVAL, set by [`Project::begin_deletion`];
+    /// `None` while no `DeleteProject` has asked for one. While it is set the project is on
+    /// its way out ([`Project::is_deleting`]) and its status is the delete phase's, the way
+    /// [`Space::removal_due_at`] carries the same fact for a Studio space.
+    ///
+    /// The record is KEPT past it: `ProjectStatus` carries the terminal `DeleteCompleted`
+    /// and SageMaker answers `DescribeProject` for a deleted project with it, so a caller
+    /// waiting on the deletion reads the outcome rather than a resource that vanished.
+    pub deletion_due_at: Option<SystemTime>,
 }
 
 impl Project {
@@ -313,6 +352,119 @@ impl Project {
     /// `ProjectStatus`'s terminal members for a create.
     pub fn creation_settled(&self) -> bool {
         self.status == PROJECT_STATUS_CREATE_COMPLETED || self.status == PROJECT_STATUS_CREATE_FAILED
+    }
+
+    /// Whether a `DeleteProject` has asked for this project's removal, i.e. it is in the
+    /// delete phase of `ProjectStatus` and the name it holds is on its way out.
+    pub fn is_deleting(&self) -> bool {
+        self.deletion_due_at.is_some()
+    }
+
+    /// Whether this project's deletion has already settled, i.e. its status is one of
+    /// `ProjectStatus`'s terminal members for a delete.
+    pub fn deletion_settled(&self) -> bool {
+        self.status == PROJECT_STATUS_DELETE_COMPLETED || self.status == PROJECT_STATUS_DELETE_FAILED
+    }
+
+    /// Whether this project's deletion is DONE, i.e. the removal completed and the project
+    /// no longer holds its name: a create may take the name again from there, which is the
+    /// clean slate a deleted project leaves behind.
+    pub fn released(&self) -> bool {
+        self.status == PROJECT_STATUS_DELETE_COMPLETED
+    }
+
+    /// Start the removal `DeleteProject` asked for: the project reports `DeleteInProgress`,
+    /// and the clock owes its removal [`PROJECT_DELETED_AFTER`] later — stored as an
+    /// instant and never slept on. `failed` is why the teardown of the project's
+    /// infrastructure was not submitted, which settles the deletion as `DeleteFailed`
+    /// straight away: what the project provisioned is still standing, so the deletion did
+    /// not happen.
+    ///
+    /// The record is NOT dropped: `ProjectStatus` carries `DeleteInProgress` and
+    /// `DeleteCompleted`, so both are observable, and the transition is a change to the
+    /// project, so it moves `last_modified_time` too.
+    pub fn begin_deletion(&mut self, now: SystemTime, failed: bool) {
+        self.status = if failed {
+            PROJECT_STATUS_DELETE_FAILED.to_string()
+        } else {
+            PROJECT_STATUS_DELETE_IN_PROGRESS.to_string()
+        };
+        self.last_modified_time = now;
+        self.deletion_due_at = Some(now + PROJECT_DELETED_AFTER);
+    }
+
+    /// Materialise the terminal `ProjectStatus` the clock, and the resources this project
+    /// provisions, already owe it — whichever phase of its lifecycle the project is in: its
+    /// creation ([`Project::settle_status`]) until a `DeleteProject` asks for its removal,
+    /// and that removal ([`Project::settle_deletion`]) from then on.
+    ///
+    /// `stacks` is what CloudFormation answered about each of its template providers' stacks
+    /// and `product` what Service Catalog answered about its provisioned product, in both
+    /// phases: the project is a COMPOSITE, so it settles only once the resources it stood up
+    /// have themselves come up — or, under a deletion, once they are themselves gone.
+    ///
+    /// Answers whether the transition happened on this call, so the caller can record it.
+    pub fn settle(
+        &mut self,
+        now: SystemTime,
+        stacks: &[Option<super::project_template::StackReport>],
+        product: Option<&super::project_product::ProductReport>,
+    ) -> bool {
+        if self.is_deleting() {
+            let progress = super::project_template::stacks_teardown_progress(stacks).and(
+                match &self.provisioned_product {
+                    // A project that launched no product has none to terminate.
+                    None => ProvisioningProgress::Ready,
+                    Some(_) => super::project_product::product_teardown_progress(product),
+                },
+            );
+            return self.settle_deletion(now, progress);
+        }
+        let progress =
+            super::project_template::stacks_progress(stacks).and(match &self.provisioned_product {
+                // A project that launched no product waits on none; one that launched a
+                // product waits on what Service Catalog says about it.
+                None => ProvisioningProgress::Ready,
+                Some(_) => super::project_product::product_progress(product),
+            });
+        self.settle_status(now, progress)
+    }
+
+    /// Materialise the terminal `ProjectStatus` of a DELETION the clock and the teardown of
+    /// this project's infrastructure already owe it, the way [`Project::settle_status`] does
+    /// for its creation: the removal was due at `deletion_due_at` whether or not anybody
+    /// described the project, and the resources it provisioned reached their own statuses
+    /// whether or not this call read them, so the observer makes no difference to the
+    /// result.
+    ///
+    /// A project whose infrastructure could not be taken away is `DeleteFailed`: what it
+    /// provisioned is still standing, so its deletion did not succeed.
+    pub fn settle_deletion(&mut self, now: SystemTime, progress: ProvisioningProgress) -> bool {
+        let Some(due) = self.deletion_due_at else {
+            return false;
+        };
+        if self.deletion_settled() {
+            return false;
+        }
+        match progress {
+            ProvisioningProgress::Failed => {
+                self.status = PROJECT_STATUS_DELETE_FAILED.to_string();
+                // The instant this service could first tell: the failure is another
+                // service's, whose own instant it does not carry, and it is written once —
+                // the status is terminal afterwards.
+                self.last_modified_time = now;
+                true
+            }
+            ProvisioningProgress::Ready if now >= due => {
+                self.status = PROJECT_STATUS_DELETE_COMPLETED.to_string();
+                // The instant the removal fell due, rather than "now": the transition was
+                // owed then, so two readers arriving at different times report the same
+                // instant for it.
+                self.last_modified_time = due;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Materialise the terminal `ProjectStatus` the clock, and the stacks this project's
@@ -441,9 +593,177 @@ impl ComAmazonawsSagemakerSagemakerState {
     }
 }
 
+/// Materialise the terminal `ProjectStatus` of a DELETION the clock and the project's own
+/// teardown already owe the project `project_name`, for a WRITER that has to know whether
+/// the name is still held ([`Project::released`]).
+///
+/// The same settle `DescribeProject` makes, from the same reads of the services that own
+/// what the project provisioned, so what a name is answered with does not depend on who read
+/// it last: a caller that deletes a project, waits, and then creates under the same name
+/// without describing it in between is answered exactly as one that described it.
+///
+/// Only a project with a removal still outstanding is asked about at all, so the hop is made
+/// only where it can change the answer. Call it with NO state guard held — it awaits.
+pub async fn settle_project_deletion(
+    state: &::engine::ServiceState<ComAmazonawsSagemakerSagemakerState>,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    project_name: &str,
+) {
+    let outstanding = {
+        let store = state.lock();
+        store
+            .projects
+            .get(project_name)
+            .filter(|project| project.is_deleting() && !project.deletion_settled())
+            .map(|project| {
+                (
+                    project.provisioned_stacks(),
+                    project.provisioned_product.clone(),
+                )
+            })
+    };
+    let Some((stacks, product)) = outstanding else {
+        return;
+    };
+    let reports = super::project_template::stack_reports(ctx, region, &stacks).await;
+    let report = super::project_product::product_report(ctx, region, product.as_ref()).await;
+    if let Some(project) = state.lock().projects.get_mut(project_name) {
+        project.settle(SystemTime::now(), &reports, report.as_ref());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One project to drive the lifecycle transitions over, created at `now` with nothing
+    /// provisioned for it.
+    fn project_at(now: SystemTime) -> Project {
+        Project {
+            name: "lifecycle".to_string(),
+            arn: "arn:aws:sagemaker:us-east-1:000000000000:project/lifecycle".to_string(),
+            id: "p-0123456789ab".to_string(),
+            description: None,
+            service_catalog_provisioning_details: None,
+            provisioned_product: None,
+            template_providers: Vec::new(),
+            project_config: None,
+            repository: None,
+            creation_failure_reason: None,
+            project_type: PROJECT_TYPE_STANDARD.to_string(),
+            status: PROJECT_STATUS_CREATE_IN_PROGRESS.to_string(),
+            created_by: crate::ops::types::UserContext::default(),
+            last_modified_by: crate::ops::types::UserContext::default(),
+            tags: Vec::new(),
+            creation_time: now,
+            last_modified_time: now,
+            created_due_at: now + PROJECT_CREATED_AFTER,
+            deletion_due_at: None,
+        }
+    }
+
+    /// RULE: a deletion moves the project to `DeleteInProgress` and then, once the clock has
+    /// made the removal due AND what the project provisioned is itself gone, to the terminal
+    /// `DeleteCompleted` — `DeleteFailed` when that infrastructure is still standing — and a
+    /// terminal status is never moved again.
+    ///
+    /// The rows differ along what the rule generalises over: how far along the teardown is
+    /// and whether the clock has made the removal due.
+    #[test]
+    fn a_deletion_settles_on_the_clock_and_on_the_teardown() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let due = now + PROJECT_DELETED_AFTER;
+        let cases: [(&str, SystemTime, ProvisioningProgress, &str); 5] = [
+            (
+                "nothing torn down yet",
+                now,
+                ProvisioningProgress::InFlight,
+                PROJECT_STATUS_DELETE_IN_PROGRESS,
+            ),
+            (
+                "gone before the removal is due",
+                now,
+                ProvisioningProgress::Ready,
+                PROJECT_STATUS_DELETE_IN_PROGRESS,
+            ),
+            (
+                "due but still standing",
+                due,
+                ProvisioningProgress::InFlight,
+                PROJECT_STATUS_DELETE_IN_PROGRESS,
+            ),
+            (
+                "due and gone",
+                due,
+                ProvisioningProgress::Ready,
+                PROJECT_STATUS_DELETE_COMPLETED,
+            ),
+            (
+                "a teardown that failed",
+                now,
+                ProvisioningProgress::Failed,
+                PROJECT_STATUS_DELETE_FAILED,
+            ),
+        ];
+        for (case, at, progress, expected) in cases {
+            let mut project = project_at(now);
+            project.status = PROJECT_STATUS_CREATE_COMPLETED.to_string();
+            project.begin_deletion(now, false);
+            assert!(
+                project.status == PROJECT_STATUS_DELETE_IN_PROGRESS && project.is_deleting(),
+                "case {case:?}: expected {PROJECT_STATUS_DELETE_IN_PROGRESS} once the deletion \
+                 started, got {}",
+                project.status
+            );
+            project.settle_deletion(at, progress);
+            assert!(
+                project.status == expected,
+                "case {case:?}: expected {expected}, got {}",
+                project.status
+            );
+            // A status the deletion already settled on is not moved again, whatever a later
+            // reader finds.
+            if project.deletion_settled() {
+                let moved = project
+                    .settle_deletion(due + PROJECT_DELETED_AFTER, ProvisioningProgress::Failed);
+                assert!(
+                    !moved && project.status == expected,
+                    "case {case:?}: expected the terminal {expected} to stand, got {} (moved \
+                     {moved})",
+                    project.status
+                );
+            }
+        }
+    }
+
+    /// RULE: a deletion whose teardown could not even be submitted is `DeleteFailed` from
+    /// the start — what the project provisioned is still standing — and the project is gone
+    /// for a writer only once the removal COMPLETED, which is when its name is free again.
+    #[test]
+    fn a_deletion_nothing_could_submit_fails_at_once() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let mut project = project_at(now);
+        project.begin_deletion(now, true);
+        assert!(
+            project.status == PROJECT_STATUS_DELETE_FAILED,
+            "expected {PROJECT_STATUS_DELETE_FAILED} for a teardown nothing submitted, got {}",
+            project.status
+        );
+        assert!(
+            project.is_deleting() && !project.released(),
+            "expected a project on its way out that still holds its name, got {}",
+            project.status
+        );
+        let mut completed = project_at(now);
+        completed.begin_deletion(now, false);
+        completed.settle_deletion(now + PROJECT_DELETED_AFTER, ProvisioningProgress::Ready);
+        assert!(
+            completed.released(),
+            "expected the name of a completed deletion to be free, got {}",
+            completed.status
+        );
+    }
 
     /// RULE: a minted `ProjectId` is inside `ProjectId`'s modelled shape — `length 1..20`
     /// and `^[a-zA-Z0-9](-*[a-zA-Z0-9])*$` — and no two mints collide.

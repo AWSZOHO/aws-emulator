@@ -31,8 +31,10 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sagemaker_sagemaker::state::{
-    project_already_exists, project_not_found, PROJECT_STATUS_CREATE_COMPLETED,
-    PROJECT_STATUS_CREATE_FAILED, PROJECT_STATUS_CREATE_IN_PROGRESS, PROJECT_TYPE_CLASSIC,
+    product_does_not_resolve, project_already_exists, project_not_found,
+    PROJECT_STATUS_CREATE_COMPLETED, PROJECT_STATUS_CREATE_FAILED,
+    PROJECT_STATUS_CREATE_IN_PROGRESS, PROJECT_STATUS_DELETE_COMPLETED,
+    PROJECT_STATUS_DELETE_FAILED, PROJECT_STATUS_DELETE_IN_PROGRESS, PROJECT_TYPE_CLASSIC,
     PROJECT_TYPE_STANDARD,
 };
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
@@ -301,6 +303,25 @@ impl Projects {
         }
     }
 
+    /// `DescribeProject` once the project's DELETION has reached a terminal `ProjectStatus`,
+    /// polled for the CONDITION rather than for a fixed time.
+    async fn deleted(&self, case: &str, project_name: &str) -> Value {
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        loop {
+            let described = self.describe(case, project_name).await;
+            let status = str_field(&described, "ProjectStatus");
+            if status == PROJECT_STATUS_DELETE_COMPLETED || status == PROJECT_STATUS_DELETE_FAILED {
+                return described;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the deleted project must reach a terminal status on the clock, \
+                 still {status} in {described}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
     /// The stack CloudFormation holds under `stack_id`, read through its OWN API: the
     /// `(StackName, StackId, StackStatus)` it answers with, or `None` when it holds none.
     async fn stack(&self, stack_id: &str) -> Option<(String, String, String)> {
@@ -427,6 +448,37 @@ impl Projects {
             .and_then(|summary| summary.id)
             .unwrap_or_else(|| panic!("case {case:?}: the product must have a launch path"));
         (product_id, artifact_id, path_id)
+    }
+
+    /// Stock the catalogue with a product NO portfolio carries, and answer its `ProductId`.
+    ///
+    /// A product is reachable by an end user only through a launch path — "a portfolio that
+    /// carries the product AND grants this caller access to it" — so a product in no
+    /// portfolio is one the catalogue holds and this caller cannot launch, which is the
+    /// access half of what a create's product reference can fail on.
+    async fn given_unreachable_product(&self, case: &str, name: &str) -> String {
+        self.servicecatalog
+            .create_product()
+            .name(name)
+            .owner("sagemaker-projects")
+            .product_type(::aws_sdk_servicecatalog::types::ProductType::CloudFormationTemplate)
+            .provisioning_artifact_parameters(
+                ::aws_sdk_servicecatalog::types::ProvisioningArtifactProperties::builder()
+                    .name("v1")
+                    .r#type(
+                        ::aws_sdk_servicecatalog::types::ProvisioningArtifactType::CloudFormationTemplate,
+                    )
+                    .info("LoadTemplateFromURL", staged_url("unreachable/template.json"))
+                    .build(),
+            )
+            .idempotency_token(format!("{name}-product"))
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: the product must be created: {error}"))
+            .product_view_detail
+            .and_then(|detail| detail.product_view_summary)
+            .and_then(|summary| summary.product_id)
+            .unwrap_or_else(|| panic!("case {case:?}: the product must carry an id"))
     }
 
     /// The provisioned product Service Catalog holds under `id`, read through its OWN API:
@@ -856,12 +908,20 @@ async fn a_project_reports_the_stack_its_template_provider_stands_up() {
         let stack_detail = field(&detail, "StackDetail");
         let stack_name = str_field(&stack_detail, "Name");
         let stack_id = str_field(&stack_detail, "Id");
+        // SageMaker names the stack of one template provider of one project
+        // `SP-<accountId>-<ProjectId>-<TemplateName>`, which is the name a client looking the
+        // project's infrastructure up by convention resolves.
+        let expected_name = format!("SP-{ACCOUNT}-{project_id}-{}", row.template_name);
         assert!(
-            stack_name.contains(&project_id) && stack_name.contains(row.template_name),
-            "case {:?}: expected a stack named for the project {project_id} and the template \
-             {}, got {stack_name}",
-            row.case,
-            row.template_name
+            stack_name == expected_name,
+            "case {:?}: expected the stack named {expected_name}, got {stack_name}",
+            row.case
+        );
+        // The id is the ARN of that same stack, so its stack-name segment is the name above.
+        assert!(
+            stack_id.contains(&format!("stack/{expected_name}/")),
+            "case {:?}: expected the ARN of the stack {expected_name}, got {stack_id}",
+            row.case
         );
         // The stack is CloudFormation's resource: what the project reports for it has to be
         // what the service that owns it answers from its own read.
@@ -883,9 +943,13 @@ async fn a_project_reports_the_stack_its_template_provider_stands_up() {
             "case {:?}: expected the completed project's stack to be up, got {held_status}",
             row.case
         );
+        // The stack's status is reported in the project lifecycle vocabulary rather than as
+        // CloudFormation's own status token: a stack that has come up reads as the
+        // `ProjectStatus` member of a completed creation.
         assert!(
-            field(&stack_detail, "StatusMessage") != Value::Null,
-            "case {:?}: expected the stack's status message, got {stack_detail}",
+            field(&stack_detail, "StatusMessage") == json!(PROJECT_STATUS_CREATE_COMPLETED),
+            "case {:?}: expected the stack's status as {PROJECT_STATUS_CREATE_COMPLETED}, got \
+             {stack_detail}",
             row.case
         );
         // The bucket the template declares is a resource of the service that owns it, so
@@ -1122,8 +1186,9 @@ async fn the_launched_products() {
 /// `CreateFailed` — the infrastructure it was created to provision is not there — and the
 /// project reports no provisioned product at all, there being none to report.
 ///
-/// The rows differ along what about the reference cannot be resolved: a product the
-/// catalogue does not hold, and a version the product it names does not have.
+/// The row is a version the product it names does not have: a `ProductId` that resolves to
+/// no product this caller can launch is refused at create time instead
+/// ([`a_product_that_does_not_resolve_is_refused`]), so the project is never minted for it.
 #[tokio::test]
 async fn a_product_the_catalogue_will_not_provision_fails_the_project() {
     let emulator = Projects::new();
@@ -1135,16 +1200,10 @@ async fn a_product_the_catalogue_will_not_provision_fails_the_project() {
             &template_declaring("unlaunchable-row-data"),
         )
         .await;
-    let rows = [
-        (
-            "a product the catalogue does not hold",
-            json!({"ProductId": "prod-nosuchproduct"}),
-        ),
-        (
-            "a version the product does not have",
-            json!({"ProductId": product_id, "ProvisioningArtifactId": "pa-nosuchversion"}),
-        ),
-    ];
+    let rows = [(
+        "a version the product does not have",
+        json!({"ProductId": product_id, "ProvisioningArtifactId": "pa-nosuchversion"}),
+    )];
     for (ordinal, (case, details)) in rows.iter().enumerate() {
         let project_name = format!("unlaunched-{ordinal}");
         emulator
@@ -1327,4 +1386,176 @@ async fn a_project_the_account_does_not_hold_is_refused() {
             "case {name:?}: expected the message {expected:?}, got {answered:?}"
         );
     }
+}
+
+/// RULE: a `ServiceCatalogProvisioningDetails.ProductId` that does not resolve to a product
+/// this caller can launch is REFUSED at create time — 400 `ValidationException` naming the
+/// product the request carried — and no project is minted for it.
+///
+/// The rows differ along why the product does not resolve: ids of several shapes that the
+/// catalogue holds nothing under (including one at `ServiceCatalogEntityId`'s 100-character
+/// ceiling and one carrying the underscore its pattern admits), and a product the catalogue
+/// DOES hold that no portfolio makes reachable — the access half of the one sentence the
+/// refusal words both halves as.
+#[tokio::test]
+async fn a_product_that_does_not_resolve_is_refused() {
+    let emulator = Projects::new();
+    let unreachable = emulator
+        .given_unreachable_product("a product in no portfolio", "unportfolioed-product")
+        .await;
+    let rows = [
+        ("a product the catalogue does not hold", "prod-nosuchproduct".to_string()),
+        ("a short id", "p".to_string()),
+        ("an id with an underscore", "prod_0a1b2c3d4e5f6".to_string()),
+        ("an id at the modelled ceiling", "p".repeat(100)),
+        ("a product in no portfolio", unreachable),
+    ];
+    for (ordinal, (case, product_id)) in rows.iter().enumerate() {
+        let project_name = format!("unresolved-{ordinal}");
+        let (status, refused) = emulator
+            .call(
+                "CreateProject",
+                &json!({
+                    "ProjectName": project_name,
+                    "ServiceCatalogProvisioningDetails": {"ProductId": product_id}
+                }),
+            )
+            .await;
+        assert!(
+            status == 400,
+            "case {case:?}: expected HTTP 400 for a product that does not resolve, got {status} \
+             with {refused}"
+        );
+        let code = error_code(&refused);
+        assert!(
+            code == "ValidationException",
+            "case {case:?}: expected a ValidationException, got {code} with {refused}"
+        );
+        let answered = message(&refused);
+        let expected = product_does_not_resolve(product_id);
+        assert!(
+            answered == expected,
+            "case {case:?}: expected the message {expected:?}, got {answered:?}"
+        );
+        // Nothing was minted: the project the refused request named is not there to read.
+        let (status, described) = emulator
+            .call("DescribeProject", &json!({"ProjectName": project_name}))
+            .await;
+        assert!(
+            status == 400 && message(&described) == project_not_found(REGION, &project_name),
+            "case {case:?}: expected no project minted for a refused create, got {status} with \
+             {described}"
+        );
+    }
+}
+
+/// RULE: a deleted project moves to `DeleteInProgress` and then to the terminal
+/// `DeleteCompleted` once the infrastructure it provisioned is itself gone — the stack's own
+/// status follows into the same vocabulary — a second delete of a project already on its way
+/// out is the modelled `ConflictException`, a name the account holds no project under is
+/// refused, and the name of a completed deletion is free for a new project.
+#[tokio::test]
+async fn a_deleted_project_reports_its_removal_and_frees_its_name() {
+    let emulator = Projects::new();
+    let project_name = "deleted-project";
+    let template_name = "handle-stack";
+    let url = emulator
+        .stage_template(
+            "deleted/template.json",
+            &template_declaring("deleted-project-data"),
+        )
+        .await;
+    let created = emulator
+        .ok(
+            "the created project",
+            "CreateProject",
+            &json!({
+                "ProjectName": project_name,
+                "TemplateProviders": [{
+                    "CfnTemplateProvider": {"TemplateName": template_name, "TemplateURL": url}
+                }]
+            }),
+        )
+        .await;
+    let project_id = str_field(&created, "ProjectId");
+    let described = emulator.settled("the created project", project_name).await;
+    assert!(
+        str_field(&described, "ProjectStatus") == PROJECT_STATUS_CREATE_COMPLETED,
+        "expected the project to come up before it is deleted, got {described}"
+    );
+    let stack_id = str_field(&field(&cfn_detail(&described), "StackDetail"), "Id");
+
+    // A name the account holds no project under is refused by this writer too.
+    let (status, refused) = emulator
+        .call("DeleteProject", &json!({"ProjectName": "no-such-project"}))
+        .await;
+    assert!(
+        status == 400
+            && error_code(&refused) == "ValidationException"
+            && message(&refused) == project_not_found(REGION, "no-such-project"),
+        "expected the reader's refusal for a project nothing holds, got {status} with {refused}"
+    );
+
+    emulator
+        .ok("the delete", "DeleteProject", &json!({"ProjectName": project_name}))
+        .await;
+
+    // The removal IS in flight the moment the delete answers: a caller acting straight after
+    // it observes the transient status.
+    let fresh = emulator.describe("the delete", project_name).await;
+    assert!(
+        str_field(&fresh, "ProjectStatus") == PROJECT_STATUS_DELETE_IN_PROGRESS,
+        "expected {PROJECT_STATUS_DELETE_IN_PROGRESS} straight after the delete, got {fresh}"
+    );
+    // A project already on its way out cannot take a second deletion.
+    let (status, refused) = emulator
+        .call("DeleteProject", &json!({"ProjectName": project_name}))
+        .await;
+    assert!(
+        status == 400 && error_code(&refused) == "ConflictException",
+        "expected a ConflictException for a deletion already in flight, got {status} with \
+         {refused}"
+    );
+
+    let deleted = emulator.deleted("the delete", project_name).await;
+    let status = str_field(&deleted, "ProjectStatus");
+    assert!(
+        status == PROJECT_STATUS_DELETE_COMPLETED,
+        "expected {PROJECT_STATUS_DELETE_COMPLETED} once the removal is done, got {status} in \
+         {deleted}"
+    );
+    // The stack of the project's template provider is CloudFormation's resource: the project
+    // reports its status in the project vocabulary, and that service answers that the stack
+    // really was taken away.
+    assert!(
+        field(&field(&cfn_detail(&deleted), "StackDetail"), "StatusMessage")
+            == json!(PROJECT_STATUS_DELETE_COMPLETED),
+        "expected the stack's status as {PROJECT_STATUS_DELETE_COMPLETED}, got {deleted}"
+    );
+    let held = emulator.stack(&stack_id).await;
+    let Some((_, _, held_status)) = held else {
+        panic!("CloudFormation holds no record of the stack {stack_id} it was asked to delete");
+    };
+    assert!(
+        held_status == "DELETE_COMPLETE",
+        "expected CloudFormation to have taken the stack away, got {held_status}"
+    );
+
+    // The name is free again, and the project created under it is a NEW project rather than
+    // the record the deletion left behind.
+    let recreated = emulator
+        .ok("the re-create", "CreateProject", &json!({"ProjectName": project_name}))
+        .await;
+    let recreated_id = str_field(&recreated, "ProjectId");
+    assert!(
+        recreated_id != project_id,
+        "expected a new project id for the re-created project, got {recreated_id}"
+    );
+    let described = emulator.describe("the re-create", project_name).await;
+    assert!(
+        str_field(&described, "ProjectId") == recreated_id
+            && str_field(&described, "ProjectStatus") == PROJECT_STATUS_CREATE_IN_PROGRESS
+            && field(&described, "TemplateProviderDetails") == Value::Null,
+        "expected the re-created project rather than the deleted one, got {described}"
+    );
 }

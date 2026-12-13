@@ -35,28 +35,97 @@
 
 use super::*;
 
-/// The `StackName` the template provider `template_name` of the project `project_id`
-/// stands its stack up under: the project's own ID and the template's name, under the
-/// service's prefix.
+/// The prefix SageMaker gives the stack a project's template provider stands up, ahead of
+/// the account, the project and the template the stack belongs to ([`project_stack_name`]).
 ///
-/// Both parts are what identify the stack: a project is identified by the id SageMaker
+/// It is also what guarantees the leading LETTER `CfnStackDetail$Name`'s pattern
+/// (`^[A-Za-z][A-Za-z0-9-]{0,127}$`) requires, since an account id, a project id or a
+/// template name may begin with a digit.
+pub const PROJECT_STACK_NAME_PREFIX: &str = "SP-";
+
+/// The `StackName` the template provider `template_name` of the project `project_id`
+/// stands its stack up under: [`PROJECT_STACK_NAME_PREFIX`], the account the project lives
+/// in, the project's own ID and the template's name.
+///
+/// Those parts are what identify the stack: a project is identified by the id SageMaker
 /// minted for it ([`mint_project_id`]), which no other project of the account holds and
 /// which outlives any renaming, and `CfnTemplateProviderDetail$TemplateName` is "a unique
 /// identifier for the template WITHIN the project" — so one provider of one project names
 /// one stack and two providers never name the same one. `ProjectId` is modelled
-/// `length 1..20` and `CfnTemplateName` `length 1..32` over alphanumerics and hyphens, so
-/// the composed name stays inside `CfnStackDetail$Name`'s pattern
-/// (`^[A-Za-z][A-Za-z0-9-]{0,127}$`) and well inside its 128 characters; the prefix is what
-/// guarantees the leading LETTER that pattern requires, since an id or a name may begin
-/// with a digit.
+/// `length 1..20` and `CfnTemplateName` `length 1..32` over alphanumerics and hyphens and
+/// an account id is 12 digits, so the composed name stays inside `CfnStackDetail$Name`'s
+/// pattern and well inside its 128 characters.
 pub fn project_stack_name(project_id: &str, template_name: &str) -> String {
-    format!("sagemaker-{project_id}-{template_name}")
+    format!(
+        "{PROJECT_STACK_NAME_PREFIX}{}-{project_id}-{template_name}",
+        ::emulator_server::EMULATOR_ACCOUNT_ID
+    )
 }
 
+/// The ONE place CloudFormation's `StackStatus` vocabulary is spelled in this crate: the
+/// phase each status belongs to and the outcome it reports. Every predicate below and the
+/// project wording [`project_status_wording`] read the tokens from here, so the mapping is
+/// changed in one file.
+///
+/// The `StackStatus` prefix of a stack created with a change set that has not been executed,
+/// which holds no resources yet.
+const STACK_REVIEW_PREFIX: &str = "REVIEW";
+/// The `StackStatus` prefix of every operation that REMOVES a stack.
+const STACK_DELETE_PREFIX: &str = "DELETE";
+/// The `StackStatus` prefix of every operation that CHANGES a standing stack.
+const STACK_UPDATE_PREFIX: &str = "UPDATE";
+/// The `StackStatus` prefix of an operation that brings existing resources UNDER a standing
+/// stack, which is a change to what that stack holds.
+const STACK_IMPORT_PREFIX: &str = "IMPORT";
+/// What every `StackStatus` of an operation CloudFormation took back carries.
+const STACK_ROLLBACK: &str = "ROLLBACK";
+/// What every `StackStatus` of an operation that did not succeed carries.
+const STACK_FAILED: &str = "FAILED";
 /// The suffix `StackStatus` ends every COMPLETED stack operation with
 /// (`CREATE_COMPLETE`, `UPDATE_COMPLETE`, `IMPORT_COMPLETE`, and the ROLLBACK and DELETE
 /// ones [`stack_failed`] separates out).
 const STACK_COMPLETE_SUFFIX: &str = "_COMPLETE";
+
+/// The `StackStatus` of one of a project's stacks as the PROJECT lifecycle words it, i.e.
+/// the `ProjectStatus` member it reads as: the phase the stack's last operation is (its
+/// creation, a change to it, its removal) and whether that operation is under way,
+/// completed or did not succeed. A stack whose change set is still under review holds
+/// nothing yet, which is the project's own "accepted and not started".
+///
+/// `CfnStackDetail$StatusMessage` is reported through this ([`StackReport::status_message`]),
+/// so a client branching on it matches the same vocabulary `DescribeProject` reports the
+/// project in rather than CloudFormation's own status token. A rollback is the FAILURE of
+/// the phase it took back, and an import changes the resources of a standing stack, so it is
+/// a change to the project's infrastructure.
+pub fn project_status_wording(stack_status: &str) -> &'static str {
+    if stack_status.starts_with(STACK_REVIEW_PREFIX) {
+        return PROJECT_STATUS_PENDING;
+    }
+    let failed = stack_status.contains(STACK_ROLLBACK) || stack_status.contains(STACK_FAILED);
+    let completed = !failed && stack_status.ends_with(STACK_COMPLETE_SUFFIX);
+    if stack_status.starts_with(STACK_DELETE_PREFIX) {
+        match (failed, completed) {
+            (true, _) => PROJECT_STATUS_DELETE_FAILED,
+            (_, true) => PROJECT_STATUS_DELETE_COMPLETED,
+            _ => PROJECT_STATUS_DELETE_IN_PROGRESS,
+        }
+    } else if stack_status.starts_with(STACK_UPDATE_PREFIX)
+        || stack_status.starts_with(STACK_IMPORT_PREFIX)
+    {
+        match (failed, completed) {
+            (true, _) => PROJECT_STATUS_UPDATE_FAILED,
+            (_, true) => PROJECT_STATUS_UPDATE_COMPLETED,
+            _ => PROJECT_STATUS_UPDATE_IN_PROGRESS,
+        }
+    } else {
+        // A stack's creation, and the rollback that takes an unsuccessful creation back.
+        match (failed, completed) {
+            (true, _) => PROJECT_STATUS_CREATE_FAILED,
+            (_, true) => PROJECT_STATUS_CREATE_COMPLETED,
+            _ => PROJECT_STATUS_CREATE_IN_PROGRESS,
+        }
+    }
+}
 
 /// Whether a stack in `status` is UP, i.e. its last operation completed and left the stack
 /// standing.
@@ -76,7 +145,9 @@ fn stack_came_up(status: &str) -> bool {
 /// of a stack being removed — and none of them leaves the stack the project asked for, so a
 /// project waiting on such a stack is waiting for something that will not happen.
 fn stack_failed(status: &str) -> bool {
-    status.contains("FAILED") || status.contains("ROLLBACK") || status.starts_with("DELETE")
+    status.contains(STACK_FAILED)
+        || status.contains(STACK_ROLLBACK)
+        || status.starts_with(STACK_DELETE_PREFIX)
 }
 
 /// What CloudFormation answered about one stack of a project.
@@ -84,11 +155,18 @@ fn stack_failed(status: &str) -> bool {
 pub struct StackReport {
     /// The `StackStatus` CloudFormation reports for it.
     pub status: String,
+}
+
+impl StackReport {
     /// `CfnStackDetail$StatusMessage` — "a human-readable message about the stack's current
-    /// status": the reason CloudFormation gave for the status when it gave one, and the
-    /// status itself otherwise, so the member (modelled `length 1..4096`) always carries
-    /// CloudFormation's own answer and is never empty.
-    pub status_message: String,
+    /// status" — as SageMaker words it: the stack's own status read into the project
+    /// lifecycle vocabulary ([`project_status_wording`]), so a client branching on this
+    /// member matches it against the same `ProjectStatus` members `DescribeProject` reports
+    /// for the project itself. Never empty, so the member's modelled `length 1..4096`
+    /// holds.
+    pub fn status_message(&self) -> String {
+        project_status_wording(&self.status).to_string()
+    }
 }
 
 /// How far along the stacks of a project's template providers are, read in the order the
@@ -107,6 +185,40 @@ pub fn stacks_progress(reports: &[Option<StackReport>]) -> ProvisioningProgress 
     if reports
         .iter()
         .all(|report| report.as_ref().is_some_and(|report| stack_came_up(&report.status)))
+    {
+        return ProvisioningProgress::Ready;
+    }
+    ProvisioningProgress::InFlight
+}
+
+/// Whether a stack in `status` is GONE, i.e. its own removal completed.
+fn stack_removed(status: &str) -> bool {
+    status.starts_with(STACK_DELETE_PREFIX) && status.ends_with(STACK_COMPLETE_SUFFIX)
+}
+
+/// Whether a stack in `status` is one whose REMOVAL CloudFormation could not carry out, so
+/// what the stack holds is still there.
+fn stack_removal_failed(status: &str) -> bool {
+    status.starts_with(STACK_DELETE_PREFIX) && status.contains(STACK_FAILED)
+}
+
+/// How far along the REMOVAL of the stacks of a project's template providers is, read in
+/// the order the project's providers are stored.
+///
+/// A stack CloudFormation answers nothing about is gone — nothing holds it, so there is
+/// nothing left to take away — and so is a provider that never had a stack; one whose
+/// removal CloudFormation could not carry out decides the whole teardown, because what that
+/// stack holds is still standing.
+pub fn stacks_teardown_progress(reports: &[Option<StackReport>]) -> ProvisioningProgress {
+    if reports
+        .iter()
+        .any(|report| report.as_ref().is_some_and(|report| stack_removal_failed(&report.status)))
+    {
+        return ProvisioningProgress::Failed;
+    }
+    if reports
+        .iter()
+        .all(|report| report.as_ref().is_none_or(|report| stack_removed(&report.status)))
     {
         return ProvisioningProgress::Ready;
     }
@@ -162,6 +274,28 @@ pub async fn create_template_provider_stack(
         .ok_or_else(|| format!("CloudFormation created no stack for the template {stack_name}."))
 }
 
+/// Take the stack `stack` of one of a project's template providers AWAY, through the
+/// service that owns it: the project's infrastructure is that stack, so deleting the
+/// project deletes it and the resources it stood up.
+///
+/// The stack is addressed by the ID CloudFormation minted for it, which addresses that
+/// stack on its own however it was named. Answers why no removal was submitted when it was
+/// not. Call it with NO state guard held — it awaits.
+pub async fn delete_template_provider_stack(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    stack: &ProvisionedStack,
+) -> Result<(), String> {
+    let client = cloudformation(ctx, region).ok_or_else(|| NO_CLOUDFORMATION_TEARDOWN.to_string())?;
+    client
+        .delete_stack()
+        .stack_name(&stack.id)
+        .send()
+        .await
+        .map_err(failure_text)?;
+    Ok(())
+}
+
 /// What CloudFormation answers about each stack in `stacks`, in the same order:
 /// `None` for a provider that has no stack, and for one CloudFormation would not answer
 /// about — nothing is known about such a stack, which is not the same as a stack that
@@ -211,10 +345,8 @@ async fn stack_report(
         }
     };
     let held = described.stacks.unwrap_or_default().into_iter().next()?;
-    let status = held.stack_status?.as_str().to_string();
     Some(StackReport {
-        status_message: held.stack_status_reason.unwrap_or_else(|| status.clone()),
-        status,
+        status: held.stack_status?.as_str().to_string(),
     })
 }
 
@@ -222,6 +354,12 @@ async fn stack_report(
 /// for the log, like every other reason a provisioning did not happen.
 const NO_CLOUDFORMATION: &str =
     "no CloudFormation is mounted beside this service to create the project's stack";
+
+/// Why no stack was removed when this emulator has no CloudFormation to submit to: carried
+/// for the log and for the deletion that could not be carried out, like every other reason
+/// a project's infrastructure was not acted on.
+const NO_CLOUDFORMATION_TEARDOWN: &str =
+    "no CloudFormation is mounted beside this service to delete the project's stack";
 
 /// One failed call about a stack as a sentence for the log: the exception CloudFormation
 /// answered, as the SDK layer that made the call renders one.
@@ -280,7 +418,6 @@ mod tests {
     fn report(status: &str) -> Option<StackReport> {
         Some(StackReport {
             status: status.to_string(),
-            status_message: status.to_string(),
         })
     }
 
@@ -357,12 +494,140 @@ mod tests {
         }
     }
 
-    /// RULE: the stack name of one provider of one project carries that project's id and
-    /// that provider's template name, is stable, is distinct between providers and
-    /// projects, and is inside `CfnStackDetail$Name`'s modelled pattern
-    /// (`^[A-Za-z][A-Za-z0-9-]{0,127}$`) for every id and name the two members admit —
-    /// including a template name starting with a digit and one at its modelled
-    /// 32-character ceiling.
+    /// RULE: a stack's `StackStatus` reads as the `ProjectStatus` member of the lifecycle
+    /// phase that stack's last operation is, and of whether that operation is under way,
+    /// completed or did not succeed.
+    ///
+    /// The statuses are CloudFormation's `StackStatus` members
+    /// (`services/service-com-amazonaws-cloudformation-cloudformation/src/ops/types/shared_types.rs`,
+    /// `STACK_STATUS_VALUES`), which is the vocabulary being mapped FROM, and the
+    /// expectations are `ProjectStatus`'s own members
+    /// (`smithy_query(query="shape",shape="ProjectStatus")`). The rows cover statuses the
+    /// issue did not cite: an update, an import, a review and every rollback.
+    #[test]
+    fn a_stacks_status_reads_as_the_project_status_of_its_phase() {
+        let cases = [
+            ("CREATE_IN_PROGRESS", PROJECT_STATUS_CREATE_IN_PROGRESS),
+            ("CREATE_COMPLETE", PROJECT_STATUS_CREATE_COMPLETED),
+            ("CREATE_FAILED", PROJECT_STATUS_CREATE_FAILED),
+            ("ROLLBACK_IN_PROGRESS", PROJECT_STATUS_CREATE_FAILED),
+            ("ROLLBACK_COMPLETE", PROJECT_STATUS_CREATE_FAILED),
+            ("ROLLBACK_FAILED", PROJECT_STATUS_CREATE_FAILED),
+            ("DELETE_IN_PROGRESS", PROJECT_STATUS_DELETE_IN_PROGRESS),
+            ("DELETE_COMPLETE", PROJECT_STATUS_DELETE_COMPLETED),
+            ("DELETE_FAILED", PROJECT_STATUS_DELETE_FAILED),
+            ("UPDATE_IN_PROGRESS", PROJECT_STATUS_UPDATE_IN_PROGRESS),
+            (
+                "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS",
+                PROJECT_STATUS_UPDATE_IN_PROGRESS,
+            ),
+            ("UPDATE_COMPLETE", PROJECT_STATUS_UPDATE_COMPLETED),
+            ("UPDATE_FAILED", PROJECT_STATUS_UPDATE_FAILED),
+            ("UPDATE_ROLLBACK_IN_PROGRESS", PROJECT_STATUS_UPDATE_FAILED),
+            ("UPDATE_ROLLBACK_COMPLETE", PROJECT_STATUS_UPDATE_FAILED),
+            (
+                "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS",
+                PROJECT_STATUS_UPDATE_FAILED,
+            ),
+            ("UPDATE_ROLLBACK_FAILED", PROJECT_STATUS_UPDATE_FAILED),
+            ("IMPORT_IN_PROGRESS", PROJECT_STATUS_UPDATE_IN_PROGRESS),
+            ("IMPORT_COMPLETE", PROJECT_STATUS_UPDATE_COMPLETED),
+            ("IMPORT_ROLLBACK_IN_PROGRESS", PROJECT_STATUS_UPDATE_FAILED),
+            ("IMPORT_ROLLBACK_COMPLETE", PROJECT_STATUS_UPDATE_FAILED),
+            ("IMPORT_ROLLBACK_FAILED", PROJECT_STATUS_UPDATE_FAILED),
+            ("REVIEW_IN_PROGRESS", PROJECT_STATUS_PENDING),
+        ];
+        let modelled = [
+            PROJECT_STATUS_PENDING,
+            PROJECT_STATUS_CREATE_IN_PROGRESS,
+            PROJECT_STATUS_CREATE_COMPLETED,
+            PROJECT_STATUS_CREATE_FAILED,
+            PROJECT_STATUS_DELETE_IN_PROGRESS,
+            PROJECT_STATUS_DELETE_COMPLETED,
+            PROJECT_STATUS_DELETE_FAILED,
+            PROJECT_STATUS_UPDATE_IN_PROGRESS,
+            PROJECT_STATUS_UPDATE_COMPLETED,
+            PROJECT_STATUS_UPDATE_FAILED,
+        ];
+        for (status, expected) in cases {
+            let answered = project_status_wording(status);
+            assert!(
+                answered == expected,
+                "case {status:?}: expected {expected}, got {answered}"
+            );
+            assert!(
+                modelled.contains(&answered),
+                "case {status:?}: expected a ProjectStatus member, got {answered}"
+            );
+            // The message the detail carries is that same wording, so the two cannot drift.
+            let carried = StackReport {
+                status: status.to_string(),
+            }
+            .status_message();
+            assert!(
+                carried == expected,
+                "case {status:?}: expected the status message {expected}, got {carried}"
+            );
+        }
+    }
+
+    /// RULE: the stacks of a project are torn down only once every one of them is gone — a
+    /// stack nothing answers about included — failed as soon as one removal could not be
+    /// carried out, and in flight while any stack is still standing.
+    ///
+    /// The statuses are `StackStatus`'s own members, including ones the issue did not cite
+    /// (a stack still up, a removal in flight).
+    #[test]
+    fn the_stacks_of_a_project_are_torn_down_only_when_every_one_is_gone() {
+        let cases: [(&str, Vec<Option<StackReport>>, ProvisioningProgress); 8] = [
+            ("no provider", Vec::new(), ProvisioningProgress::Ready),
+            (
+                "one gone",
+                vec![report("DELETE_COMPLETE")],
+                ProvisioningProgress::Ready,
+            ),
+            (
+                "two gone",
+                vec![report("DELETE_COMPLETE"), report("DELETE_COMPLETE")],
+                ProvisioningProgress::Ready,
+            ),
+            ("nothing answered", vec![None], ProvisioningProgress::Ready),
+            (
+                "one gone, one unknown",
+                vec![report("DELETE_COMPLETE"), None],
+                ProvisioningProgress::Ready,
+            ),
+            (
+                "being removed",
+                vec![report("DELETE_IN_PROGRESS")],
+                ProvisioningProgress::InFlight,
+            ),
+            (
+                "still up",
+                vec![report("CREATE_COMPLETE"), report("DELETE_COMPLETE")],
+                ProvisioningProgress::InFlight,
+            ),
+            (
+                "a removal that failed",
+                vec![report("DELETE_COMPLETE"), report("DELETE_FAILED")],
+                ProvisioningProgress::Failed,
+            ),
+        ];
+        for (case, reports, expected) in cases {
+            let answered = stacks_teardown_progress(&reports);
+            assert!(
+                answered == expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: the stack name of one provider of one project carries the account, that
+    /// project's id and that provider's template name under the service's `SP-` prefix, is
+    /// stable, is distinct between providers and projects, and is inside
+    /// `CfnStackDetail$Name`'s modelled pattern (`^[A-Za-z][A-Za-z0-9-]{0,127}$`) for every
+    /// id and name the two members admit — including a template name starting with a digit
+    /// and one at its modelled 32-character ceiling.
     #[test]
     fn one_provider_of_one_project_names_one_stack() {
         let cases = [
@@ -381,6 +646,14 @@ mod tests {
             assert!(
                 name == project_stack_name(project_id, template),
                 "case {case:?}: the stack name is not stable, got {name:?}"
+            );
+            assert!(
+                name == format!(
+                    "SP-{}-{project_id}-{template}",
+                    ::emulator_server::EMULATOR_ACCOUNT_ID
+                ),
+                "case {case:?}: expected the SP-<account>-<project>-<template> form, got \
+                 {name:?}"
             );
             assert!(
                 name.contains(project_id) && name.contains(template),

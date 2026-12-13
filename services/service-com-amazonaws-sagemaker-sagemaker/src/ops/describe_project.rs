@@ -5,7 +5,8 @@
 //! template providers read from the CloudFormation stack that provider stands up and the
 //! `ServiceCatalogProvisionedProductDetails` read from the Service Catalog product it
 //! launched, and materialises the terminal `ProjectStatus` the clock and those resources
-//! already owe it. This is the ONLY file to touch for this operation.
+//! already owe it — its creation, or the removal a `DeleteProject` asked for. This is the
+//! ONLY file to touch for this operation.
 //!
 //! A `ProjectName` the account holds no project under is refused with a 400
 //! `ValidationException`: this operation models no error of its own.
@@ -181,21 +182,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read THERE rather than kept here.
         let reports = crate::state::stack_reports(ctx, &region, &stacks).await;
         let product_report = crate::state::product_report(ctx, &region, product.as_ref()).await;
-        let progress = crate::state::stacks_progress(&reports).and(match &product {
-            // A project that launched no product waits on none; one that launched a product
-            // waits on what Service Catalog says about it.
-            None => crate::state::ProvisioningProgress::Ready,
-            Some(_) => crate::state::product_progress(product_report.as_ref()),
-        });
 
         let mut store = state.lock();
         let Some(project) = store.projects.get_mut(&input.project_name) else {
             return Err(missing());
         };
         // The only write a reporting call makes: the transition the clock and the project's
-        // own stacks already owed. It was due whether or not anybody described the project,
-        // so a waiter terminates and no caller's read changes the outcome.
-        let settled = project.settle_status(::std::time::SystemTime::now(), progress);
+        // own infrastructure already owed — its creation, or the removal a `DeleteProject`
+        // asked for. It was due whether or not anybody described the project, so a waiter
+        // terminates and no caller's read changes the outcome.
+        let settled = project.settle(
+            ::std::time::SystemTime::now(),
+            &reports,
+            product_report.as_ref(),
+        );
 
         let output = DescribeProjectOutput {
             project_arn: project.arn.clone(),
