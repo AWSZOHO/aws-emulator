@@ -599,11 +599,16 @@ impl ComAmazonawsEc2Amazonec2State {
     /// the `create-in-progress` the pool started in. The span is never zero, so a caller
     /// acting straight after this call still sees `delete-in-progress`.
     ///
-    /// The record STAYS in the store, because a pool in either delete state still has a state
-    /// to report ([`IPAM_POOL_STATE_DELETE_COMPLETE`]) — so its caller-chosen bytes stay
-    /// charged to the store's budget, which still holds them, the same arrangement as
-    /// [`Self::begin_ipam_policy_deletion`]. The scope it was in no longer HOLDS it, so its
-    /// "number of pools in the scope" is recounted exactly as a create recounts it.
+    /// The record stays in the store while the deletion is being carried out, because a pool
+    /// in either delete state still has a state to report
+    /// ([`IPAM_POOL_STATE_DELETE_COMPLETE`]) — so its caller-chosen bytes stay charged to the
+    /// store's budget, which still holds them. One [`TRANSITION_DELAY`] past the terminal
+    /// state the deletion is OVER and the record is removed outright
+    /// ([`Self::materialize_due_ipam_pool_deletions`]), giving those bytes back: the account
+    /// holds no pool under that id any more, so a READ of the pools answers its
+    /// [`INVALID_IPAM_POOL_ID_NOT_FOUND`] refusal rather than a row for ever. The scope it was
+    /// in no longer HOLDS it from this call on, so its "number of pools in the scope" is
+    /// recounted exactly as a create recounts it.
     pub fn begin_ipam_pool_deletion(&mut self, pool_id: &str) -> Option<IpamPool> {
         let scope_id = self.ipam_scope_id_of_pool(pool_id);
         let pool = self.ipam_pools.get_mut(pool_id)?;
@@ -630,9 +635,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// [`IPAM_POOL_STATE_DELETE_IN_PROGRESS`] is the only state in which a deletion is still
     /// under way, and so the only one a call is refused as a state conflict for.
     ///
-    /// The record itself stays in the store, because a pool in either delete state still has a
-    /// state to REPORT ([`Self::begin_ipam_pool_deletion`]) — a read of the pools answers the
-    /// terminal state the delete left, the way it answers every other state.
+    /// While the deletion is being carried out the record stays in the store, because a pool in
+    /// either delete state still has a state to REPORT ([`Self::begin_ipam_pool_deletion`]) — a
+    /// read of the pools answers the terminal state the delete left, the way it answers every
+    /// other state — and one [`TRANSITION_DELAY`] later the clock takes the record away, from
+    /// which point that read answers the pool's own `NotFound` refusal as well.
     ///
     /// The ONE reader of "does this account still hold this pool", so two mutations cannot
     /// disagree about whether a deleted pool is still there.

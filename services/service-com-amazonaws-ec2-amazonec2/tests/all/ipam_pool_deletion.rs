@@ -460,10 +460,14 @@ async fn deleting_a_pool_reports_it_deleting_and_reaches_delete_complete() {
             status, 200,
             "case {case:?}: the control pool must still be deletable, got {status} with {body}"
         );
-        assert_eq!(
-            stored_state(&engine, &pool_id).as_deref(),
-            Some(IPAM_POOL_STATE_DELETE_COMPLETE),
-            "case {case:?}: the clock owed this pool its terminal state"
+        // The terminal state the clock owed this pool, or — where the clock has gone on to the
+        // REMOVAL it owes one span later — no record at all: either is the deletion having been
+        // carried out, and which one this sees depends on nothing the case controls.
+        let stored = stored_state(&engine, &pool_id);
+        assert!(
+            stored.is_none() || stored.as_deref() == Some(IPAM_POOL_STATE_DELETE_COMPLETE),
+            "case {case:?}: the clock owed this pool its terminal state and then its removal, \
+             got {stored:?}"
         );
     }
 }
@@ -767,29 +771,40 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The state `DescribeIpamPools` reports for `pool_id` — the read that MATERIALISES a move the
 /// clock already owed the pool, so looking through it is what carries a pool to its terminal
-/// state.
+/// state and, one span later, out of the store.
+///
+/// `None` when the read is REFUSED as well: a pool the clock has removed names no pool of the
+/// account, which is the answer that read gives from then on.
 async fn described_state(
     case: &str,
     router: &MultiServiceRouter,
     pool_id: &str,
 ) -> Option<String> {
     let (status, body) = invoke(router, "DescribeIpamPools", &[p("IpamPoolId.1", pool_id)]).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: the read of {pool_id} must answer, got {status} with body {body}"
-    );
+    if status != 200 {
+        assert_eq!(
+            error_code(&body),
+            INVALID_IPAM_POOL_ID_NOT_FOUND,
+            "case {case:?}: the only refusal a read of {pool_id} may answer is the pool's own \
+             not-found, got {status} with body {body}"
+        );
+        return None;
+    }
     element(&body, "state")
 }
 
 /// Look until the pool `pool_id` is in `state`, or a generous deadline passes.
 ///
 /// The clock owes the move whether or not anybody calls, so the condition is what a test waits
-/// for — never a span of time: a host that takes longer than another still reaches it.
+/// for — never a span of time: a host that takes longer than another still reaches it. A pool
+/// the clock has gone on to REMOVE counts only where `state` is a terminal DELETE state, since
+/// that removal is owed to no other pool.
 async fn poll_until_state(case: &str, router: &MultiServiceRouter, pool_id: &str, state: &str) {
+    let removal_follows = state == IPAM_POOL_STATE_DELETE_COMPLETE;
     let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
     loop {
         let reported = described_state(case, router, pool_id).await;
-        if reported.as_deref() == Some(state) {
+        if reported.as_deref() == Some(state) || (removal_follows && reported.is_none()) {
             return;
         }
         assert!(
@@ -853,10 +868,14 @@ async fn a_second_delete_is_refused_for_the_state_then_as_absent() {
                 "case {case:?}: expected the sentence naming the pool id, got body {body}"
             );
         }
-        assert_eq!(
-            stored_state(&engine, &pool_id).as_deref(),
-            Some(expected_state),
-            "case {case:?}: the refused repeat must not have restarted the deletion"
+        // The repeat changed nothing: the pool is in the state the clock left it in, or — once
+        // the deletion has been carried out — no longer in the store at all, which is the
+        // removal the clock owes a deleted pool and not something this call did.
+        let stored = stored_state(&engine, &pool_id);
+        assert!(
+            stored.as_deref() == Some(expected_state) || (wait && stored.is_none()),
+            "case {case:?}: the refused repeat must not have restarted the deletion, got \
+             {stored:?}"
         );
     }
 }

@@ -128,28 +128,45 @@ async fn poll_until_cidr_state(
 
 /// The state `DescribeIpamPools` reports for `pool_id` — the read that MATERIALISES a move the
 /// clock already owed the pool.
+///
+/// `None` when the read is REFUSED too: a pool whose deletion has been carried out has left the
+/// account, so from then on this read answers the pool's own not-found refusal.
 async fn described_state(case: &str, router: &MultiServiceRouter, pool_id: &str) -> Option<String> {
-    let body = ok(
-        case,
+    let (status, body) = invoke(
         router,
         "DescribeIpamPools",
         &[param("IpamPoolId.1", pool_id)],
     )
     .await;
+    if status != 200 {
+        assert_eq!(
+            error_code(&body),
+            INVALID_IPAM_POOL_ID_NOT_FOUND,
+            "case {case:?}: the only refusal a read of {pool_id} may answer is the pool's own \
+             not-found, got {status} with body {body}"
+        );
+        return None;
+    }
     element(&body, "state")
 }
 
 /// Look until `DescribeIpamPools` reports the pool in `expected`, or a generous deadline passes.
+///
+/// A pool the clock has gone on to REMOVE counts as having reached a terminal DELETE state and
+/// nothing else: the removal is owed only to a pool whose deletion has been carried out, so a
+/// read refused for a pool a row is waiting to see CREATED is the defect it always was.
 async fn poll_until_pool_state(
     case: &str,
     router: &MultiServiceRouter,
     pool_id: &str,
     expected: &str,
 ) {
+    let removal_follows = expected == IPAM_POOL_STATE_DELETE_COMPLETE
+        || expected == IPAM_POOL_STATE_DELETE_IN_PROGRESS;
     let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
     loop {
         let reported = described_state(case, router, pool_id).await;
-        if reported.as_deref() == Some(expected) {
+        if reported.as_deref() == Some(expected) || (removal_follows && reported.is_none()) {
             return;
         }
         assert!(
@@ -516,13 +533,14 @@ async fn drive_teardown(row: &Teardown) {
         "case {case:?}: expected the sentence naming the pool id, got body {body}"
     );
 
-    // The record is still READ in its terminal state: the refused repeats changed nothing, and
-    // neither restarted the deletion.
+    // The record is read in its terminal state for as long as the store holds it, and the clock
+    // then takes it away: the refused repeats changed neither, and neither restarted the
+    // deletion.
     let reported = described_state(case, &router, &pool_id).await;
-    assert_eq!(
-        reported.as_deref(),
-        Some(IPAM_POOL_STATE_DELETE_COMPLETE),
-        "case {case:?}: the deleted pool stays in its terminal state, got {reported:?}"
+    assert!(
+        reported.is_none() || reported.as_deref() == Some(IPAM_POOL_STATE_DELETE_COMPLETE),
+        "case {case:?}: the deleted pool stays in its terminal state until the clock removes \
+         it, got {reported:?}"
     );
 }
 

@@ -878,7 +878,11 @@
 //! VPC's does. The other end of the same pool's life is kept the same way: a pool
 //! `DeleteIpamPool` left `delete-in-progress`
 //! ([`ComAmazonawsEc2Amazonec2State::begin_ipam_pool_deletion`]) is owed `delete-complete`
-//! through [`ComAmazonawsEc2Amazonec2State::ipam_pool_delete_complete_at`], and the pools
+//! through [`ComAmazonawsEc2Amazonec2State::ipam_pool_delete_complete_at`] — and one
+//! [`TRANSITION_DELAY`] past that instant the same entry owes it its REMOVAL
+//! ([`ComAmazonawsEc2Amazonec2State::materialize_due_ipam_pool_deletions`]), because a pool
+//! whose deletion has finished has been deleted and its id names no pool of the account any
+//! more. The pools
 //! within it ([`ComAmazonawsEc2Amazonec2State::ipam_pools_within`]) and the CIDRs
 //! provisioned to it ([`ComAmazonawsEc2Amazonec2State::ipam_pool_provisioned_cidrs`]) are
 //! what that delete is held against; the scope that held it stops counting it

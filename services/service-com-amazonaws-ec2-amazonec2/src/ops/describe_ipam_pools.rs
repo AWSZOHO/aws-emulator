@@ -6,7 +6,10 @@
 //! `MaxResults`-sized page at a time. A reporting operation: the only write it makes is to
 //! materialise the state transitions the clock has ALREADY made due (a pool's
 //! `create-in-progress` -> `create-complete`, a deleted pool's `delete-in-progress` ->
-//! `delete-complete`), which were owed at the same instant whether or not anybody called.
+//! `delete-complete`, and the REMOVAL the clock owes a pool whose deletion has finished),
+//! which were owed at the same instant whether or not anybody called. A pool the clock has
+//! taken away names no pool of the account at all, so its id is answered with
+//! `InvalidIpamPoolId.NotFound`.
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -260,14 +263,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The clock-owed transitions this read is allowed to apply — the same call
         // `DescribeIpamScopes` makes: a pool answered as `create-in-progress` is
-        // `create-complete` once its due instant has passed, and one a delete has started on
-        // is `delete-complete`, whether or not anybody called, so applying it here changes
-        // nothing a later caller would not have seen anyway.
+        // `create-complete` once its due instant has passed, one a delete has started on is
+        // `delete-complete`, and one whose deletion has FINISHED has left the store
+        // altogether, whether or not anybody called, so applying it here changes nothing a
+        // later caller would not have seen anyway.
         store.materialize_due_transitions();
 
         // An id that names no pool of the account is an error, not an absent row — which is
-        // what lets a client tell a dangling reference from a pool it simply cannot see. The
-        // request's OWN list decides which refusal is answered, so the id it names is the
+        // what lets a client tell a dangling reference from a pool it simply cannot see, and
+        // what a client polling this read for a deletion to finish is waiting for: a pool
+        // whose deletion has finished has left the store, so its id names no pool here
+        // either. The request's OWN list decides which refusal is answered, so the id it
+        // names is the
         // first one the caller asked for that could not be resolved rather than whichever
         // sorts first.
         let wanted_ids: ::std::collections::BTreeSet<&str> =

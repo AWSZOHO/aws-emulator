@@ -3819,7 +3819,11 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// When a `delete-in-progress` IPAM pool's move to `delete-complete` falls due, by
     /// `IpamPoolId` — the counterpart of [`Self::ipam_pool_create_complete_at`] for the other
     /// end of a pool's life, on the same monotonic clock and the same [`TRANSITION_DELAY`],
-    /// and applied by the same [`Self::materialize_due_transitions`].
+    /// and applied by the same [`Self::materialize_due_transitions`]. One
+    /// [`TRANSITION_DELAY`] past that instant the deletion is over and the pool's record
+    /// LEAVES the store ([`Self::materialize_due_ipam_pool_deletions`]), which is the move this
+    /// one entry carries the second instant of: a deleted pool reports its terminal state
+    /// until then and names no pool of the account afterwards.
     pub ipam_pool_delete_complete_at: BTreeMap<String, Instant>,
     /// A `CreateIpamPool` `ClientToken` and the `IpamPoolId` that call minted, so a replay
     /// of the same request answers with that pool instead of creating a second one: "a

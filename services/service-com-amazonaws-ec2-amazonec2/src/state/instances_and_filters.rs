@@ -1250,19 +1250,13 @@ impl ComAmazonawsEc2Amazonec2State {
         });
         // A pool `DeleteIpamPool` answered as `delete-in-progress` reaches `delete-complete`
         // once its due instant has passed, whether or not anybody called — the other end of
-        // the same pool's life, owed and applied exactly as its creation was above.
-        let ipam_pools = &mut self.ipam_pools;
-        self.ipam_pool_delete_complete_at.retain(|pool_id, due_at| {
-            if now < *due_at {
-                return true;
-            }
-            if let Some(pool) = ipam_pools.get_mut(pool_id) {
-                if pool.state.as_deref() == Some(IPAM_POOL_STATE_DELETE_IN_PROGRESS) {
-                    pool.state = Some(IPAM_POOL_STATE_DELETE_COMPLETE.to_string());
-                }
-            }
-            false
-        });
+        // the same pool's life, owed and applied exactly as its creation was above — and one
+        // [`TRANSITION_DELAY`] after THAT the deletion is over and the pool's record LEAVES
+        // the store. Both moves are owed off the one instant the delete recorded, so they are
+        // applied together by the one place that owns a pool's deletion
+        // ([`Self::materialize_due_ipam_pool_deletions`]), the way an IPAM's and a scope's
+        // removals are applied by theirs.
+        self.materialize_due_ipam_pool_deletions(now);
         // A CIDR `ProvisionIpamPoolCidr` answered as `pending-provision` is `provisioned`
         // once its due instant has passed, and one `DeprovisionIpamPoolCidr` answered as
         // `pending-deprovision` has left its pool at its own instant — both owed whether or

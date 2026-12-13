@@ -260,6 +260,52 @@ impl ComAmazonawsEc2Amazonec2State {
         self.release_client_tokens_naming(TokenHolder::Ipam, ipam_id);
     }
 
+    /// Apply what the clock owes a deleted IPAM pool, as of `now`: the terminal state its
+    /// delete recorded, and then the pool's REMOVAL.
+    ///
+    /// "Delete an IPAM pool" is work AWS reports as under way, so a pool
+    /// [`Self::begin_ipam_pool_deletion`] left [`IPAM_POOL_STATE_DELETE_IN_PROGRESS`] reaches
+    /// [`IPAM_POOL_STATE_DELETE_COMPLETE`] at the instant that call recorded for it, and one
+    /// [`TRANSITION_DELAY`] later the deletion is OVER: the account holds no pool under that
+    /// id any more, so the record leaves the store exactly as a deleted IPAM's
+    /// ([`Self::materialize_due_ipam_deletions`]) and a deleted scope's
+    /// ([`Self::materialize_due_ipam_scope_deletions`]) do, rather than staying for ever in a
+    /// terminal state a read would keep answering with. That is what a client polling the read
+    /// for the pool to go is waiting for: `DescribeIpamPools` resolves the id through the pools
+    /// the store holds, so the removal is what turns its answer into
+    /// [`INVALID_IPAM_POOL_ID_NOT_FOUND`].
+    ///
+    /// Both moves hang off the ONE instant the delete recorded
+    /// ([`Self::ipam_pool_delete_complete_at`]), which is why they are applied here together:
+    /// the entry is kept while the terminal state is still the pool's to report and dropped
+    /// with the record itself. Applied from [`Self::materialize_due_transitions`], its one
+    /// caller, before anything reads the store, and the removal itself is
+    /// [`Self::remove_ipam_pool`] — the same one every other path that takes a pool out of the
+    /// store goes through, so the bytes it held, the CIDRs provisioned to it, the allocations
+    /// that named it and the `ClientToken`s that minted it go with it here too.
+    pub(super) fn materialize_due_ipam_pool_deletions(&mut self, now: Instant) {
+        let ipam_pools = &mut self.ipam_pools;
+        let mut removed: Vec<String> = Vec::new();
+        self.ipam_pool_delete_complete_at.retain(|pool_id, due_at| {
+            if now < *due_at {
+                return true;
+            }
+            if let Some(pool) = ipam_pools.get_mut(pool_id) {
+                if pool.state.as_deref() == Some(IPAM_POOL_STATE_DELETE_IN_PROGRESS) {
+                    pool.state = Some(IPAM_POOL_STATE_DELETE_COMPLETE.to_string());
+                }
+            }
+            if now < *due_at + TRANSITION_DELAY {
+                return true;
+            }
+            removed.push(pool_id.clone());
+            false
+        });
+        for pool_id in removed {
+            self.remove_ipam_pool(&pool_id);
+        }
+    }
+
     /// Remove one IPAM scope with the pools created in it, giving the bytes they held back to
     /// the store's budget.
     ///
