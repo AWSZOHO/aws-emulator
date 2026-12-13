@@ -194,17 +194,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A dataset's schema is what gives its records a shape and it is a required
-        // member of the stored resource, so a create that carries none is a bad request.
-        let Some(schema) = input.schema else {
-            return Err(CreateDataLakeDatasetErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(SCHEMA_REQUIRED_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        };
-
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -267,6 +256,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // A dataset's schema is what gives its records a shape and it is a required
+        // member of the stored resource, so a create that carries none is a bad request.
+        //
+        // This rule is the HANDLER's own — the model declares `schema` optional, so no
+        // boundary walk can have applied it — and it is therefore judged LAST of the
+        // request's values, after the addressed instance is authorized and after the
+        // namespace the dataset would live in is known to exist (see
+        // [`crate::service::instance_authorization`] for the order and why it holds): a
+        // caller addressing no instance of this account, or a namespace this data lake
+        // does not hold, is told THAT, and not told to correct a member of a request that
+        // could not have been served either way.
+        let Some(schema) = input.schema else {
+            return Err(CreateDataLakeDatasetErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(SCHEMA_REQUIRED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
 
         let key = crate::state::dataset_key(&input.instance_id, &input.namespace, &input.name);
         // The triple names one dataset, and this operation declares `ConflictException`

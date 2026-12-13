@@ -845,6 +845,240 @@ async fn a_create_without_a_schema_is_refused_and_persists_nothing() {
     }
 }
 
+/// The sentence the gateway refuses an instance-scoped call whose `instanceId` names no
+/// instance of this account with, written out HERE rather than read from the crate so a
+/// drift in the handlers' wording fails this suite instead of travelling with it. Its
+/// SOURCE is the recorded wire response of such a call: everything is fixed except the
+/// `instanceId` the request carries and the account the call was served for.
+fn instance_authorization_failure_sentence(instance_id: &str) -> String {
+    format!(
+        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does not \
+         belong to the account {}",
+        engine::emulator_account_id()
+    )
+}
+
+/// One row of the refusal-ordering table: the case, the triple the create addresses, the
+/// refusal a body carrying NO `schema` must be answered with (status, error shape and the
+/// sentence, where this suite states it), and whether the SAME triple is served once the
+/// body carries a schema.
+struct OrderingRow {
+    case: &'static str,
+    instance_id: String,
+    namespace: &'static str,
+    name: &'static str,
+    status: u16,
+    shape: &'static str,
+    message: Option<String>,
+    served_with_a_schema: bool,
+}
+
+/// RULE: a rule a handler states about a request's own VALUES — one the model does not
+/// express, so no boundary walk can have applied it, such as this service's "a dataset is
+/// created with a schema" — is judged only after the call's ADDRESS has resolved: after the
+/// gateway authorized the addressed instance (`AccessDeniedException`, 403) and after the
+/// namespace the dataset would live in was found (`ResourceNotFoundException`, 404). A
+/// caller whose address names nothing is told THAT, whatever its body carries, so omitting
+/// the value only changes the answer for a request that could otherwise have been served.
+#[tokio::test]
+async fn a_handlers_own_request_rule_is_judged_after_the_address_resolves() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.create_instance("refusal ordering").await;
+    let (status, body) = emulator.create_namespace(&instance_id, "created_ns").await;
+    assert_eq!(
+        status, 200,
+        "CreateDataLakeNamespace expected 200, got {status} with {body}"
+    );
+
+    // An `instanceId` of the modelled UUID form that no instance of this account holds, so
+    // the boundary walk admits it and the authorization step is what refuses it.
+    let unknown_instance = "00000000-0000-0000-0000-000000000000".to_string();
+    // The clause the dataset `name` label is refused with once the instance IS authorized.
+    // SOURCE: the `@pattern` `^[a-z0-9_]+$` on `DataLakeDatasetName`
+    // (`smithy_query(query="shape", shape="DataLakeDatasetName")`), published without its
+    // anchors, in this service's one constraint envelope.
+    let name_pattern_clause = "1 validation error detected: Value at 'name' failed to satisfy \
+                               constraint: Member must satisfy regular expression pattern: \
+                               [a-z0-9_]+"
+        .to_string();
+
+    // The rows span what the ordering generalises over: which step of the address fails
+    // (the instance, the namespace, a name label the model constrains, none of them), a
+    // pre-defined namespace and one a caller created, and an address that fails TWO steps
+    // at once — only the step nearest the gateway may be reported.
+    let rows = vec![
+        OrderingRow {
+            case: "an instanceId no instance of this account holds",
+            instance_id: unknown_instance.clone(),
+            namespace: "default",
+            name: "probe",
+            status: 403,
+            shape: "AccessDeniedException",
+            message: Some(instance_authorization_failure_sentence(&unknown_instance)),
+            served_with_a_schema: false,
+        },
+        OrderingRow {
+            case: "an unknown instanceId and a dataset name the model's shape refuses",
+            instance_id: unknown_instance.clone(),
+            namespace: "default",
+            name: "Probe-1",
+            status: 403,
+            shape: "AccessDeniedException",
+            message: Some(instance_authorization_failure_sentence(&unknown_instance)),
+            served_with_a_schema: false,
+        },
+        OrderingRow {
+            case: "an unknown instanceId and a namespace no instance comes with",
+            instance_id: unknown_instance.clone(),
+            namespace: "custom_namespace",
+            name: "probe",
+            status: 403,
+            shape: "AccessDeniedException",
+            message: Some(instance_authorization_failure_sentence(&unknown_instance)),
+            served_with_a_schema: false,
+        },
+        OrderingRow {
+            case: "an instanceId outside the modelled UUID shape",
+            instance_id: "not-a-uuid".to_string(),
+            namespace: "default",
+            name: "probe",
+            status: 400,
+            shape: "ValidationException",
+            // The boundary walk's own clauses for that member; this row is about WHICH
+            // member the refusal is about, which the envelope's text carries.
+            message: None,
+            served_with_a_schema: false,
+        },
+        OrderingRow {
+            case: "a live instance and a namespace its data lake does not hold",
+            instance_id: instance_id.clone(),
+            namespace: "custom_namespace",
+            name: "probe",
+            status: 404,
+            shape: "ResourceNotFoundException",
+            message: Some(namespace_not_found_sentence("custom_namespace")),
+            served_with_a_schema: false,
+        },
+        OrderingRow {
+            case: "a live instance and a dataset name the model's shape refuses",
+            instance_id: instance_id.clone(),
+            namespace: "default",
+            name: "Probe-1",
+            status: 400,
+            shape: "ValidationException",
+            message: Some(name_pattern_clause.clone()),
+            served_with_a_schema: false,
+        },
+        OrderingRow {
+            case: "a live instance and a pre-defined namespace",
+            instance_id: instance_id.clone(),
+            namespace: "default",
+            name: "served_predefined",
+            status: 400,
+            shape: "ValidationException",
+            message: Some(SCHEMA_REQUIRED_MESSAGE.to_string()),
+            served_with_a_schema: true,
+        },
+        OrderingRow {
+            case: "a live instance and a namespace a caller created",
+            instance_id: instance_id.clone(),
+            namespace: "created_ns",
+            name: "served_created",
+            status: 400,
+            shape: "ValidationException",
+            message: Some(SCHEMA_REQUIRED_MESSAGE.to_string()),
+            served_with_a_schema: true,
+        },
+    ];
+
+    for row in rows {
+        let OrderingRow {
+            case,
+            instance_id,
+            namespace,
+            name,
+            status: expected_status,
+            shape,
+            message,
+            served_with_a_schema,
+        } = row;
+
+        // The body carries no `schema`, so the handler's own rule would refuse it — and
+        // may only do so once the address resolved.
+        let response = emulator
+            .dispatch_in(
+                REGION,
+                "PUT",
+                &dataset_path(&instance_id, namespace, name),
+                Some(json!({})),
+            )
+            .await;
+        match &message {
+            Some(expected) => assert_refusal(case, expected_status, shape, expected, &response),
+            None => {
+                let (status, _error_type, body) = &response;
+                assert_eq!(
+                    *status, expected_status,
+                    "case {case}: expected HTTP {expected_status}, got {status} with {body}"
+                );
+                assert!(
+                    body.get("__type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .contains(shape),
+                    "case {case}: expected a {shape} envelope, got {body}"
+                );
+                assert!(
+                    body.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .contains("instanceId"),
+                    "case {case}: the refusal must name the member it is about, got {body}"
+                );
+            }
+        }
+
+        // A refused create persists nothing: the triple it addressed holds no dataset.
+        let (status, body) = emulator.get_dataset(&instance_id, namespace, name).await;
+        assert_ne!(
+            status, 200,
+            "case {case}: a refused create must persist nothing, got {status} with {body}"
+        );
+
+        // The SAME address with a schema-bearing body: served only where the address
+        // resolved, and refused exactly as before wherever it did not.
+        let response = emulator
+            .dispatch_in(
+                REGION,
+                "PUT",
+                &dataset_path(&instance_id, namespace, name),
+                Some(json!({ "schema": minimal_schema() })),
+            )
+            .await;
+        let (status, _error_type, body) = &response;
+        if served_with_a_schema {
+            assert_eq!(
+                *status, 200,
+                "case {case}: a schema-bearing create of a resolved address expected 200, \
+                 got {status} with {body}"
+            );
+            let (status, body) = emulator.get_dataset(&instance_id, namespace, name).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: the created dataset must read back, got {status} with {body}"
+            );
+        } else if let Some(expected) = &message {
+            assert_refusal(case, expected_status, shape, expected, &response);
+        } else {
+            assert_eq!(
+                *status, expected_status,
+                "case {case}: a schema-bearing body must meet the same refusal, got {status} \
+                 with {body}"
+            );
+        }
+    }
+}
+
 /// RULE: a dataset's ARN carries the region the call that created it was signed for, and
 /// the canonical emulator account — the stored value, so a read reports the same ARN.
 #[tokio::test]

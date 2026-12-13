@@ -19,7 +19,15 @@
 //!    name addresses a resource WITHIN the instance, so it is only meaningful once the
 //!    instance is — which is why a caller naming no instance of its account is told that,
 //!    and not told to correct a resource name in a request that could not have been served
-//!    either way.
+//!    either way;
+//! 4. LAST come the rules a handler itself states about the request — the ones the model
+//!    does not express, so no boundary walk can have applied them (a required member the
+//!    model declares optional, a configuration a declared type needs, a resume key an
+//!    opaque token carries). Each of them is asked only once the call's ADDRESS has
+//!    resolved: after step 2, and after whichever container the URI addresses the resource
+//!    inside of (an instance's namespace, an instance's flow) is known to be one this data
+//!    lake holds. A caller whose address names nothing is told THAT, not told to correct a
+//!    value of a request that could not have been served either way.
 //!
 //! The recorded refusals of the flow-execution routes pin both halves of that order: a call
 //! carrying a malformed `executionId` is refused about that member, while a call whose
