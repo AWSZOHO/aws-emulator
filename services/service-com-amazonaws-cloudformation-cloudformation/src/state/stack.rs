@@ -3377,13 +3377,19 @@ impl StoredStack {
                 );
                 (failed_action::UPDATE, resource_status::UPDATE_FAILED)
             }
-            // The resource was being DELETED, and what the owning service answered about
-            // that delete was recorded when it answered: what did not happen is the removal,
-            // so no event of the resource is rewritten — and the resource is STILL THERE,
-            // which the stack holds again
-            // ([`Self::keeps_the_resource_whose_removal_failed`]).
+            // The resource was being DELETED, so what did not happen is the REMOVAL: the
+            // resource's own event reports it as the removal that failed
+            // ([`Self::fail_removal_event`]), and the resource is STILL THERE, which the
+            // stack holds again ([`Self::keeps_the_resource_whose_removal_failed`]).
             stabilising::Awaited::Gone => {
                 self.keeps_the_resource_whose_removal_failed(logical_id);
+                self.fail_removal_event(
+                    now,
+                    logical_id,
+                    &barrier.resource_type,
+                    &barrier.physical_resource_id,
+                    reason,
+                );
                 (failed_action::DELETE, resource_status::DELETE_FAILED)
             }
         };
@@ -3434,6 +3440,54 @@ impl StoredStack {
         Some(self.current_resources())
     }
 
+    /// Report the removal of one resource as the removal that did NOT happen: a
+    /// `DELETE_FAILED` event of that resource's own, carrying the reason the removal ended
+    /// with.
+    ///
+    /// `DELETE_FAILED` is "the status of a resource the service that owns it refused to
+    /// delete", and a removal whose wait ends in a failure is exactly that: the owning
+    /// service — or a custom resource's own PROVIDER — says the resource was not taken away,
+    /// or nothing ever said it was. The walk that accepted the delete had planned the
+    /// removal's COMPLETION, so without this record the stream would go on reporting a
+    /// removal that did not happen: the planned completion is rewritten where the log has not
+    /// reached it yet, and the failure is recorded on its own where it has — an event a client
+    /// has already read is never rewritten. Either way the resource's event stream carries a
+    /// record of what became of the removal, and it agrees with the status that resource's own
+    /// record keeps ([`Self::record_resource_status`]).
+    ///
+    /// Only the steps that REMOVE the resource are rewritten ([`PlannedSteps::Removal`]): the
+    /// events of a step that brought it up — the `CREATE_FAILED` of a create this very
+    /// rollback is unwinding — are about work that is already reported, and report their own
+    /// outcome. The rewrite itself is the one writer every planned failure goes through
+    /// ([`Self::rewrite_planned_resource_event`]), so this failure names the physical resource
+    /// the record carries NOW — the id a custom resource's provider answered with — exactly as
+    /// a failed create's own event does.
+    fn fail_removal_event(
+        &mut self,
+        now: SystemTime,
+        logical_id: &str,
+        resource_type: &str,
+        physical_resource_id: &str,
+        reason: &str,
+    ) {
+        let rewritten = self.rewrite_planned_resource_event(
+            logical_id,
+            resource_status::DELETE_FAILED,
+            reason,
+            Reported::NotYet,
+            PlannedSteps::Removal,
+        );
+        if !rewritten {
+            self.record_failed_removal(
+                now,
+                logical_id,
+                resource_type,
+                physical_resource_id,
+                reason,
+            );
+        }
+    }
+
     /// Replace the terminal event the walk planned for one GATED resource with the failure
     /// that ended it instead.
     ///
@@ -3446,7 +3500,13 @@ impl StoredStack {
         status: &str,
         reason: &str,
     ) {
-        self.rewrite_planned_resource_event(logical_id, status, reason, Reported::NotYet);
+        self.rewrite_planned_resource_event(
+            logical_id,
+            status,
+            reason,
+            Reported::NotYet,
+            PlannedSteps::Every,
+        );
     }
 
     /// [`Self::fail_planned_resource_event`] for a failure the CALLER has already put in the
@@ -3464,7 +3524,13 @@ impl StoredStack {
         status: &str,
         reason: &str,
     ) {
-        self.rewrite_planned_resource_event(logical_id, status, reason, Reported::Already);
+        self.rewrite_planned_resource_event(
+            logical_id,
+            status,
+            reason,
+            Reported::Already,
+            PlannedSteps::Every,
+        );
     }
 
     /// The one writer of both rewrites above.
@@ -3475,27 +3541,35 @@ impl StoredStack {
     /// the wait records before the failure is), so the event that reports the failure names
     /// the physical resource the provider is responsible for rather than the stand-in the
     /// naming rules had computed.
+    /// `steps` is WHICH of the resource's steps the rewrite is about ([`PlannedSteps`]), and
+    /// the answer is whether it rewrote any event at all — `false` where the log has already
+    /// recorded every event those steps owed, which is an event a client has read and so one
+    /// nothing rewrites.
     fn rewrite_planned_resource_event(
         &mut self,
         logical_id: &str,
         status: &str,
         reason: &str,
         reported: Reported,
-    ) {
+        steps: PlannedSteps,
+    ) -> bool {
         let in_force = self
             .current_resources()
             .iter()
             .find(|resource| resource.logical_id == logical_id)
             .map(|resource| resource.physical_resource_id.clone())
             .filter(|id| !id.is_empty());
-        for event in self.planned_terminal_events(logical_id, PlannedSteps::Every) {
+        let mut rewritten = false;
+        for event in self.planned_terminal_events(logical_id, steps) {
             event.status = status.to_string();
             event.reason = Some(reason.to_string());
             event.recorded = reported == Reported::Already;
             if let Some(id) = &in_force {
                 event.physical_resource_id = Some(id.clone());
             }
+            rewritten = true;
         }
+        rewritten
     }
 
     /// Every event the walk still OWES about one resource that ENDS its transition: the
@@ -3528,6 +3602,9 @@ enum PlannedSteps {
     /// Only the steps that bring the resource UP — its creation or its change — and not the
     /// ones that remove a physical resource, whose events are about the id being removed.
     Provisioning,
+    /// Only the steps that REMOVE a physical resource, which are the ones a removal's own
+    /// outcome is reported on ([`StoredStack::fail_removal_event`]).
+    Removal,
 }
 
 impl PlannedSteps {
@@ -3536,6 +3613,7 @@ impl PlannedSteps {
         match self {
             Self::Every => true,
             Self::Provisioning => !step.deleting,
+            Self::Removal => step.deleting,
         }
     }
 }
