@@ -82,7 +82,8 @@ use std::time::Duration;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::PackageModule;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::python;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
-    AwsAccess, Budget, Clock, Completion, Stop, RUN_STACK_BYTES,
+    AwsAccess, Budget, Clock, Completion, Stop, ENVIRONMENT_BUILD_SPAN, INIT_PHASE_LIMIT,
+    RUN_STACK_BYTES,
 };
 use ::service_common::posix_shell_session::{
     BoundServedProgram, EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome,
@@ -154,19 +155,35 @@ const RUN_CEILING: Duration = Duration::from_secs(180);
 /// without end to be answered by the step budget, a count of its OWN work.
 const CLOCK_TICK: Duration = Duration::from_nanos(100);
 
+/// How much of THIS HOST's own time the ENGINE spends on one run BESIDE the program's own
+/// span: the interpreter it builds before a line of the program is read
+/// ([`ENVIRONMENT_BUILD_SPAN`]) and the imports the program's own first lines make in it
+/// ([`INIT_PHASE_LIMIT`]).
+///
+/// Every bound this module states on this HOST's time has to cover this sum beside the span
+/// the program itself is given, because the engine charges neither of those spans to the run
+/// while a host ceiling is read from before the first of them: the ceiling runs from the
+/// instant the run's clock was built (`python::Clock::within`), which is before this emulator
+/// begins building the interpreter, whereas the engine judges that build against a deadline of
+/// its own and the init phase against the run's own clock. A ceiling under this sum would
+/// therefore stop a program this emulator had not finished standing an interpreter up for —
+/// on a host running every other suite of a build beside it, and never on an idle one — and a
+/// run stopped there answers nothing, so a server that would have answered is read as one
+/// that produced no response at all.
+const ENGINE_SPANS_PER_RUN: Duration =
+    ENVIRONMENT_BUILD_SPAN.saturating_add(INIT_PHASE_LIMIT);
+
 /// How much of THIS HOST's own time one run may take, past which the engine stops it whatever
 /// its own clock reads.
 ///
 /// CHOSEN: the span above bounds no CPU of this host — a program spending traced events, or
 /// sitting in one long native call that delivers none, would hold a thread of this process for
 /// as long as the host took over it. This is the bound that stops it, read from this host's own
-/// clock at every traced event and by the engine's own watch over the run. It allows for the
-/// engine's two phases ONCE each (standing the interpreter up, then the program itself),
-/// because a program that FINISHED must be reported on what it came to rather than on this
-/// host's load.
-const HOST_CEILING: Duration =
-    ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::INIT_PHASE_LIMIT
-        .saturating_add(RUN_CEILING);
+/// clock at every traced event and by the engine's own watch over the run. It allows for every
+/// span the engine spends on one run ([`ENGINE_SPANS_PER_RUN`]: standing the interpreter up,
+/// then the program's own imports) beside the whole span the program itself is given, because
+/// a program that FINISHED must be reported on what it came to rather than on this host's load.
+const HOST_CEILING: Duration = ENGINE_SPANS_PER_RUN.saturating_add(RUN_CEILING);
 
 /// How long the command that invoked the interpreter waits for the thread the run happens on,
 /// at most: the host ceiling above plus the grace the engine's own stop needs to land, since
@@ -443,36 +460,40 @@ const DELIVERED_PROGRAM: RunSpans = RunSpans {
 
 /// The spans a program run to ANSWER ONE INBOUND REQUEST is held to ([`ServingProgram`]).
 ///
-/// CHOSEN, and far shorter than the ones above, because a different caller waits for it: a client
-/// of the machine, or the health check of a load balancer in front of it, is answered inside the
-/// span it gives a server rather than inside the span a delivered script may take. The longest
-/// such a caller waits here is therefore this, whatever the program does — and the wait for a
-/// PLACE is bounded the same way, so a request that arrives while every place is taken is
-/// answered that instead of queueing behind another's run.
+/// CHOSEN, and the PROGRAM's own span is far shorter than the one above, because a different
+/// caller waits for it: a client of the machine, or the health check of a load balancer in front
+/// of it, is answered inside the span it gives a server rather than inside the span a delivered
+/// script may take. It is seconds, above the timeout a load balancer's own health check may be
+/// configured with at its low end (`HealthCheckTimeoutSeconds`, "the range is 2-120 seconds"), so
+/// a handler that answers promptly is never cut off by this rather than by the check's own
+/// timeout, and far below the minutes a delivered program may spend. That span is the RUN's own,
+/// read against a clock the run drives, so it is the same span on an idle host and on a loaded
+/// one.
 ///
-/// The program's OWN span is the short one: seconds, above the timeout a load balancer's own
-/// health check may be configured with at its low end (`HealthCheckTimeoutSeconds`, "the range is
-/// 2-120 seconds"), so a handler that answers promptly is never cut off by this rather than by
-/// the check's own timeout, and far below the minutes a delivered program may spend. What the
-/// span of THIS HOST adds to it is the engine's own standing-up of the interpreter, which is this
-/// emulator's work rather than the program's and is bounded as such everywhere in this module
-/// ([`HOST_CEILING`] is the same sum).
+/// What the spans of THIS HOST add to it is this emulator's own work on one run — the interpreter
+/// it builds and the program's own imports read in it ([`ENGINE_SPANS_PER_RUN`]) — which is work
+/// of this process rather than of the program, exactly as [`HOST_CEILING`] is composed: a host
+/// ceiling of the program's span alone would answer for a server this emulator had not finished
+/// standing an interpreter up for, and a server that answered nothing is a server that did not
+/// respond. The wait for a PLACE is the host time ONE run may take, for the same reason the
+/// delivered path's is ([`PLACE_WAIT`]): a request that arrives while every place is taken waits
+/// for the run ahead of it to END rather than being refused while a place is about to come free.
 const SERVED_ANSWER: RunSpans = RunSpans {
     ceiling: SERVED_ANSWER_CEILING,
     host_ceiling: SERVED_ANSWER_HOST_CEILING,
     host_wait: SERVED_ANSWER_HOST_CEILING.saturating_add(Duration::from_secs(3)),
-    place_wait: SERVED_ANSWER_CEILING,
+    place_wait: SERVED_ANSWER_HOST_CEILING,
 };
 
 /// How long the PROGRAM answering one inbound request may run of its own time; see
 /// [`SERVED_ANSWER`].
 const SERVED_ANSWER_CEILING: Duration = Duration::from_secs(5);
 
-/// How much of THIS host's own time such a run may take: the program's own span above, plus the
-/// engine's standing-up of the interpreter it runs in, exactly as [`HOST_CEILING`] is composed.
+/// How much of THIS host's own time such a run may take: the program's own span above, plus
+/// every span the engine spends on one run beside it ([`ENGINE_SPANS_PER_RUN`]), exactly as
+/// [`HOST_CEILING`] is composed.
 const SERVED_ANSWER_HOST_CEILING: Duration =
-    ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::INIT_PHASE_LIMIT
-        .saturating_add(SERVED_ANSWER_CEILING);
+    ENGINE_SPANS_PER_RUN.saturating_add(SERVED_ANSWER_CEILING);
 
 /// The interpreter a command's script runs its inline programs with.
 ///
@@ -1936,6 +1957,75 @@ mod tests {
                 "case {:?}: expected a further program to be run={}, got {allowance:?}",
                 row.case,
                 row.runs
+            );
+        }
+    }
+
+    /// One row of the span table: a KIND of run this module performs, and the spans it holds
+    /// that kind to.
+    #[derive(Debug)]
+    struct SpanCase {
+        case: &'static str,
+        spans: RunSpans,
+    }
+
+    /// RULE: a bound on how much of THIS HOST's own time one run of a guest's program may take
+    /// covers every span the engine spends on that run — the interpreter it builds before a line
+    /// of the program is read and the program's own imports read in it, neither of which the
+    /// engine charges to the run — beside the whole span the program itself is given; and the
+    /// waits around it, for the thread the run happens on and for one of this process's places,
+    /// are no shorter than that ceiling. A bound under that sum is spent by this emulator's own
+    /// setting-up, so the same program answers on an idle host and is reported as one that
+    /// produced nothing on a loaded one.
+    ///
+    /// The rows span the kinds of run this module states spans for, which is what the rule
+    /// generalises over: a program a command delivered, and a program run to answer one inbound
+    /// request. The spans the engine itself spends are read from the engine's own published
+    /// constants rather than from this module's composition of them.
+    #[test]
+    fn every_host_bound_covers_the_engine_spans_of_one_run() {
+        let rows = [
+            SpanCase {
+                case: "a program a command delivered",
+                spans: DELIVERED_PROGRAM,
+            },
+            SpanCase {
+                case: "a program run to answer one inbound request",
+                spans: SERVED_ANSWER,
+            },
+        ];
+
+        for row in &rows {
+            let engine_spans = ENVIRONMENT_BUILD_SPAN
+                .saturating_add(INIT_PHASE_LIMIT)
+                .saturating_add(row.spans.ceiling);
+            assert!(
+                row.spans.host_ceiling >= engine_spans,
+                "case {:?}: expected a host ceiling of at least {engine_spans:?} — the \
+                 interpreter the engine builds ({ENVIRONMENT_BUILD_SPAN:?}), the program's own \
+                 imports ({INIT_PHASE_LIMIT:?}) and the span the program is given ({:?}) — got \
+                 {:?}",
+                row.case,
+                row.spans.ceiling,
+                row.spans.host_ceiling
+            );
+            assert!(
+                row.spans.host_wait > row.spans.host_ceiling,
+                "case {:?}: expected the wait for the run's thread to outlast the host ceiling \
+                 {:?}, so the engine's own stop lands before the caller gives up, got {:?}",
+                row.case,
+                row.spans.host_ceiling,
+                row.spans.host_wait
+            );
+            assert!(
+                row.spans.place_wait >= row.spans.host_ceiling,
+                "case {:?}: expected the wait for one of this process's places to be at least \
+                 the host time one run may take ({:?}), so a caller waits for the run ahead of \
+                 it to end rather than being refused while a place is about to come free, got \
+                 {:?}",
+                row.case,
+                row.spans.host_ceiling,
+                row.spans.place_wait
             );
         }
     }

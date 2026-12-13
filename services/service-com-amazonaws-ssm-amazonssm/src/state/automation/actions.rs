@@ -70,7 +70,7 @@ use ::std::time::{Duration, Instant, SystemTime};
 use ::serde_json::{Map, Value};
 
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
-    function_sdk_access, AwsAccess, INIT_PHASE_LIMIT,
+    function_sdk_access, AwsAccess, ENVIRONMENT_BUILD_SPAN, INIT_PHASE_LIMIT,
 };
 
 /// The name the session of an execution's `AutomationAssumeRole` is opened under: the fixed
@@ -179,17 +179,19 @@ pub const SCRIPT_CLOCK_TICK: Duration = Duration::from_nanos(100);
 /// spending traced events, or sitting in one long native call that delivers none, would hold
 /// a thread of this process for as long as the host took over it. This is the bound that
 /// stops it, read from this host's own clock at every traced event and from the host's own
-/// watch over the run. It is generous beside the span the engine's phases take in the run's
-/// own time (`INIT_PHASE_LIMIT` standing the environment up, then [`SCRIPT_RUN_CEILING`] of
-/// script), because a script that FINISHED must be reported on what it came to rather than
-/// on this host's load.
-pub const SCRIPT_HOST_CEILING: Duration = INIT_PHASE_LIMIT
-    .saturating_add(SCRIPT_RUN_CEILING)
-    .saturating_mul(HOST_CEILING_OVER_THE_ENGINE_SPAN);
-
-/// How many times the engine's own spans the host ceiling allows for
-/// ([`SCRIPT_HOST_CEILING`]).
-const HOST_CEILING_OVER_THE_ENGINE_SPAN: u32 = 2;
+/// watch over the run.
+///
+/// It covers EVERY span the engine spends on one run beside the script's own: the interpreter
+/// it builds before a line of the script is read ([`ENVIRONMENT_BUILD_SPAN`]) and the imports
+/// the script's own first lines make in it ([`INIT_PHASE_LIMIT`]). The engine charges neither
+/// to the run — it judges the build against a deadline of its own and the init phase against
+/// the run's own clock — while this ceiling is read from before the build begins, so a ceiling
+/// under that sum would stop a script this emulator had not finished standing an interpreter
+/// up for, on a host running every other suite of a build beside it and never on an idle one.
+/// A script that FINISHED must be reported on what it came to rather than on this host's load.
+pub const SCRIPT_HOST_CEILING: Duration = ENVIRONMENT_BUILD_SPAN
+    .saturating_add(INIT_PHASE_LIMIT)
+    .saturating_add(SCRIPT_RUN_CEILING);
 
 /// How long the call that performs one script waits for the thread it runs on.
 ///
@@ -466,4 +468,40 @@ pub(crate) fn text_input(inputs: &Map<String, Value>, member: &str) -> Option<St
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a bound on how much of THIS HOST's own time one run of caller-supplied code may
+    /// take covers every span the engine spends on that run — the interpreter it builds before
+    /// a line of the script is read and the script's own imports read in it, neither of which
+    /// the engine charges to the run — beside the whole span the script itself is given, and
+    /// the wait for the thread the run happens on outlasts that ceiling so the engine's own
+    /// stop lands before the caller gives up. A bound under that sum is spent by this
+    /// emulator's own setting-up, so the same script answers on an idle host and is reported as
+    /// one this emulator gave up on when the host is loaded.
+    ///
+    /// The spans the engine itself spends are read from the engine's own published constants
+    /// rather than from this module's composition of them.
+    #[test]
+    fn the_script_host_bounds_cover_the_engine_spans_of_one_run() {
+        let case = "the script of an aws:executeScript step";
+        let engine_spans = ENVIRONMENT_BUILD_SPAN
+            .saturating_add(INIT_PHASE_LIMIT)
+            .saturating_add(SCRIPT_RUN_CEILING);
+        assert!(
+            SCRIPT_HOST_CEILING >= engine_spans,
+            "case {case:?}: expected a host ceiling of at least {engine_spans:?} — the \
+             interpreter the engine builds ({ENVIRONMENT_BUILD_SPAN:?}), the script's own \
+             imports ({INIT_PHASE_LIMIT:?}) and the span the script is given \
+             ({SCRIPT_RUN_CEILING:?}) — got {SCRIPT_HOST_CEILING:?}"
+        );
+        assert!(
+            SCRIPT_HOST_WAIT > SCRIPT_HOST_CEILING,
+            "case {case:?}: expected the wait for the run's thread to outlast the host ceiling \
+             {SCRIPT_HOST_CEILING:?}, got {SCRIPT_HOST_WAIT:?}"
+        );
+    }
 }

@@ -59,10 +59,11 @@ const COULD_NOT_RUN: i64 = 127;
 /// moves: the programs of one request may take `state::guest_python`'s
 /// `MAX_HOST_TIME_PER_REQUEST` (600 s) of this host's own time between them, past which the
 /// request runs no further program, and the LAST of them may still be waited for the span that
-/// module gives one run (its `HOST_WAIT`, the host ceiling and a grace — under 200 s). This is
-/// comfortably above that sum, so an invocation that does finish has reached a terminal status
-/// well inside it however loaded the host is, and the deadline only ever turns an invocation
-/// that never finishes into a failure.
+/// module gives one run (its `HOST_WAIT`: the host ceiling — every span the engine spends on one
+/// run, the interpreter it builds included — and a grace, under 300 s). This is comfortably
+/// above that sum, so an invocation that does finish has reached a terminal status well inside
+/// it however loaded the host is, and the deadline only ever turns an invocation that never
+/// finishes into a failure.
 const FINISH_DEADLINE: Duration = Duration::from_secs(1_200);
 
 /// How often it looks again.
