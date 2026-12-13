@@ -86,6 +86,9 @@
 //!   the Cluster to one or more of the Networks that the Cluster is associated with.
 //! * `State` (ClusterState, one of: ACTIVE | CREATE_FAILED | CREATING | DELETED |
 //!   DELETE_FAILED | DELETING) — The current state of the Cluster.
+//! * `Tags` (Tags) — the cluster's tag set, a member this model snapshot declares on no
+//!   cluster response and the recorded wire carries on every one of them (see
+//!   `smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! ## Errors
 //!
@@ -97,6 +100,9 @@
 //!   GatewayTimeoutException
 //! * `InternalServerErrorException` (HTTP 500) — Placeholder documentation for
 //!   InternalServerErrorException
+//! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see the
+//!   `#[operation_error]` note below): the answer to an update addressed to a cluster
+//!   whose delete has completed.
 //! * `TooManyRequestsException` (HTTP 429) — Placeholder documentation for
 //!   TooManyRequestsException
 
@@ -114,7 +120,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.jso
 // here — hence the `UpdateClusterError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.medialive#UpdateCluster")]
+//
+// `NotFoundException` is widened in through `extra_errors`: it is a shape this
+// SERVICE models (every reader of a cluster declares it) that this operation's
+// own `errors` list omits, and the recorded `UpdateCluster` on a cluster whose
+// delete has completed answers with it — 404, the resource is gone, rather than
+// the 400 that says the request was malformed.
+#[smithy_macros::operation_error(
+    "com.amazonaws.medialive#UpdateCluster",
+    extra_errors = ["NotFoundException"]
+)]
 #[derive(Debug)]
 pub enum UpdateClusterErrorModeled {
     BadGatewayException(BadGatewayException),
@@ -123,6 +138,7 @@ pub enum UpdateClusterErrorModeled {
     ForbiddenException(ForbiddenException),
     GatewayTimeoutException(GatewayTimeoutException),
     InternalServerErrorException(InternalServerErrorException),
+    NotFoundException(NotFoundException),
     TooManyRequestsException(TooManyRequestsException),
 }
 
@@ -170,7 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UpdateCluster";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_CLUSTER_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_CLUSTER_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // The model's `@http` code for this operation is 200, and the recorded
+    // service answers an accepted cluster update with 202: the update is
+    // asynchronous — the cluster settles into the shape it was asked for — so
+    // what this call reports is "accepted", not "done", and a caller polls
+    // `DescribeCluster` for the rest.
+    const SUCCESS_STATUS: u16 = 202u16;
 
     async fn handle(
         &self,
@@ -229,6 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(crate::state::cluster_description_output!(
             UpdateClusterOutput,
             cluster,
+            state.cluster_tags(&input.cluster_id),
             without_instance_role_arn
         ))
     }
@@ -257,23 +279,26 @@ fn bounded(
 
 /// The modelled error a [`crate::state::ClusterUpdateRefusal`] is answered with.
 ///
-/// This operation models NO 404, so a `ClusterId` the store holds no cluster for
-/// is a request that cannot be processed at all: the modelled 400
-/// `BadRequestException`, worded by the shared not-found helper every reader of
-/// this service uses and carrying the id that was asked for — the same answer
-/// `ListChannelPlacementGroups`, which models no 404 either, gives for a
-/// `ClusterId` naming nothing. An id whose DELETE this service has accepted is
-/// the same refusal with the shared already-deleted wording, which is how this
-/// service tells "the cluster is gone, recreate it" from "the cluster is busy":
-/// a tombstone is never answered with the conflict a cluster that still exists
-/// gets. A `Name` another cluster of the account holds is a
-/// clash with the stored state, which is what this operation's
-/// `ConflictException` (409) is for, worded exactly as the create words the same
-/// clash. More `InterfaceMappings` than this emulator stores for one cluster is
-/// the create's own refusal, reported with the create's wording so an update
-/// cannot be refused differently from a create carrying the same list. A mapping
-/// naming a network this account does not hold is the create's refusal too,
-/// worded the same way.
+/// This operation's own `errors` list models NO 404, so a `ClusterId` the store
+/// holds no cluster for is a request that cannot be processed at all: the
+/// modelled 400 `BadRequestException`, worded by the cluster slice's own
+/// not-found helper, which names the cluster by the ARN it composes from the id
+/// the request carried — the same answer `ListChannelPlacementGroups`, which
+/// models no 404 either, gives for a `ClusterId` naming nothing. An id whose
+/// DELETE this service has carried out is a different answer: the resource is
+/// GONE rather than the request malformed, so it is `NotFoundException` (404,
+/// widened in through `extra_errors` above) carrying the tombstone sibling of
+/// that same wording — which is how the recorded service answers an update
+/// addressed to a deleted cluster. A `Name`
+/// another cluster of the account holds is a clash with the stored state, which
+/// is what this operation's `ConflictException` (409) is for, worded exactly as
+/// the create words the same clash. More `InterfaceMappings` than this emulator
+/// stores for one cluster is the create's own refusal, reported with the
+/// create's wording so an update cannot be refused differently from a create
+/// carrying the same list. A mapping naming a network this account does not
+/// hold is the create's refusal too, worded the same way. An update that would
+/// leave an `ON_PREMISES` cluster with no interface network mapping is refused
+/// with the fixed sentence of that rejection class.
 fn refused(
     refusal: crate::state::ClusterUpdateRefusal,
     region: &str,
@@ -287,7 +312,7 @@ fn refused(
             })
         }
         Refusal::AlreadyDeleted => {
-            UpdateClusterErrorModeled::BadRequestException(BadRequestException {
+            UpdateClusterErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::cluster_already_deleted_message(
                     region, cluster_id,
                 )),
@@ -310,6 +335,13 @@ fn refused(
                     "Network",
                     &network_id,
                 )),
+            })
+        }
+        Refusal::NoInterfaceMapping => {
+            UpdateClusterErrorModeled::BadRequestException(BadRequestException {
+                message: Some(
+                    crate::state::CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE.to_string(),
+                ),
             })
         }
     }

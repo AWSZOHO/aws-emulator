@@ -99,7 +99,9 @@ enum Op {
 impl Op {
     /// The status this operation answers a request it serves with
     /// (`smithy_query(query="operation", operation="<Operation>")`: 201 for a
-    /// create and a purchase, 200 for an update).
+    /// create and a purchase, 200 for an update — and 202 for `UpdateCluster`,
+    /// whose accepted update the recorded service answers as accepted rather
+    /// than done).
     fn served(self) -> u16 {
         match self {
             Self::CreateAlarmTemplate
@@ -107,10 +109,10 @@ impl Op {
             | Self::CreateRuleTemplateGroup
             | Self::CreateCluster
             | Self::PurchaseOffering => 201,
+            Self::UpdateCluster => 202,
             Self::UpdateAlarmTemplate
             | Self::UpdateAlarmTemplateGroup
             | Self::UpdateRuleTemplateGroup
-            | Self::UpdateCluster
             | Self::UpdateReservation => 200,
         }
     }
@@ -205,12 +207,41 @@ async fn rule_template_group(router: &MultiServiceRouter) -> String {
 }
 
 /// One cluster, answering its minted id.
+///
+/// It is created with an interface mapping onto a network of its own: a cluster
+/// of type `ON_PREMISES` keeps at least one interface network mapping, so an
+/// update of one that has none is refused whatever it carries (see
+/// `crate::cluster_update`), and the rule under test here is about the string
+/// bounds rather than that refusal.
 async fn cluster(router: &MultiServiceRouter) -> String {
+    let (status, network) = call(
+        router,
+        "POST",
+        "/prod/networks",
+        Some(json!({ "name": "shared-rules-network" })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "setup: expected the network to be created, got {status}: {network}"
+    );
+    let network_id = network["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: the created network carries no id: {network}"))
+        .to_string();
     let (status, created) = call(
         router,
         "POST",
         CLUSTERS,
-        Some(json!({ "name": "shared-rules", "clusterType": ON_PREMISES })),
+        Some(json!({
+            "name": "shared-rules",
+            "clusterType": ON_PREMISES,
+            "networkSettings": {
+                "interfaceMappings": [
+                    { "logicalInterfaceName": "eth0", "networkId": network_id },
+                ],
+            },
+        })),
     )
     .await;
     assert_eq!(

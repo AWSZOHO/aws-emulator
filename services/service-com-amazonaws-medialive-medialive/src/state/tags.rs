@@ -271,7 +271,7 @@ impl ComAmazonawsMedialiveMedialiveState {
             TaggedResource::Network(id) => self
                 .networks
                 .get_mut(&id)
-                .filter(|record| !record.is_delete_accepted())
+                .filter(|record| !record.is_deleted())
                 .map(|record| &mut record.tags),
             TaggedResource::SignalMap(id) => self
                 .signal_maps

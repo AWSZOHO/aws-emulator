@@ -425,18 +425,15 @@ async fn a_created_cluster_is_mapped_only_onto_networks_the_account_holds() {
             "case {case:?}: expected the stored mappings to read back, got {:?}",
             read["networkSettings"]
         );
-        // And the network side of the association agrees: a held network reports
-        // this cluster exactly when one of its mappings named that network.
-        for (slot, network_id) in fixture.held.iter().enumerate() {
-            let mapped = row
-                .mappings
-                .iter()
-                .any(|mapped| matches!(mapped, Mapped::Held(held) if *held == slot));
+        // And the network side reports no association for it: a network reports
+        // no cluster whatever maps it (recorded behaviour), and what holds a
+        // network is reported by the refusal of its delete, which
+        // `network_state_follows_its_attachment` pins.
+        for network_id in &fixture.held {
             let associated = associated_cluster_ids(&router, case, network_id).await;
-            assert_eq!(
-                associated.contains(&id),
-                mapped,
-                "case {case:?}: expected network {network_id} to report the cluster: {mapped}, \
+            assert!(
+                associated.is_empty(),
+                "case {case:?}: expected network {network_id} to report no associated cluster, \
                  got {associated:?}"
             );
         }
@@ -478,6 +475,12 @@ async fn an_updated_cluster_is_mapped_only_onto_networks_the_account_holds() {
             .to_string();
 
         let asked = fixture.mappings(row.mappings);
+        // An `ON_PREMISES` cluster keeps at least one interface mapping, so a
+        // row that would store none is the refusal its own suite pins
+        // (`cluster_update`) rather than one of this suite's rows.
+        if asked.as_array().is_some_and(|list| list.is_empty()) {
+            continue;
+        }
         let (status, answer) = call(
             &router,
             "PUT",
@@ -501,8 +504,8 @@ async fn an_updated_cluster_is_mapped_only_onto_networks_the_account_holds() {
         }
 
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected UpdateCluster to answer 200, got {status}: {answer}"
+            status, 202,
+            "case {case:?}: expected UpdateCluster to answer 202, got {status}: {answer}"
         );
         assert_eq!(
             reported_mappings(&answer),
@@ -520,76 +523,58 @@ async fn an_updated_cluster_is_mapped_only_onto_networks_the_account_holds() {
     }
 }
 
-/// One row of the remap table: the mappings the cluster is created with, the
-/// mappings the update asks for, and the networks that must report the cluster
-/// once the call has been answered.
+/// One row of the remap table: the mappings the cluster is created with and the
+/// mappings the update asks for.
 struct Remap {
     case: &'static str,
     created: &'static [Mapped],
     asked: &'static [Mapped],
-    /// The positions in [`Fixture::held`] that must report the cluster after the
-    /// call — read off the ROW, not off the emulator.
-    associated: &'static [usize],
 }
 
 /// The remap table, spanning the sets an update may ask a cluster to be mapped
 /// onto and the refusals that leave the stored set alone.
 const REMAPS: &[Remap] = &[
     Remap {
-        case: "a remap onto the other held network moves the association",
+        case: "a remap onto the other held network moves the stored mappings",
         created: &[Mapped::Held(0)],
         asked: &[Mapped::Held(1)],
-        associated: &[1],
     },
     Remap {
-        case: "a remap onto both held networks associates both",
+        case: "a remap onto both held networks stores both",
         created: &[Mapped::Held(0)],
         asked: &[Mapped::Held(0), Mapped::Held(1)],
-        associated: &[0, 1],
     },
     Remap {
-        case: "two interfaces on one held network associate that network once",
+        case: "two interfaces on one held network are both stored",
         created: &[Mapped::Held(0), Mapped::Held(1)],
         asked: &[Mapped::Held(1), Mapped::Held(1)],
-        associated: &[1],
-    },
-    Remap {
-        case: "an emptied mapping list drops every association",
-        created: &[Mapped::Held(0), Mapped::Held(1)],
-        asked: &[],
-        associated: &[],
     },
     Remap {
         case: "re-sending the mappings the cluster already carries keeps them",
         created: &[Mapped::Held(0)],
         asked: &[Mapped::Held(0)],
-        associated: &[0],
     },
     Remap {
-        case: "a refused remap leaves the association the cluster already had",
+        case: "a refused remap leaves the mappings the cluster already had",
         created: &[Mapped::Held(0)],
         asked: &[Mapped::Unresolvable(Unresolvable::NeverMinted)],
-        associated: &[0],
     },
     Remap {
-        case: "a refused remap naming a network on its way out keeps both associations",
+        case: "a refused remap naming a network on its way out keeps both mappings",
         created: &[Mapped::Held(0), Mapped::Held(1)],
         asked: &[
             Mapped::Held(1),
             Mapped::Unresolvable(Unresolvable::OnItsWayOut),
         ],
-        associated: &[0, 1],
     },
 ];
 
-/// Rule: the clusters a network reports are derived from the mappings the
-/// clusters currently carry, so an accepted `UpdateCluster` moves the
-/// association onto exactly the networks its new `InterfaceMappings` name — once
-/// each, however many interfaces name one network — and a refused one leaves
-/// both the stored mappings and the network side of the association exactly as
-/// they were.
+/// Rule: an accepted `UpdateCluster` leaves the cluster carrying exactly the
+/// `InterfaceMappings` it named — and a refused one leaves the stored mappings
+/// exactly as they were — while the NETWORK side reports no cluster either way,
+/// which is what the recorded service reports for a network a cluster maps.
 #[tokio::test]
-async fn the_network_side_association_follows_the_mappings_an_update_stored() {
+async fn the_stored_mappings_follow_what_an_update_asked_for() {
     let router = medialive();
     let fixture = Fixture::new(&router).await;
 
@@ -636,8 +621,8 @@ async fn the_network_side_association_follows_the_mappings_an_update_stored() {
             }
             None => {
                 assert_eq!(
-                    status, 200,
-                    "case {case:?}: expected UpdateCluster to answer 200, got {status}: {answer}"
+                    status, 202,
+                    "case {case:?}: expected UpdateCluster to answer 202, got {status}: {answer}"
                 );
                 asked
             }
@@ -651,17 +636,15 @@ async fn the_network_side_association_follows_the_mappings_an_update_stored() {
             read["networkSettings"]
         );
 
-        // And the network side agrees with that stored list, network by network:
-        // a network the mappings name reports the cluster exactly once, and one
-        // they do not name does not report it at all.
-        for (slot, network_id) in fixture.held.iter().enumerate() {
-            let expected = usize::from(row.associated.contains(&slot));
+        // And the network side reports no cluster, whatever the stored list
+        // names: what holds a network is reported by the refusal of its delete
+        // instead (`network_state_follows_its_attachment`).
+        for network_id in &fixture.held {
             let associated = associated_cluster_ids(&router, case, network_id).await;
-            let times = associated.iter().filter(|other| **other == id).count();
-            assert_eq!(
-                times, expected,
-                "case {case:?}: expected network {network_id} to report cluster {id} \
-                 {expected} time(s), got {associated:?}"
+            assert!(
+                associated.is_empty(),
+                "case {case:?}: expected network {network_id} to report no associated cluster, \
+                 got {associated:?}"
             );
         }
     }

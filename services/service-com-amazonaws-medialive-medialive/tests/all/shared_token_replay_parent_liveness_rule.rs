@@ -364,17 +364,16 @@ pub(crate) async fn delete_cluster(router: &MultiServiceRouter, case: &str, clus
 enum Deleted {
     /// The cluster the script registers nodes in.
     Cluster,
-    /// The node a re-registration script was issued for.
+    /// The node the script was issued for.
     Node,
 }
 
-/// Rule: a registration script is issued FOR the cluster the request names and,
-/// when it asks for a re-registration, for a node that cluster still holds, so
-/// both must be ones the account may still change — a `RequestId` cannot turn a
-/// request this operation refuses into one it serves, so a retry sent once the
-/// delete of either has been accepted is refused with the modelled 400
-/// `BadRequestException` naming that resource, exactly as a first attempt
-/// carrying a token nothing ever spent is.
+/// Rule: a registration script is issued FOR the cluster the request names and
+/// for the node it names, so both must be ones the account may still change — a
+/// `RequestId` cannot turn a request this operation refuses into one it serves,
+/// so a retry sent once the delete of either has been accepted is refused with
+/// the modelled 400 `BadRequestException` naming that resource, exactly as a
+/// first attempt carrying a token nothing ever spent is.
 ///
 /// The rows differ along what the rule generalises over: WHICH of the two
 /// resources the script was issued for is taken away, and which half of that
@@ -394,12 +393,12 @@ async fn a_registration_script_retry_for_a_resource_whose_delete_was_accepted_is
             true,
         ),
         (
-            "the node the script re-registers, inside its DEREGISTERING window",
+            "the node the script is issued for, inside its DEREGISTERING window",
             Deleted::Node,
             false,
         ),
         (
-            "the node the script re-registers, once its deregistration settled",
+            "the node the script is issued for, once its deregistration settled",
             Deleted::Node,
             true,
         ),
@@ -409,18 +408,15 @@ async fn a_registration_script_retry_for_a_resource_whose_delete_was_accepted_is
         let router = medialive();
         let cluster_id = cluster(&router, "anywhere").await;
 
-        // A cluster is deleted only once it holds no node, so only the rows
-        // about a NODE create one — and those are the re-registration rows.
-        let node = if deleted == Deleted::Node {
+        // Every request names the node its script is for, so every row creates
+        // one. A cluster is deleted only once it holds no node, so the rows that
+        // take the CLUSTER away deregister that node first and let the clock
+        // settle it.
+        let node = {
             let node = created_node(&router, case, &cluster_id, json!({ "name": "unit-1" })).await;
-            Some(node_id(case, &node))
-        } else {
-            None
+            node_id(case, &node)
         };
-        let body = |token: &str| match node.as_deref() {
-            Some(node) => json!({ "requestId": token, "id": node }),
-            None => json!({ "requestId": token, "name": "anywhere-$hn" }),
-        };
+        let body = |token: &str| json!({ "requestId": token, "id": node });
 
         let (status, issued) = create_script(&router, &cluster_id, body(TOKEN)).await;
         assert_eq!(
@@ -440,26 +436,35 @@ async fn a_registration_script_retry_for_a_resource_whose_delete_was_accepted_is
             "case {case:?}: expected the live token to replay its own script, got {replayed}"
         );
 
-        let expected_message = match (deleted, node.as_deref()) {
-            (Deleted::Cluster, _) => {
+        let expected_message = match deleted {
+            Deleted::Cluster => {
+                let (status, deleting) = delete_node(&router, &cluster_id, &node).await;
+                assert_eq!(
+                    status, 202,
+                    "case {case:?}: DeleteNode: expected 202, got {status}: {deleting}"
+                );
+                // "The Cluster must be idle": the node's deregistration is let
+                // come due, so the cluster holds nothing any more.
+                wait_for_the_clock();
                 delete_cluster(&router, case, &cluster_id).await;
+                // The cluster is resolved before the node the request names, so
+                // the refusal names the cluster.
                 format!(
                     "Cluster {} not found",
                     crate::anywhere_resource_identity::cluster_arn(&cluster_id)
                 )
             }
-            (Deleted::Node, Some(node)) => {
-                let (status, deleting) = delete_node(&router, &cluster_id, node).await;
+            Deleted::Node => {
+                let (status, deleting) = delete_node(&router, &cluster_id, &node).await;
                 assert_eq!(
                     status, 202,
                     "case {case:?}: DeleteNode: expected 202, got {status}: {deleting}"
                 );
                 format!(
                     "Node {} already deleted",
-                    crate::anywhere_resource_identity::node_arn(&cluster_id, node)
+                    crate::anywhere_resource_identity::node_arn(&cluster_id, &node)
                 )
             }
-            (Deleted::Node, None) => unreachable!("a node row creates its node"),
         };
         if wait {
             wait_for_the_clock();

@@ -195,8 +195,10 @@ pub enum ClusterUpdateRefusal {
     /// read of the cluster performs.
     NoSuchCluster,
     /// The store still holds the cluster — a delete keeps the record readable —
-    /// but that delete has been accepted, so the id names nothing a caller may
-    /// still change.
+    /// but that delete has been carried out, so the id names nothing a caller
+    /// may still change. The refusal names it by the ARN
+    /// [`cluster_already_deleted_message`] composes from the id the request
+    /// carried.
     AlreadyDeleted,
     /// Another cluster of the account already carries the new `Name`.
     NameTaken,
@@ -207,7 +209,25 @@ pub enum ClusterUpdateRefusal {
     /// account holds no live network under. Carries the entry's position in the
     /// list the request sent and the id it spelled, both read off the request.
     UnknownMappedNetwork { index: usize, network_id: String },
+    /// The request asked for \u2014 or left \u2014 an EMPTY `InterfaceMappings` list on a
+    /// cluster of type [`ON_PREMISES_CLUSTER_TYPE`], which would leave it with no
+    /// interface mapped onto a network.
+    NoInterfaceMapping,
 }
+
+/// The one `ClusterType` the model declares (`smithy_query(query="shape",
+/// shape="ClusterType")`: ON_PREMISES) — the hardware type whose nodes are
+/// connected to the account's networks by the cluster's interface mappings.
+pub const ON_PREMISES_CLUSTER_TYPE: &str = "ON_PREMISES";
+
+/// The message a write that would leave a cluster of type
+/// [`ON_PREMISES_CLUSTER_TYPE`] with no interface network mapping is refused
+/// with.
+///
+/// Entirely fixed text: it names neither the cluster nor the list it was handed,
+/// so nothing in it comes from the request or from the store.
+pub const CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE: &str =
+    "Clusters of type ON_PREMISES must have at least one interface network mapping.";
 
 /// What an `UpdateCluster` request asks to change.
 ///
@@ -649,7 +669,16 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// The documented account-wide name uniqueness, the stored mapping bound
     /// and the resolution of every network the mappings name are the create's
     /// own rules, checked here too so the two cannot disagree about what a
-    /// stored cluster may look like. A rename is accepted: the
+    /// stored cluster may look like.
+    ///
+    /// The rule that a cluster of type `ON_PREMISES` is left with at least one
+    /// interface network mapping is this UPDATE's alone
+    /// ([`CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE`]): the recorded service
+    /// refuses an update that would leave a cluster with none, and SERVES a
+    /// create that stores none, so `CreateCluster` is deliberately not held to
+    /// it and the store can hold a cluster every later update of it refuses.
+    ///
+    /// A rename is accepted: the
     /// `Name` member exists on the update request to "change the current name of
     /// the Cluster", and the "You can't change the name" sentence beside it is
     /// the create's own wording carried over (see
@@ -691,6 +720,42 @@ impl ComAmazonawsMedialiveMedialiveState {
                 mappings.iter().map(|mapping| mapping.network_id.as_deref()),
             ) {
                 return Err(ClusterUpdateRefusal::UnknownMappedNetwork { index, network_id });
+            }
+        }
+        // An `ON_PREMISES` cluster is connected to the account's networks by
+        // these mappings — "Each mapping logically connects one interface on the
+        // nodes with one Network" — so an update that would leave it with an
+        // empty `InterfaceMappings` list leaves it with no network to encode
+        // over and is refused. What it is left with is the list the request
+        // carries, or the stored one when the request carries none ("Include
+        // this parameter only if you want to change the interface mappings for
+        // the Cluster"), so an update of a cluster that has none is refused
+        // whatever else it asks to change. Taken before anything is written, so
+        // neither the settings nor a `Name` sent in the same call takes effect.
+        //
+        // A cluster whose stored `ClusterType` is absent is one of these too:
+        // `ON_PREMISES` is the only type the model declares
+        // (`smithy_query(query="shape", shape="ClusterType")`), so a cluster
+        // created without naming one is not a cluster of some other type.
+        if let Some(cluster) = self.clusters.get(id) {
+            let left_with = changes
+                .network_settings
+                .as_ref()
+                .and_then(|settings| settings.interface_mappings.as_ref())
+                .map(Vec::len)
+                .unwrap_or_else(|| {
+                    cluster
+                        .network_settings
+                        .as_ref()
+                        .and_then(|settings| settings.interface_mappings.as_ref())
+                        .map_or(0, Vec::len)
+                });
+            let on_premises = cluster
+                .cluster_type
+                .as_deref()
+                .is_none_or(|declared| declared == ON_PREMISES_CLUSTER_TYPE);
+            if left_with == 0 && on_premises {
+                return Err(ClusterUpdateRefusal::NoInterfaceMapping);
             }
         }
         // A name another cluster of the account holds is refused, while
@@ -864,6 +929,21 @@ impl ComAmazonawsMedialiveMedialiveState {
             .ok_or(ClusterDeleteRefusal::NoSuchCluster)
     }
 
+    /// The tag map the cluster `id` carries, as every response that reports the
+    /// cluster echoes it.
+    ///
+    /// The map the create stored and the tag operations have changed since —
+    /// there is one copy of it, on the record — so what a cluster's own response
+    /// reports and what `ListTagsForResource` reports cannot differ. A cluster
+    /// this store does not hold carries none, which is the empty map rather than
+    /// a missing one: the responses carry the member whatever is in it.
+    pub fn cluster_tags(&self, id: &str) -> HashMap<String, String> {
+        self.clusters
+            .get(id)
+            .map(|cluster| cluster.tags.clone())
+            .unwrap_or_default()
+    }
+
     /// The full description of one stored cluster, or `None` when no cluster has
     /// that id.
     ///
@@ -1020,8 +1100,14 @@ pub fn cluster_scoped_page_token(left_over: Option<String>) -> Option<String> {
 /// seven members it does declare are the same stored projection, and the role is
 /// dropped because that response does not carry it — not because the store
 /// forgot it.
+///
+/// The `Tags` every one of these outputs carries beside those members is handed
+/// in: they are not a member of the summary a listing reports, so they come from
+/// the stored record the same read resolved
+/// ([`ComAmazonawsMedialiveMedialiveState::cluster_tags`]), and every response
+/// that reports a cluster carries the map — empty for a cluster with no tags.
 macro_rules! cluster_description_output {
-    ($out:ident, $cluster:expr) => {{
+    ($out:ident, $cluster:expr, $tags:expr) => {{
         let cluster: $crate::ops::types::DescribeClusterSummary = $cluster;
         $out {
             arn: cluster.arn,
@@ -1032,9 +1118,10 @@ macro_rules! cluster_description_output {
             name: cluster.name,
             network_settings: cluster.network_settings,
             state: cluster.state,
+            tags: Some($tags),
         }
     }};
-    ($out:ident, $cluster:expr, without_instance_role_arn) => {{
+    ($out:ident, $cluster:expr, $tags:expr, without_instance_role_arn) => {{
         let cluster: $crate::ops::types::DescribeClusterSummary = $cluster;
         $out {
             arn: cluster.arn,
@@ -1044,6 +1131,7 @@ macro_rules! cluster_description_output {
             name: cluster.name,
             network_settings: cluster.network_settings,
             state: cluster.state,
+            tags: Some($tags),
         }
     }};
 }

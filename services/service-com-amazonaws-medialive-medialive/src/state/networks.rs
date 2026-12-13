@@ -7,6 +7,15 @@
 //! network cannot drift into several readings of one rule. Moved here unchanged
 //! from the state root, which re-exports it (`pub use networks::*;`), so every
 //! `crate::state::…` path a handler already uses still resolves.
+//!
+//! `AssociatedClusterIds` is reported EMPTY on every read, which rests on
+//! recorded behaviour rather than on anything the model or the documentation
+//! states: the recorded service leaves the member empty for a network a
+//! cluster's `InterfaceMappings` hold and refuses that same network's delete as
+//! in use one step later, so the two are different questions here. Nothing in
+//! this emulator can report a cluster there; should a recording ever show one,
+//! the relation [`ComAmazonawsMedialiveMedialiveState::clusters_using_network`]
+//! derives for the delete is what the member would be filled from.
 
 use super::*;
 
@@ -15,10 +24,10 @@ use super::*;
 ///
 /// The members mirror the model's network response shapes (`CreateNetworkResponse`,
 /// `DescribeNetworkResponse` and the `DescribeNetworkSummary` a listing reports,
-/// which carry the same seven members), minus the one they derive:
-/// `AssociatedClusterIds` comes from what else is in the store
-/// ([`ComAmazonawsMedialiveMedialiveState::clusters_using_network`]), never from a
-/// field written at create time.
+/// which carry the same seven members), minus `AssociatedClusterIds`, which no
+/// read answers from a stored field: the recorded service reports no cluster
+/// there at all (see
+/// [`ComAmazonawsMedialiveMedialiveState::network_description`]).
 #[derive(Debug, Clone)]
 pub struct NetworkRecord {
     pub id: String,
@@ -35,54 +44,27 @@ pub struct NetworkRecord {
     /// The routes the request named, stored as the `Route` shape a response
     /// reports, for the same reason as [`Self::ip_pools`].
     pub routes: Vec<Route>,
-    /// The request's `Tags`. No network response shape carries a `Tags` member
-    /// (`smithy_query(query="operation", operation="DescribeNetwork")`), so the
-    /// tag operations are what report them: `ListTagsForResource` reads this map
-    /// through [`ComAmazonawsMedialiveMedialiveState::resource_tags`].
+    /// The request's `Tags`. The map every response that reports this network
+    /// echoes ([`ComAmazonawsMedialiveMedialiveState::network_tags`]), and the
+    /// one `ListTagsForResource` reads through
+    /// [`ComAmazonawsMedialiveMedialiveState::resource_tags`]: there is one
+    /// copy, so the two cannot differ.
     pub tags: HashMap<String, String>,
-    /// The instant an accepted deletion becomes due, so `DELETING` settles into
-    /// the terminal `DELETED`. `None` until a delete is accepted, and `None`
-    /// again once that deletion has come due — [`Self::deleted`] is what records
-    /// it from then on. Stored, never slept on.
-    pub(super) deletion_due: Option<SystemTime>,
-    /// Whether this network's deletion has come due, which is what puts it in
-    /// the terminal `DELETED` state it then keeps.
+    /// Whether this network's delete has been carried out, which is what puts it
+    /// in the terminal `DELETED` state it then keeps.
+    ///
+    /// A network's delete is SYNCHRONOUS — nothing is provisioned for a network,
+    /// so there is nothing to tear down and `DeleteNetwork` reports the terminal
+    /// state as of the call that accepted it — so there is no pending instant
+    /// here for a clock to come due at.
     pub(super) deleted: bool,
 }
 
 impl NetworkRecord {
-    /// Whether a delete has been accepted for this network and the clock has not
-    /// made that deletion due yet.
-    pub fn is_deleting(&self) -> bool {
-        self.deletion_due.is_some()
-    }
-
-    /// Whether this network's deletion has come due, which is what puts it in
-    /// the terminal `DELETED` state.
+    /// Whether this network has been deleted, which is what puts it in the
+    /// terminal `DELETED` state.
     pub fn is_deleted(&self) -> bool {
         self.deleted
-    }
-
-    /// Whether a delete has been accepted for this network, in either half of
-    /// the deletion lifecycle — so a repeated `DeleteNetwork` is idempotent
-    /// rather than restarting the clock, and a network on its way out no longer
-    /// holds the name it was created under
-    /// ([`ComAmazonawsMedialiveMedialiveState::network_named`]).
-    pub fn is_delete_accepted(&self) -> bool {
-        self.is_deleting() || self.is_deleted()
-    }
-
-    /// Materialise the deletion the clock has already made due, answering
-    /// whether THIS call is the one that settled it. It is owed at its stored
-    /// instant whether or not anybody called, so applying it in a reporting
-    /// operation changes nothing a later caller would have seen.
-    pub(super) fn settle(&mut self, now: SystemTime) -> bool {
-        if self.deletion_due.is_some_and(|due| now >= due) {
-            self.deletion_due = None;
-            self.deleted = true;
-            return true;
-        }
-        false
     }
 }
 
@@ -258,28 +240,8 @@ pub fn new_network(id: String, arn: String) -> NetworkRecord {
         ip_pools: Vec::new(),
         routes: Vec::new(),
         tags: HashMap::new(),
-        deletion_due: None,
         deleted: false,
     }
-}
-
-/// Accept a delete for `network`: it moves into `DELETING` and owes the terminal
-/// `DELETED` once [`TRANSIENT_STATE_SPAN`] has passed.
-///
-/// Deleting a network is asynchronous — the model answers `DeleteNetwork` with
-/// `202 Accepted` and `State` is documented "The current state of the Network.
-/// Only MediaLive Anywhere can change the state" — so the caller polls
-/// `DescribeNetwork` for that terminal state. The record then stays in the
-/// account in it, so the readers go on reporting the network there rather than
-/// losing it.
-///
-/// Idempotent: a delete already accepted keeps the instant it was accepted at,
-/// so a repeated call neither restarts the clock nor revives a deleted network.
-pub fn begin_delete_network(network: &mut NetworkRecord, now: SystemTime) {
-    if network.is_delete_accepted() {
-        return;
-    }
-    network.deletion_due = Some(now + TRANSIENT_STATE_SPAN);
 }
 
 /// The message a `DeleteNetwork` on a network a cluster still references is
@@ -323,35 +285,55 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// a name already taken the modelled `ConflictException` rather than a second
     /// network.
     ///
-    /// A network whose delete this service has accepted is skipped: it is on its
-    /// way out of the account, so the name it was created under is free for the
-    /// next create even though its record stays readable.
+    /// A network this service has deleted is skipped: it is out of the account,
+    /// so the name it was created under is free for the next create even though
+    /// its record stays readable.
     pub fn network_named(&self, name: &str) -> Option<&str> {
         self.networks
             .values()
-            .find(|network| {
-                network.name.as_deref() == Some(name) && !network.is_delete_accepted()
-            })
+            .find(|network| network.name.as_deref() == Some(name) && !network.is_deleted())
             .map(|network| network.id.as_str())
     }
 
-    /// The network `id` names while it is still LIVE: one no accepted delete has
-    /// taken out of the account.
+    /// The network `id` names while it is still LIVE: one this service has not
+    /// deleted.
     ///
     /// The lookup a request REFERENCING a network resolves through — an
     /// `InterfaceMapping`'s `NetworkId`, "the ID of the network that you want to
-    /// connect to the specified logicalInterfaceName" — because a network whose
-    /// delete this service has accepted is on its way out of the account and is
-    /// not one a new resource may take a dependency on, even though its record
-    /// stays readable in that state.
+    /// connect to the specified logicalInterfaceName" — because a deleted
+    /// network is out of the account and is not one a new resource may take a
+    /// dependency on, even though its record stays readable in that state.
     ///
     /// NOT the lookup a mutation OF the network goes through: those resolve the
     /// id across the whole [`Self::networks`] store and answer a tombstone with
     /// the already-deleted refusal of their own.
     pub fn live_network(&self, id: &str) -> Option<&NetworkRecord> {
-        self.networks
-            .get(id)
-            .filter(|network| !network.is_delete_accepted())
+        self.networks.get(id).filter(|network| !network.is_deleted())
+    }
+
+    /// Delete the network `id` names, answering whether the store held one.
+    ///
+    /// The delete is CARRIED OUT by this call rather than accepted for a clock
+    /// to finish: nothing is provisioned for a MediaLive Anywhere network, so
+    /// there is nothing to tear down and the recorded `DeleteNetwork` reports the
+    /// terminal `DELETED` in the body of the call itself. The record stays in the
+    /// account in that state, so the readers go on reporting the network there
+    /// rather than losing it.
+    ///
+    /// Idempotent: a network already deleted stays exactly as it is.
+    ///
+    /// The idempotency token that created it is forgotten here, for the reason
+    /// every other resource of this service forgets one when its delete reaches
+    /// the terminal state: a token never outlives the resource it minted, so a
+    /// retried create mints a new network rather than answering with a deleted
+    /// one.
+    pub fn delete_network(&mut self, id: &str) -> bool {
+        let Some(network) = self.networks.get_mut(id) else {
+            return false;
+        };
+        network.deleted = true;
+        self.network_tokens.forget(id);
+        true
     }
 
     /// Apply an `UpdateNetwork` request's changes to the network `id` names, or
@@ -385,7 +367,7 @@ impl ComAmazonawsMedialiveMedialiveState {
         let Some(network) = self.networks.get(id) else {
             return Err(NetworkUpdateRefusal::NoSuchNetwork);
         };
-        if network.is_delete_accepted() {
+        if network.is_deleted() {
             return Err(NetworkUpdateRefusal::AlreadyDeleted);
         }
         // Decided while the borrow is still shared, so the write below needs one
@@ -414,14 +396,18 @@ impl ComAmazonawsMedialiveMedialiveState {
         Ok(())
     }
 
-    /// The ids of the clusters currently attached to the network `network_id` —
-    /// what `AssociatedClusterIds` reports, and what `DeleteNetwork` refuses a
-    /// delete on when it is not empty. Derived from the cluster store on
-    /// every read, so it tracks every later cluster create rather than being
-    /// recorded at create time.
+    /// The ids of the clusters whose own `NetworkSettings` still hold the
+    /// network `network_id` — what `DeleteNetwork` refuses a delete on when it
+    /// is not empty. Derived from the cluster store on every read, so it tracks
+    /// every later cluster create rather than being recorded at create time.
     ///
-    /// The association the store knows is the one a cluster's own request
-    /// carries: an `InterfaceMapping`'s `NetworkId`, "The ID of the network that
+    /// NOT what `AssociatedClusterIds` reports: the recorded service reports no
+    /// cluster there for a network a cluster's mappings do hold, and refuses
+    /// that same network's delete as in use — so the two are different questions
+    /// and the projection answers the first with the empty list
+    /// ([`Self::network_description`]).
+    ///
+    /// The holding the store knows is the one a cluster's own request carries: an `InterfaceMapping`'s `NetworkId`, "The ID of the network that
     /// you want to connect to the specified logicalInterfaceName"
     /// (`smithy_query(query="shape", shape="InterfaceMapping")`). A cluster that
     /// maps several of its interfaces onto the same network is attached to it
@@ -461,6 +447,22 @@ impl ComAmazonawsMedialiveMedialiveState {
             .collect()
     }
 
+    /// The tag map the network `id` carries, as every response that reports the
+    /// network echoes it.
+    ///
+    /// The map the create stored and the tag operations have changed since —
+    /// there is one copy of it, on the record ([`NetworkRecord::tags`]), so what
+    /// a network's own response reports and what `ListTagsForResource` reports
+    /// cannot differ. A network this store does not hold carries none, which is
+    /// the empty map rather than a missing one: the responses carry the member
+    /// whatever is in it.
+    pub fn network_tags(&self, id: &str) -> HashMap<String, String> {
+        self.networks
+            .get(id)
+            .map(|network| network.tags.clone())
+            .unwrap_or_default()
+    }
+
     /// The `DescribeNetworkSummary` projection of one stored network, or `None`
     /// when no network has that id.
     ///
@@ -474,8 +476,16 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// [`network_description_output`] projects it onto those outputs.
     ///
     /// `State` is DERIVED from the one fact that moves it, so no two readers of
-    /// one network can disagree about it: whether a delete has been accepted
+    /// one network can disagree about it: whether the network has been deleted
     /// ([`network_state_of`]).
+    ///
+    /// `AssociatedClusterIds` reports NO cluster. The recorded service leaves
+    /// the member empty even for a network a cluster's `InterfaceMappings` hold
+    /// — the same fixture refuses that network's delete as in use one step later
+    /// — so what holds a network is reported by that refusal
+    /// ([`Self::clusters_using_network`], [`NETWORK_IN_USE_MESSAGE`]) rather
+    /// than here. The member is on the wire holding no cluster, which is a list
+    /// a client reads rather than a missing key.
     pub fn network_description(&self, id: &str) -> Option<DescribeNetworkSummary> {
         let network = self.networks.get(id)?;
         Some(DescribeNetworkSummary {
@@ -485,28 +495,26 @@ impl ComAmazonawsMedialiveMedialiveState {
             name: network.name.clone(),
             routes: Some(network.routes.clone()),
             state: Some(network_state_of(network).to_string()),
-            associated_cluster_ids: Some(self.clusters_using_network(id)),
+            associated_cluster_ids: Some(Vec::new()),
         })
     }
 }
 
-/// The `NetworkState` a network is in: the state of its deletion while one is
-/// under way, and the settled `IDLE` until then.
+/// The `NetworkState` a network is in: the terminal `DELETED` once it has been
+/// deleted, and the settled `IDLE` until then.
 ///
 /// A MediaLive Anywhere network is not provisioned — nothing is built for it —
 /// so a created or just-changed network is SETTLED the moment the call returns
 /// and reads `IDLE`, the state a caller waits for before deleting one. It reads
-/// `IDLE` whatever is attached to it: a network a cluster maps is reported there
-/// just the same (recorded behaviour), and what is attached is reported by the
-/// `AssociatedClusterIds` beside it — which is also what `DeleteNetwork` refuses
-/// a delete on, so `IN_USE` is a state nothing here claims. An accepted delete is
-/// the transient `DELETING` until the clock makes it due and the terminal
-/// `DELETED` from then on.
+/// `IDLE` whatever holds it: a network a cluster maps is reported there just the
+/// same (recorded behaviour), and what holds it is reported by the delete's own
+/// refusal, so `IN_USE` is a state nothing here claims. Its delete is carried
+/// out by the call that asks for it ([`ComAmazonawsMedialiveMedialiveState::delete_network`]),
+/// so the terminal `DELETED` is what that call reports and what the record keeps
+/// — the transitional `DELETING` is a state nothing here claims either.
 pub(super) fn network_state_of(network: &NetworkRecord) -> &'static str {
     if network.is_deleted() {
         network_state::DELETED
-    } else if network.is_deleting() {
-        network_state::DELETING
     } else {
         network_state::IDLE
     }

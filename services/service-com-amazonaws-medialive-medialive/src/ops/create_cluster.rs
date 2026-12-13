@@ -229,9 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let cluster = state
                 .cluster_description(&existing)
                 .ok_or_else(unavailable)?;
+            let tags = state.cluster_tags(&existing);
             return Ok(crate::state::cluster_description_output!(
                 CreateClusterOutput,
-                cluster
+                cluster,
+                tags
             ));
         }
 
@@ -319,9 +321,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The response is read back out of the stored record, never from
         // `input`: `Id`, `Arn`, `State` and `ChannelIds` are all the store's.
         let cluster = state.cluster_description(&id).ok_or_else(unavailable)?;
+        let tags = state.cluster_tags(&id);
         Ok(crate::state::cluster_description_output!(
             CreateClusterOutput,
-            cluster
+            cluster,
+            tags
         ))
     }
 }

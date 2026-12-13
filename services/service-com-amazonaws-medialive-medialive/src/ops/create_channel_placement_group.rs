@@ -227,9 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let group = state
                 .channel_placement_group_description(&input.cluster_id, &existing)
                 .ok_or_else(unavailable)?;
+            let tags = state.channel_placement_group_tags(&input.cluster_id, &existing);
             return Ok(crate::state::channel_placement_group_output!(
                 CreateChannelPlacementGroupOutput,
-                group
+                group,
+                tags
             ));
         }
 
@@ -261,9 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group = state
             .channel_placement_group_description(&input.cluster_id, &id)
             .ok_or_else(unavailable)?;
+        let tags = state.channel_placement_group_tags(&input.cluster_id, &id);
         Ok(crate::state::channel_placement_group_output!(
             CreateChannelPlacementGroupOutput,
-            group
+            group,
+            tags
         ))
     }
 }

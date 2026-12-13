@@ -63,6 +63,17 @@ use super::{ComAmazonawsMedialiveMedialiveState, MAX_NODE_INTERFACE_MAPPINGS};
 /// collides with a node's or a cluster's.
 const FIRST_NODE_REGISTRATION_SCRIPT_ID: u64 = 11_000_000;
 
+/// The message a `CreateNodeRegistrationScript` request that names no node is
+/// refused with.
+///
+/// Entirely fixed text: it names neither the cluster it was addressed to nor a
+/// member, so nothing in it comes from the request or from the store. The `Id`
+/// member is optional in the model ("If you're generating a re-registration
+/// script for an already existing node, this is where you provide the id"), and
+/// the recorded service refuses a request that carries none, so the requirement
+/// is the service's rather than the boundary validator's.
+pub const NODE_ID_NOT_SPECIFIED_MESSAGE: &str = "node id not specified";
+
 /// The most registration scripts this emulator keeps at once.
 ///
 /// A ceiling, not a guess at AWS's published quota: it exists so a caller that

@@ -61,14 +61,26 @@ fn summaries(case: &str, body: &Value) -> Vec<Value> {
     }
 }
 
+/// One group description without the `Tags` map, which the flat per-operation
+/// responses carry and the LISTING's own summary shape does not.
+fn without_tags(group: &Value) -> Value {
+    let mut copy = group.clone();
+    if let Some(object) = copy.as_object_mut() {
+        object.remove("tags");
+    }
+    copy
+}
+
 /// One group description with the two DERIVED members dropped — `State`, which
-/// the clock moves, and `Channels`, which follows the channel store — so a
-/// listing and the create that stored the group can be compared on every member
-/// the create itself supplied.
+/// the clock moves, and `Channels`, which follows the channel store — and
+/// without the `Tags` map, which the flat per-operation responses carry and the
+/// LISTING's own summary shape does not, so a listing and the create that stored
+/// the group can be compared on every member the create itself supplied.
 fn stored_members(group: &Value) -> Value {
     let mut copy = without_state(group);
     if let Some(object) = copy.as_object_mut() {
         object.remove("channels");
+        object.remove("tags");
     }
     copy
 }
@@ -455,11 +467,12 @@ async fn every_listed_group_is_the_stored_group_describe_reports() {
             summary["channels"]
         );
 
-        // ... and it is byte for byte what the describe of that group answers.
+        // ... and it is byte for byte what the describe of that group answers,
+        // beside the tag map a listed summary does not carry.
         let read = described(&router, case, &cluster, &id).await;
         assert_eq!(
             without_state(&summary),
-            without_state(&read),
+            without_state(&without_tags(&read)),
             "case {case:?}: expected the listed summary to equal what \
              DescribeChannelPlacementGroup reports, got {read}"
         );
@@ -484,7 +497,8 @@ async fn every_listed_group_is_the_stored_group_describe_reports() {
         );
         let read = described(&router, case, &cluster, &id).await;
         assert_eq!(
-            settled, read,
+            settled,
+            without_tags(&read),
             "case {case:?}: expected the listed summary to equal what \
              DescribeChannelPlacementGroup reports once the association settled"
         );

@@ -46,6 +46,36 @@ wire (the tag set a create reports, tracking the tag writers and agreeing with
 eight the overlay declares. If the snapshot is ever refreshed with `Tags`, the
 local declaration should give way to the modelled shape.
 
+## The MediaLive Anywhere resource responses' `Tags`
+
+- **What AWS does**: an operation that reports a Network, a Cluster or a
+  ChannelPlacementGroup reports that resource's tag map with it. Recorded in the
+  `simparity-wire-aws-v1` wire fixtures `medialive-anywhere-cluster-without-nodes-refusals`
+  (steps `setup#2` CreateNetwork, `setup#3` CreateCluster, `task#4`
+  DescribeCluster, `task#10` DeleteCluster, `task#13` DescribeNetwork),
+  `medialive-cluster-alerts-on-a-node-less-cluster` (step `task#13`
+  DeleteNetwork), `medialive-anywhere-network-lifecycle` (UpdateNetwork) and
+  `medialive-channel-placement-group-lifecycle`, whose bodies all carry `tags` —
+  the empty map for a resource created with no tags.
+- **What the snapshot declares**: the twelve per-operation response shapes
+  (`CreateNetworkResponse`, `DescribeNetworkResponse`, `UpdateNetworkResponse`,
+  `DeleteNetworkResponse` and the same four for a Cluster and for a
+  ChannelPlacementGroup) with seven or eight members each, none of them `Tags`.
+  The LISTING's own summary shapes (`DescribeNetworkSummary`,
+  `DescribeClusterSummary`, `DescribeChannelPlacementGroupSummary`) are NOT
+  shadowed: the recorded listings carry no tag map.
+- **Where it is declared**: `src/ops/types/anywhere_resource_types.rs`, whose
+  twelve types are the single ones this crate reports those resources through.
+  They are generated from `local-additions.json`, which restates each shape's
+  modelled members — with their own targets and `jsonName`s — and adds `Tags`,
+  targeting the snapshot's own `com.amazonaws.medialive#Tags` map.
+- **What else is in the overlay**: only the shapes those members target, and only
+  as much of each as codegen reads.
+
+`tests/all/anywhere_resource_tags.rs` pins the member on the wire for all three
+resources: the map every create, describe, update and delete reports, agreeing
+with `ListTagsForResource` and following the tag writers.
+
 `tests/all/overlay_model_follows_the_snapshot.rs` pins the overlay against the
 snapshot the other way round: every shape the overlay copies restates the
 snapshot's shape type, member targets and wire names, enum value set and
@@ -59,15 +89,17 @@ the model no longer describes.
 Two things follow from the overlay being a second model file:
 
 - The scaffold generator renders the service's types from the snapshot AND this
-  overlay together, so a refresh can write `SdiSource` back into the `@generated`
-  `src/ops/types/shared_types.rs`, carrying the member the overlay adds. That
+  overlay together, so a refresh can write a shadowed shape back into the
+  `@generated` module it belongs to, carrying the member the overlay adds. That
   rendering cannot compile: the module it lands in is generated against the
-  snapshot alone, which declares neither the member nor its target. The shape
-  therefore stays declared once, in `src/ops/types/sdi_source_types.rs` against
-  the overlay, and the duplicate a refresh writes into `shared_types.rs` is
-  removed, leaving the comment that points at this file.
+  snapshot alone, which declares neither the member nor its target. Each shadowed
+  shape therefore stays declared once — `SdiSource` in
+  `src/ops/types/sdi_source_types.rs`, the twelve Anywhere resource responses in
+  `src/ops/types/anywhere_resource_types.rs` — against the overlay, and the
+  duplicate a refresh writes into the generated module is removed, leaving the
+  comment that points at this file.
 - `smithy_model!` reads the overlay during macro expansion, and a file a proc
-  macro reads is invisible to cargo. `sdi_source_types.rs` therefore
-  `include_str!`s the overlay as well, so editing it recompiles the declaration —
-  and the value sets it validates against — rather than leaving the previous
+  macro reads is invisible to cargo. Both modules therefore
+  `include_str!` the overlay as well, so editing it recompiles the declarations —
+  and the value sets they validate against — rather than leaving the previous
   build's constraints in place.

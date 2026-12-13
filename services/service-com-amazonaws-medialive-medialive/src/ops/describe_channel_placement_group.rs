@@ -189,7 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(crate::state::channel_placement_group_output!(
             DescribeChannelPlacementGroupOutput,
-            group
+            group,
+            state.channel_placement_group_tags(
+                &input.cluster_id,
+                &input.channel_placement_group_id
+            )
         ))
     }
 }

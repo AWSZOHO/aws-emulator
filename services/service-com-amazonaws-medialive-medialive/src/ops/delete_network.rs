@@ -151,12 +151,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeleteNetwork";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_NETWORK_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_NETWORK_OUTPUT_SCHEMA;
-    // The model's own `@http` code, kept: deleting a network is genuinely
-    // asynchronous (the body reports the network in `DELETING`), so `202
-    // Accepted` is exactly what this answer is — the caller polls
-    // `DescribeNetwork` for the terminal `DELETED`. The SYNCHRONOUS deletes in
-    // this service are the ones that answer 200 (`DeleteSdiSource`,
-    // `DeleteInput`).
+    // The model's own `@http` code, kept: `202 Accepted` is what the recorded
+    // service answers this call with. The delete it reports is COMPLETE — the
+    // body carries the terminal `DELETED` state, because nothing is provisioned
+    // for a network and so nothing has to be torn down — so a caller has nothing
+    // left to poll for. The SYNCHRONOUS deletes in this service that answer 200
+    // are the ones whose model says so (`DeleteSdiSource`, `DeleteInput`).
     const SUCCESS_STATUS: u16 = 202u16;
 
     async fn handle(
@@ -189,12 +189,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The Network must have no resources associated with it": the resources
-        // this store associates with a network are the clusters mapped onto it —
-        // the same derivation its `AssociatedClusterIds` reports, and what puts
-        // the network in `IN_USE` — so a network something is still attached to
-        // is the modelled conflict rather than a deletion, answered with the
-        // fixed sentence of that refusal class. The refusal is taken before
-        // anything is written, so the network it names is left exactly as it was.
+        // this store holds against a network are the clusters whose own
+        // `NetworkSettings` map an interface onto it, so a network a cluster
+        // still holds is the modelled conflict rather than a deletion, answered
+        // with the fixed sentence of that refusal class. The refusal is taken
+        // before anything is written, so the network it names is left exactly as
+        // it was.
         if !state.clusters_using_network(&input.network_id).is_empty() {
             return Err(DeleteNetworkErrorModeled::ConflictException(ConflictException {
                 message: Some(crate::state::NETWORK_IN_USE_MESSAGE.to_string()),
@@ -204,26 +204,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A repeated delete is answered 202 rather than with `ConflictException`:
         // the state the caller is asking for is the one the network is already
-        // heading for or in, so nothing about the request conflicts with the
-        // stored network — and the acceptance keeps the instant the first call
-        // set, so a repeat can neither restart the clock nor revive a deleted
-        // network. This is the answer `DeleteInput` and `DeleteNode` give too.
-        let network = state
-            .networks
-            .get_mut(&input.network_id)
-            .ok_or_else(unavailable)?;
-        crate::state::begin_delete_network(network, now);
+        // in, so nothing about the request conflicts with the stored network.
+        // This is the answer `DeleteInput` and `DeleteNode` give too.
+        if !state.delete_network(&input.network_id) {
+            return Err(unavailable());
+        }
 
         // Read back out of the store, so the response reports the network as it
-        // now stands — `DELETING`, with the clock owing it the terminal
-        // `DELETED` it then keeps — rather than one this handler assembled.
+        // now stands — in the terminal `DELETED` state the delete left it in —
+        // rather than one this handler assembled.
         let network = state
             .network_description(&input.network_id)
             .ok_or_else(unavailable)?;
 
         Ok(crate::state::network_description_output!(
             DeleteNetworkOutput,
-            network
+            network,
+            state.network_tags(&input.network_id)
         ))
     }
 }

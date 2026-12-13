@@ -181,7 +181,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(crate::state::network_description_output!(
             DescribeNetworkOutput,
-            network
+            network,
+            state.network_tags(&input.network_id)
         ))
     }
 }

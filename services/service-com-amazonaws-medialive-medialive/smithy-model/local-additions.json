@@ -38,6 +38,622 @@
         }
       }
     },
+    "com.amazonaws.medialive#CreateNetworkResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "AssociatedClusterIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "associatedClusterIds" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "IpPools": {
+          "target": "com.amazonaws.medialive#__listOfIpPool",
+          "traits": { "smithy.api#jsonName": "ipPools" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Routes": {
+          "target": "com.amazonaws.medialive#__listOfRoute",
+          "traits": { "smithy.api#jsonName": "routes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#NetworkState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#DescribeNetworkResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "AssociatedClusterIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "associatedClusterIds" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "IpPools": {
+          "target": "com.amazonaws.medialive#__listOfIpPool",
+          "traits": { "smithy.api#jsonName": "ipPools" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Routes": {
+          "target": "com.amazonaws.medialive#__listOfRoute",
+          "traits": { "smithy.api#jsonName": "routes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#NetworkState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#UpdateNetworkResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "AssociatedClusterIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "associatedClusterIds" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "IpPools": {
+          "target": "com.amazonaws.medialive#__listOfIpPool",
+          "traits": { "smithy.api#jsonName": "ipPools" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Routes": {
+          "target": "com.amazonaws.medialive#__listOfRoute",
+          "traits": { "smithy.api#jsonName": "routes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#NetworkState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#DeleteNetworkResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "AssociatedClusterIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "associatedClusterIds" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "IpPools": {
+          "target": "com.amazonaws.medialive#__listOfIpPool",
+          "traits": { "smithy.api#jsonName": "ipPools" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Routes": {
+          "target": "com.amazonaws.medialive#__listOfRoute",
+          "traits": { "smithy.api#jsonName": "routes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#NetworkState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#CreateClusterResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "ChannelIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channelIds" }
+        },
+        "ClusterType": {
+          "target": "com.amazonaws.medialive#ClusterType",
+          "traits": { "smithy.api#jsonName": "clusterType" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "InstanceRoleArn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "instanceRoleArn" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "NetworkSettings": {
+          "target": "com.amazonaws.medialive#ClusterNetworkSettings",
+          "traits": { "smithy.api#jsonName": "networkSettings" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ClusterState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#DescribeClusterResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "ChannelIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channelIds" }
+        },
+        "ClusterType": {
+          "target": "com.amazonaws.medialive#ClusterType",
+          "traits": { "smithy.api#jsonName": "clusterType" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "InstanceRoleArn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "instanceRoleArn" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "NetworkSettings": {
+          "target": "com.amazonaws.medialive#ClusterNetworkSettings",
+          "traits": { "smithy.api#jsonName": "networkSettings" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ClusterState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#DeleteClusterResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "ChannelIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channelIds" }
+        },
+        "ClusterType": {
+          "target": "com.amazonaws.medialive#ClusterType",
+          "traits": { "smithy.api#jsonName": "clusterType" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "InstanceRoleArn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "instanceRoleArn" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "NetworkSettings": {
+          "target": "com.amazonaws.medialive#ClusterNetworkSettings",
+          "traits": { "smithy.api#jsonName": "networkSettings" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ClusterState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#UpdateClusterResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "ChannelIds": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channelIds" }
+        },
+        "ClusterType": {
+          "target": "com.amazonaws.medialive#ClusterType",
+          "traits": { "smithy.api#jsonName": "clusterType" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "NetworkSettings": {
+          "target": "com.amazonaws.medialive#ClusterNetworkSettings",
+          "traits": { "smithy.api#jsonName": "networkSettings" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ClusterState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#CreateChannelPlacementGroupResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "Channels": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channels" }
+        },
+        "ClusterId": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "clusterId" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Nodes": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "nodes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ChannelPlacementGroupState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#DescribeChannelPlacementGroupResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "Channels": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channels" }
+        },
+        "ClusterId": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "clusterId" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Nodes": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "nodes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ChannelPlacementGroupState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#UpdateChannelPlacementGroupResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "Channels": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channels" }
+        },
+        "ClusterId": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "clusterId" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Nodes": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "nodes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ChannelPlacementGroupState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#DeleteChannelPlacementGroupResponse": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "Channels": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "channels" }
+        },
+        "ClusterId": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "clusterId" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "Nodes": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "nodes" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#ChannelPlacementGroupState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#ClusterNetworkSettings": {
+      "type": "structure",
+      "members": {
+        "DefaultRoute": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "defaultRoute" }
+        },
+        "InterfaceMappings": {
+          "target": "com.amazonaws.medialive#__listOfInterfaceMapping",
+          "traits": { "smithy.api#jsonName": "interfaceMappings" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#InterfaceMapping": {
+      "type": "structure",
+      "members": {
+        "LogicalInterfaceName": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "logicalInterfaceName" }
+        },
+        "NetworkId": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "networkId" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#IpPool": {
+      "type": "structure",
+      "members": {
+        "Cidr": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "cidr" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#Route": {
+      "type": "structure",
+      "members": {
+        "Cidr": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "cidr" }
+        },
+        "Gateway": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "gateway" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#ChannelPlacementGroupState": {
+      "type": "enum",
+      "members": {
+        "UNASSIGNED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UNASSIGNED" }
+        },
+        "ASSIGNING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ASSIGNING" }
+        },
+        "ASSIGNED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ASSIGNED" }
+        },
+        "DELETING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETING" }
+        },
+        "DELETE_FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETE_FAILED" }
+        },
+        "DELETED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETED" }
+        },
+        "UNASSIGNING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UNASSIGNING" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#ClusterState": {
+      "type": "enum",
+      "members": {
+        "CREATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATING" }
+        },
+        "CREATE_FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATE_FAILED" }
+        },
+        "ACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ACTIVE" }
+        },
+        "DELETING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETING" }
+        },
+        "DELETE_FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETE_FAILED" }
+        },
+        "DELETED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETED" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#ClusterType": {
+      "type": "enum",
+      "members": {
+        "ON_PREMISES": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ON_PREMISES" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#NetworkState": {
+      "type": "enum",
+      "members": {
+        "CREATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATING" }
+        },
+        "CREATE_FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATE_FAILED" }
+        },
+        "ACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ACTIVE" }
+        },
+        "DELETING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETING" }
+        },
+        "IDLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "IDLE" }
+        },
+        "IN_USE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "IN_USE" }
+        },
+        "UPDATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPDATING" }
+        },
+        "DELETE_FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETE_FAILED" }
+        },
+        "DELETED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETED" }
+        }
+      }
+    },
     "com.amazonaws.medialive#SdiSourceMode": {
       "type": "enum",
       "members": {
@@ -85,6 +701,18 @@
       "type": "map",
       "key": { "target": "com.amazonaws.medialive#__string" },
       "value": { "target": "com.amazonaws.medialive#__string" }
+    },
+    "com.amazonaws.medialive#__listOfInterfaceMapping": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.medialive#InterfaceMapping" }
+    },
+    "com.amazonaws.medialive#__listOfIpPool": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.medialive#IpPool" }
+    },
+    "com.amazonaws.medialive#__listOfRoute": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.medialive#Route" }
     },
     "com.amazonaws.medialive#__listOf__string": {
       "type": "list",

@@ -10,11 +10,12 @@
 //!    moment the call returns and reads `IDLE` — the state a caller waits for
 //!    before deleting one — whether or not a cluster maps one of its interfaces
 //!    onto it (recorded behaviour).
-//! 2. The ATTACHMENT is what `DeleteNetwork` is decided on: the clusters a
-//!    network's own `AssociatedClusterIds` reports, i.e. those one of whose
-//!    `NetworkSettings.InterfaceMappings` carries its id. A network a cluster
-//!    still maps is refused 409 `ConflictException` with the fixed sentence of
-//!    that refusal class and left exactly as it was; one nothing maps is accepted.
+//! 2. What a cluster's mapping DOES govern is `DeleteNetwork`: a network whose
+//!    id a cluster's `NetworkSettings.InterfaceMappings` carries is refused 409
+//!    `ConflictException` with the fixed sentence of that refusal class and left
+//!    exactly as it was; one nothing maps is deleted. The network's own
+//!    `AssociatedClusterIds` reports no cluster either way (recorded
+//!    behaviour), so the refusal is the one signal that the network is held.
 //!
 //! The rows differ along what the rule generalises over: how many clusters map the
 //! network under test (none, one, two), whether a cluster maps it through two
@@ -108,8 +109,8 @@ async fn remap(router: &MultiServiceRouter, case: &str, cluster: &str, network_i
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: expected UpdateCluster to answer 200, got {status}: {body}"
+        status, 202,
+        "case {case:?}: expected UpdateCluster to answer 202, got {status}: {body}"
     );
 }
 
@@ -118,8 +119,9 @@ async fn delete(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "DELETE", &format!("{NETWORKS}/{id}"), None).await
 }
 
-/// Assert the network `id` reads `IDLE` with exactly `attached` holding it, and
-/// that `DeleteNetwork` is refused exactly while that list is not empty.
+/// Assert the network `id` reads `IDLE` with `holders` cluster(s) mapping it,
+/// reports no associated cluster, and that `DeleteNetwork` is refused exactly
+/// while a cluster does map it.
 async fn assert_idle_and_delete(
     router: &MultiServiceRouter,
     case: &str,
@@ -138,9 +140,8 @@ async fn assert_idle_and_delete(
     );
     assert_eq!(
         list_member(&before, "associatedClusterIds"),
-        json!(attached),
-        "case {case:?}/{step}: expected the clusters holding the network to be {attached:?}, \
-         got {:?}",
+        json!([]),
+        "case {case:?}/{step}: expected no associated cluster to be reported, got {:?}",
         before["associatedClusterIds"]
     );
 
@@ -179,14 +180,15 @@ async fn assert_idle_and_delete(
     );
     assert_eq!(
         answered["state"],
-        json!("DELETING"),
-        "case {case:?}/{step}: expected the accepted delete to report DELETING, got {:?}",
+        json!("DELETED"),
+        "case {case:?}/{step}: expected the delete to report the terminal DELETED, got {:?}",
         answered["state"]
     );
 }
 
-/// Rule: a network reads `IDLE` whatever is attached to it, and its delete is
-/// refused with the fixed in-use sentence exactly while a cluster maps it.
+/// Rule: a network reads `IDLE` and reports no associated cluster whatever maps
+/// it, and its delete is refused with the fixed in-use sentence exactly while a
+/// cluster maps it.
 #[tokio::test]
 async fn a_networks_delete_follows_the_clusters_mapping_it_while_its_state_reads_idle() {
     let table = [
@@ -333,9 +335,14 @@ async fn a_networks_delete_follows_the_clusters_mapping_it_while_its_state_reads
         let held = read(&router, case, &bystander).await;
         assert_eq!(
             list_member(&held, "associatedClusterIds"),
-            json!(cluster_ids),
-            "case {case:?}: expected the remapped clusters to hold the bystander, got {:?}",
+            json!([]),
+            "case {case:?}: expected the bystander to report no associated cluster either, got \
+             {:?}",
             held["associatedClusterIds"]
+        );
+        assert!(
+            !cluster_ids.is_empty(),
+            "case {case:?}: a remapping row maps at least one cluster"
         );
         let (status, refused) = delete(&router, &bystander).await;
         assert_eq!(

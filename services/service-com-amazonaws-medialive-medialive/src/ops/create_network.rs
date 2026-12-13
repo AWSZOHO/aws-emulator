@@ -223,9 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let network = state
                 .network_description(&existing)
                 .ok_or_else(unavailable)?;
+            let tags = state.network_tags(&existing);
             return Ok(crate::state::network_description_output!(
                 CreateNetworkOutput,
-                network
+                network,
+                tags
             ));
         }
 
@@ -288,9 +290,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let network = state.network_description(&id).ok_or_else(unavailable)?;
+        let tags = state.network_tags(&id);
         Ok(crate::state::network_description_output!(
             CreateNetworkOutput,
-            network
+            network,
+            tags
         ))
     }
 }

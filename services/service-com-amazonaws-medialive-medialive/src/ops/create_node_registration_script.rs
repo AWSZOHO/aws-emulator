@@ -63,7 +63,8 @@
 //!
 //! * `ClusterId` (__string) **required** — The ID of the cluster
 //! * `Id` (__string) — If you're generating a re-registration script for an already existing
-//!   node, this is where you provide the id.
+//!   node, this is where you provide the id. REQUIRED on the wire: the recorded service
+//!   refuses a request that carries none (see the handler).
 //! * `Name` (__string) — Specify a pattern for MediaLive Anywhere to use to assign a name to
 //!   each Node in the Cluster. The pattern can include the variables $hn (hostname of the
 //!   node hardware) and $ts for the date and time that the Node is created, in UTC (for
@@ -182,6 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // node whose deregistration has come due is already in its terminal
         // state when a re-registration script is asked for it.
         state.settle(now);
+
+        // The node the script is for has to be NAMED: the recorded service
+        // refuses a request that carries no `Id` with the fixed sentence of that
+        // rejection class and hands out no script, so nothing is minted for a
+        // node the caller never identified. Checked before the idempotency
+        // lookup, so a token cannot turn a request this operation refuses into
+        // one it serves.
+        if input.id.as_deref().unwrap_or_default().is_empty() {
+            return Err(CreateNodeRegistrationScriptErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(crate::state::NODE_ID_NOT_SPECIFIED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         // A retried request (the same `@idempotencyToken` `RequestId`, presented
         // to the same cluster's endpoint) must answer with the script that one

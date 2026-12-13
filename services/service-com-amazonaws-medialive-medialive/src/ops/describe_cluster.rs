@@ -192,7 +192,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         Ok(crate::state::cluster_description_output!(
             DescribeClusterOutput,
-            cluster
+            cluster,
+            state.cluster_tags(&input.cluster_id)
         ))
     }
 }

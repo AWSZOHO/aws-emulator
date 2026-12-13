@@ -1100,10 +1100,25 @@ async fn a_groups_tags_round_trip_through_the_tag_operations() {
             "case {case:?}: expected the tag writes to land on the group's own map"
         );
 
-        // The tag writes changed nothing else about the group.
+        // The tag writes changed nothing else about the group — and the group's
+        // own response reports the tag map they left, so it agrees with
+        // `ListTagsForResource` rather than keeping the create's copy.
         let read = described(&router, case, &cluster, &id_of(&group)).await;
         assert_eq!(
-            read, group,
+            read["tags"], expected,
+            "case {case:?}: expected the group's own response to report the tags the writes \
+             left, got {:?}",
+            read["tags"]
+        );
+        let mut read_members = read.clone();
+        let mut created_members = group.clone();
+        for body in [&mut read_members, &mut created_members] {
+            if let Some(object) = body.as_object_mut() {
+                object.remove("tags");
+            }
+        }
+        assert_eq!(
+            read_members, created_members,
             "case {case:?}: expected the group itself to be unchanged, got {read}"
         );
     }

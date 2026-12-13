@@ -222,7 +222,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| unreportable(&input.network_id))?;
         Ok(crate::state::network_description_output!(
             UpdateNetworkOutput,
-            network
+            network,
+            state.network_tags(&input.network_id)
         ))
     }
 }

@@ -11,25 +11,28 @@
 //!
 //! The rules asserted here:
 //!
-//! 1. The script is issued for a cluster the account HOLDS and declares exactly
-//!    the parameters the request carried — the cluster, the node a
-//!    re-registration names, the name pattern, the role and the interface
-//!    mappings — running `create-node` for a unit that has no node yet and only
-//!    the activation for a node that already exists.
-//! 2. Issuing a script creates NO node: one script registers every unit of the
-//!    cluster, and it is the script, run on a unit, that creates that unit's node.
-//! 3. Every value the script carries is one shell word, whatever characters it
+//! 1. The request has to NAME the node the script is for: one that carries no
+//!    `Id` is refused with `BadRequestException` (400) and no script is issued.
+//! 2. The script is issued for a cluster the account HOLDS and declares exactly
+//!    the parameters the request carried — the cluster, the node it
+//!    re-registers, the name pattern and the role — applying only the settings
+//!    the request named.
+//! 3. Issuing a script registers no further node: one script registers a
+//!    hardware unit, and it is the script, run on that unit, that binds it.
+//! 4. Every value the script carries is one shell word, whatever characters it
 //!    contains, so what the script declares reads back exactly as the request
 //!    spelled it.
-//! 4. A retried request — the same `RequestId` on the same cluster — answers with
+//! 5. A retried request — the same `RequestId` on the same cluster — answers with
 //!    the script the first attempt issued, and a request that carries another
 //!    token (or none) is a new script.
-//! 5. A cluster the account does not hold, an `Id` naming no live node of it and
+//! 6. A cluster the account does not hold, an `Id` naming no live node of it and
 //!    an interface mapping list past the ceiling are refused with
 //!    `BadRequestException` (400), and nothing is issued.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_medialive_medialive::state::MAX_NODE_INTERFACE_MAPPINGS;
+use service_com_amazonaws_medialive_medialive::state::{
+    MAX_NODE_INTERFACE_MAPPINGS, NODE_ID_NOT_SPECIFIED_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
@@ -88,7 +91,7 @@ pub(crate) async fn issued(
 /// literal, and a `'\''` splice is one quote inside the same word.
 ///
 /// Written here rather than reused from the emulator on purpose — the suite
-/// DECODES what the script declares instead of re-running the encoder, so rule 3
+/// DECODES what the script declares instead of re-running the encoder, so rule 4
 /// is a round trip through two independent implementations.
 fn declared(script: &str, variable: &str) -> Option<String> {
     let opening = format!("\n{variable}='");
@@ -117,30 +120,75 @@ fn runs(script: &str, operation: &str) -> bool {
 /// What one row of the shape table expects the issued script to declare.
 #[derive(Debug, Clone, Default)]
 struct Expected {
-    /// The node the script re-registers, when the request named one.
-    node: Option<String>,
     name_pattern: Option<String>,
     role: Option<String>,
-    /// The interface mappings the script carries, as the request's own JSON
-    /// entries; empty when the script must declare none.
-    mappings: Vec<Value>,
 }
 
-/// Rule 1: the script is issued against the cluster the path names and declares
-/// exactly the parameters the request carried.
+/// Rule 1: a request that names no node is refused and nothing is issued.
 ///
-/// The rows differ along WHICH members the request carries (none, each on its
-/// own, all of them), along the `NodeRole` ([`ROLES`]) and
-/// `NetworkInterfaceMode` ([`INTERFACE_MODES`]) values, along the LENGTH of the
-/// interface mapping list, and along whether the request asks for a
-/// re-registration of an existing node — which is what the operation's `Id`
-/// member generalises over.
+/// The rows differ along HOW the request fails to name one (the member absent
+/// altogether, or carrying the empty string) and along what else it carries —
+/// the members a script would otherwise be built from, and an idempotency token
+/// — because none of those is what identifies a node.
+#[tokio::test]
+async fn a_request_that_names_no_node_is_refused() {
+    let rows: [(&str, Value); 5] = [
+        ("no member beyond the cluster", json!({})),
+        (
+            "a name pattern and a role but no node",
+            json!({ "name": "anywhere-$hn", "role": ROLES[0] }),
+        ),
+        (
+            "interface mappings but no node",
+            json!({ "nodeInterfaceMappings": [mapping("inputs", "eth0", INTERFACE_MODES[0])] }),
+        ),
+        (
+            "an idempotency token but no node",
+            json!({ "requestId": "no-node-named" }),
+        ),
+        ("the member carrying no id", json!({ "id": "" })),
+    ];
+
+    let router = medialive();
+    let cluster_id = cluster(&router, "unidentified").await;
+
+    for (case, body) in rows {
+        let (status, refusal) = create_script(&router, &cluster_id, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {refusal}"
+        );
+        assert_eq!(
+            error_code(status, &refusal),
+            "BadRequestException",
+            "case {case:?}: expected BadRequestException, got {refusal}"
+        );
+        assert_eq!(
+            error_message(&refusal),
+            NODE_ID_NOT_SPECIFIED_MESSAGE,
+            "case {case:?}: expected the fixed wording of that refusal, got {refusal}"
+        );
+        assert!(
+            refusal.get("nodeRegistrationScript").is_none(),
+            "case {case:?}: expected no script to be handed out, got {refusal}"
+        );
+    }
+}
+
+/// Rule 2: the script is issued against the cluster the path names and the node
+/// the request named, and declares exactly the parameters that request carried.
+///
+/// The rows differ along WHICH of the optional members the request carries (none
+/// of them, each on its own, all of them), along the `NodeRole` ([`ROLES`]) and
+/// `NetworkInterfaceMode` ([`INTERFACE_MODES`]) values and along the length of
+/// the interface mapping list — which a re-registration applies none of, because
+/// a node's mappings are recorded by the create that made it.
 #[tokio::test]
 async fn the_script_declares_what_the_request_asked_for() {
     let router = medialive();
     let cluster_id = cluster(&router, "scripted").await;
-    // One live node of the cluster, so the re-registration rows can name a node
-    // the account really holds.
+    // One live node of the cluster: every request names the node its script
+    // re-registers, so the node has to be one the account really holds.
     let node = created(&router, "setup", &cluster_id, json!({ "name": "unit-1" })).await;
     let node = node_id("setup", &node);
 
@@ -153,13 +201,13 @@ async fn the_script_declares_what_the_request_asked_for() {
 
     let rows: Vec<(&str, Value, Expected)> = vec![
         (
-            "no member beyond the cluster",
-            json!({}),
+            "only the node",
+            json!({ "id": node }),
             Expected::default(),
         ),
         (
             "a name pattern naming both variables",
-            json!({ "name": "anywhere-$hn-$ts" }),
+            json!({ "id": node, "name": "anywhere-$hn-$ts" }),
             Expected {
                 name_pattern: Some("anywhere-$hn-$ts".to_string()),
                 ..Expected::default()
@@ -167,7 +215,7 @@ async fn the_script_declares_what_the_request_asked_for() {
         ),
         (
             "the first role",
-            json!({ "role": ROLES[0] }),
+            json!({ "id": node, "role": ROLES[0] }),
             Expected {
                 role: Some(ROLES[0].to_string()),
                 ..Expected::default()
@@ -175,7 +223,7 @@ async fn the_script_declares_what_the_request_asked_for() {
         ),
         (
             "the second role",
-            json!({ "role": ROLES[1] }),
+            json!({ "id": node, "role": ROLES[1] }),
             Expected {
                 role: Some(ROLES[1].to_string()),
                 ..Expected::default()
@@ -183,28 +231,23 @@ async fn the_script_declares_what_the_request_asked_for() {
         ),
         (
             "one interface mapping",
-            json!({ "nodeInterfaceMappings": one_mapping }),
-            Expected {
-                mappings: one_mapping.clone(),
-                ..Expected::default()
-            },
+            json!({ "id": node, "nodeInterfaceMappings": one_mapping }),
+            Expected::default(),
         ),
         (
             "three interface mappings",
-            json!({ "nodeInterfaceMappings": three_mappings }),
-            Expected {
-                mappings: three_mappings.clone(),
-                ..Expected::default()
-            },
+            json!({ "id": node, "nodeInterfaceMappings": three_mappings }),
+            Expected::default(),
         ),
         (
             "an empty interface mapping list",
-            json!({ "nodeInterfaceMappings": [] }),
+            json!({ "id": node, "nodeInterfaceMappings": [] }),
             Expected::default(),
         ),
         (
             "every member at once",
             json!({
+                "id": node,
                 "name": "anywhere-$hn",
                 "role": ROLES[1],
                 "nodeInterfaceMappings": three_mappings,
@@ -212,34 +255,6 @@ async fn the_script_declares_what_the_request_asked_for() {
             Expected {
                 name_pattern: Some("anywhere-$hn".to_string()),
                 role: Some(ROLES[1].to_string()),
-                mappings: three_mappings.clone(),
-                ..Expected::default()
-            },
-        ),
-        (
-            "a re-registration naming only the node",
-            json!({ "id": node }),
-            Expected {
-                node: Some(node.clone()),
-                ..Expected::default()
-            },
-        ),
-        (
-            "a re-registration with a name and a role",
-            json!({ "id": node, "name": "anywhere-$ts", "role": ROLES[0] }),
-            Expected {
-                node: Some(node.clone()),
-                name_pattern: Some("anywhere-$ts".to_string()),
-                role: Some(ROLES[0].to_string()),
-                ..Expected::default()
-            },
-        ),
-        (
-            "a re-registration carrying interface mappings",
-            json!({ "id": node, "nodeInterfaceMappings": one_mapping }),
-            Expected {
-                node: Some(node.clone()),
-                ..Expected::default()
             },
         ),
     ];
@@ -276,65 +291,30 @@ async fn the_script_declares_what_the_request_asked_for() {
             "case {case:?}: expected the role the request carried, got {script:?}"
         );
 
-        // The mappings are the create's argument, so they are part of a script
-        // that creates a node and left out of a re-registration, which runs no
-        // create.
-        let mappings = declared(&script, "NODE_INTERFACE_MAPPINGS").map(|value| {
-            serde_json::from_str::<Value>(&value).unwrap_or_else(|error| {
-                panic!("case {case:?}: expected a JSON mapping list, got {value:?}: {error}")
-            })
-        });
-        let expected_mappings: Option<Value> = (!expected.mappings.is_empty()).then(|| {
-            Value::Array(
-                expected
-                    .mappings
-                    .iter()
-                    .map(|entry| {
-                        json!({
-                            "LogicalInterfaceName": entry["logicalInterfaceName"],
-                            "NetworkInterfaceMode": entry["networkInterfaceMode"],
-                            "PhysicalInterfaceName": entry["physicalInterfaceName"],
-                        })
-                    })
-                    .collect(),
-            )
-        });
+        // The script re-registers the node the request named: it creates none,
+        // and the interface mappings are the create's argument, so a script that
+        // runs no create carries none of them.
         assert_eq!(
-            mappings, expected_mappings,
-            "case {case:?}: expected the interface mappings the create runs with, got {script:?}"
+            declared(&script, "NODE_ID").as_deref(),
+            Some(node.as_str()),
+            "case {case:?}: expected the script to name the node it re-registers, got {script:?}"
+        );
+        assert!(
+            declared(&script, "NODE_INTERFACE_MAPPINGS").is_none(),
+            "case {case:?}: a re-registration applies no interface mapping, got {script:?}"
+        );
+        assert!(
+            !runs(&script, "create-node"),
+            "case {case:?}: a re-registration creates no node, got {script:?}"
+        );
+        assert_eq!(
+            runs(&script, "update-node \\"),
+            expected.name_pattern.is_some() || expected.role.is_some(),
+            "case {case:?}: expected the settings the request named to be applied, got {script:?}"
         );
 
-        match &expected.node {
-            Some(id) => {
-                assert_eq!(
-                    declared(&script, "NODE_ID").as_deref(),
-                    Some(id.as_str()),
-                    "case {case:?}: expected the script to name the node it re-registers, got {script:?}"
-                );
-                assert!(
-                    !runs(&script, "create-node"),
-                    "case {case:?}: a re-registration creates no node, got {script:?}"
-                );
-                assert_eq!(
-                    runs(&script, "update-node \\"),
-                    expected.name_pattern.is_some() || expected.role.is_some(),
-                    "case {case:?}: expected the settings the request named to be applied, got {script:?}"
-                );
-            }
-            None => {
-                assert!(
-                    declared(&script, "NODE_ID").is_none(),
-                    "case {case:?}: a script for a unit with no node names none, got {script:?}"
-                );
-                assert!(
-                    runs(&script, "create-node"),
-                    "case {case:?}: expected the script to create the unit's node, got {script:?}"
-                );
-            }
-        }
-
-        // Either shape ends by activating the node, which is what the operation
-        // documents the script does.
+        // Every script ends by activating the node, which is what the operation
+        // documents it does.
         assert!(
             runs(&script, "update-node-state") && script.contains("--state ACTIVE"),
             "case {case:?}: expected the script to activate the node, got {script:?}"
@@ -342,15 +322,16 @@ async fn the_script_declares_what_the_request_asked_for() {
     }
 }
 
-/// Rule 2: issuing a script creates no node — one script registers every
-/// hardware unit of the cluster, so the nodes appear only when it is run.
+/// Rule 3: issuing a script registers no further node — the cluster holds
+/// exactly the nodes its creates put there, so the script changes nothing until
+/// it is run.
 ///
-/// The rows differ along what the request carries, including the members a
-/// create would need, so none of them is what makes a node.
+/// The rows differ along what the request carries beside the node, including the
+/// members a create would need, so none of them is what makes a node.
 #[tokio::test]
 async fn issuing_a_script_creates_no_node() {
     let rows: [(&str, Value); 4] = [
-        ("no member beyond the cluster", json!({})),
+        ("only the node", json!({})),
         (
             "a name pattern and a role",
             json!({ "name": "anywhere-$hn", "role": ROLES[0] }),
@@ -365,9 +346,12 @@ async fn issuing_a_script_creates_no_node() {
         ),
     ];
 
-    for (case, body) in rows {
+    for (case, mut body) in rows {
         let router = medialive();
-        let cluster_id = cluster(&router, "empty-cluster").await;
+        let cluster_id = cluster(&router, "one-node-cluster").await;
+        let node = created(&router, case, &cluster_id, json!({ "name": "unit-1" })).await;
+        let node = node_id(case, &node);
+        body["id"] = json!(node);
 
         let _ = issued(&router, case, &cluster_id, body).await;
 
@@ -376,14 +360,19 @@ async fn issuing_a_script_creates_no_node() {
             status, 200,
             "case {case:?}: ListNodes: expected 200, got {status}: {listed}"
         );
-        assert!(
-            summaries(case, &listed).is_empty(),
-            "case {case:?}: expected the cluster to hold no node, got {listed}"
+        let reported: Vec<String> = summaries(case, &listed)
+            .iter()
+            .map(|summary| summary["id"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            reported,
+            vec![node.clone()],
+            "case {case:?}: expected the cluster to hold only the node it was given, got {listed}"
         );
     }
 }
 
-/// Rule 3: every value the script carries is one shell word, so what it declares
+/// Rule 4: every value the script carries is one shell word, so what it declares
 /// reads back exactly as the request spelled it.
 ///
 /// The rows are the characters a shell gives meaning to — quotes, a command
@@ -407,10 +396,18 @@ async fn every_value_the_script_carries_is_one_shell_word() {
 
     let router = medialive();
     let cluster_id = cluster(&router, "quoting").await;
+    let node = created(&router, "setup", &cluster_id, json!({ "name": "unit-1" })).await;
+    let node = node_id("setup", &node);
 
     for name in names {
         let case = format!("name {name:?}");
-        let script = issued(&router, &case, &cluster_id, json!({ "name": name })).await;
+        let script = issued(
+            &router,
+            &case,
+            &cluster_id,
+            json!({ "id": node, "name": name }),
+        )
+        .await;
         assert_eq!(
             declared(&script, "NODE_NAME_PATTERN").as_deref(),
             Some(name),
@@ -427,7 +424,7 @@ async fn every_value_the_script_carries_is_one_shell_word() {
     }
 }
 
-/// Rule 4: a retried request answers with the script the first attempt issued,
+/// Rule 5: a retried request answers with the script the first attempt issued,
 /// and a request carrying another token — or none — is a new script.
 ///
 /// The rows differ along what the second request carries: the same token with the
@@ -466,24 +463,29 @@ async fn a_retried_request_answers_with_the_script_it_issued() {
         ),
     ];
 
-    for (case, second_body, same_script) in rows {
+    for (case, mut second_body, same_script) in rows {
         let router = medialive();
         let cluster_id = cluster(&router, "retried").await;
         let elsewhere = cluster(&router, "retried-elsewhere").await;
+        let here = created(&router, case, &cluster_id, json!({ "name": "unit-1" })).await;
+        let here = node_id(case, &here);
+        let there = created(&router, case, &elsewhere, json!({ "name": "unit-1" })).await;
+        let there = node_id(case, &there);
 
         let first = issued(
             &router,
             case,
             &cluster_id,
-            json!({ "requestId": "token-1", "name": "anywhere-$hn" }),
+            json!({ "id": here, "requestId": "token-1", "name": "anywhere-$hn" }),
         )
         .await;
 
-        let on_cluster = if case == "the same token on another cluster" {
-            &elsewhere
+        let (on_cluster, names_node) = if case == "the same token on another cluster" {
+            (&elsewhere, &there)
         } else {
-            &cluster_id
+            (&cluster_id, &here)
         };
+        second_body["id"] = json!(names_node);
         let second = issued(&router, case, on_cluster, second_body).await;
 
         if same_script {
@@ -510,7 +512,7 @@ async fn a_retried_request_answers_with_the_script_it_issued() {
     }
 }
 
-/// Rule 5: a script registers nodes in a cluster the account holds, for a node
+/// Rule 6: a script registers nodes in a cluster the account holds, for a node
 /// the cluster still holds, out of a request that is within bounds — so a request
 /// that satisfies none of those is refused with `BadRequestException` (400, the
 /// client error this operation models; it declares no `NotFoundException`) and
@@ -557,7 +559,7 @@ async fn a_request_it_cannot_serve_is_refused() {
         let (addressed, body, expected_message) = match row {
             Row::UnknownCluster => (
                 unknown.to_string(),
-                json!({}),
+                json!({ "id": node }),
                 format!(
                     "Cluster {} not found",
                     crate::anywhere_resource_identity::cluster_arn(unknown)
@@ -600,7 +602,7 @@ async fn a_request_it_cannot_serve_is_refused() {
                 let count = mappings.len();
                 (
                     cluster_id.clone(),
-                    json!({ "nodeInterfaceMappings": mappings }),
+                    json!({ "id": node, "nodeInterfaceMappings": mappings }),
                     format!(
                         "nodeInterfaceMappings carries {count} mappings; \
                          at most {MAX_NODE_INTERFACE_MAPPINGS} are accepted"
@@ -640,24 +642,27 @@ async fn a_request_it_cannot_serve_is_refused() {
             "case {case:?}: expected no script on a refusal, got {refusal}"
         );
 
-        // The refused request left the node it named exactly as it was, and the
-        // cluster still issues scripts.
+        // The refused request left the node it named exactly as it was.
         let after = described(&router, case, &cluster_id, &node).await;
         assert_eq!(
             after["id"].as_str(),
             Some(node.as_str()),
             "case {case:?}: expected the node to be readable as it was, got {after}"
         );
-        let script = issued(&router, case, &cluster_id, json!({})).await;
-        assert_eq!(
-            declared(&script, "CLUSTER_ID").as_deref(),
-            Some(cluster_id.as_str()),
-            "case {case:?}: expected the cluster to go on issuing scripts, got {script:?}"
-        );
+        // And the cluster still issues scripts, for a node of its own that is
+        // still live — which the deregistered rows no longer have.
+        if row != Row::Deregistering && row != Row::Deregistered {
+            let script = issued(&router, case, &cluster_id, json!({ "id": node })).await;
+            assert_eq!(
+                declared(&script, "CLUSTER_ID").as_deref(),
+                Some(cluster_id.as_str()),
+                "case {case:?}: expected the cluster to go on issuing scripts, got {script:?}"
+            );
+        }
     }
 }
 
-/// Rule 1 and 5 together, on the one row the issue's own call is: a
+/// Rules 2 and 6 together, on the one row the issue's own call is: a
 /// re-registration script names the node `DescribeNode` reports, and once that
 /// node's deregistration has been accepted no script is issued for it.
 #[tokio::test]

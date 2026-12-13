@@ -14,14 +14,13 @@
 //! This suite is the COMPLEMENT of
 //! `shared_token_replay_parent_liveness_rule::a_registration_script_retry_for_a_resource_whose_delete_was_accepted_is_refused`,
 //! which pins the refusing half of that rule for each of the two resources a
-//! script is issued for (the cluster it registers nodes in, and the node a
-//! re-registration script names) over both halves of their delete lifecycles. No
+//! script is issued for (the cluster it registers nodes in, and the node the
+//! request names) over both halves of their delete lifecycles. No
 //! row is repeated here. What these rows pin is the rule's SCOPE: the resolution
 //! must not be WIDENED either, so a delete accepted elsewhere in the account —
 //! another cluster, a node no script here was issued for — cannot quietly void a
-//! token, and the one boundary row the sibling suite cannot carry (both the
-//! cluster and the node the script was issued for gone at once) names the
-//! cluster, which is the resolution the write itself performs first.
+//! token; the one row that does take away what the script was issued for names
+//! the cluster, which is the resolution the write itself performs first.
 //!
 //! Every test drives the service the way a client does, through
 //! `MultiServiceRouter::dispatch` with real HTTP requests, so what is asserted is
@@ -39,17 +38,6 @@ use crate::shared_token_replay_parent_liveness_rule::{
 };
 use crate::wire::medialive;
 
-/// What the script the row's token spent was issued FOR.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Script {
-    /// A script for hardware units that have no node yet: it is issued for the
-    /// cluster alone.
-    ForTheCluster,
-    /// A re-registration script, which the request's `Id` member makes: it is
-    /// issued for the cluster AND for one node of it.
-    ReRegisteringANode,
-}
-
 /// Whose delete the account has accepted before the row's retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Deleted {
@@ -62,7 +50,7 @@ enum Deleted {
     AnotherNodeOfThisCluster,
     /// A node of the other cluster.
     ANodeOfAnotherCluster,
-    /// Both resources the re-registration script was issued for: its node, and
+    /// Both resources the script was issued for: its node, and
     /// then the cluster the node's deregistration leaves idle enough to delete.
     TheClusterAndItsNode,
 }
@@ -77,8 +65,8 @@ enum Outcome {
 }
 
 /// Rule: the replay a spent `RequestId` answers with is resolved against the
-/// cluster the script registers nodes in and, for a re-registration, the node it
-/// names — the same resolutions the write itself performs — and against NOTHING
+/// cluster the script registers nodes in and the node the request names — the
+/// same resolutions the write itself performs — and against NOTHING
 /// ELSE. A retry sent after a delete accepted elsewhere in the account still
 /// answers with the script it issued; one sent once the delete of what the script
 /// was issued for has been accepted is refused with the modelled 400
@@ -87,87 +75,67 @@ enum Outcome {
 ///
 /// The rows differ along what the rule generalises over: WHOSE delete the account
 /// accepted (nobody's, another cluster's, a node of this cluster, a node of the
-/// other cluster, both resources the script was issued for), which of the two
-/// shapes the script has (issued for the cluster alone, or for a node of it as
-/// well), and which half of the delete lifecycle the retry lands in (the
-/// transient window, or the terminal state the clock settles into).
+/// other cluster, both resources the script was issued for) and which half of the
+/// delete lifecycle the retry lands in (the transient window, or the terminal
+/// state the clock settles into).
 #[tokio::test]
 async fn a_spent_token_is_resolved_against_what_its_script_was_issued_for_and_nothing_else() {
-    // (case, what the script was issued for, whose delete was accepted, whether
-    //  the clock settles that delete, what the retry must be answered with)
-    let rows: [(&str, Script, Deleted, bool, Outcome); 8] = [
+    // (case, whose delete was accepted, whether the clock settles that delete,
+    //  what the retry must be answered with)
+    let rows: [(&str, Deleted, bool, Outcome); 7] = [
         (
-            "no delete at all, a script issued for the cluster",
-            Script::ForTheCluster,
-            Deleted::Nothing,
-            false,
-            Outcome::TheScriptItIssued,
-        ),
-        (
-            "no delete at all, a re-registration script",
-            Script::ReRegisteringANode,
+            "no delete at all",
             Deleted::Nothing,
             false,
             Outcome::TheScriptItIssued,
         ),
         (
             "another cluster of the account, inside its deleting window",
-            Script::ForTheCluster,
             Deleted::AnotherClusterOfTheAccount,
             false,
             Outcome::TheScriptItIssued,
         ),
         (
             "another cluster of the account, once its delete settled",
-            Script::ReRegisteringANode,
             Deleted::AnotherClusterOfTheAccount,
             true,
             Outcome::TheScriptItIssued,
         ),
         (
             "a node of this cluster the script was not issued for, inside its window",
-            Script::ForTheCluster,
             Deleted::AnotherNodeOfThisCluster,
             false,
             Outcome::TheScriptItIssued,
         ),
         (
-            "a node of this cluster the re-registration does not name, once settled",
-            Script::ReRegisteringANode,
+            "a node of this cluster the script does not name, once settled",
             Deleted::AnotherNodeOfThisCluster,
             true,
             Outcome::TheScriptItIssued,
         ),
         (
             "a node of the other cluster, once its deregistration settled",
-            Script::ReRegisteringANode,
             Deleted::ANodeOfAnotherCluster,
             true,
             Outcome::TheScriptItIssued,
         ),
         (
             "both the cluster and the node the script re-registers",
-            Script::ReRegisteringANode,
             Deleted::TheClusterAndItsNode,
             false,
             Outcome::RefusedForTheCluster,
         ),
     ];
 
-    for (case, script, deleted, wait, outcome) in rows {
+    for (case, deleted, wait, outcome) in rows {
         let router = medialive();
         let cluster_id = cluster(&router, "scoped").await;
         let elsewhere = cluster(&router, "scoped-elsewhere").await;
 
-        // The node a re-registration script is issued for, which only the rows
-        // that ask for one create.
-        let own_node = match script {
-            Script::ReRegisteringANode => {
-                let node =
-                    created_node(&router, case, &cluster_id, json!({ "name": "unit-own" })).await;
-                Some(node_id(case, &node))
-            }
-            Script::ForTheCluster => None,
+        // The node the script is issued for: every request names one.
+        let own_node = {
+            let node = created_node(&router, case, &cluster_id, json!({ "name": "unit-own" })).await;
+            node_id(case, &node)
         };
         // The node a row takes away without touching what the script was issued
         // for: either another node of this cluster, or one of the other cluster.
@@ -188,9 +156,8 @@ async fn a_spent_token_is_resolved_against_what_its_script_was_issued_for_and_no
             | Deleted::TheClusterAndItsNode => None,
         };
 
-        let body = |token: &str| match own_node.as_deref() {
-            Some(node) => json!({ "requestId": token, "id": node, "name": "anywhere-$hn" }),
-            None => json!({ "requestId": token, "name": "anywhere-$hn" }),
+        let body = |token: &str| {
+            json!({ "requestId": token, "id": own_node, "name": "anywhere-$hn" })
         };
 
         // The script the row's token spends.
@@ -213,9 +180,7 @@ async fn a_spent_token_is_resolved_against_what_its_script_was_issued_for_and_no
                 );
             }
             Deleted::TheClusterAndItsNode => {
-                let node = own_node
-                    .as_deref()
-                    .unwrap_or_else(|| panic!("case {case:?}: the row re-registers a node"));
+                let node = own_node.as_str();
                 let (status, deleting) = delete_node(&router, &cluster_id, node).await;
                 assert_eq!(
                     status, 202,

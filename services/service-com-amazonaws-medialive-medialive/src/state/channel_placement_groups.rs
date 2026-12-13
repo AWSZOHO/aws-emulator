@@ -780,6 +780,24 @@ impl ComAmazonawsMedialiveMedialiveState {
             .collect()
     }
 
+    /// The tag map the group `id` carries in `cluster_id`, as every response
+    /// that reports the group echoes it.
+    ///
+    /// The map the create stored and the tag operations have changed since —
+    /// there is one copy of it, on the record — so what a group's own response
+    /// reports and what `ListTagsForResource` reports cannot differ. A group
+    /// this cluster does not hold carries none, which is the empty map rather
+    /// than a missing one: the responses carry the member whatever is in it.
+    pub fn channel_placement_group_tags(
+        &self,
+        cluster_id: &str,
+        id: &str,
+    ) -> HashMap<String, String> {
+        self.channel_placement_group(cluster_id, id)
+            .map(|group| group.tags.clone())
+            .unwrap_or_default()
+    }
+
     /// The full description of the group `id` names in `cluster_id`, or `None`
     /// when that cluster holds no group with that id.
     ///
@@ -927,6 +945,13 @@ fn channel_placement_group_token_key(cluster_id: &str, token: &str) -> String {
 /// One macro rather than a hand-written copy of the same seven-member move per
 /// operation, so a create, an update, the listing and the read that follows any
 /// of them cannot report the same stored group differently.
+///
+/// The second form is the one the FLAT outputs take: AWS answers each of them
+/// with the group's `Tags` beside those seven members, which the listing's own
+/// summary shape does not carry, so the map is handed in from the stored record
+/// the same read resolved
+/// ([`ComAmazonawsMedialiveMedialiveState::channel_placement_group_tags`]) —
+/// empty for a group with no tags.
 macro_rules! channel_placement_group_output {
     ($out:ident, $group:expr) => {{
         let group: $crate::state::ChannelPlacementGroupDescription = $group;
@@ -938,6 +963,19 @@ macro_rules! channel_placement_group_output {
             name: group.name,
             nodes: group.nodes,
             state: group.state,
+        }
+    }};
+    ($out:ident, $group:expr, $tags:expr) => {{
+        let group: $crate::state::ChannelPlacementGroupDescription = $group;
+        $out {
+            arn: group.arn,
+            channels: group.channels,
+            cluster_id: group.cluster_id,
+            id: group.id,
+            name: group.name,
+            nodes: group.nodes,
+            state: group.state,
+            tags: Some($tags),
         }
     }};
 }

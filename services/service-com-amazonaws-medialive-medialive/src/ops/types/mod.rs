@@ -15,6 +15,11 @@
 //! ambiguous inside `ops` (`E0659`).
 
 pub mod accept_input_device_transfer_types;
+// NOT generated: the MediaLive Anywhere resource outputs, declared against the
+// overlay model beside the snapshot because AWS answers each of them with a
+// `tags` member the snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
+pub mod anywhere_resource_types;
 pub mod batch_delete_types;
 pub mod batch_start_types;
 pub mod batch_stop_types;
@@ -142,6 +147,8 @@ pub mod update_sdi_source_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use accept_input_device_transfer_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use anywhere_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_delete_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

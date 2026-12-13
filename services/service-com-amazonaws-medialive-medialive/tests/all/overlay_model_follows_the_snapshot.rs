@@ -22,8 +22,8 @@
 //! of the closure codegen reads, and the type the overlay renders.
 //!
 //! The rows span the overlay's shapes rather than one of them: every shape it
-//! declares, which is one structure, three enums, a map, a list and a string —
-//! one row per shape kind the overlay can carry.
+//! declares, which is thirteen structures it shadows, the enums, maps, lists and
+//! strings their members target — one row per shape kind the overlay can carry.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,10 +42,44 @@ const OVERLAY: &str = include_str!("../../smithy-model/local-additions.json");
 const JSON_NAME: &str = "smithy.api#jsonName";
 const ENUM_VALUE: &str = "smithy.api#enumValue";
 
-/// The shape id the overlay shadows, and the members it adds to the snapshot's
-/// own list (see `smithy-model/LOCAL-ADDITIONS.md`).
+/// The shape ids the overlay shadows, each with the members it adds to the
+/// snapshot's own list (see `smithy-model/LOCAL-ADDITIONS.md`).
+///
+/// Thirteen rows: the `SdiSource` the recorded wire carries a tag set on, and
+/// the twelve per-operation MediaLive Anywhere resource responses — the create,
+/// describe, update and delete of a Network, a Cluster and a
+/// ChannelPlacementGroup — which carry one too. Every other shape the overlay
+/// declares is a plain restatement and may add nothing.
+const SHADOWED_SHAPES: [(&str, &[&str]); 13] = [
+    ("com.amazonaws.medialive#SdiSource", &["Tags"]),
+    ("com.amazonaws.medialive#CreateNetworkResponse", &["Tags"]),
+    ("com.amazonaws.medialive#DescribeNetworkResponse", &["Tags"]),
+    ("com.amazonaws.medialive#UpdateNetworkResponse", &["Tags"]),
+    ("com.amazonaws.medialive#DeleteNetworkResponse", &["Tags"]),
+    ("com.amazonaws.medialive#CreateClusterResponse", &["Tags"]),
+    ("com.amazonaws.medialive#DescribeClusterResponse", &["Tags"]),
+    ("com.amazonaws.medialive#UpdateClusterResponse", &["Tags"]),
+    ("com.amazonaws.medialive#DeleteClusterResponse", &["Tags"]),
+    (
+        "com.amazonaws.medialive#CreateChannelPlacementGroupResponse",
+        &["Tags"],
+    ),
+    (
+        "com.amazonaws.medialive#DescribeChannelPlacementGroupResponse",
+        &["Tags"],
+    ),
+    (
+        "com.amazonaws.medialive#UpdateChannelPlacementGroupResponse",
+        &["Tags"],
+    ),
+    (
+        "com.amazonaws.medialive#DeleteChannelPlacementGroupResponse",
+        &["Tags"],
+    ),
+];
+
+/// The shape the SDI-source half of this suite pins the rendered type of.
 const SHADOWED_SHAPE: &str = "com.amazonaws.medialive#SdiSource";
-const ADDED_MEMBERS: [&str; 1] = ["Tags"];
 
 /// The Smithy unit shape, which an enum member targets and no model file of a
 /// service declares.
@@ -171,11 +205,11 @@ fn the_overlay_restates_every_snapshot_shape_it_copies() {
             .filter(|slot| !expected.contains_key(*slot))
             .map(String::as_str)
             .collect();
-        let allowed: Vec<&str> = if id == SHADOWED_SHAPE {
-            ADDED_MEMBERS.to_vec()
-        } else {
-            Vec::new()
-        };
+        let allowed: Vec<&str> = SHADOWED_SHAPES
+            .iter()
+            .find(|(shadowed, _)| shadowed == id)
+            .map(|(_, members)| members.to_vec())
+            .unwrap_or_default();
         assert_eq!(
             added, allowed,
             "case {id:?}: expected the overlay to add only what the snapshot does not declare, \

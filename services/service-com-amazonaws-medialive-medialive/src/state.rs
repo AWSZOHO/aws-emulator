@@ -446,6 +446,7 @@ pub mod node_registration_scripts;
 pub use node_registration_scripts::{
     NewNodeRegistrationScript, NodeRegistrationScriptRecord, NodeRegistrationScriptRefusal,
     MAX_NODE_REGISTRATION_SCRIPTS, MAX_NODE_REGISTRATION_SCRIPT_TOKENS,
+    NODE_ID_NOT_SPECIFIED_MESSAGE,
 };
 
 
@@ -520,8 +521,9 @@ pub use clusters::{
     described_cluster_network_settings, mapped_network_member,
     too_many_cluster_interface_mappings_message, ClusterAlertRecord, ClusterChanges,
     ClusterDeleteRefusal, ClusterRecord, ClusterRefusal, ClusterUpdateRefusal, NewCluster,
-    CLUSTER_ALERT_FILTERS, CLUSTER_ALERT_FILTER_ALL, MAX_CLUSTERS, MAX_CLUSTER_ALERTS,
-    MAX_CLUSTER_INTERFACE_MAPPINGS, MAX_CLUSTER_TOKENS,
+    CLUSTER_ALERT_FILTERS, CLUSTER_ALERT_FILTER_ALL,
+    CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE, MAX_CLUSTERS, MAX_CLUSTER_ALERTS,
+    MAX_CLUSTER_INTERFACE_MAPPINGS, MAX_CLUSTER_TOKENS, ON_PREMISES_CLUSTER_TYPE,
 };
 
 pub(crate) use clusters::cluster_description_output;
@@ -618,20 +620,18 @@ pub mod sdi_source_state {
 /// Only the states a network of this store reaches are named here. Nothing is
 /// provisioned for a MediaLive Anywhere network, so a created or just-changed
 /// network is SETTLED when the call that wrote it returns and reads `IDLE` — the
-/// state a caller waits for before deleting one — whatever is attached to it: a
-/// network a cluster maps one of its interfaces onto reads `IDLE` just the same
-/// (recorded behaviour), and what is attached is reported by that network's
-/// `AssociatedClusterIds` and is what `DeleteNetwork` refuses a delete on.
-/// Deleting one IS asynchronous — the model answers `DeleteNetwork` with `202
-/// Accepted` — so an accepted delete is the transient `DELETING` until the clock
-/// makes it due and the terminal `DELETED` the record then keeps
-/// ([`begin_delete_network`]). The two `*_FAILED` states belong to failures this
-/// emulator does not inject, and nothing claims `IN_USE` or the provisioning
-/// states `CREATING`, `UPDATING` and `ACTIVE` for a resource that is provisioned
-/// nothing.
+/// state a caller waits for before deleting one — whatever holds it: a network a
+/// cluster maps one of its interfaces onto reads `IDLE` just the same (recorded
+/// behaviour), and what holds it is what `DeleteNetwork` refuses a delete on.
+/// Deleting one is COMPLETE as of the call that asks for it — there is nothing
+/// to tear down — so the terminal `DELETED` is what that call reports and what
+/// the record keeps
+/// ([`ComAmazonawsMedialiveMedialiveState::delete_network`]). The two `*_FAILED`
+/// states belong to failures this emulator does not inject, and nothing claims
+/// `DELETING`, `IN_USE` or the provisioning states `CREATING`, `UPDATING` and
+/// `ACTIVE` for a resource that is provisioned nothing.
 pub mod network_state {
     pub const IDLE: &str = "IDLE";
-    pub const DELETING: &str = "DELETING";
     pub const DELETED: &str = "DELETED";
 }
 
@@ -1999,8 +1999,14 @@ impl IdempotencyTokens {
 /// operation, so the operations that report a network cannot drift from each
 /// other. `DescribeNetworkSummary` is the shape a LISTING reports, which makes
 /// the listed summary and the described network one projection rather than two.
+///
+/// The `Tags` the flat outputs carry beside those seven are handed in: they are
+/// not a member of the summary the listing reports, so they come from the stored
+/// record the same read resolved
+/// ([`ComAmazonawsMedialiveMedialiveState::network_tags`]), and every response
+/// that reports a network carries the map — empty for a network with no tags.
 macro_rules! network_description_output {
-    ($out:ident, $network:expr) => {{
+    ($out:ident, $network:expr, $tags:expr) => {{
         let network: $crate::ops::types::DescribeNetworkSummary = $network;
         $out {
             arn: network.arn,
@@ -2010,6 +2016,7 @@ macro_rules! network_description_output {
             name: network.name,
             routes: network.routes,
             state: network.state,
+            tags: Some($tags),
         }
     }};
 }
@@ -2329,20 +2336,6 @@ impl ComAmazonawsMedialiveMedialiveState {
         }
         for signal_map in self.signal_maps.values_mut() {
             signal_map.settle(now);
-        }
-        // Collected and forgotten on the same terms as the channel tokens
-        // above: only a network that settles into `DELETED` on THIS call is
-        // collected, and a token never outlives the network it minted, so a
-        // retried create mints a new network rather than answering with a
-        // deleted one.
-        let mut deleted_networks: Vec<String> = Vec::new();
-        for (id, network) in &mut self.networks {
-            if network.settle(now) {
-                deleted_networks.push(id.clone());
-            }
-        }
-        for id in deleted_networks {
-            self.network_tokens.forget(&id);
         }
         self.settle_multiplexes(now);
         self.settle_input_devices(now);

@@ -372,7 +372,11 @@ async fn an_anywhere_refusal_names_its_resource_by_arn() {
             case: "CreateNodeRegistrationScript for a cluster the service never minted".to_string(),
             method: "POST",
             uri: format!("/prod/clusters/{UNMINTED_ID}/nodeRegistrationScript"),
-            body: Some(json!({ "name": "script-of-no-cluster" })),
+            // The node the script is for is NAMED: a request that names none is
+            // refused before the cluster is resolved at all (see
+            // `crate::node_registration_script`), and the rule under test here
+            // is how the refusal names the cluster.
+            body: Some(json!({ "id": UNMINTED_ID, "name": "script-of-no-cluster" })),
             expected: bad_request(unknown_cluster),
         },
         Row {
@@ -470,7 +474,10 @@ async fn an_anywhere_refusal_names_its_resource_by_arn() {
             method: "PUT",
             uri: format!("/prod/clusters/{dead_cluster}"),
             body: Some(rename.clone()),
-            expected: bad_request(format!(
+            // The resource is GONE rather than the request malformed, so this
+            // one is the 404 the recorded service answers it with (see
+            // `crate::cluster_update`); the identity it names is the same ARN.
+            expected: not_found(format!(
                 "Cluster {} already deleted",
                 cluster_arn(&dead_cluster)
             )),

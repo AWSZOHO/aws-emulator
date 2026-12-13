@@ -437,8 +437,20 @@ async fn every_listed_cluster_is_the_stored_cluster_describe_reports() {
             status, 200,
             "case {case:?}: expected DescribeCluster to answer 200, got {status}: {described}"
         );
+        // The LISTING's own summary shape carries no `tags` member — the
+        // recorded wire reports a cluster's tag map on the flat per-operation
+        // responses and not in a listing — so the comparison is on every other
+        // member.
+        assert!(
+            summary.get("tags").is_none(),
+            "case {case:?}: a listed summary carries no tags, got {summary}"
+        );
+        let mut described_members = described.clone();
+        if let Some(object) = described_members.as_object_mut() {
+            object.remove("tags");
+        }
         assert_eq!(
-            summary, described,
+            summary, described_members,
             "case {case:?}: expected the listed summary to equal what DescribeCluster reports"
         );
 
@@ -460,8 +472,12 @@ async fn every_listed_cluster_is_the_stored_cluster_describe_reports() {
             settled["state"]
         );
         let (_, described) = describe(&router, &id).await;
+        let mut described_members = described.clone();
+        if let Some(object) = described_members.as_object_mut() {
+            object.remove("tags");
+        }
         assert_eq!(
-            settled, described,
+            settled, described_members,
             "case {case:?}: expected the listed summary to equal what DescribeCluster reports \
              once the creation settled"
         );

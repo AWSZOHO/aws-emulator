@@ -14,18 +14,22 @@
 //! 1. An update writes exactly the members the request CARRIES and leaves every
 //!    other stored member — "Include this parameter only if you want to change
 //!    the current ..." on `Name`, on `NetworkSettings$DefaultRoute` and on
-//!    `NetworkSettings$InterfaceMappings` — and what it answers is what a later
-//!    `DescribeCluster` reports back out of the store.
+//!    `NetworkSettings$InterfaceMappings` — answers HTTP 202, and what it
+//!    answers is what a later `DescribeCluster` reports back out of the store.
 //! 2. A request the service cannot apply is refused with the modelled error for
 //!    its class and NOTHING is written: a `ClusterId` the store holds no cluster
 //!    for is the modelled 400 `BadRequestException` (this operation models no
 //!    404), a `Name` another cluster of the account holds is 409
-//!    `ConflictException`, and a `Name` or an `InterfaceMappings` list outside
-//!    the lengths the store keeps is 400 `BadRequestException`.
+//!    `ConflictException`, a `Name` or an `InterfaceMappings` list outside
+//!    the lengths the store keeps is 400 `BadRequestException`, and an
+//!    `InterfaceMappings` list that would leave an `ON_PREMISES` cluster with no
+//!    interface network mapping is 400 `BadRequestException` with the fixed
+//!    sentence of that class.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
-    MAX_CLUSTER_INTERFACE_MAPPINGS, MAX_RESOURCE_NAME_LEN,
+    CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE, MAX_CLUSTER_INTERFACE_MAPPINGS,
+    MAX_RESOURCE_NAME_LEN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -67,12 +71,14 @@ async fn update(router: &MultiServiceRouter, id: &str, body: Value) -> (u16, Val
 }
 
 /// The cluster an update reports, with the update itself asserted to have
-/// succeeded. `200 OK` is the status the model declares for it.
+/// succeeded. `202 Accepted` is the status the recorded service answers an
+/// accepted cluster update with: the update is asynchronous, so the caller is
+/// told it was accepted rather than done.
 async fn updated(router: &MultiServiceRouter, case: &str, id: &str, body: Value) -> Value {
     let (status, cluster) = update(router, id, body).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: UpdateCluster: expected 200, got {status}: {cluster}"
+        status, 202,
+        "case {case:?}: UpdateCluster: expected 202, got {status}: {cluster}"
     );
     cluster
 }
@@ -120,6 +126,25 @@ fn role_arn() -> String {
     format!("arn:aws:iam::{ACCOUNT}:role/MediaLiveAnywhere")
 }
 
+/// A `CreateCluster` body for a cluster named `name` that is mapped onto a
+/// network of this account.
+///
+/// A cluster of type `ON_PREMISES` keeps at least one interface network mapping
+/// (see [`an_update_keeps_an_on_premises_cluster_mapped`]), so a row whose rule
+/// is about something else — a name's uniqueness, a name's length — starts from
+/// a cluster that has one.
+async fn mapped_cluster_body(router: &MultiServiceRouter, name: &str) -> Value {
+    resolved_network_ids(
+        router,
+        json!({
+            "name": name,
+            "clusterType": ON_PREMISES,
+            "networkSettings": { "interfaceMappings": mappings(1) },
+        }),
+    )
+    .await
+}
+
 /// One row of the update table: the case, the `networkSettings` the cluster is
 /// created with, the update's request body, and the `name` and `networkSettings`
 /// expected afterwards.
@@ -160,11 +185,14 @@ async fn an_update_writes_the_members_it_carries() {
             json!({ "defaultRoute": "net-1", "interfaceMappings": mappings(3) }),
         ),
         (
-            "the mapping list emptied",
+            // An `ON_PREMISES` cluster keeps at least one interface mapping, so
+            // a shorter list is what an update may ask for — emptying it is
+            // refused (see `an_update_keeps_an_on_premises_cluster_mapped`).
+            "a shorter mapping list",
             json!({ "defaultRoute": "net-1", "interfaceMappings": mappings(2) }),
-            json!({ "networkSettings": { "interfaceMappings": [] } }),
+            json!({ "networkSettings": { "interfaceMappings": mappings(1) } }),
             json!("under-test"),
-            json!({ "defaultRoute": "net-1", "interfaceMappings": [] }),
+            json!({ "defaultRoute": "net-1", "interfaceMappings": mappings(1) }),
         ),
         (
             "both network members at once",
@@ -198,12 +226,16 @@ async fn an_update_writes_the_members_it_carries() {
         (
             // A cluster created without network settings GAINS the members the
             // update names, rather than keeping none: the request asked to be
-            // connected by them.
+            // connected by them. It has to name a mapping, because an
+            // `ON_PREMISES` cluster keeps at least one (see
+            // `an_update_keeps_an_on_premises_cluster_mapped`).
             "network settings where there were none",
             Value::Null,
-            json!({ "networkSettings": { "defaultRoute": "net-9" } }),
+            json!({
+                "networkSettings": { "defaultRoute": "net-9", "interfaceMappings": mappings(1) },
+            }),
             json!("under-test"),
-            json!({ "defaultRoute": "net-9" }),
+            json!({ "defaultRoute": "net-9", "interfaceMappings": mappings(1) }),
         ),
     ];
 
@@ -415,13 +447,13 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
         let holder = create(
             &router,
             case,
-            json!({ "name": "taken", "clusterType": ON_PREMISES }),
+            mapped_cluster_body(&router, "taken").await,
         )
         .await;
         let cluster = create(
             &router,
             case,
-            json!({ "name": "under-test", "clusterType": ON_PREMISES }),
+            mapped_cluster_body(&router, "under-test").await,
         )
         .await;
         let id = id_of(case, &cluster);
@@ -431,7 +463,7 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
 
         if accepted {
             assert_eq!(
-                status, 200,
+                status, 202,
                 "case {case:?}: expected the update to be accepted, got {status}: {body}"
             );
             assert_eq!(
@@ -490,7 +522,7 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
         let cluster = create(
             &router,
             case,
-            json!({ "name": "under-test", "clusterType": ON_PREMISES }),
+            mapped_cluster_body(&router, "under-test").await,
         )
         .await;
         let id = id_of(case, &cluster);
@@ -500,7 +532,7 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
 
         if accepted {
             assert_eq!(
-                status, 200,
+                status, 202,
                 "case {case:?}: expected the update to be accepted, got {status}: {body}"
             );
             let read = described(&router, case, &id).await;
@@ -544,8 +576,8 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
 
     // (case, how many mappings the update asks to store, accepted)
     let mapping_rows: [(&str, usize, bool); 4] = [
-        ("no mapping", 0, true),
         ("one mapping", 1, true),
+        ("two mappings", 2, true),
         ("at the bound", MAX_CLUSTER_INTERFACE_MAPPINGS, true),
         (
             "one past the bound",
@@ -579,7 +611,7 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
 
         if accepted {
             assert_eq!(
-                status, 200,
+                status, 202,
                 "case {case:?}: expected the update to be accepted, got {status}: {body}"
             );
             let read = described(&router, case, &id).await;
@@ -697,5 +729,215 @@ async fn an_update_touches_only_the_cluster_it_names() {
     assert_eq!(
         read_sibling, before_sibling,
         "case {case:?}: expected the sibling cluster to be untouched, got {read_sibling}"
+    );
+}
+
+/// Rule: an `UpdateCluster` addressed to a cluster whose delete this service has
+/// carried out answers 404 `NotFoundException` — the resource is GONE rather
+/// than the request malformed — with the cluster named by its ARN, and writes
+/// nothing.
+///
+/// The rows differ along the PHASE the delete is in (as accepted, and once the
+/// clock has settled it into the terminal state) and along what the refused
+/// update asks for (a rename, new network settings, both), because that is what
+/// the rule generalises over.
+#[tokio::test]
+async fn an_update_on_a_deleted_cluster_is_not_found() {
+    // (case, whether the clock settles the delete, the update's body)
+    let rows: [(&str, bool, Value); 4] = [
+        ("a rename as of the delete", false, json!({ "name": "late" })),
+        (
+            "a rename once the delete settled",
+            true,
+            json!({ "name": "late" }),
+        ),
+        (
+            "network settings once the delete settled",
+            true,
+            json!({ "networkSettings": { "defaultRoute": "net-1" } }),
+        ),
+        (
+            "a rename and network settings at once",
+            true,
+            json!({
+                "name": "late",
+                "networkSettings": { "interfaceMappings": mappings(1) },
+            }),
+        ),
+    ];
+
+    for (case, settle, request) in rows {
+        let router = medialive();
+        let body = resolved_network_ids(
+            &router,
+            json!({
+                "name": "doomed",
+                "clusterType": ON_PREMISES,
+                "networkSettings": { "interfaceMappings": mappings(1) },
+            }),
+        )
+        .await;
+        let cluster = create(&router, case, body).await;
+        let id = id_of(case, &cluster);
+        let arn = cluster["arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a minted ARN, got {cluster}"))
+            .to_string();
+
+        let (status, deleted) = call(&router, "DELETE", &format!("{CLUSTERS}/{id}"), None).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: DeleteCluster: expected 202, got {status}: {deleted}"
+        );
+        if settle {
+            wait_for_the_clock();
+        }
+        let before = described(&router, case, &id).await;
+
+        let request = resolved_network_ids(&router, request).await;
+        let (status, refusal) = update(&router, &id, request).await;
+
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404, got {status}: {refusal}"
+        );
+        assert_eq!(
+            error_code(status, &refusal),
+            "NotFoundException",
+            "case {case:?}: expected NotFoundException, got {refusal}"
+        );
+        // The message names the cluster by its ARN, which is the form a caller
+        // can feed back to IAM or to a cross-service reference.
+        assert_eq!(
+            error_message(&refusal),
+            format!("Cluster {arn} already deleted"),
+            "case {case:?}: expected the refusal to name the cluster's ARN, got {:?}",
+            error_message(&refusal)
+        );
+
+        // Nothing was written: the tombstone reads back exactly as it did.
+        let after = described(&router, case, &id).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: expected the refused update to write nothing, got {after}"
+        );
+    }
+}
+
+/// Rule: a cluster of type `ON_PREMISES` is connected to the account's networks
+/// by its interface mappings, so an update that would leave it with an EMPTY
+/// `InterfaceMappings` list — the list the request carries, or the stored one
+/// when it carries none — is refused with 400 `BadRequestException` carrying the
+/// fixed sentence of that class, and nothing the request named is applied: a
+/// `Name` sent in the same call included.
+///
+/// The rows differ along what the refused request carries beside the empty list
+/// (nothing, a rename, a default route, both) and along how many mappings the
+/// cluster already had, because that is what the rule generalises over: the
+/// refusal is about the list the update would LEAVE the cluster with.
+#[tokio::test]
+async fn an_update_keeps_an_on_premises_cluster_mapped() {
+    // (case, how many mappings the cluster is created with, what the update
+    //  carries beside the empty mapping list)
+    let rows: [(&str, usize, Value); 4] = [
+        ("the empty list alone", 1, json!({})),
+        ("a rename in the same call", 1, json!({ "name": "renamed" })),
+        (
+            "a default route in the same call",
+            2,
+            json!({ "defaultRoute": "net-9" }),
+        ),
+        (
+            "a rename and a default route at once",
+            3,
+            json!({ "name": "renamed", "defaultRoute": "net-9" }),
+        ),
+    ];
+
+    for (case, created_count, carried) in rows {
+        let router = medialive();
+        let body = resolved_network_ids(
+            &router,
+            json!({
+                "name": "under-test",
+                "clusterType": ON_PREMISES,
+                "instanceRoleArn": role_arn(),
+                "networkSettings": {
+                    "defaultRoute": "net-1",
+                    "interfaceMappings": mappings(created_count),
+                },
+            }),
+        )
+        .await;
+        let cluster = create(&router, case, body).await;
+        let id = id_of(case, &cluster);
+        wait_for_the_clock();
+        let before = described(&router, case, &id).await;
+
+        let mut settings = carried.clone();
+        settings["interfaceMappings"] = json!([]);
+        let request = resolved_network_ids(&router, json!({ "networkSettings": settings })).await;
+        let mut request = request;
+        if let Some(name) = carried.get("name") {
+            request["name"] = name.clone();
+        }
+
+        let (status, refusal) = update(&router, &id, request).await;
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {refusal}"
+        );
+        assert_eq!(
+            error_code(status, &refusal),
+            "BadRequestException",
+            "case {case:?}: expected BadRequestException, got {refusal}"
+        );
+        assert_eq!(
+            error_message(&refusal),
+            CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE,
+            "case {case:?}: expected the fixed wording of that refusal, got {:?}",
+            error_message(&refusal)
+        );
+
+        // Nothing was applied: the cluster is exactly what it was, the name the
+        // same call asked to change included.
+        let after = described(&router, case, &id).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: expected the refused update to write nothing, got {after}"
+        );
+    }
+
+    // The same rule from the other side: a cluster that has NO mapping at all is
+    // left with none by an update that does not name one, so even a bare rename
+    // is refused — what the cluster is left with is the list the request carries
+    // or the stored one.
+    let case = "a cluster that never had a mapping, renamed";
+    let router = medialive();
+    let cluster = create(
+        &router,
+        case,
+        json!({ "name": "unmapped", "clusterType": ON_PREMISES }),
+    )
+    .await;
+    let id = id_of(case, &cluster);
+    let before = described(&router, case, &id).await;
+
+    let (status, refusal) = update(&router, &id, json!({ "name": "unmapped-renamed" })).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected 400, got {status}: {refusal}"
+    );
+    assert_eq!(
+        error_message(&refusal),
+        CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE,
+        "case {case:?}: expected the fixed wording of that refusal, got {:?}",
+        error_message(&refusal)
+    );
+    let after = described(&router, case, &id).await;
+    assert_eq!(
+        after, before,
+        "case {case:?}: expected the refused update to write nothing, got {after}"
     );
 }

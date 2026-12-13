@@ -88,6 +88,17 @@ async fn only_listed(router: &MultiServiceRouter, case: &str) -> Value {
     page.remove(0)
 }
 
+/// A network response without the tag map the LISTING's own summary shape does
+/// not carry, so a listed summary can be compared with a flat response member
+/// for member.
+fn without_tags(network: &Value) -> Value {
+    let mut without = network.clone();
+    if let Some(object) = without.as_object_mut() {
+        object.remove("tags");
+    }
+    without
+}
+
 /// One row of the deletion table: the create the row deletes, when the delete is
 /// called and how many times.
 struct Deletion {
@@ -98,24 +109,25 @@ struct Deletion {
     /// A network is provisioned nothing, so it is settled either way — the row
     /// varies the delay to assert exactly that.
     settle_before_delete: bool,
-    /// How many `DeleteNetwork` calls the row makes inside the `DELETING`
-    /// window. A row with more than one asserts the delete is idempotent.
+    /// How many `DeleteNetwork` calls the row makes. A row with more than one
+    /// asserts the delete is idempotent.
     calls: usize,
 }
 
-/// Rule: `DeleteNetwork` accepts the deletion of a stored network — it answers
-/// 202 with that network in `DELETING`, the clock owes it the terminal `DELETED`
-/// it then keeps, and every other member it reports is the stored network read
-/// back, which `DescribeNetwork` and `ListNetworks` go on reporting rather than
-/// losing. A repeated delete is accepted on the same terms: it neither restarts
-/// the clock nor revives the network.
+/// Rule: `DeleteNetwork` deletes a stored network — it answers 202 with that
+/// network in the TERMINAL `DELETED` state, which the record then keeps, and
+/// every other member it reports is the stored network read back, which
+/// `DescribeNetwork` and `ListNetworks` go on reporting rather than losing.
+/// Nothing is provisioned for a network, so there is nothing to tear down and no
+/// transitional state to poll for. A repeated delete is accepted on the same
+/// terms: it changes nothing and revives nothing.
 ///
 /// The rows differ along WHAT the create stored (nothing but a name, no name at
 /// all, pools and routes of several sizes), along WHEN the delete is called
 /// (straight after the create and after the clock has run) and along
 /// HOW MANY deletes are called, because that is what the rule generalises over.
 #[tokio::test]
-async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
+async fn a_deleted_network_reports_the_terminal_deleted_and_stays_readable() {
     let table = [
         Deletion {
             case: "nothing but a name, deleted straight after the create",
@@ -193,9 +205,9 @@ async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
 
         for index in 0..calls {
             let step = format!("delete {index}");
-            // The delete reports the network in the transient state the clock
-            // owes the terminal `DELETED`, and changes nothing else about it.
-            let answered = accepted(&router, case, &id, "DELETING").await;
+            // The delete reports the network in the terminal state as of this
+            // call, and changes nothing else about it.
+            let answered = accepted(&router, case, &id, "DELETED").await;
             configuration_is_unchanged(case, &step, &before, &answered);
 
             // Both readers answer from the one stored record, so each reports
@@ -212,15 +224,15 @@ async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
             );
             assert_eq!(
                 only_listed(&router, case).await,
-                answered,
+                without_tags(&answered),
                 "case {case:?}: {step}: expected the listing to report what the delete did"
             );
         }
 
         wait_for_the_clock();
 
-        // The deletion has come due: the record is still there, in the terminal
-        // state it now keeps, with every other member as it was.
+        // The clock owes a deleted network nothing: the record is still there, in
+        // the terminal state it keeps, with every other member as it was.
         let (status, after) = describe(&router, &id).await;
         assert_eq!(
             status, 200,
@@ -229,13 +241,13 @@ async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
         assert_eq!(
             after["state"],
             json!("DELETED"),
-            "case {case:?}: expected the deletion to have settled, got {:?}",
+            "case {case:?}: expected the network to stay deleted, got {:?}",
             after["state"]
         );
-        configuration_is_unchanged(case, "after the deletion came due", &before, &after);
+        configuration_is_unchanged(case, "once the clock has run", &before, &after);
         assert_eq!(
             only_listed(&router, case).await,
-            after,
+            without_tags(&after),
             "case {case:?}: expected the listing to agree with DescribeNetwork"
         );
 
@@ -251,7 +263,7 @@ async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
         assert_eq!(
             reread["state"],
             json!("DELETED"),
-            "case {case:?}: expected the repeat not to restart the clock, got {:?}",
+            "case {case:?}: expected the repeat to change nothing, got {:?}",
             reread["state"]
         );
     }
@@ -276,10 +288,11 @@ struct Association {
 
 /// Rule: a network is deleted only once nothing is associated with it — "Delete a
 /// Network. The Network must have no resources associated with it" — so a network
-/// something is still attached to is refused with the operation's modelled
-/// `ConflictException` (409) and left exactly as it was, and the association that
-/// decides it is the one every read of the network reports through
-/// `AssociatedClusterIds`.
+/// a cluster's own `NetworkSettings` still hold is refused with the operation's
+/// modelled `ConflictException` (409) and left exactly as it was. That holding is
+/// NOT what a read of the network reports: `AssociatedClusterIds` reports no
+/// cluster whatever maps the network, and the refusal is what tells a caller the
+/// network is still held.
 ///
 /// The rows differ along the COUNT of clusters attached to the network under test
 /// and the FORM of the mapping that attaches them (none at all, one cluster, two
@@ -360,28 +373,28 @@ async fn a_network_an_associated_resource_still_uses_is_not_deleted() {
             status, 200,
             "case {case:?}: expected DescribeNetwork to answer 200, got {status}: {before}"
         );
-        // The association the delete is decided on is the one the read reports.
-        // The STATE is not that association: a network reads `IDLE` whether or
-        // not a cluster maps it, which is why the delete is decided on the
-        // association rather than on the state.
+        // The holding the delete is decided on is NOT reported by the read: the
+        // member is empty whatever maps the network. The STATE is not that
+        // holding either: a network reads `IDLE` whether or not a cluster maps
+        // it, which is why the delete is decided on the cluster's own settings.
         assert_eq!(
             list_member(&before, "associatedClusterIds"),
-            json!(attached),
-            "case {case:?}: expected the clusters mapped onto the network, got {:?}",
+            json!([]),
+            "case {case:?}: expected no associated cluster to be reported, got {:?}",
             before["associatedClusterIds"]
         );
         assert_eq!(
             before["state"],
             json!("IDLE"),
-            "case {case:?}: expected a network with {} associated cluster(s) to still read IDLE, \
+            "case {case:?}: expected a network {} cluster(s) hold to still read IDLE, \
              got {:?}",
             attached.len(),
             before["state"]
         );
 
         if attached.is_empty() {
-            let answered = accepted(&router, case, &id, "DELETING").await;
-            configuration_is_unchanged(case, "an unattached network", &before, &answered);
+            let answered = accepted(&router, case, &id, "DELETED").await;
+            configuration_is_unchanged(case, "an unheld network", &before, &answered);
             continue;
         }
 
@@ -493,20 +506,19 @@ async fn a_delete_of_a_network_id_nothing_minted_is_not_found() {
     );
 }
 
-/// Rule: a network whose delete this service has accepted is on its way out of
-/// the account, so the `Name` it held — "unique in the AWS account" — is free for
-/// the next create, and the `RequestId` that minted it stops answering once the
-/// deletion has come due, while the deleted record itself stays readable under
-/// the name it was created with.
+/// Rule: a deleted network is out of the account, so the `Name` it held —
+/// "unique in the AWS account" — is free for the next create, and the
+/// `RequestId` that minted it stops answering, while the deleted record itself
+/// stays readable under the name it was created with.
 ///
-/// The rows differ along WHEN the name and the token are reused: inside the
-/// transient `DELETING` window and after the terminal `DELETED`, because that is
-/// what the rule generalises over.
+/// The rows differ along WHEN the name and the token are reused: as of the
+/// delete itself and once the clock has run past it, because a network's delete
+/// is complete when the call returns and neither answer may change afterwards.
 #[tokio::test]
 async fn a_deleted_network_releases_the_name_it_held() {
     for (case, settle_after_delete) in [
-        ("inside the DELETING window", false),
-        ("after the terminal DELETED", true),
+        ("as of the delete itself", false),
+        ("once the clock has run", true),
     ] {
         let router = medialive();
         let first = created(
@@ -517,7 +529,7 @@ async fn a_deleted_network_releases_the_name_it_held() {
         .await;
         let first_id = id_of(case, &first);
 
-        accepted(&router, case, &first_id, "DELETING").await;
+        accepted(&router, case, &first_id, "DELETED").await;
         if settle_after_delete {
             wait_for_the_clock();
         }
@@ -546,9 +558,8 @@ async fn a_deleted_network_releases_the_name_it_held() {
             deleted_record["name"]
         );
 
-        // The token's idempotency window is over exactly when the deletion has
-        // come due: before that a retry still answers with the network it
-        // created, and afterwards it mints a new one.
+        // The token's idempotency window is over as of the delete: a token never
+        // outlives the network it minted, so the retry mints a new one.
         let retried = created(
             &router,
             case,
@@ -556,18 +567,10 @@ async fn a_deleted_network_releases_the_name_it_held() {
         )
         .await;
         let retried_id = id_of(case, &retried);
-        if settle_after_delete {
-            assert!(
-                retried_id != first_id && retried_id != second_id,
-                "case {case:?}: expected a retry past the deletion to mint a new network, \
-                 got {retried_id}"
-            );
-        } else {
-            assert_eq!(
-                retried_id, first_id,
-                "case {case:?}: expected a retry inside the window to answer with the network \
-                 the token created"
-            );
-        }
+        assert!(
+            retried_id != first_id && retried_id != second_id,
+            "case {case:?}: expected a retry past the delete to mint a new network, \
+             got {retried_id}"
+        );
     }
 }

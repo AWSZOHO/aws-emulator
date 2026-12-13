@@ -135,6 +135,17 @@ async fn only_listed(router: &MultiServiceRouter, case: &str) -> Value {
     page.remove(0)
 }
 
+/// A cluster response without the tag map the LISTING's own summary shape does
+/// not carry, so a listed summary can be compared with a flat response member
+/// for member.
+fn without_tags(cluster: &Value) -> Value {
+    let mut without = cluster.clone();
+    if let Some(object) = without.as_object_mut() {
+        object.remove("tags");
+    }
+    without
+}
+
 /// Every member a cluster-shaped response carries beside the `State` the
 /// lifecycle owns (`smithy_query(query="operation", operation="DeleteCluster")`).
 const CONFIGURATION: [&str; 7] = [
@@ -300,7 +311,7 @@ async fn a_deleted_cluster_moves_through_deleting_to_the_terminal_deleted() {
             );
             assert_eq!(
                 only_listed(&router, case).await,
-                answered,
+                without_tags(&answered),
                 "case {case:?}: {step}: expected the listing to report what the delete did"
             );
         }
@@ -319,7 +330,7 @@ async fn a_deleted_cluster_moves_through_deleting_to_the_terminal_deleted() {
         configuration_is_unchanged(case, "after the deletion came due", &before, &after);
         assert_eq!(
             only_listed(&router, case).await,
-            after,
+            without_tags(&after),
             "case {case:?}: expected the listing to agree with DescribeCluster"
         );
 
@@ -596,9 +607,11 @@ struct Mutation {
 
 /// Every mutation this rule covers, with the request each sends. The error each
 /// one's model lets it answer a `ClusterId` it cannot write through differs
-/// (`UpdateCluster` and `CreateNode` model no 404 and answer their
-/// `BadRequestException`; `CreateChannelPlacementGroup` answers the 422 it
-/// refuses an unprocessable path with), which is why the row carries it.
+/// (`UpdateCluster` answers the 404 `NotFoundException` the recorded service
+/// answers an update addressed to a deleted cluster with; `CreateNode` models no
+/// 404 and answers its `BadRequestException`; `CreateChannelPlacementGroup`
+/// answers the 422 it refuses an unprocessable path with), which is why the row
+/// carries it.
 const MUTATIONS: &[Mutation] = &[
     Mutation {
         op: "UpdateCluster",
@@ -609,8 +622,8 @@ const MUTATIONS: &[Mutation] = &[
                 Some(json!({ "name": "renamed" })),
             )
         },
-        status: 400,
-        code: "BadRequestException",
+        status: 404,
+        code: "NotFoundException",
     },
     Mutation {
         op: "CreateNode",
@@ -636,7 +649,10 @@ const MUTATIONS: &[Mutation] = &[
             (
                 "POST",
                 format!("/prod/clusters/{id}/nodeRegistrationScript"),
-                Some(json!({})),
+                // The node the script would be for is named, so what the
+                // request is refused on is the cluster rather than the absent
+                // `Id` (`node_registration_script` pins that refusal).
+                Some(json!({ "id": "1000000" })),
             )
         },
         status: 400,
@@ -779,9 +795,9 @@ async fn a_deleted_cluster_takes_no_write_and_releases_its_name() {
 }
 
 /// Rule: a cluster whose delete this service has ACCEPTED is no longer *using*
-/// anything, so it leaves the `AssociatedClusterIds` a network reports and stops
-/// blocking that network's own delete — in the transient `DELETING` step the
-/// clock owes as much as in the terminal `DELETED` state.
+/// anything, so it stops blocking the delete of a network its `InterfaceMappings`
+/// held — in the transient `DELETING` step the clock owes as much as in the
+/// terminal `DELETED` state.
 ///
 /// The rows differ along the PHASE the cluster's accepted delete is in, because
 /// the rule has to hold the same way in both.
@@ -812,17 +828,20 @@ async fn a_cluster_leaves_a_network_once_its_delete_is_accepted() {
         let cluster_id = id_of(case, &cluster);
         wait_for_the_clock();
 
-        // The association the network's own delete is decided on.
-        let (status, described) = crate::networks::describe(&router, &network_id).await;
+        // While the cluster is live its mappings HOLD the network, which is what
+        // the network's own delete is refused on. (The network reports no
+        // associated cluster either way; `networks` pins that.)
+        let (status, refused) = call(
+            &router,
+            "DELETE",
+            &format!("/prod/networks/{network_id}"),
+            None,
+        )
+        .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected DescribeNetwork to answer 200, got {status}: {described}"
-        );
-        assert_eq!(
-            crate::networks::list_member(&described, "associatedClusterIds"),
-            json!([cluster_id.clone()]),
-            "case {case:?}: expected the mapped cluster to be reported, got {:?}",
-            described["associatedClusterIds"]
+            status, 409,
+            "case {case:?}: expected the held network's delete to be refused, got {status}: \
+             {refused}"
         );
 
         accepted(&router, case, &cluster_id, "DELETING").await;
@@ -830,19 +849,8 @@ async fn a_cluster_leaves_a_network_once_its_delete_is_accepted() {
             wait_for_the_clock();
         }
 
-        let (status, described) = crate::networks::describe(&router, &network_id).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected DescribeNetwork to answer 200, got {status}: {described}"
-        );
-        assert_eq!(
-            crate::networks::list_member(&described, "associatedClusterIds"),
-            json!([]),
-            "case {case:?}: expected the cluster whose delete was accepted to be gone, got {:?}",
-            described["associatedClusterIds"]
-        );
-
-        // And the network's own delete follows that association exactly.
+        // And the network's own delete follows the cluster's lifecycle exactly:
+        // the cluster holds nothing once its delete has been accepted.
         let (status, body) = call(
             &router,
             "DELETE",

@@ -21,11 +21,12 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
     MAX_CLUSTER_INTERFACE_MAPPINGS, MAX_LIST_PAGE_SIZE, MAX_NETWORK_CIDR_ENTRIES,
+    NETWORK_IN_USE_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
-use crate::wire::{call, error_code, medialive, ACCOUNT, DEFAULT_REGION};
+use crate::wire::{call, error_code, error_message, medialive, ACCOUNT, DEFAULT_REGION};
 
 /// The collection URI `CreateNetwork` and `ListNetworks` are bound to
 /// (`smithy_query(query="operation", operation="CreateNetwork,ListNetworks")`:
@@ -423,7 +424,10 @@ async fn every_network_member_is_the_stored_network_read_back() {
             network["state"]
         );
 
-        // Both readers report the created network verbatim.
+        // Both readers report the created network verbatim. The LISTING's own
+        // summary shape carries no `tags` member — the recorded wire reports the
+        // tag map on the flat per-operation responses and not in a listing — so
+        // that one member is compared on the readers that do carry it.
         for (reader, read) in [
             ("DescribeNetwork", describe(&router, &id).await),
             ("ListNetworks", list(&router, "").await),
@@ -444,8 +448,18 @@ async fn every_network_member_is_the_stored_network_read_back() {
             } else {
                 body
             };
+            let mut expected = network.clone();
+            if reader == "ListNetworks" {
+                assert!(
+                    reported.get("tags").is_none(),
+                    "case {case:?}: a listed summary carries no tags, got {reported}"
+                );
+                if let Some(object) = expected.as_object_mut() {
+                    object.remove("tags");
+                }
+            }
             assert_eq!(
-                reported, network,
+                reported, expected,
                 "case {case:?}: expected {reader} to report the created network verbatim"
             );
         }
@@ -472,9 +486,14 @@ async fn every_network_member_is_the_stored_network_read_back() {
             "case {case:?}: expected ListNetworks to answer 200, got {status}: {listed}"
         );
         let summary = summaries(case, &listed).remove(0);
+        let mut described_without_tags = described.clone();
+        if let Some(object) = described_without_tags.as_object_mut() {
+            object.remove("tags");
+        }
         assert_eq!(
-            summary, described,
-            "case {case:?}: expected the listed summary to equal what DescribeNetwork reports"
+            summary, described_without_tags,
+            "case {case:?}: expected the listed summary to equal what DescribeNetwork reports \
+             beside the tag map a listing does not carry"
         );
         // And every other member reads back unchanged.
         for member in ["arn", "id", "name", "ipPools", "routes", "associatedClusterIds"] {
@@ -633,22 +652,22 @@ pub(crate) fn cluster_body(name: String, spec: &ClusterSpec, network_ids: &[Stri
     body
 }
 
-/// Rule: a network's `AssociatedClusterIds` is derived from the cluster store on
-/// every read — the clusters one of whose `InterfaceMappings` carries that
-/// network's id as its `NetworkId` ("The ID of the network that you want to
-/// connect to the specified logicalInterfaceName",
-/// `smithy_query(query="shape", shape="InterfaceMapping")`), each reported once —
-/// so it tracks every cluster created after the network and is never a value
-/// recorded at create time.
+/// Rule: a network reports NO cluster in `AssociatedClusterIds` — the recorded
+/// service leaves the member empty even for a network a cluster's
+/// `InterfaceMappings` hold, and refuses that same network's delete as in use —
+/// so what holds a network is reported by that refusal rather than by the
+/// member, which is on the wire holding no cluster.
 ///
 /// The rows differ along the COUNT of clusters and of networks and along the FORM
-/// of the mapping that attaches them: none at all, one cluster on one network,
+/// of the mapping that holds them: none at all, one cluster on one network,
 /// one cluster across every network, two clusters on the same network, a cluster
 /// created without network settings, two interfaces of one cluster mapped onto
 /// one network, an empty mapping list, and a `DefaultRoute` spelled with a
-/// network id — because that is what the rule generalises over.
+/// network id — because that is what the rule generalises over: the member stays
+/// empty for every one of them, and the delete is refused for exactly the
+/// networks a cluster's mappings name.
 #[tokio::test]
-async fn a_networks_associated_clusters_are_the_clusters_mapped_onto_it() {
+async fn a_network_reports_no_associated_cluster_whatever_maps_it() {
     let table = [
         Attachment {
             case: "no cluster at all",
@@ -772,16 +791,12 @@ async fn a_networks_associated_clusters_are_the_clusters_mapped_onto_it() {
         }
 
         for (index, network_id) in network_ids.iter().enumerate() {
-            // What the rule says this network's list must be, read off the
-            // requests rather than off the emulator: the clusters one of whose
-            // mappings named this network, in the order they were created, each
-            // once.
-            let expected: Value = clusters
+            // Whether a cluster's own mappings HOLD this network, read off the
+            // requests rather than off the emulator: that is what the delete is
+            // refused on, while the reported list stays empty either way.
+            let held = clusters
                 .iter()
-                .zip(&cluster_ids)
-                .filter(|(spec, _)| spec.settings && spec.mappings.contains(&index))
-                .map(|(_, id)| json!(id))
-                .collect();
+                .any(|spec| spec.settings && spec.mappings.contains(&index));
 
             let (status, described) = describe(&router, network_id).await;
             assert_eq!(
@@ -790,9 +805,9 @@ async fn a_networks_associated_clusters_are_the_clusters_mapped_onto_it() {
             );
             assert_eq!(
                 list_member(&described, "associatedClusterIds"),
-                expected,
-                "case {case:?}: network {network_id}: expected DescribeNetwork to report \
-                 {expected}, got {:?}",
+                json!([]),
+                "case {case:?}: network {network_id}: expected DescribeNetwork to report no \
+                 associated cluster, got {:?}",
                 described["associatedClusterIds"]
             );
 
@@ -809,19 +824,46 @@ async fn a_networks_associated_clusters_are_the_clusters_mapped_onto_it() {
                 });
             assert_eq!(
                 list_member(&summary, "associatedClusterIds"),
-                expected,
+                json!([]),
                 "case {case:?}: network {network_id}: expected ListNetworks to report the same \
-                 {expected}, got {:?}",
+                 empty list, got {:?}",
                 summary["associatedClusterIds"]
             );
+
+            // What a cluster's mappings DO decide: the delete. A network a
+            // cluster holds is refused with the fixed in-use sentence; one
+            // nothing holds is deleted.
+            let (status, answered) =
+                call(&router, "DELETE", &format!("{NETWORKS}/{network_id}"), None).await;
+            if held {
+                assert_eq!(
+                    status, 409,
+                    "case {case:?}: network {network_id}: expected a held network's delete to be \
+                     refused, got {status}: {answered}"
+                );
+                assert_eq!(
+                    error_message(&answered),
+                    NETWORK_IN_USE_MESSAGE,
+                    "case {case:?}: network {network_id}: expected the fixed in-use wording, got \
+                     {:?}",
+                    error_message(&answered)
+                );
+            } else {
+                assert_eq!(
+                    status, 202,
+                    "case {case:?}: network {network_id}: expected an unheld network's delete to \
+                     be accepted, got {status}: {answered}"
+                );
+            }
         }
     }
 }
 
-/// Rule: `CreateNetwork` reports the SAME derived `AssociatedClusterIds` as the
-/// readers do, because all three answer from the one stored record — which the
+/// Rule: `CreateNetwork` reports the SAME `AssociatedClusterIds` as the readers
+/// do, because all three answer from the one stored record — which the
 /// idempotent retry shows: the retry of a create whose network a cluster has
-/// since been mapped onto reports that cluster.
+/// since been mapped onto reports what a describe of it reports, and that is no
+/// cluster, while the delete of that network is refused as in use.
 #[tokio::test]
 async fn a_retried_create_reports_the_clusters_attached_since() {
     let router = medialive();
@@ -905,8 +947,8 @@ async fn a_retried_create_reports_the_clusters_attached_since() {
     );
     assert_eq!(
         list_member(&retried, "associatedClusterIds"),
-        json!([attached]),
-        "expected CreateNetwork to report the cluster mapped onto this network, got {:?}",
+        json!([]),
+        "expected CreateNetwork to report no associated cluster, got {:?}",
         retried["associatedClusterIds"]
     );
 
@@ -917,18 +959,37 @@ async fn a_retried_create_reports_the_clusters_attached_since() {
     );
     assert_eq!(
         list_member(&described, "associatedClusterIds"),
-        json!([attached]),
+        json!([]),
         "expected DescribeNetwork to agree with the create, got {:?}",
         described["associatedClusterIds"]
+    );
+
+    // The cluster that maps this network is what its delete is refused on, so
+    // the holding IS tracked where the service reports it.
+    let (status, refused) =
+        call(&router, "DELETE", &format!("{NETWORKS}/{network_id}"), None).await;
+    assert_eq!(
+        status, 409,
+        "expected the held network's delete to be refused, got {status}: {refused}"
+    );
+    assert_eq!(
+        error_message(&refused),
+        NETWORK_IN_USE_MESSAGE,
+        "expected the fixed in-use wording, got {:?}",
+        error_message(&refused)
+    );
+    assert!(
+        !attached.is_empty(),
+        "expected the attached cluster to have been created"
     );
 }
 
 /// Rule: the mapping list one cluster carries is bounded by what this emulator
-/// stores (`MAX_CLUSTER_INTERFACE_MAPPINGS`), which is what keeps the network
-/// side's per-read derivation bounded: a cluster at the bound is stored and
-/// attached (once, however many of its interfaces name the same network) and one
-/// past it is refused with `CreateCluster`'s modelled `BadRequestException` (400)
-/// and attaches nothing.
+/// stores (`MAX_CLUSTER_INTERFACE_MAPPINGS`): a cluster at the bound is stored
+/// and holds the network it maps (once, however many of its interfaces name it,
+/// which is what the delete is refused on) and one past the bound is refused
+/// with `CreateCluster`'s modelled `BadRequestException` (400) and holds
+/// nothing.
 ///
 /// The rows are the published bound itself and the first value past it.
 #[tokio::test]
@@ -997,9 +1058,22 @@ async fn a_cluster_maps_at_most_the_mappings_the_store_keeps() {
     );
     assert_eq!(
         list_member(&described, "associatedClusterIds"),
-        json!([at_the_bound]),
-        "expected only the cluster at the bound, reported once, got {:?}",
+        json!([]),
+        "expected the network to report no associated cluster, got {:?}",
         described["associatedClusterIds"]
+    );
+
+    // The cluster stored at the bound holds the network it mapped, which is what
+    // its delete is refused on; the refused create holds nothing.
+    let (status, refused) =
+        call(&router, "DELETE", &format!("{NETWORKS}/{network_id}"), None).await;
+    assert_eq!(
+        status, 409,
+        "expected the network the cluster at the bound maps to be held, got {status}: {refused}"
+    );
+    assert!(
+        !at_the_bound.is_empty(),
+        "expected the cluster at the bound to have been created"
     );
 }
 

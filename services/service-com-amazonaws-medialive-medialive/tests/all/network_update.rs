@@ -342,9 +342,15 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest_alone() {
             answered,
             "case {case:?}: expected DescribeNetwork to report what the update did"
         );
+        // The listing's own summary shape carries no tag map, so the comparison
+        // is on every other member.
+        let mut listed = answered.clone();
+        if let Some(object) = listed.as_object_mut() {
+            object.remove("tags");
+        }
         assert_eq!(
             only_listed(&router, case).await,
-            answered,
+            listed,
             "case {case:?}: expected the listing to report what the update did"
         );
 
