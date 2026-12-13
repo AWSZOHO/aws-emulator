@@ -24,9 +24,12 @@
 //!   EBS snapshots only]", which is the kind that targets volumes;
 //! * `CopyTags` and `Exclusions` — "[Default and MultiAvailabilityZone policies
 //!   only]", against the rest of that set (`CreateInterval`, `RetainInterval`,
-//!   `ExtendDeletion`, `CrossRegionCopyTargets`, and the member that states
-//!   which kind of default policy to create), which names the default policies
-//!   alone.
+//!   `ExtendDeletion` and `CrossRegionCopyTargets`), which names the default
+//!   policies alone — `CrossRegionCopyTargets` naming the class only to send it
+//!   to `CrossRegionCopyConfiguration` instead. The remaining member of the set,
+//!   `PolicyDetails$ResourceType`, carries a paragraph of the class's own ("this
+//!   value is always `VOLUME`"), so it belongs to such a policy too and is
+//!   covered by `multi_availability_zone_resource_type.rs`.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the

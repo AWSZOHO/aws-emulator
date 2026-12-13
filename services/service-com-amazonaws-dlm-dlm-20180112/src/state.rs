@@ -195,6 +195,23 @@ pub const INSTANCE_DEFAULT_POLICY_TYPE: &str = "INSTANCE";
 /// that do not have recent backups, specify `VOLUME`".
 pub const VOLUME_DEFAULT_POLICY_TYPE: &str = "VOLUME";
 
+/// The `ResourceTypeValues` member every MultiAvailabilityZone policy's
+/// configuration states.
+///
+/// `PolicyDetails$ResourceType` carries a paragraph of its own for that class
+/// beside the `[Default policies only]` one — "[MultiAvailabilityZone policies
+/// only] For MultiAvailabilityZone policies, this value is always `VOLUME`"
+/// (`smithy_query(query="doc", shape="PolicyDetails", member="ResourceType")`) —
+/// so the value a policy of the class holds is fixed by the class rather than
+/// chosen by a request, which is also what the class's own documentation says
+/// such a policy does: it "takes a snapshot of each Multi-AZ volume" and
+/// "create[s] EBS snapshots only. They do not create EBS-backed AMIs".
+///
+/// It is the token `ResourceTypeValues` and `DefaultPolicyTypeValues` both spell
+/// the volume-targeting resource type with ([`VOLUME_DEFAULT_POLICY_TYPE`]), the
+/// two enums naming one resource type.
+pub const MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE: &str = VOLUME_DEFAULT_POLICY_TYPE;
+
 /// The `PolicyTypeValues` a DEFAULT policy can manage, in the order
 /// `DefaultPolicyTypeValues` pairs them with: the snapshot management a `VOLUME`
 /// default policy performs and the AMI management an `INSTANCE` one performs.
@@ -1083,8 +1100,12 @@ impl LifecyclePolicyRecord {
     /// A policy of the MultiAvailabilityZone class states ALL of its parameters
     /// at that level — `CreateLifecyclePolicyRequest$PolicyDetails` rules the
     /// structure out for it ([`policy_details_structure_violation`]) — so the
-    /// language and the type such a policy's configuration carries are reported
-    /// from the record too, there being no structure a write stamped them onto.
+    /// language, the type and the resource type such a policy's configuration
+    /// carries are reported from the record too, there being no structure a
+    /// write stamped them onto. The resource type is the one of the three the
+    /// class FIXES rather than stores: "[MultiAvailabilityZone policies only]
+    /// For MultiAvailabilityZone policies, this value is always `VOLUME`"
+    /// ([`Self::resource_type`]).
     /// Nothing else is lost: every other field below is left unset on a custom
     /// record, because a create or an update that states one for a policy that
     /// is not a default policy is refused
@@ -1097,16 +1118,22 @@ impl LifecyclePolicyRecord {
                 // A MultiAvailabilityZone policy states its parameters in the
                 // request body, and `CreateLifecyclePolicyRequest$PolicyDetails`
                 // rules the structure out for it, so the record may hold none at
-                // all. The two members every configuration carries are therefore
-                // reported from the record's own derivations of them — the
-                // language the kind of policy it is is written in and the type it
-                // manages — which is what the summary read reports as well, so
-                // one policy's two reads cannot disagree about either.
+                // all. The three members every configuration of such a policy
+                // carries are therefore reported from the record's own
+                // derivations of them — the language the kind of policy it is is
+                // written in, the type it manages and the resource type its
+                // class fixes ("[MultiAvailabilityZone policies only] For
+                // MultiAvailabilityZone policies, this value is always
+                // `VOLUME`", [`Self::resource_type`]) — the first two of which
+                // the summary read reports as well, so one policy's two reads
+                // cannot disagree about any of them.
                 let language = self.policy_language().to_string();
                 let policy_type = self.policy_type();
+                let resource_type = self.resource_type().map(str::to_string);
                 let reported = details.get_or_insert_with(PolicyDetails::default);
                 reported.policy_language = Some(language);
                 reported.policy_type = Some(policy_type);
+                reported.resource_type = resource_type;
             }
             if self.cross_region_copy_configuration.is_some()
                 || self.exclusions.is_some()
@@ -1130,7 +1157,7 @@ impl LifecyclePolicyRecord {
         // rather than deciding it.
         details.policy_language = Some(self.policy_language().to_string());
         details.policy_type = Some(self.policy_type());
-        details.resource_type = self.default_policy_type.clone();
+        details.resource_type = self.resource_type().map(str::to_string);
         details.create_interval = Some(self.create_interval.unwrap_or(DEFAULT_CREATE_INTERVAL));
         details.retain_interval = Some(self.retain_interval.unwrap_or(DEFAULT_RETAIN_INTERVAL));
         details.copy_tags = Some(self.copy_tags.unwrap_or(DEFAULT_COPY_TAGS));
@@ -1315,6 +1342,52 @@ impl LifecyclePolicyRecord {
         multi_availability_zone_policy(self.policy_class.as_deref())
     }
 
+    /// The `PolicyDetails$ResourceType` this policy holds, or `None` for a kind
+    /// of policy whose configuration states no such member.
+    ///
+    /// The member's own documentation names the kinds of policy that hold one,
+    /// and what each of them holds (`smithy_query(query="doc",
+    /// shape="PolicyDetails", member="ResourceType")`):
+    ///
+    /// * "[Default policies only] Specify the type of default policy to create"
+    ///   — a DEFAULT policy holds the kind of default policy it is, the one
+    ///   stored copy of it ([`Self::default_policy_type`]), whichever of the two
+    ///   places its create stated it in;
+    /// * "[MultiAvailabilityZone policies only] For MultiAvailabilityZone
+    ///   policies, this value is always `VOLUME`" — a policy of that class holds
+    ///   the value the class itself fixes
+    ///   ([`MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE`]), so nothing is stored for it
+    ///   and no request can make what is stored disagree with the class.
+    ///
+    /// A CUSTOM policy of no class is named by neither sentence: it states what
+    /// it targets as `PolicyDetails$ResourceTypes` instead and holds no resource
+    /// type at all.
+    ///
+    /// This is the ONE derivation of the member: the projection that reports it,
+    /// the rule that refuses an update changing it and the `resourceTypes` filter
+    /// all read it from here, so no two of them can disagree about the resource
+    /// type a policy holds.
+    pub fn resource_type(&self) -> Option<&str> {
+        if self.default_policy {
+            return self.default_policy_type.as_deref();
+        }
+        self.multi_availability_zone()
+            .then_some(MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE)
+    }
+
+    /// Whether the kind of policy this record is holds a
+    /// `PolicyDetails$ResourceType` at all: the kinds the member's own `[... only]`
+    /// sentences name ([`Self::resource_type`]), as against a custom policy of no
+    /// class, which states what it targets as `ResourceTypes` instead.
+    ///
+    /// It is the question the rules about the member ask before its VALUE — what
+    /// the policy targets, and whether a replacement configuration restating the
+    /// member asks for a change — so a policy of a kind that holds none is left
+    /// alone by both rather than judged against an absent value.
+    pub fn holds_resource_type(&self) -> bool {
+        self.default_policy || self.multi_availability_zone()
+    }
+
     /// The `PolicyLanguage` this policy's configuration is written in, by the
     /// member's one derivation ([`policy_language_for`]):
     /// `PolicyDetails$PolicyLanguage` documents `SIMPLIFIED` as "To create a
@@ -1360,21 +1433,31 @@ impl LifecyclePolicyRecord {
 
     /// Every resource type this policy targets, for the `resourceTypes` filter.
     ///
-    /// A DEFAULT policy targets the one type [`Self::default_policy_type`] holds
-    /// — the single stored copy of it, which is also the one every read reports —
-    /// and a CUSTOM policy the types its configuration's `ResourceTypes` names.
-    /// The two are ALTERNATIVES, by the kind of policy this record is: which of
-    /// the two members states the target is itself decided by that kind
-    /// (`ResourceType` is `[Default policies only]` and `ResourceTypes` is
-    /// documented for a custom policy alone, and a request stating one for a
-    /// policy of the other kind is refused —
+    /// A policy that holds a `PolicyDetails$ResourceType` targets the one type
+    /// that member states ([`Self::resource_type`], the one derivation of it):
+    /// for a DEFAULT policy the kind of default policy it is ("To create a
+    /// default policy for EBS snapshots ... specify `VOLUME`"), and for a
+    /// MultiAvailabilityZone policy the `VOLUME` its class fixes, that being the
+    /// policy which "takes a snapshot of each Multi-AZ volume". A CUSTOM policy
+    /// of no class holds none and targets the types its configuration's
+    /// `ResourceTypes` names instead.
+    ///
+    /// The two members are ALTERNATIVES, by the kind of policy this record is:
+    /// which of them states the target is itself decided by that kind
+    /// (`ResourceType` names the kinds of policy that state it and
+    /// `ResourceTypes` is documented for a custom policy alone, and a request
+    /// stating one for a policy no sentence of it names is refused —
     /// [`DefaultPolicyOnlyRequest::violation`] and
     /// [`custom_policy_only_violation`]), so reading both would report one
     /// policy's single target twice over and name more types than
     /// `ResourceTypeValuesList`'s `@length(min: 1, max: 1)` admits.
+    ///
+    /// Reading it from the same place the projection reports the member from is
+    /// what keeps the filter and the read agreeing: a policy reported under a
+    /// resource type is selected by the filter naming that type.
     pub fn target_resource_types(&self) -> Vec<String> {
-        if self.default_policy {
-            return self.default_policy_type.iter().cloned().collect();
+        if self.holds_resource_type() {
+            return self.resource_type().map(str::to_string).into_iter().collect();
         }
         self.policy_details
             .as_ref()
@@ -1864,26 +1947,39 @@ pub struct DefaultPolicyOnlyParameters {
 impl DefaultPolicyOnlyParameters {
     /// The members of this set whose own `[... only]` sentence names the
     /// MultiAvailabilityZone class BESIDE the default policies, so a policy of
-    /// that class states them as well: `CopyTags` ("[Default and
-    /// MultiAvailabilityZone policies only] Indicates whether the policy should
-    /// copy tags from the source resource to the snapshot or AMI") and
-    /// `Exclusions` ("[Default and MultiAvailabilityZone policies only]
-    /// Specifies exclusion parameters for volumes or instances for which you do
-    /// not want to create snapshots or AMIs"), both carrying that same sentence
-    /// in the request body and inside `PolicyDetails`
-    /// (`smithy_query(query="shape", shape="CreateLifecyclePolicyRequest")`,
+    /// that class states them as well:
+    ///
+    /// * `CopyTags` ("[Default and MultiAvailabilityZone policies only]
+    ///   Indicates whether the policy should copy tags from the source resource
+    ///   to the snapshot or AMI") and `Exclusions` ("[Default and
+    ///   MultiAvailabilityZone policies only] Specifies exclusion parameters for
+    ///   volumes or instances for which you do not want to create snapshots or
+    ///   AMIs"), both carrying that same sentence in the request body and inside
+    ///   `PolicyDetails`;
+    /// * `ResourceType`, whose `[Default policies only]` sentence is followed by
+    ///   a paragraph of the class's own — "[MultiAvailabilityZone policies only]
+    ///   For MultiAvailabilityZone policies, this value is always `VOLUME`" — so
+    ///   the member belongs to such a policy too, with the one value that
+    ///   paragraph fixes for it ([`MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE`], the
+    ///   value [`LifecyclePolicyRecord::resource_type`] holds for one and every
+    ///   read of one reports). A configuration restating it therefore restates
+    ///   the policy's own resource type, and one naming the other type asks for
+    ///   the change `UpdateLifecyclePolicyRequest$PolicyDetails` rules out
+    ///   ([`immutable_configuration_violation`]).
+    ///
+    /// Sources: `smithy_query(query="shape", shape="CreateLifecyclePolicyRequest")`,
     /// `smithy_query(query="shape", shape="UpdateLifecyclePolicyRequest")` and
-    /// `smithy_query(query="shape", shape="PolicyDetails")`).
+    /// `smithy_query(query="shape", shape="PolicyDetails")`.
     ///
     /// Every other member of the set is refused for such a policy:
     /// `CreateInterval`, `RetainInterval` and `ExtendDeletion` name the default
-    /// policies alone, the resource type is the member that states which kind of
-    /// DEFAULT policy to create, and `CrossRegionCopyTargets` names the class
-    /// only to send it elsewhere ("[MultiAvailabilityZone policies only] Use
-    /// `CrossRegionCopyConfiguration` instead"), which is the member such a
+    /// policies alone, and `CrossRegionCopyTargets` names the class only to send
+    /// it elsewhere ("[MultiAvailabilityZone policies only] Use
+    /// `CrossRegionCopyConfiguration` instead") — a paragraph that gives the
+    /// class another member rather than this one, which is the member such a
     /// policy states its copies in ([`MultiAvailabilityZoneOnlyRequest`]).
     pub const MULTI_AVAILABILITY_ZONE_ADMITTED: Self = Self {
-        resource_type: false,
+        resource_type: true,
         create_interval: false,
         retain_interval: false,
         copy_tags: true,
@@ -2073,9 +2169,11 @@ impl DefaultPolicyOnlyRequest<'_> {
     ///   so a create naming it for a policy the class makes a
     ///   MultiAvailabilityZone policy is refused for it too, rather than storing
     ///   a record that is a default policy and a MultiAvailabilityZone policy at
-    ///   once. The members of the set the documentation gives to another kind of
-    ///   policy too — "[Default and MultiAvailabilityZone policies only]", which
-    ///   is `CopyTags` and `Exclusions`
+    ///   once. The members of the set the documentation gives to that kind of
+    ///   policy too — `CopyTags` and `Exclusions`, whose sentence opens "[Default
+    ///   and MultiAvailabilityZone policies only]", and `ResourceType`, whose own
+    ///   `[MultiAvailabilityZone policies only]` paragraph fixes the value such a
+    ///   policy holds
     ///   ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]) —
     ///   are not refused for a policy of that class, and
     ///   the rest of the set still is — `CrossRegionCopyTargets` most of all,
@@ -2310,15 +2408,17 @@ fn immutable_member_changed(
     }
 
     if let Some(stated) = details.resource_type.as_deref() {
-        // Every DEFAULT policy holds a resource type — the create requires the
-        // member that states which kind of default policy to create, since it
-        // documents no value the service fills in
-        // ([`omitted_default_policy_members`]) — and this operation may not
-        // change it, so only a configuration restating the type the policy
-        // holds asks for no change. A policy that is not a default policy may
-        // state the member nowhere at all
-        // ([`default_policy_only_parameters_refused`]).
-        if policy.default_policy && policy.default_policy_type.as_deref() != Some(stated) {
+        // The kinds of policy that HOLD the member are the ones its own
+        // sentences name ([`LifecyclePolicyRecord::resource_type`]): a DEFAULT
+        // policy, which always holds one (the create requires the member that
+        // states which kind of default policy to create, since it documents no
+        // value the service fills in — [`omitted_default_policy_members`]), and a
+        // MultiAvailabilityZone policy, which holds the value its class fixes
+        // ("this value is always `VOLUME`"). This operation may not change it, so
+        // only a configuration restating the type the policy holds asks for no
+        // change. A policy of neither kind holds none, and may state the member
+        // nowhere at all ([`default_policy_only_parameters_refused`]).
+        if policy.holds_resource_type() && policy.resource_type() != Some(stated) {
             return Some(RESOURCE_TYPE_MEMBER);
         }
     }
@@ -2348,8 +2448,10 @@ fn immutable_member_changed(
 /// * `PolicyType` — what the policy manages, "the type of policy": the policy
 ///   type the sentence names, compared against the one this policy reports
 ///   ([`LifecyclePolicyRecord::policy_type`]).
-/// * `ResourceType` — "[Default policies only] ... the type of default policy",
-///   the resource type of a DEFAULT policy.
+/// * `ResourceType` — "[Default policies only] ... the type of default policy"
+///   and "[MultiAvailabilityZone policies only] ... this value is always
+///   `VOLUME`", the resource type a policy of either of those kinds holds
+///   ([`LifecyclePolicyRecord::resource_type`]).
 /// * `ResourceTypes` — "[Custom snapshot policies only] The target resource type
 ///   for snapshot and AMI lifecycle policies", the resource type of a CUSTOM
 ///   one, compared against the types the policy targets
@@ -2358,10 +2460,13 @@ fn immutable_member_changed(
 ///
 /// Every DEFAULT policy holds a resource type, because the create requires the
 /// member that states which kind of default policy to create
-/// ([`omitted_default_policy_members`]), so a configuration stating one either
-/// restates that type or is refused. A policy holding no value for one of the
-/// OTHER members has none to change, so a configuration stating one fills in the
-/// single stored copy instead of being refused.
+/// ([`omitted_default_policy_members`]), and so does every
+/// MultiAvailabilityZone policy, whose class fixes the value
+/// ([`MULTI_AVAILABILITY_ZONE_RESOURCE_TYPE`]), so a configuration stating one
+/// for a policy of either kind either restates the type held or is refused. A
+/// policy holding no value for one of the OTHER members has none to change, so a
+/// configuration stating one fills in the single stored copy instead of being
+/// refused.
 ///
 /// The refusal is the service's non-updatable-parameter answer
 /// ([`parameters_cannot_be_updated`]), naming the parameter
