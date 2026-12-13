@@ -28,6 +28,23 @@ service-com-amazonaws-deadline-deadline/
     └── ops/              # ONE FILE PER OPERATION
 ```
 
+## Where the wire differs from the model snapshot
+
+`OPERATIONS.md` is re-rendered from `smithy-model/com-amazonaws-deadline-deadline.json`, so
+it reports what the snapshot declares — which in two places is not what this service answers.
+Read the answer this service serves from the handler, never from the re-rendered contract:
+
+- **The status `CreateJob` answers a minted job with.** The snapshot's `@http` binding for
+  `CreateJob` declares `201`; every other create this model binds declares `200`, and the
+  recorded wire answers `200` for `CreateJob` too. `200` is therefore what this service
+  serves: it is stated in `SUCCESS_STATUS` in `src/ops/create_job.rs` and pinned on the wire
+  by `tests/all/create_success_status.rs`, `tests/all/create_job_answer.rs` and
+  `tests/all/create_job_status_over_declared_work.rs`. A client or a test that takes the
+  `201` from the snapshot — or from the `CreateJob` route line of `OPERATIONS.md`, which is
+  rendered from it — is expecting a status this service does not serve.
+- **The `context` of a `ConflictException`.** See `smithy-model/LOCAL-ADDITIONS.md` for the
+  member the wire carries as a list and the overlay that declares it.
+
 ## Implementing an operation
 
 Each file in `src/ops/` owns exactly one operation and declares which one
