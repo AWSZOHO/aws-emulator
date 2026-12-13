@@ -179,10 +179,13 @@ fn rollback_cases() -> Vec<RollbackCase> {
                 logical_id: "Alpha",
                 name: "rollback-set-alpha",
                 parameter: "max_allowed_packet",
-                created: "4194304",
+                // A value of the caller's own inside the range that parameter publishes
+                // (`16777216-1073741824`), so the create is accepted and the group carries a
+                // value that differs from the published default.
+                created: "33554432",
                 // Below the lower bound of the range that parameter publishes.
                 updated: "512",
-                settled_value: "4194304",
+                settled_value: "33554432",
             }],
             disable_rollback: false,
             driver: Driver::ChangeSet,

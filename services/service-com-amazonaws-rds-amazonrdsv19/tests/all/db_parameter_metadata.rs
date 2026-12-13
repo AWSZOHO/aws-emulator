@@ -36,10 +36,16 @@ use crate::engine_default_parameters::{
 };
 
 /// The error code Amazon RDS answers a parameter value it cannot serve with.
-const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
+///
+/// `pub(crate)` with the helpers below for the sibling suite that reads the same published
+/// records back through every door (`published_parameter_domain_doors`).
+pub(crate) const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
 /// Create a DB parameter group of `family` and answer the name the store keys it under.
-async fn create_group(
+///
+/// `pub(crate)` for the sibling suite that reads the same published records back through the
+/// group door (`published_parameter_domain_doors`): one group create for both, not two.
+pub(crate) async fn create_group(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -70,7 +76,7 @@ fn group_name(prefix: &str, row: usize, family: &str) -> String {
 
 /// Every `<Parameter>` `DescribeDBParameters` reports for `group` with NO `Source`, which is
 /// what that member documents as "all parameter types returned", paginated to the end.
-async fn every_parameter_of(
+pub(crate) async fn every_parameter_of(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
@@ -96,7 +102,7 @@ async fn every_parameter_of(
 }
 
 /// The entry `reported` carries for the parameter `name`.
-fn entry_for<'a>(case: &str, parameters: &'a [Reported], name: &str) -> &'a Reported {
+pub(crate) fn entry_for<'a>(case: &str, parameters: &'a [Reported], name: &str) -> &'a Reported {
     parameters
         .iter()
         .find(|entry| entry.name == name)
@@ -405,7 +411,7 @@ async fn a_named_parameter_of_each_engine_reports_its_published_domain() {
             "max_allowed_packet",
             APPLY_TYPE_DYNAMIC,
             "integer",
-            "1024-1073741824",
+            "16777216-1073741824",
             "67108864",
             true,
         ),
@@ -450,7 +456,7 @@ async fn a_named_parameter_of_each_engine_reports_its_published_domain() {
 // ---------------------------------------------------------------------------
 
 /// `ModifyDBParameterGroup` on `group` with one setting.
-async fn modify(
+pub(crate) async fn modify(
     router: &MultiServiceRouter,
     group: &str,
     name: &str,
@@ -539,9 +545,9 @@ async fn a_value_outside_a_parameters_published_domain_is_refused_naming_that_do
             "outside a MySQL byte range",
             "mariadb10.11",
             "max_allowed_packet",
-            "1024-1073741824",
-            "1024",
-            "1023",
+            "16777216-1073741824",
+            "16777216",
+            "16777215",
         ),
     ];
 

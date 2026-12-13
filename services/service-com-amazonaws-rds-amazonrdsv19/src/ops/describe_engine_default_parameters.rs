@@ -1793,12 +1793,25 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "max_allowed_packet",
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
-        "1024-1073741824",
+        // The published RANGE of this vocabulary, which is NARROWER at the bottom than the
+        // range the engine's own build admits: the recorded published record of a
+        // MySQL-compatible family carries `16777216-1073741824`, so the managed engines take
+        // a packet of at least 16 MiB (16777216) up to the 1 GiB (1073741824) ceiling the
+        // engine itself tops out at, where the engine's own build would take 1 KiB. The
+        // column is the published list's rather than the engine's, so a value between the two
+        // is refused here exactly as the service refuses it. It is carried ONCE because a
+        // published record belongs to the engine vocabulary rather than to one family (see
+        // this table's own docs); a family that published a floor of its own would belong in
+        // the per-family mechanism beside it.
+        "16777216-1073741824",
         "67108864",
         true,
         "",
-        "The maximum size in bytes of one packet, of any generated string, and of any \
-         intermediate string.",
+        // The engine's own published description of the variable, as `binlog_order_commits`
+        // above states the source of such a sentence: the MySQL manual's "Server System
+        // Variables" states it per variable, and the published list carries that text rather
+        // than a re-wording of what the setting does.
+        "The maximum size of one packet or any generated/intermediate string",
     ),
     parameter(
         "max_connect_errors",
