@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateToken
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateToken`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateToken::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints the long-lived refresh token for one license and persists it, so a later
+//! `ListTokens` reports what this call stored and a `DeleteToken` can retire it —
+//! this is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +163,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateToken` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateTokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateToken"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        // The modelled constraints — the lengths and patterns of `LicenseArn` and
+        // `ClientToken`, and the three entries `TokenProperties` is capped at — are
+        // refused before this handler runs. What is checked here is what the model
+        // publishes no bound for: the strings and lists this record stores, and the
+        // expiration, which counts days from the creation and so has no meaning below
+        // zero.
+        if let Some(why) = crate::state::token_input_rejection(&crate::state::TokenInput {
+            role_arns: input.role_arns.as_deref(),
+            token_properties: input.token_properties.as_deref(),
+            expiration_in_days: input.expiration_in_days,
+        }) {
+            return Err(validation(why));
+        }
+
+        let mut store = state.lock();
+
+        // `ClientToken` is the caller's idempotency token, so the repeat of an
+        // accepted create reports the token that create minted and mints nothing: one
+        // client token, one refresh token.
+        if let Some(minted) = store.token_for_client_token(&input.client_token) {
+            return Ok(minted_output(minted));
+        }
+
+        // A refresh token is a token FOR a license — the ARN is what its `aud` claim
+        // carries — so there is nothing to mint unless this store HOLDS that license:
+        // a stored token can never name a license a read cannot resolve.
+        if store.license(&input.license_arn).is_none() {
+            return Err(not_found(crate::state::TOKEN_LICENSE_ARN_MEMBER));
+        }
+
+        let created_at_secs = crate::state::now_epoch_secs();
+        let token = crate::state::StoredToken {
+            id: store.fresh_token_id(),
+            token_type: crate::state::TOKEN_TYPE_REFRESH.to_string(),
+            license_arn: input.license_arn,
+            role_arns: input.role_arns,
+            token_properties: input.token_properties,
+            created_at_secs,
+            expiration_secs: crate::state::token_expiration_secs(
+                created_at_secs,
+                input.expiration_in_days,
+            ),
+            // A minted token can be exchanged at once, so it is created in the status
+            // a read reports for an available token and owes the clock no transition.
+            status: crate::state::TOKEN_STATUS_AVAILABLE.to_string(),
+            client_token: input.client_token,
+        };
+        // Every member of the response is read off the record about to be stored, so a
+        // later read of that record reports the token this call answered.
+        let output = minted_output(&token);
+        let id = token.id.clone();
+        // The store is finite, and `insert_token` is what enforces that: a create that
+        // would take it past its cap stores nothing. This operation models a
+        // resource-limit error, so that is the channel the refusal goes out on.
+        if !store.insert_token(token) {
+            return Err(store_full());
+        }
+
+        crate::state::record_mutation(Self::NAME, &id, ctx.parts());
+        Ok(output)
     }
+}
+
+/// What a create answers for the token `token`: its id, its type, and the JWT the
+/// stored record itself spells out.
+fn minted_output(token: &crate::state::StoredToken) -> CreateTokenOutput {
+    CreateTokenOutput {
+        token_id: Some(token.id.clone()),
+        token_type: Some(token.token_type.clone()),
+        token: Some(token.jwt()),
+    }
+}
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> CreateTokenError {
+    CreateTokenErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license token store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a store it will not grow any further.
+fn store_full() -> CreateTokenError {
+    CreateTokenErrorModeled::ResourceLimitExceededException(ResourceLimitExceededException {
+        message: Some(format!(
+            "this emulator already holds the maximum of {} license tokens",
+            crate::state::MAX_TOKENS
+        )),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a member naming a resource it cannot
+/// resolve.
+fn not_found(member: &str) -> CreateTokenError {
+    CreateTokenErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::invalid_value_message(member)),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a request body it will not store.
+fn validation(message: impl Into<String>) -> CreateTokenError {
+    CreateTokenErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
 }

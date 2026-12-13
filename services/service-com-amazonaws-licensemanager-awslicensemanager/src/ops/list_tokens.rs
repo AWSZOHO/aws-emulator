@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTokens
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTokens`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTokens::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the tokens this service holds — this is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -79,6 +72,30 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use std::collections::BTreeSet;
+
+/// The one filter this operation scopes on, spelled as its own documentation spells
+/// it: "The following filter is supported: LicenseArns". Filter names are
+/// case-sensitive, so a name that differs in case is not this filter.
+const FILTER_LICENSE_ARNS: &str = "LicenseArns";
+
+/// Every filter name this operation scopes on.
+const FILTER_NAMES: &[&str] = &[FILTER_LICENSE_ARNS];
+
+/// The most filters one request may carry. Emulator resource guard: the model
+/// publishes no length for `Filters`, and there is only one name to scope on, so a
+/// request carrying more than a handful of them is refused rather than walked.
+const MAX_FILTERS: usize = 8;
+
+/// The wire name of the member that asks for a page size, as the refusal states it.
+const MAX_RESULTS_MEMBER: &str = "MaxResults";
+
+/// The wire name of the member that scopes the walk to named ids.
+const TOKEN_IDS_MEMBER: &str = "TokenIds";
+
+/// The wire name of the member a page token travels in, as the refusal states it.
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -152,18 +169,173 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTokens` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTokensErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTokens"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        // `LicenseArns` is the one documented filter, and every filter carries exactly
+        // one value, so the scope is the licenses the request named: a token matches
+        // when every filter it carries names the license that token is for.
+        let license_arns = scoped_license_arns(input.filters)?;
+
+        // `TokenIds` scopes the result to the ids named. The model bounds the list at
+        // no length, so the size this service accepts is checked here: a request that
+        // carries the member has to carry a usable selection.
+        if let Some(ids) = input.token_ids.as_deref() {
+            if let Some(why) =
+                crate::state::selection_list_size_rejection(TOKEN_IDS_MEMBER, ids.len())
+            {
+                return Err(validation(why));
+            }
+        }
+        let requested: Option<BTreeSet<String>> =
+            input.token_ids.map(|ids| ids.into_iter().collect());
+        let fingerprint = scope_fingerprint(requested.as_ref(), &license_arns);
+
+        let page_size = crate::state::requested_page_size(MAX_RESULTS_MEMBER, input.max_results)
+            .map_err(validation)?;
+        let start = input
+            .next_token
+            .as_deref()
+            .map(|token| decode_page_token(token, fingerprint))
+            .transpose()?;
+
+        let store = state.lock();
+        // One stable, total order on every call: the store is keyed by token id, so a
+        // token naming the id the next page starts at resumes exactly where the page
+        // ended. A retired token is reported like any other, carrying the deleted
+        // status the read shape declares for one.
+        let mut walk = match &start {
+            Some(id) => store.tokens.range(id.clone()..),
+            None => store.tokens.range::<String, _>(..),
+        }
+        .filter(|(id, token)| {
+            requested
+                .as_ref()
+                .is_none_or(|wanted| wanted.contains(id.as_str()))
+                && license_arns
+                    .iter()
+                    .all(|license_arn| token.license_arn == *license_arn)
+        });
+
+        let mut tokens = Vec::with_capacity(page_size.min(store.tokens.len()));
+        let mut next_token = None;
+        for (id, token) in walk.by_ref() {
+            // The first token that does not fit becomes the next page's start, and
+            // only then is a `NextToken` emitted — the last page carries none.
+            if tokens.len() == page_size {
+                next_token = Some(encode_page_token(fingerprint, id));
+                break;
+            }
+            tokens.push(token.wire());
+        }
+
+        Ok(ListTokensOutput {
+            tokens: Some(tokens),
+            next_token,
+        })
     }
+}
+
+/// The licenses the requested filters scope the walk to, refused when a name is not in
+/// [`FILTER_NAMES`] or when a filter does not carry exactly one value.
+fn scoped_license_arns(filters: Option<Vec<Filter>>) -> Result<Vec<String>, ListTokensError> {
+    let filters = filters.unwrap_or_default();
+    if filters.len() > MAX_FILTERS {
+        return Err(validation(format!(
+            "the request carries {} filters, more than the {MAX_FILTERS} this service accepts",
+            filters.len()
+        )));
+    }
+
+    filters
+        .into_iter()
+        .map(|filter| {
+            let name = filter.name.unwrap_or_default();
+            if !FILTER_NAMES.contains(&name.as_str()) {
+                return Err(validation(crate::state::unsupported_filter_message(&name)));
+            }
+            // "You can only specify one value for the filter" — the `Values` member's
+            // own documentation.
+            let mut values = filter.values.unwrap_or_default();
+            if values.len() != 1 {
+                return Err(validation(format!(
+                    "filter '{name}' must carry exactly one value, got {}",
+                    values.len()
+                )));
+            }
+            Ok(values.remove(0))
+        })
+        .collect()
+}
+
+/// A page token naming the token id the NEXT page starts at, bound to the scope the
+/// page was issued under.
+///
+/// `NextToken` is modelled opaque, so the token is hex-encoded rather than handed back
+/// in the clear. That makes it opaque to a caller, not secret: hex is trivially
+/// reversible and the token carries nothing beyond a fingerprint of the request's own
+/// scope and an id the caller just saw. The fingerprint is what makes a page a
+/// continuation of THIS query: presenting the token with other `Filters` or `TokenIds`
+/// is refused rather than silently resuming a different walk at this id.
+fn encode_page_token(fingerprint: u64, id: &str) -> String {
+    ::hex::encode(format!("{fingerprint:016x}:{id}"))
+}
+
+/// The token id a page token names, or a modelled 400 when the token is not one this
+/// operation issued for this scope.
+fn decode_page_token(token: &str, fingerprint: u64) -> Result<String, ListTokensError> {
+    ::hex::decode(token)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|decoded| {
+            let (issued_for, id) = decoded.split_once(':')?;
+            // Both halves have to be ones this operation wrote: the scope it issued
+            // the token under, and a WHOLE token id. A token cut short would otherwise
+            // name an id prefix and resume the walk somewhere no page ever ended.
+            (issued_for == format!("{fingerprint:016x}") && crate::state::is_token_id(id))
+                .then(|| id.to_string())
+        })
+        .ok_or_else(|| validation(crate::state::invalid_parameter_message(NEXT_TOKEN_MEMBER)))
+}
+
+/// A fingerprint of everything that scopes a walk, so a page token can be bound to the
+/// query it was issued for.
+///
+/// Only an equality check is ever made against it, and it travels inside a token the
+/// caller already holds the inputs of, so a non-cryptographic hash is what this needs;
+/// `DefaultHasher` is seeded identically on every call, so the same scope always
+/// fingerprints the same way within one emulator.
+fn scope_fingerprint(requested_ids: Option<&BTreeSet<String>>, license_arns: &[String]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    match requested_ids {
+        None => 0u8.hash(&mut hasher),
+        Some(ids) => {
+            1u8.hash(&mut hasher);
+            for id in ids {
+                id.hash(&mut hasher);
+            }
+        }
+    }
+    for license_arn in license_arns {
+        (2u8, license_arn).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> ListTokensError {
+    ListTokensErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license token store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a request it will not serve a page for.
+fn validation(message: impl Into<String>) -> ListTokensError {
+    ListTokensErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
 }

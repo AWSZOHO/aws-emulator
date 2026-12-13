@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAccessToken
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAccessToken`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAccessToken::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Exchanges a refresh token this service minted for the temporary access token it
+//! stands for — this is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +143,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAccessToken` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAccessTokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAccessToken"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        let store = state.lock();
+        // The exchange is answered from the STORED token the presented text is, so a
+        // token this service never minted — or one whose claims or MAC were altered
+        // after it was — stands for nothing and is refused rather than exchanged.
+        let token = store
+            .token_for_refresh_token(&input.token)
+            .ok_or_else(|| validation(crate::state::UNKNOWN_REFRESH_TOKEN_MESSAGE))?;
+
+        // A refresh token a delete has retired, or one the clock has carried past its
+        // own expiration, can no longer be exchanged: the access token would otherwise
+        // outlive the token it was derived from.
+        let issued_at = crate::state::now_epoch_secs();
+        if !token.is_exchangeable_at(issued_at) {
+            return Err(validation(
+                crate::state::UNEXCHANGEABLE_REFRESH_TOKEN_MESSAGE,
+            ));
+        }
+
+        // `TokenProperties` are validated against those the token carries, so a
+        // property it does not carry is refused rather than ignored.
+        if !token.carries_properties(input.token_properties.as_deref().unwrap_or_default()) {
+            return Err(validation(crate::state::TOKEN_PROPERTIES_MISMATCH_MESSAGE));
+        }
+
+        // Derived from the stored record and the clock: the exchange persists nothing,
+        // so two exchanges of one token leave the store as they found it.
+        Ok(GetAccessTokenOutput {
+            access_token: Some(token.access_token(issued_at)),
+        })
     }
+}
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> GetAccessTokenError {
+    GetAccessTokenErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license token store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a request it will not exchange.
+fn validation(message: impl Into<String>) -> GetAccessTokenError {
+    GetAccessTokenErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
 }

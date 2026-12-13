@@ -33,6 +33,8 @@ sha2 = { workspace = true }
 hmac = "0.12"
 # base64url, the encoding each segment of that compact-JWS token is written in.
 base64 = "0.22"
+# Mints the canonical UUID a token id is, rather than spelling one out by hand.
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -31,6 +31,13 @@
 //! ARN, beside the `ClientToken` the request that minted it carried, with the rules
 //! that belong to it alone in [`asset_rulesets`].
 //!
+//! A **token** — the long-lived refresh token `CreateToken` mints and `ListTokens`
+//! reports — is stored the same way, keyed by the token id this service mints for it,
+//! beside the `ClientToken` the request that minted it carried, with the rules that
+//! belong to it alone in [`tokens`]. A token is RETIRED rather than dropped, holding
+//! the deleted status the read shape declares, so a delete of one id answers the same
+//! way however often it is asked.
+//!
 //! Tags live in their own ARN-keyed map rather than on the record: `TagResource`,
 //! `UntagResource` and `ListTagsForResource` are modelled against a generic
 //! `ResourceArn`, so the map is the single place the tags of any taggable resource
@@ -64,6 +71,11 @@ pub use grants::*;
 /// mints — and the rules that belong to it alone.
 mod asset_rulesets;
 pub use asset_rulesets::*;
+
+/// The refresh token — the long-lived token `CreateToken` mints, `ListTokens`
+/// reports and `DeleteToken` retires — and the rules that belong to it alone.
+mod tokens;
+pub use tokens::*;
 
 /// The ARN service namespace for this service: the model's `arnNamespace` and sigv4
 /// name, `license-manager`
@@ -763,6 +775,15 @@ pub struct ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// [`Self::remove_asset_ruleset`], so it holds at most one entry per stored
     /// ruleset and is bounded by [`MAX_ASSET_RULESETS`].
     pub asset_ruleset_client_tokens: BTreeMap<String, String>,
+    /// Every token, keyed by the token id this service minted for it, whether it is
+    /// still available or a delete has retired it. A `BTreeMap` so `ListTokens` walks
+    /// one stable, total order on every call and a page token can name the id the next
+    /// page starts at, and so an id names at most one token for ever.
+    pub tokens: BTreeMap<String, StoredToken>,
+    /// The token id each accepted `CreateToken` `ClientToken` minted, so the repeat of
+    /// a request is idempotent. Written only by [`Self::insert_token`], so it holds at
+    /// most one entry per stored token and is bounded by [`MAX_TOKENS`].
+    pub token_client_tokens: BTreeMap<String, String>,
     /// Tags, keyed by resource ARN then tag key. Shared by `TagResource`,
     /// `UntagResource` and `ListTagsForResource`, and seeded from the `Tags` passed
     /// to `CreateLicenseConfiguration`, `CreateLicense` or `CreateGrant`.
@@ -1477,6 +1498,17 @@ pub fn invalid_parameter_value_message(member: &str, value: &str) -> String {
 /// refused the same way whichever of them was called.
 pub fn unsupported_filter_message(name: &str) -> String {
     format!("{name} is not a supported filter.")
+}
+
+/// How this service states that a member named a resource it cannot resolve: fixed
+/// text around the member's own wire name, as License Manager words a
+/// `ResourceNotFoundException` about one ([`INVALID_CONSUMPTION_TOKEN`] is this same
+/// sentence for the consumption token).
+///
+/// The value is NOT echoed back: the refusal names the member and the rule, and the
+/// value is the caller's own input, which this error class does not carry back.
+pub fn invalid_value_message(member: &str) -> String {
+    format!("Invalid value of {member}.")
 }
 
 /// How this service refuses a parameter whose value it will not accept and will not
