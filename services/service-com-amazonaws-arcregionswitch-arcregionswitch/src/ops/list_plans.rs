@@ -3,8 +3,10 @@
 //! @op ListPlans
 //!
 //! A pure read: projects every stored plan as an `AbbreviatedPlan`, in ARN order, and
-//! pages with an opaque `nextToken` naming the ARN the next page resumes from. A created
-//! plan appears here and a deleted one is gone, because the page comes from the store.
+//! pages with an opaque `nextToken` carrying the position the next page resumes at — the
+//! one token form every paginated operation of this service issues, so a value this
+//! service never handed out is refused rather than answered. A created plan appears here
+//! and a deleted one is gone, because the page comes from the store.
 //!
 //! ## Reaching this service's state
 //!
@@ -138,12 +140,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that range allows.
         let page_size = crate::state::page_size(input.max_results);
 
-        // The token is the ARN the next page resumes from, so paging stays correct even
-        // when a plan is created or deleted between pages.
-        let from = match input.next_token {
-            Some(token) => ::std::ops::Bound::Included(token),
-            None => ::std::ops::Bound::Unbounded,
-        };
+        // The token is a position in the listing; the only ones this service hands out are
+        // positions strictly inside it, so anything else is a value it cannot recover a
+        // page from — refused in this service's one wording for that.
+        let offset = crate::state::next_token_offset(input.next_token.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // `@readonly`: the only write is `settle`, which materialises the state changes the
         // clock already made due — owed at the same instant whether or not anybody called.
@@ -152,8 +153,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::settle_due(&state, ctx.callback(), now).await;
         // The account-wide listing narrows nothing: every stored plan belongs on a page.
         // `ListPlansInRegion` serves this same projection and paging, narrowed to the
-        // plans available in the Region it was called in.
-        let (plans, next_token) = state.lock().page_of_plans(from, page_size, |_| true);
+        // plans available in the Region it was called in. A position past the end of the
+        // listing is no token this service issued either, so it is refused in the same
+        // wording rather than answered with an empty page.
+        let Some((plans, next_token)) = state.lock().page_of_plans(offset, page_size, |_| true)
+        else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::undecodable_next_token_message(
+                    input.next_token.as_deref().unwrap_or_default(),
+                ),
+            ));
+        };
 
         Ok(ListPlansOutput {
             plans: Some(plans),

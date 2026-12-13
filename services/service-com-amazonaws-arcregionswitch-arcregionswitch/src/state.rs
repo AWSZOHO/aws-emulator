@@ -555,8 +555,8 @@ pub fn page_size(requested: Option<i32>) -> usize {
 /// since the service never decoded the token far enough to know any of it.
 ///
 /// One function so the wording is written once, for every operation that pages:
-/// `ListPlanExecutions`, `ListPlanExecutionEvents`, `GetPlanExecution`,
-/// `GetPlanEvaluationStatus`, `ListRoute53HealthChecks` and
+/// `ListPlans`, `ListPlansInRegion`, `ListPlanExecutions`, `ListPlanExecutionEvents`,
+/// `GetPlanExecution`, `GetPlanEvaluationStatus`, `ListRoute53HealthChecks` and
 /// `ListRoute53HealthChecksInRegion`. Each keeps the error shape its own model binds —
 /// the message is the service's, the code is the operation's.
 pub fn undecodable_next_token_message(next_token: &str) -> String {
@@ -1485,36 +1485,45 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// order: what the account-wide listing (`ListPlans`) and the Region-scoped one
     /// (`ListPlansInRegion`) each report.
     ///
-    /// `from` is where the page resumes — the ARN a `nextToken` named, or `Unbounded` for
-    /// a first page — `page_size` how many entries it carries at most, and `include` what
-    /// narrows the listing: every stored plan account-wide, and the plans
+    /// `offset` is the position in the selected list the page resumes at — what
+    /// [`next_token_offset`] recovered from the request's `nextToken`, 0 without one —
+    /// `page_size` how many entries the page carries at most, and `include` what narrows
+    /// the listing: every stored plan account-wide, and the plans
     /// [`StoredPlan::is_available_in_region`] holds for the Region a Region-scoped listing
-    /// was called in. The second element is the token the NEXT page resumes from, `None`
-    /// when this page is the last — so a caller paginating until the token is null
-    /// terminates.
+    /// was called in. The second element of the pair is the token the NEXT page resumes
+    /// from, `None` when this page is the last — so a caller paginating until the token is
+    /// null terminates.
     ///
-    /// One function so both listings page alike: the token is the ARN to resume from, so
-    /// paging stays correct when a plan is created or deleted between pages, and a plan
-    /// the narrowing excludes is never served and never ends a page.
+    /// `None` for an `offset` this listing never handed a token out for
+    /// ([`next_token_resumes_inside`]): the caller is refused with
+    /// [`undecodable_next_token_message`] rather than answered with a page it did not ask
+    /// for, the same as for every other paginated operation of this service.
+    ///
+    /// One function so both listings page alike, and a plan the narrowing excludes is
+    /// never served, never ends a page and never occupies a position.
     pub fn page_of_plans(
         &self,
-        from: ::std::ops::Bound<String>,
+        offset: usize,
         page_size: usize,
         include: impl Fn(&StoredPlan) -> bool,
-    ) -> (Vec<AbbreviatedPlan>, Option<String>) {
-        let mut plans = Vec::with_capacity(page_size.min(self.plans.len()));
-        let mut next_token = None;
-        for (arn, record) in self.plans.range((from, ::std::ops::Bound::Unbounded)) {
-            if !include(record) {
-                continue;
-            }
-            if plans.len() == page_size {
-                next_token = Some(arn.clone());
-                break;
-            }
-            plans.push(record.as_abbreviated_plan());
+    ) -> Option<(Vec<AbbreviatedPlan>, Option<String>)> {
+        let selected: Vec<&StoredPlan> = self
+            .plans
+            .values()
+            .filter(|record| include(record))
+            .collect();
+        let total = selected.len();
+        if !next_token_resumes_inside(offset, total) {
+            return None;
         }
-        (plans, next_token)
+        let end = offset.saturating_add(page_size).min(total);
+        let plans = selected
+            .get(offset..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|record| record.as_abbreviated_plan())
+            .collect();
+        Some((plans, (end < total).then(|| end.to_string())))
     }
 
     /// Apply the state changes the clock already made due at `now`.

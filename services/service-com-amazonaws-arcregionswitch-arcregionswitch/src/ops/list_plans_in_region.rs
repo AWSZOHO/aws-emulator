@@ -11,9 +11,10 @@
 //! carries exactly two, `RegionList` `@length(min: 2, max: 2)`), which is the same reading
 //! of availability the Region-scoped reads of a single plan take
 //! ([`crate::state::StoredPlan::is_available_in_region`]). Both listings page through
-//! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::page_of_plans`], so a
-//! created plan appears here, an updated one is reported as it now stands and a deleted
-//! one is gone: the page comes from the store.
+//! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::page_of_plans`] on the
+//! one token form every paginated operation of this service issues, so a created plan
+//! appears here, an updated one is reported as it now stands and a deleted one is gone:
+//! the page comes from the store.
 //!
 //! ## Reaching this service's state
 //!
@@ -167,21 +168,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that range allows.
         let page_size = crate::state::page_size(input.max_results);
 
-        // The token is the ARN the next page resumes from, so paging stays correct even
-        // when a plan is created or deleted between pages.
-        let from = match input.next_token {
-            Some(token) => ::std::ops::Bound::Included(token),
-            None => ::std::ops::Bound::Unbounded,
-        };
+        // The token is a position in the listing; the only ones this service hands out are
+        // positions strictly inside it, so anything else is a value it cannot recover a
+        // page from — refused in this service's one wording for that.
+        let offset = crate::state::next_token_offset(input.next_token.as_deref())
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // `@readonly`: the only write is `settle`, which materialises the state changes the
         // clock already made due — owed at the same instant whether or not anybody called.
         // Every handler settles, so no two readers disagree about the current state.
         let now = ::std::time::SystemTime::now();
         crate::state::settle_due(&state, ctx.callback(), now).await;
-        let (plans, next_token) = state
+        // A position past the end of the plans available in this Region is no token this
+        // service issued either, so it is refused in the same wording rather than answered
+        // with an empty page.
+        let Some((plans, next_token)) = state
             .lock()
-            .page_of_plans(from, page_size, |record| record.is_available_in_region(&region));
+            .page_of_plans(offset, page_size, |record| record.is_available_in_region(&region))
+        else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::undecodable_next_token_message(
+                    input.next_token.as_deref().unwrap_or_default(),
+                ),
+            ));
+        };
 
         Ok(ListPlansInRegionOutput {
             plans: Some(plans),

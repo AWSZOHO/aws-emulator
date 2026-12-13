@@ -260,6 +260,14 @@ async fn an_unissued_next_token_is_refused_with_the_services_token_wording() {
     // model binds none answer the service-common `ValidationException`, and the Route 53
     // health check reads bind `IllegalArgumentException` (both HTTP 400).
     let operations: Vec<(&str, Value, &str)> = vec![
+        ("ListPlans", json!({}), "ValidationException"),
+        (
+            // The fixture's plan covers the Region this suite's requests are scoped to, so
+            // the Region-scoped listing reports it and reaches its token check.
+            "ListPlansInRegion",
+            json!({}),
+            "ValidationException",
+        ),
         (
             "ListPlanExecutions",
             json!({"planArn": plan_arn}),

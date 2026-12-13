@@ -4,8 +4,8 @@
 //!
 //! The rule under test: the Region-scoped listing reports the `AbbreviatedPlan` projection
 //! the account-wide listing reports, narrowed to the stored plans AVAILABLE in the Region
-//! the request reached, in ARN order, paged by `maxResults` with a `nextToken` naming the
-//! ARN the next page resumes from — and a plan is available in exactly the Regions its own
+//! the request reached, in ARN order, paged by `maxResults` with a `nextToken` carrying the
+//! position the next page resumes at — and a plan is available in exactly the Regions its own
 //! `regions` names (`ListPlansInRegion` is documented to list the plans "available in the
 //! current Amazon Web Services Region", and `regions` is the plan's Region pair,
 //! `@length(min: 2, max: 2)`). The Region a request reached is the Region of its SigV4
