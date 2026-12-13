@@ -54,3 +54,29 @@ Source context (for the fixer, not a patch): services/service-com-amazonaws-mail
 4. Poll GetIngressPoint until Status=ACTIVE and read ARecord. Observe the host component is the emulator host machine's internal hostname (e.g. ip-10-0-161-42.us-west-2.compute.internal), not the address the control-plane call was made to.
 5. Resolve/dial that host on the submission port (587): the connection is refused — the announced address is not the served endpoint — so no SMTP submission, archiving or traffic-policy decision can be exercised.
 6. Repeat with a traffic policy carrying a DENY statement on a RECIPIENT CONTAINS match, and with a default-DENY policy whose only ALLOW statement is IsInAddressList on RECIPIENT: both are blocked at the same step.
+
+## Resolution
+
+This report repeats 20261204T234216Z-mailmanager-ingress-endpoint-arecord-is-published-as-the.md (the same
+three recorded units, the same three keys), whose resolution measured the published address in the
+environment both reports were filed from: the checks resolved and DIALLED the published `ARecord` and the
+endpoint's own SMTP socket answered them there (`(421, b'PROBE-CONNECTED 127.0.0.1:45641 ESMTP MailManager')`
+with the probe greeting it was measured with). So the published value was already a loopback `host:port` of
+this emulator, not the run host's name.
+
+Re-verified against this code base, over the wire, for every address a provisioning call can arrive at —
+`tests/all/published_ingress_address.rs`, which now also carries the shape this report names (a caller and a
+forwarding front end stating the run host's own internal name, and a mail host of somebody else's): the
+`ARecord` an `ACTIVE` endpoint publishes is the loopback `host:port` of the per-endpoint SMTP socket, it
+answers `220 ... ESMTP MailManager` and `250` to `EHLO` when dialled, and it carries no host a request merely
+stated. The second test in that suite pins the other half of the same reading, the half a bind that takes
+every address of the machine turns on: only an ADDRESS of this machine is ever read as the address the
+provisioning caller reached this emulator at, so a host-shaped NAME — `ip-10-0-…-….<region>.compute.internal`
+included — can reach no published value.
+
+The host named in the recorded refusal is the RUN HOST's own name, looked up by `socket.getfqdn()` inside
+`smtplib.SMTP.__init__` after `connect()` has already returned 220, to compose the client's `EHLO` name; the
+run's egress hook refuses that lookup. No value this emulator publishes or stores takes part in it, and
+nothing in the emulator can change a client library's lookup of its own host name, so the three recorded
+units stay red until the harness permits that lookup (or passes `local_hostname=` to `smtplib.SMTP`) — a
+platform limitation outside this emulator, not a divergence of the service.

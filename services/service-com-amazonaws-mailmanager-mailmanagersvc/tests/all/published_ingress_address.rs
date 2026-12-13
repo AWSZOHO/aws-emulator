@@ -13,13 +13,23 @@
 //!
 //! Every row below is one address a caller can reach this emulator at — none stated, the
 //! loopback literal, the loopback by name, the IPv6 loopback, a host of AWS's own (a caller
-//! that resolves those rather than a local endpoint) and an address a forwarding front end
-//! states its client dialled — and each one is asserted by DIALLING the published value over a
-//! real socket, exactly as a sender that points an MX record at it would.
+//! that resolves those rather than a local endpoint), an address a forwarding front end states
+//! its client dialled, the name of the MACHINE this emulator runs on (stated by the caller and
+//! by a front end) and a mail host of somebody else's — and each one is asserted by DIALLING the
+//! published value over a real socket, exactly as a sender that points an MX record at it would.
+//! A host a request merely STATED is never the published host: an endpoint answers where its own
+//! socket is, not at a name this emulator answers nothing at.
 //!
 //! The provisioning transition itself is not what this suite is about (the delivery suite polls
 //! for it), so each row places the instant its endpoint's `ACTIVE` status falls due rather than
 //! waiting for it; nothing here reads the clock or sleeps.
+//!
+//! The second test below reads the other half of the same rule, the half a bind that takes EVERY
+//! address of the machine (`0.0.0.0`, `::`, which a container deployment sets) turns on: there
+//! the socket answers at each of the machine's addresses and names none, so the host published is
+//! the one the provisioning caller REACHED this emulator at — and a request that merely states a
+//! name no address of this emulator answers at states no such address, leaving the core's own
+//! reading of the socket standing.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -240,6 +250,19 @@ impl Reached {
         headers
     }
 
+    /// A host this caller merely STATED that this emulator answers nothing at, so the published
+    /// address must never carry it.
+    ///
+    /// `None` where the stated host is a spelling of the interface every listener of this process
+    /// is bound on, which IS an address its sockets answer at — the one case where the published
+    /// host and the stated one coincide.
+    fn never_published(&self) -> Option<&'static str> {
+        let stated = self.forwarded.map_or(self.host?, |(host, _)| host);
+        let host = ::service_common::data_plane_addressing::host_only(stated);
+        (!::service_common::data_plane_addressing::names_the_loopback_interface(host))
+            .then_some(host)
+    }
+
     /// The port this caller reached the control plane at, where it stated one — which is never
     /// the port a plane of its own answers on.
     fn port(&self) -> Option<u16> {
@@ -327,7 +350,8 @@ async fn an_endpoint_publishes_the_address_its_own_socket_answers_smtp_at() {
     // The rows span the addresses a caller can reach this emulator at: none stated at all, the
     // loopback literal with the port the core serves on, the loopback by name, the IPv6
     // loopback, a host of AWS's own (a caller that resolves those instead of a local endpoint),
-    // and the address a forwarding front end states its client dialled.
+    // the address a forwarding front end states its client dialled, the name of the machine this
+    // emulator runs on (in both of those places) and a mail host of somebody else's.
     let rows: Vec<(&str, Reached)> = vec![
         ("a caller that stated no address", Reached::nothing()),
         ("a caller on the loopback address", Reached::host("127.0.0.1:9297")),
@@ -340,6 +364,21 @@ async fn an_endpoint_publishes_the_address_its_own_socket_answers_smtp_at() {
         (
             "a front end stating the address its client dialled",
             Reached::forwarded_from("127.0.0.1", "8443"),
+        ),
+        // The name of the MACHINE this emulator runs on, in both places a request can carry the
+        // address it was dialled at: a host-shaped name that resolves, for a client outside this
+        // process, to no socket of this emulator at all.
+        (
+            "a caller stating the run host's own internal name",
+            Reached::host("ip-10-0-0-7.us-west-2.compute.internal:9297"),
+        ),
+        (
+            "a front end stating the run host's own internal name",
+            Reached::forwarded_from("ip-10-0-0-7.us-west-2.compute.internal", "9297"),
+        ),
+        (
+            "a caller stating a mail host of somebody else's",
+            Reached::host("mail.example.invalid:2525"),
         ),
     ];
 
@@ -358,6 +397,15 @@ async fn an_endpoint_publishes_the_address_its_own_socket_answers_smtp_at() {
             "case {case:?}: the published address must be one this emulator's socket answers \
              at, got {a_record:?}"
         );
+        // And never a host the request merely STATED: an endpoint is published where its own
+        // socket answers, which is no name a caller wrote.
+        if let Some(never) = reached.never_published() {
+            assert_ne!(
+                host, never,
+                "case {case:?}: the published address must name no host the request only stated, \
+                 got {a_record:?}"
+            );
+        }
         let port = ::service_common::data_plane_addressing::addressed_port(Some(a_record.as_str()));
         assert!(
             port.is_some_and(|port| port > 0),
@@ -396,5 +444,118 @@ async fn an_endpoint_publishes_the_address_its_own_socket_answers_smtp_at() {
             "case {case:?}: each endpoint receives on a socket of its own, but {a_record:?} was \
              published twice"
         );
+    }
+}
+
+/// Whether `host` is an ADDRESS of a machine rather than a name of one: an IP literal in either
+/// family (bracketed or not), or the loopback by the name every resolver answers with this
+/// machine's own loopback interface.
+fn addresses_a_machine(host: &str) -> bool {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+        || ::service_common::data_plane_addressing::names_the_loopback_interface(host)
+}
+
+/// RULE: the other half of the same publication, the half a bind that took EVERY address of the
+/// machine turns on (`0.0.0.0`, `::`, which a container deployment sets): such a socket answers at
+/// each of the machine's addresses and names none, so the host an endpoint is published at is the
+/// address the provisioning caller REACHED this emulator at — and a request that merely STATES a
+/// name, the run host's own internal name included, states no address of this emulator at all, so
+/// nothing of it reaches a published `ARecord` and the core's own reading of the socket stands.
+///
+/// Read through the one shared reading the ingress plane publishes by
+/// (`service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`, which
+/// `published_listener_authority` composes with the bind), over the same addresses a provisioning
+/// call can arrive at as the suite above, because the bind form is the core's to choose and not a
+/// request's — so the rows here are the only place the wildcard half can be stated.
+#[test]
+fn a_name_a_request_merely_states_is_no_address_this_emulator_was_reached_at() {
+    // The rows span what the reading generalises over: no address stated, the loopback literal,
+    // the loopback by name, the IPv6 loopback, another address of this machine, an address a
+    // front end states its client dialled, a host of AWS's own, the name of the machine this
+    // emulator runs on (stated by the caller and by a front end), and a mail host of somebody
+    // else's.
+    let rows: Vec<(&str, Reached, Option<&str>)> = vec![
+        ("a caller that stated no address", Reached::nothing(), None),
+        (
+            "a caller on the loopback address",
+            Reached::host("127.0.0.1:9297"),
+            Some("127.0.0.1:9297"),
+        ),
+        (
+            "a caller naming the loopback",
+            Reached::host("localhost:9297"),
+            Some("localhost:9297"),
+        ),
+        (
+            "a caller on the IPv6 loopback",
+            Reached::host("[::1]:9297"),
+            Some("[::1]:9297"),
+        ),
+        (
+            "a caller on another address of this machine",
+            Reached::host("198.51.100.7:9297"),
+            Some("198.51.100.7:9297"),
+        ),
+        (
+            "a front end stating the address its client dialled",
+            Reached::forwarded_from("127.0.0.1", "8443"),
+            Some("127.0.0.1:8443"),
+        ),
+        (
+            "a caller that resolves AWS's own hosts",
+            Reached::host("mailmanager.us-east-1.amazonaws.com"),
+            None,
+        ),
+        (
+            "a caller stating the run host's own internal name",
+            Reached::host("ip-10-0-0-7.us-west-2.compute.internal:9297"),
+            None,
+        ),
+        (
+            // The front end's statement is rejected as the name it is, which leaves the address
+            // the request itself carries standing — still an address of this machine.
+            "a front end stating the run host's own internal name",
+            Reached::forwarded_from("ip-10-0-0-7.us-west-2.compute.internal", "9297"),
+            Some("127.0.0.1:9297"),
+        ),
+        (
+            "a caller stating a mail host of somebody else's",
+            Reached::host("mail.example.invalid:2525"),
+            None,
+        ),
+    ];
+
+    for (case, reached, expected) in &rows {
+        let mut request = http::Request::builder().method("POST").uri("/");
+        for (name, value) in reached.headers() {
+            request = request.header(name, value);
+        }
+        let parts = request
+            .body(())
+            .expect("the row is a well-formed request")
+            .into_parts()
+            .0;
+        let answered =
+            ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(&parts);
+        assert_eq!(
+            answered.as_deref(),
+            *expected,
+            "case {case:?}: expected the address this emulator was reached at to be \
+             {expected:?}, got {answered:?}"
+        );
+        // Whatever the reading answers is published as an endpoint's host under a wildcard bind,
+        // so it is only ever an ADDRESS of this machine — never a name this emulator answers
+        // nothing at.
+        if let Some(authority) = answered.as_deref() {
+            let host = ::service_common::data_plane_addressing::host_only(authority);
+            assert!(
+                addresses_a_machine(host),
+                "case {case:?}: only an address of this machine may be published as an \
+                 endpoint's host, got {authority:?}"
+            );
+        }
     }
 }
