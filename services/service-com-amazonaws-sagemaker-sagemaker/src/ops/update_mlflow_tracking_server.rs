@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateMlflowTrackingServer
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateMlflowTrackingServer`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateMlflowTrackingServer::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the members the request names to the tracking server the store holds under
+//! the requested `TrackingServerName`, leaves every member it does not name as stored,
+//! and puts the server into the transient `Updating` status the clock owes `Updated`
+//! ([`crate::state::MlflowTrackingServer::begin_update`]) — so a later
+//! `DescribeMlflowTrackingServer` replays the updated members and the status the clock
+//! has reached.
+//!
+//! A name the account holds no server under is refused with the modelled
+//! `ResourceNotFound`, worded by the crate's one sentence for it
+//! ([`crate::state::missing_tracking_server_message`]); a server the service is already
+//! moving is refused with the modelled `ConflictException`, as a second change cannot be
+//! started over one still in flight.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +166,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateMlflowTrackingServer` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateMlflowTrackingServerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateMlflowTrackingServer"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        let Some(server) = store.mlflow_tracking_servers.get_mut(&input.tracking_server_name)
+        else {
+            // The one wording this service has for a tracking server the account does not
+            // hold, shared with every operation addressed by `TrackingServerName`.
+            return Err(UpdateMlflowTrackingServerErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::missing_tracking_server_message(
+                        &crate::state::request_region(ctx),
+                        &input.tracking_server_name,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // The transition the clock already owed is materialised BEFORE the status is
+        // judged, so a server whose `Created` — or whose last update's `Updated` — had
+        // fallen due takes this change rather than being refused for a status it had
+        // already left. Whether it moved the server needs no record of its own: every
+        // status it settles into is one this call then updates, and the record below names
+        // the same resource at the same instant.
+        let _ = server.settle_status(now);
+
+        // A server the service is still moving cannot take a second change at the same
+        // time: that is the conflict this operation models. A caller that repeats this
+        // call inside the span the clock owes the first one lands here, since the server
+        // is `Updating` until then; so does one that updates a server whose creation is
+        // still in flight. The sentence is the crate's one wording for this refusal,
+        // naming the server by the ARN a successful call would have answered with.
+        if !server.accepts_update() {
+            let (arn, status) = (server.arn.clone(), server.status.clone());
+            return Err(UpdateMlflowTrackingServerErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::tracking_server_not_updatable(&arn, &status)),
+                },
+            )
+            .into());
+        }
+
+        // Every member the request names replaces the stored one; a member it leaves out
+        // is not a request to clear that member, so the server keeps what it holds.
+        // `TrackingServerName` identifies the server rather than naming a new value, and
+        // the model gives this operation no member for the role or the MLflow version, so
+        // those two stay as the create stored them.
+        if let Some(artifact_store_uri) = input.artifact_store_uri {
+            server.artifact_store_uri = artifact_store_uri;
+        }
+        if let Some(size) = input.tracking_server_size {
+            server.size = size;
+        }
+        if let Some(automatic_model_registration) = input.automatic_model_registration {
+            server.automatic_model_registration = automatic_model_registration;
+        }
+        if let Some(window_start) = input.weekly_maintenance_window_start {
+            server.weekly_maintenance_window_start = Some(window_start);
+        }
+        if let Some(account_id) = input.s3_bucket_owner_account_id {
+            server.s3_bucket_owner_account_id = account_id;
+        }
+        if let Some(verification) = input.s3_bucket_owner_verification {
+            server.s3_bucket_owner_verification = verification;
+        }
+
+        // SageMaker applies the change by moving the server through a transient status, so
+        // the record carries `Updating` until the instant the clock owes it `Updated` —
+        // stored here, never slept on. Nothing is added to the store, so no quota is
+        // consumed and the `ResourceLimitExceeded` this operation models has nothing to
+        // refuse.
+        server.begin_update(now);
+        let arn = server.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateMlflowTrackingServerOutput { tracking_server_arn: Some(arn) })
     }
 }

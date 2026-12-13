@@ -23,17 +23,32 @@ pub const MLFLOW_TRACKING_SERVER_QUOTA: usize = 1_000;
 /// SageMaker takes minutes; the span is compressed, never zero.
 pub const TRACKING_SERVER_CREATED_AFTER: Duration = Duration::from_millis(300);
 
+/// How long after `UpdateMlflowTrackingServer` the clock owes the `Updating` ->
+/// `Updated` transition. The same compressed, never-zero span the create takes
+/// ([`TRACKING_SERVER_CREATED_AFTER`]), for the same reason: a caller that describes the
+/// server straight after asking for the change still observes it mid-change, one that
+/// waits observes the change settled.
+pub const TRACKING_SERVER_UPDATED_AFTER: Duration = TRACKING_SERVER_CREATED_AFTER;
+
 /// `TrackingServerStatus`'s members this emulator moves a tracking server through. The
-/// modelled enum also carries the update, stop, start and maintenance states, which
-/// `CreateMlflowTrackingServer` and `DescribeMlflowTrackingServer` do not reach. Named
-/// here rather than shared with [`STATUS_CREATING`]: that one is an `EndpointStatus`
-/// member, a different modelled enum that happens to spell one state the same way.
+/// modelled enum also carries the stop, start and maintenance states, which no
+/// implemented operation reaches. Named here rather than shared with
+/// [`STATUS_CREATING`]: that one is an `EndpointStatus` member, a different modelled
+/// enum that happens to spell one state the same way.
 pub const TRACKING_SERVER_CREATING: &str = "Creating";
 /// See [`TRACKING_SERVER_CREATING`].
 pub const TRACKING_SERVER_CREATED: &str = "Created";
+/// See [`TRACKING_SERVER_CREATING`]. The transient status
+/// `UpdateMlflowTrackingServer` leaves a server in while the change it asked for is in
+/// flight.
+pub const TRACKING_SERVER_UPDATING: &str = "Updating";
+/// See [`TRACKING_SERVER_UPDATING`]. The settled status the clock owes a server the
+/// update moved.
+pub const TRACKING_SERVER_UPDATED: &str = "Updated";
 
 /// `IsTrackingServerActive`'s two members: a tracking server is reported `Active` once
-/// it has finished being created, and `Inactive` while it is still coming up.
+/// it has settled in a status in which it serves, and `Inactive` while a change of its
+/// own is still in flight.
 pub const TRACKING_SERVER_ACTIVE: &str = "Active";
 /// See [`TRACKING_SERVER_ACTIVE`].
 pub const TRACKING_SERVER_INACTIVE: &str = "Inactive";
@@ -77,15 +92,20 @@ pub struct MlflowTrackingServer {
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
     pub created_due_at: SystemTime,
+    /// The instant the clock owes the `Updating` -> `Updated` transition an update asked
+    /// for, `None` when no change is in flight. Carried beside `created_due_at` rather
+    /// than replacing it, so a server still coming up keeps the instant its creation was
+    /// owed at.
+    pub updated_due_at: Option<SystemTime>,
     pub grants: Vec<PresignedUrlGrant>,
 }
 
 impl MlflowTrackingServer {
-    /// Materialise the `Creating` -> `Created` transition the clock already owes, the
-    /// way [`Endpoint::settle_status`] does for an endpoint: it was due at
-    /// `created_due_at` whether or not anybody described the server, so the observer
-    /// makes no difference to the result, and `LastModifiedTime` moves to the instant
-    /// the transition was due rather than to "now".
+    /// Materialise whichever transition the clock already owes, the way
+    /// [`Endpoint::settle_status`] does for an endpoint: it was due at its stored instant
+    /// whether or not anybody described the server, so the observer makes no difference to
+    /// the result, and `LastModifiedTime` moves to the instant the transition was due
+    /// rather than to "now".
     ///
     /// Answers whether the transition happened on this call, so the caller can record it.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
@@ -94,14 +114,59 @@ impl MlflowTrackingServer {
             self.last_modified_time = self.created_due_at;
             return true;
         }
+        if self.status == TRACKING_SERVER_UPDATING {
+            if let Some(due_at) = self.updated_due_at {
+                if now >= due_at {
+                    self.status = TRACKING_SERVER_UPDATED.to_string();
+                    self.last_modified_time = due_at;
+                    self.updated_due_at = None;
+                    return true;
+                }
+            }
+        }
         false
     }
 
+    /// Whether the server has settled in the status the service last moved it to, i.e.
+    /// whether SageMaker is done with it for now — judged on the status the record
+    /// CARRIES, so the caller materialises what the clock owes first.
+    ///
+    /// The one predicate [`Self::accepts_update`] and [`Self::is_active`] are each stated
+    /// in terms of, so neither of those two is defined as the other: they answer different
+    /// questions about the same record, and a status that settles the server without
+    /// serving it (or the other way round) is added to whichever of them it belongs to.
+    fn settled(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            TRACKING_SERVER_CREATED | TRACKING_SERVER_UPDATED
+        )
+    }
+
+    /// Whether a change can be started on the server as its record stands: a second change
+    /// cannot be started over one the service has not finished making
+    /// ([`Self::settled`]), so a server whose own creation or last update is still in
+    /// flight takes none.
+    pub fn accepts_update(&self) -> bool {
+        self.settled()
+    }
+
+    /// Put the server into the transient `Updating` status an accepted update leaves it
+    /// in, with the clock owing it `Updated` [`TRACKING_SERVER_UPDATED_AFTER`] later —
+    /// stored as an instant and never slept on ([`Self::settle_status`]). The span is
+    /// never zero, so a caller acting straight after the update still observes the server
+    /// mid-change.
+    pub fn begin_update(&mut self, now: SystemTime) {
+        self.status = TRACKING_SERVER_UPDATING.to_string();
+        self.last_modified_time = now;
+        self.updated_due_at = Some(now + TRACKING_SERVER_UPDATED_AFTER);
+    }
+
     /// `IsActive` for the status the server is in, as one of
-    /// `IsTrackingServerActive`'s two modelled members: a server is active once it is
-    /// `Created`, and not before.
+    /// `IsTrackingServerActive`'s two modelled members: a server serves once the service
+    /// has settled it ([`Self::settled`]), and not while a change of its own is still in
+    /// flight.
     pub fn is_active(&self) -> &'static str {
-        if self.status == TRACKING_SERVER_CREATED {
+        if self.settled() {
             TRACKING_SERVER_ACTIVE
         } else {
             TRACKING_SERVER_INACTIVE
@@ -126,6 +191,18 @@ const TRACKING_SERVER_NOT_FOUND_PREFIX: &str =
 pub fn missing_tracking_server_message(region: &str, name: &str) -> String {
     let arn = resource_arn(region, TRACKING_SERVER_KIND, name);
     format!("{TRACKING_SERVER_NOT_FOUND_PREFIX}{arn}")
+}
+
+/// How this service states that a tracking server cannot take the change asked of it
+/// because the service is already moving it: the entity, then the ARN the request resolves
+/// to in square brackets, then the status that stands in the way.
+///
+/// Worded like [`domain_not_updatable`], the crate's sentence for the same refusal of the
+/// same change to another resource, so this service has ONE way of saying it; kept here
+/// beside [`missing_tracking_server_message`] so every wording this resource is refused
+/// with lives in its own state slice and cannot drift between the operations that use it.
+pub fn tracking_server_not_updatable(arn: &str, status: &str) -> String {
+    format!("Tracking Server [{arn}] cannot be updated while it is in {status} status.")
 }
 
 impl ComAmazonawsSagemakerSagemakerState {
