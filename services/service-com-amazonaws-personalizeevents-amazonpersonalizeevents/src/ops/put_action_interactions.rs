@@ -6,9 +6,10 @@
 //! the tracker the request names. The response body is empty (the modelled output is
 //! `Unit`), so the stored stream in [`crate::state`] is the whole result of the call.
 //!
-//! Same two documented rules as `PutEvents` — an omitted `eventId` is generated and an
-//! id the tracker has already seen is ingested once (`ActionInteraction$eventId`), and
-//! `properties` is a JSON string map that may not use one of the six reserved key names
+//! Same two documented rules as `PutEvents` — an omitted `eventId` is generated, and an
+//! id the tracker has already seen still ingests its interaction, which model training
+//! then does not use (`ActionInteraction$eventId`) — and `properties` is a JSON string
+//! map that may not use one of the six reserved key names
 //! (case insensitive) — both refused with `InvalidInputException` (400).
 //!
 //! A `trackingId` whose action-interaction stream this service cannot ingest into is
@@ -214,8 +215,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same pass `PutEvents` ingests its batch by, over this tracker's
         // action-interaction stream: `crate::state` holds the one implementation of the
-        // validate-whole-batch, generate-or-reuse-the-id and de-duplicate rules, and
-        // this operation states only what its own stream holds.
+        // validate-whole-batch, generate-or-reuse-the-id and training-eligibility rules,
+        // and this operation states only what its own stream holds.
         crate::state::ingest_event_stream_records(
             tracker,
             generated_event_ids,
@@ -224,8 +225,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 event_id: interaction.event_id.as_deref(),
                 properties: interaction.properties.as_deref(),
             },
-            |interaction, event_id, properties| crate::state::StoredActionInteraction {
-                event_id,
+            |interaction, settled, properties| crate::state::StoredActionInteraction {
+                event_id: settled.event_id,
+                used_in_model_training: settled.used_in_model_training,
                 action_id: interaction.action_id.clone(),
                 session_id: interaction.session_id.clone(),
                 user_id: interaction.user_id.clone(),

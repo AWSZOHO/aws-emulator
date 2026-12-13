@@ -399,6 +399,7 @@ fn the_live_bound_keeps_the_most_recently_recorded_rows_across_every_tracker() {
                 .unwrap_or_else(|| panic!("the tracker {tracking_id} is registered"));
             tracker.push_event(ingestion::StoredEvent {
                 event_id: format!("row-order-bound-event-{sequence}"),
+                used_in_model_training: true,
                 event_type: EVENT_TYPE_ITEM.to_string(),
                 sent_at: ::aws_smithy_types::DateTime::from_secs(SENT_AT),
                 received_at,
@@ -413,6 +414,7 @@ fn the_live_bound_keeps_the_most_recently_recorded_rows_across_every_tracker() {
             });
             tracker.push_action_interaction(ingestion::StoredActionInteraction {
                 event_id: format!("row-order-bound-action-{sequence}"),
+                used_in_model_training: true,
                 action_id: ACTION.to_string(),
                 session_id: format!("session-{USER}"),
                 user_id: Some(USER.to_string()),

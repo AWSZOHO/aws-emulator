@@ -167,7 +167,8 @@ impl Emulator {
             .unwrap_or_default()
     }
 
-    /// How many ids the tracker's item-interaction stream still de-duplicates on.
+    /// How many DISTINCT event ids the tracker's item-interaction stream holds records
+    /// under.
     fn remembered_event_ids(&self, tracking_id: &str) -> usize {
         self.engine
             .state::<PersonalizeEventsState>()
@@ -177,7 +178,8 @@ impl Emulator {
             .map_or(0, |tracker| tracker.event_ids.len())
     }
 
-    /// How many ids the tracker's action-interaction stream still de-duplicates on.
+    /// How many DISTINCT event ids the tracker's action-interaction stream holds records
+    /// under.
     fn remembered_interaction_event_ids(&self, tracking_id: &str) -> usize {
         self.engine
             .state::<PersonalizeEventsState>()
@@ -785,48 +787,57 @@ struct DedupCase {
     label: &'static str,
     /// `None` is an event whose caller omitted `eventId`.
     batch: Vec<Option<&'static str>>,
-    /// The caller-supplied ids expected in the stream, in order.
+    /// The caller-supplied ids expected in the stream, in arrival order — every one of
+    /// them, a repeat included.
     expected_supplied: Vec<&'static str>,
     /// How many events of the batch get a generated id.
     expected_generated: usize,
+    /// How many events of the batch model training uses: the FIRST event under each id.
+    expected_trained: usize,
 }
 
 #[tokio::test]
-async fn an_event_id_identifies_one_event_and_an_omitted_one_is_generated() {
+async fn a_repeated_event_id_is_ingested_and_only_kept_out_of_model_training() {
     // Rows differ along batch size, how often an id repeats, where the repeat sits, and
-    // how many ids are omitted. The rule: an id the tracker has already seen is ingested
-    // once ("Any subsequent events after the first with the same event ID are not
-    // used"), and an omitted id is generated.
+    // how many ids are omitted. The rule: every event a call carries is ingested, and the
+    // only consequence of an id the stream has already seen is that model training does
+    // not use that event ("Any subsequent events after the first with the same event ID
+    // are not used in model training"); an omitted id is generated.
     let cases = [
         DedupCase {
             label: "one id, sent once",
             batch: vec![Some("e-1")],
             expected_supplied: vec!["e-1"],
             expected_generated: 0,
+            expected_trained: 1,
         },
         DedupCase {
             label: "the same id twice in one batch",
             batch: vec![Some("e-1"), Some("e-1")],
-            expected_supplied: vec!["e-1"],
+            expected_supplied: vec!["e-1", "e-1"],
             expected_generated: 0,
+            expected_trained: 1,
         },
         DedupCase {
             label: "a repeat between two distinct ids",
             batch: vec![Some("e-1"), Some("e-2"), Some("e-1"), Some("e-3")],
-            expected_supplied: vec!["e-1", "e-2", "e-3"],
+            expected_supplied: vec!["e-1", "e-2", "e-1", "e-3"],
             expected_generated: 0,
+            expected_trained: 3,
         },
         DedupCase {
             label: "every id omitted",
             batch: vec![None, None, None],
             expected_supplied: vec![],
             expected_generated: 3,
+            expected_trained: 3,
         },
         DedupCase {
             label: "omitted ids around a repeated one",
             batch: vec![Some("e-1"), None, Some("e-1"), None],
-            expected_supplied: vec!["e-1"],
+            expected_supplied: vec!["e-1", "e-1"],
             expected_generated: 2,
+            expected_trained: 3,
         },
         DedupCase {
             label: "a full batch of ten, half of them repeats",
@@ -842,8 +853,9 @@ async fn an_event_id_identifies_one_event_and_an_omitted_one_is_generated() {
                 Some("d"),
                 Some("e"),
             ],
-            expected_supplied: vec!["a", "b", "c", "d", "e"],
+            expected_supplied: vec!["a", "b", "c", "d", "e", "a", "b", "c", "d", "e"],
             expected_generated: 0,
+            expected_trained: 5,
         },
     ];
 
@@ -870,7 +882,9 @@ async fn an_event_id_identifies_one_event_and_an_omitted_one_is_generated() {
         let first = emulator.post("/events", &body).await;
         assert_accepted(label, &first);
 
-        let expected_len = case.expected_supplied.len() + case.expected_generated;
+        // Every event the call carried is in the stream — a repeat is a record of the
+        // stream like any other, so the batch's length is the stream's.
+        let expected_len = case.batch.len();
         let stored = emulator.stored_events("tracker-1");
         assert_eq!(
             stored.len(),
@@ -889,7 +903,7 @@ async fn an_event_id_identifies_one_event_and_an_omitted_one_is_generated() {
                 .iter()
                 .map(|id| (*id).to_string())
                 .collect::<Vec<_>>(),
-            "case {label:?}: expected the caller's ids once each, in arrival order, got {:?}",
+            "case {label:?}: expected every id the caller sent, in arrival order, got {:?}",
             event_ids(&stored)
         );
         let generated: Vec<String> = event_ids(&stored)
@@ -915,22 +929,61 @@ async fn an_event_id_identifies_one_event_and_an_omitted_one_is_generated() {
             "case {label:?}: a generated event id must satisfy length 1..256, got {generated:?}"
         );
 
-        // Replaying the identical call is not a second ingestion of the ids it carried:
-        // only its omitted ids become new events.
+        // The one thing a repeated id costs its event: model training. The first event
+        // under each id is used, every later one is not.
+        assert_training_eligibility(label, &stored, case.expected_trained);
+
+        // Replaying the identical call ingests the batch a second time — nothing is
+        // discarded — and no id the stream already held is used in training again, while
+        // each omitted id is a new event and so a first.
         let replay = emulator.post("/events", &body).await;
         assert_accepted(label, &replay);
         let after = emulator.stored_events("tracker-1");
         assert_eq!(
             after.len(),
-            expected_len + case.expected_generated,
-            "case {label:?}: a replay must re-ingest nothing it identified by id, got {:?}",
+            expected_len * 2,
+            "case {label:?}: a replay must ingest its whole batch again, got {:?}",
             event_ids(&after)
+        );
+        assert_training_eligibility(
+            label,
+            &after,
+            case.expected_trained + case.expected_generated,
         );
     }
 }
 
+/// The training half of the rule, over a stream as it stands: an event is used in model
+/// training exactly when it is the FIRST the stream holds under its own event id, and
+/// `expected_trained` of them are.
+fn assert_training_eligibility(label: &str, stored: &[StoredEvent], expected_trained: usize) {
+    let mut seen: Vec<&str> = Vec::new();
+    for (position, held) in stored.iter().enumerate() {
+        let first = !seen.contains(&held.event_id.as_str());
+        assert_eq!(
+            held.used_in_model_training, first,
+            "case {label:?}: event {position} ({:?}) is{} the first with its id, so \
+             used_in_model_training must be {first}, got {}",
+            held.event_id,
+            if first { "" } else { " not" },
+            held.used_in_model_training
+        );
+        seen.push(&held.event_id);
+    }
+    let trained = stored
+        .iter()
+        .filter(|held| held.used_in_model_training)
+        .count();
+    assert_eq!(
+        trained, expected_trained,
+        "case {label:?}: expected {expected_trained} events used in model training, got \
+         {trained} of {:?}",
+        event_ids(stored)
+    );
+}
+
 #[tokio::test]
-async fn an_action_interaction_id_identifies_one_interaction_too() {
+async fn a_repeated_action_interaction_id_is_ingested_too() {
     let emulator = Emulator::new();
     emulator.seed_tracker("tracker-1");
 
@@ -947,39 +1000,65 @@ async fn an_action_interaction_id_identifies_one_interaction_too() {
     let stored = emulator.stored_interactions("tracker-1");
     assert_eq!(
         stored.len(),
-        2,
-        "expected the repeated interaction id to be ingested once, got {:?}",
+        3,
+        "expected every interaction the call carried to be ingested, got {:?}",
         stored
             .iter()
             .map(|held| (held.event_id.clone(), held.action_id.clone()))
             .collect::<Vec<_>>()
     );
     assert_eq!(
-        stored[0].action_id, "action-1",
-        "expected the FIRST interaction with an id to stand, got {:?}",
-        stored[0]
+        stored
+            .iter()
+            .map(|held| held.action_id.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            "action-1".to_string(),
+            "action-2".to_string(),
+            "action-3".to_string()
+        ],
+        "expected the interactions in arrival order, got {stored:?}"
+    );
+    assert_eq!(
+        stored
+            .iter()
+            .map(|held| held.used_in_model_training)
+            .collect::<Vec<_>>(),
+        vec![true, false, true],
+        "expected only the SECOND interaction with the repeated id to be kept out of \
+         model training, got {stored:?}"
     );
     assert!(
-        !stored[1].event_id.is_empty(),
+        !stored[2].event_id.is_empty(),
         "expected a generated id for the interaction that omitted one, got {:?}",
-        stored[1]
+        stored[2]
     );
 
     let replay = emulator.post("/action-interactions", &body).await;
     assert_accepted("interaction replay", &replay);
+    let after = emulator.stored_interactions("tracker-1");
     assert_eq!(
-        emulator.stored_interactions("tracker-1").len(),
+        after.len(),
+        6,
+        "a replay ingests its whole batch again, got {}",
+        after.len()
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|held| held.used_in_model_training)
+            .count(),
         3,
-        "a replay re-ingests only what it did not identify by id, got {:?}",
-        emulator.stored_interactions("tracker-1").len()
+        "after the replay only the first interaction under each id — the caller's one — is \
+         used in model training, beside the two generated ids, got {after:?}"
     );
 }
 
 /// The two streams feed two different datasets (Item interactions and Action
-/// interactions), so each de-duplicates on its OWN ids: one id used in both names two
+/// interactions), so each reads its OWN ids: one id used in both names two
 /// different events.
 #[tokio::test]
-async fn the_two_streams_of_a_tracker_de_duplicate_independently() {
+async fn the_two_streams_of_a_tracker_read_their_own_event_ids() {
     let emulator = Emulator::new();
     emulator.seed_tracker("tracker-1");
 
@@ -1359,9 +1438,11 @@ async fn the_reported_ingestion_sequence_works_end_to_end() {
         after_replay
             .iter()
             .filter(|event| event.event_id == "e-1")
-            .count(),
-        1,
-        "expected e-1 to be held once after the replay, got {:?}",
+            .map(|event| event.used_in_model_training)
+            .collect::<Vec<bool>>(),
+        vec![true, false],
+        "expected the replayed e-1 ingested beside the first and kept out of model \
+         training, got {:?}",
         event_ids(&after_replay)
     );
 
@@ -1572,7 +1653,7 @@ async fn an_event_stream_retains_its_most_recent_records_and_forgets_what_it_dro
     assert_eq!(
         emulator.remembered_event_ids("tracker-1"),
         MAX_EVENTS_PER_TRACKER,
-        "case \"at the cap\": the de-dup set must match the stream, got {}",
+        "case \"at the cap\": the ids held must match the stream, got {}",
         emulator.remembered_event_ids("tracker-1")
     );
 
@@ -1618,12 +1699,12 @@ async fn an_event_stream_retains_its_most_recent_records_and_forgets_what_it_dro
     assert_eq!(
         emulator.remembered_event_ids("tracker-1"),
         MAX_EVENTS_PER_TRACKER,
-        "case \"one batch past the cap\": the de-dup set must not outgrow the stream, got {}",
+        "case \"one batch past the cap\": the ids held must not outgrow the stream, got {}",
         emulator.remembered_event_ids("tracker-1")
     );
 
-    // An id that fell out of retention is no longer de-duplicated: the tracker does not
-    // hold that event any more, so sending it again is a new event.
+    // An id whose record fell out of retention is unseen again: the tracker does not hold
+    // that event any more, so the next event sent under it is the first with that id.
     assert_accepted(
         "re-sending a dropped id",
         &emulator
@@ -1650,7 +1731,16 @@ async fn an_event_stream_retains_its_most_recent_records_and_forgets_what_it_dro
         "case \"re-sending a dropped id\": expected the stream to stay at its cap, got {}",
         revived.len()
     );
-    // And an id still in retention is still de-duplicated.
+    assert!(
+        revived
+            .last()
+            .is_some_and(|event| event.used_in_model_training),
+        "case \"re-sending a dropped id\": the first event under an id is used in model \
+         training, got {:?}",
+        revived.last()
+    );
+    // And an id still in retention takes a SECOND record, which model training does not
+    // use.
     assert_accepted(
         "re-sending a retained id",
         &emulator
@@ -1664,14 +1754,17 @@ async fn an_event_stream_retains_its_most_recent_records_and_forgets_what_it_dro
             )
             .await,
     );
+    let repeated: Vec<bool> = emulator
+        .stored_events("tracker-1")
+        .iter()
+        .filter(|event| event.event_id == "overflow-0")
+        .map(|event| event.used_in_model_training)
+        .collect();
     assert_eq!(
-        emulator
-            .stored_events("tracker-1")
-            .iter()
-            .filter(|event| event.event_id == "overflow-0")
-            .count(),
-        1,
-        "case \"re-sending a retained id\": expected it held once"
+        repeated,
+        vec![true, false],
+        "case \"re-sending a retained id\": expected both records under it, only the first \
+         used in model training, got {repeated:?}"
     );
 }
 
@@ -1720,7 +1813,7 @@ async fn an_action_interaction_stream_retains_its_most_recent_records() {
     assert_eq!(
         emulator.remembered_interaction_event_ids("tracker-1"),
         MAX_ACTION_INTERACTIONS_PER_TRACKER,
-        "the de-dup set must not outgrow the stream, got {}",
+        "the ids held must not outgrow the stream, got {}",
         emulator.remembered_interaction_event_ids("tracker-1")
     );
 }
@@ -1921,7 +2014,7 @@ async fn a_dataset_collection_refuses_records_past_its_capacity() {
 }
 
 /// A generated `eventId` is unique across the WHOLE store, not merely within the stream
-/// that de-duplicates on it: `Event$eventId` / `ActionInteraction$eventId` say Personalize
+/// it lands in: `Event$eventId` / `ActionInteraction$eventId` say Personalize
 /// "generates a unique ID for the event", and nothing scopes that to one tracker.
 ///
 /// The rows differ along the axes a generated id has to stay unique over: which tracker
@@ -2731,8 +2824,8 @@ const ORDINARY_PROPERTIES: &str = r#"{"numberOfRatings":"12"}"#;
 /// A request for `route` carrying `size` records, the one at index `offending` carrying
 /// `properties` and every other an ordinary map.
 ///
-/// Each record carries its own `eventId`, so a stream that de-duplicates on that id drops
-/// none of them: an accepted batch of `size` records persists `size` records.
+/// Each record carries its own `eventId`, so an accepted batch of `size` records persists
+/// `size` records, each the first the stream holds under its id.
 fn batch_carrying_properties(
     route: &str,
     size: usize,
@@ -3639,11 +3732,29 @@ fn stream_event_ids(emulator: &Emulator, route: &str, tracking_id: &str) -> Vec<
     }
 }
 
+/// Whether model training uses each record the `route` stream of `tracking_id` holds, in
+/// ingestion order — the same order [`stream_event_ids`] reports.
+fn stream_training_flags(emulator: &Emulator, route: &str, tracking_id: &str) -> Vec<bool> {
+    match route {
+        "/events" => emulator
+            .stored_events(tracking_id)
+            .iter()
+            .map(|held| held.used_in_model_training)
+            .collect(),
+        "/action-interactions" => emulator
+            .stored_interactions(tracking_id)
+            .iter()
+            .map(|held| held.used_in_model_training)
+            .collect(),
+        other => panic!("no stream for {other}"),
+    }
+}
+
 /// What one batch earns from the pass.
 #[derive(Debug)]
 enum Outcome {
-    /// Accepted: the caller's ids, once each in arrival order, plus this many records
-    /// that were stamped with a generated id.
+    /// Accepted: the caller's ids, every one of them in arrival order, plus this many
+    /// records that were stamped with a generated id.
     Ingested {
         supplied: Vec<&'static str>,
         generated: usize,
@@ -3657,14 +3768,13 @@ enum Outcome {
 
 /// RULE: both event streams ingest a batch by ONE pass — the batch is validated whole
 /// before any of it is stored, a record whose caller omitted `eventId` is stamped with a
-/// generated one, and a record whose id its own stream already holds is ingested once —
-/// so the same batch earns the same outcome on either stream, differing only in the
-/// `properties` member a refusal names.
+/// generated one, and every record of the batch is stored, a record repeating an id the
+/// stream already holds included — so the same batch earns the same outcome on either
+/// stream, differing only in the `properties` member a refusal names.
 ///
 /// The rows differ along batch size, where an omitted and a repeated id sit, and where in
-/// the batch an unusable `properties` value sits (including in a record the store loop
-/// would have skipped as a repeat, which is still a refusal because validation precedes
-/// every claim).
+/// the batch an unusable `properties` value sits (including in a record repeating an id,
+/// which is refused like any other because validation precedes every store).
 #[tokio::test]
 async fn both_event_streams_ingest_a_batch_by_one_pass() {
     let cases: [(&str, Vec<StreamRecord>, Outcome); 8] = [
@@ -3685,7 +3795,7 @@ async fn both_event_streams_ingest_a_batch_by_one_pass() {
                 record(None, None),
             ],
             Outcome::Ingested {
-                supplied: vec!["e-1"],
+                supplied: vec!["e-1", "e-1"],
                 generated: 2,
             },
         ),
@@ -3716,7 +3826,7 @@ async fn both_event_streams_ingest_a_batch_by_one_pass() {
                 record(Some("e"), None),
             ],
             Outcome::Ingested {
-                supplied: vec!["a", "b", "c", "d", "e"],
+                supplied: vec!["a", "b", "c", "d", "e", "a", "b", "c", "d", "e"],
                 generated: 0,
             },
         ),
@@ -3738,7 +3848,7 @@ async fn both_event_streams_ingest_a_batch_by_one_pass() {
             Outcome::ReservedKey("impression"),
         ),
         (
-            "a reserved keyword in a record the store loop would skip as a repeat",
+            "a reserved keyword in a record repeating an id of the batch",
             vec![
                 record(Some("e-1"), None),
                 record(Some("e-1"), Some(r#"{"timestamp":"x"}"#)),
@@ -3790,7 +3900,7 @@ async fn both_event_streams_ingest_a_batch_by_one_pass() {
                             .iter()
                             .map(|id| (*id).to_string())
                             .collect::<Vec<_>>(),
-                        "case {case:?}: expected the caller's ids once each, in arrival \
+                        "case {case:?}: expected every id the caller sent, in arrival \
                          order, got {stored:?}"
                     );
                     let minted: Vec<String> = stored
@@ -4533,7 +4643,7 @@ fn stream_retention(route: &str) -> usize {
     }
 }
 
-/// How many ids the `route` stream of `tracking_id` still de-duplicates on.
+/// How many DISTINCT event ids the `route` stream of `tracking_id` holds records under.
 fn remembered_stream_event_ids(emulator: &Emulator, route: &str, tracking_id: &str) -> usize {
     match route {
         "/events" => emulator.remembered_event_ids(tracking_id),
@@ -4588,11 +4698,11 @@ fn times_held(emulator: &Emulator, route: &str, tracking_id: &str, event_id: &st
 }
 
 /// RULE: a record is appended to an event stream of a tracker under ONE retention rule —
-/// a stream already at its cap drops its OLDEST record and forgets that record's event id
-/// before appending the new one — so a stream never outgrows its cap, the set it
-/// de-duplicates on never outgrows the records it guards, an event id that fell out of
-/// retention is ingested again as a new record, and an id still retained is still
-/// de-duplicated.
+/// a stream already at its cap drops its OLDEST record and forgets that record's hold on
+/// its event id before appending the new one — so a stream never outgrows its cap, the
+/// ids it holds records under never outgrow the records themselves, and an event id whose
+/// last record fell out of retention is unseen again, so the next record sent under it is
+/// the first with that id.
 ///
 /// The rows are the two streams and the two operations that reach that rule
 /// (`PutEvents` into the item-interaction stream, `PutActionInteractions` into the
@@ -4621,7 +4731,7 @@ async fn both_event_streams_push_under_one_retention_rule() {
         assert_eq!(
             remembered_stream_event_ids(&emulator, route, "tracker-1"),
             retained,
-            "case {route:?} at the cap: the de-duplication set must match the stream, got {}",
+            "case {route:?} at the cap: the ids held must match the stream, got {}",
             remembered_stream_event_ids(&emulator, route, "tracker-1")
         );
 
@@ -4643,7 +4753,7 @@ async fn both_event_streams_push_under_one_retention_rule() {
         assert_eq!(
             remembered_stream_event_ids(&emulator, route, "tracker-1"),
             retained,
-            "case {route:?} one batch past the cap: the de-duplication set must not outgrow \
+            "case {route:?} one batch past the cap: the ids held must not outgrow \
              the stream, got {}",
             remembered_stream_event_ids(&emulator, route, "tracker-1")
         );
@@ -4674,30 +4784,43 @@ async fn both_event_streams_push_under_one_retention_rule() {
             times_held(&emulator, route, "tracker-1", &dropped)
         );
 
-        // An id still in retention is still de-duplicated: the stream is unchanged.
+        // An id still in retention is held by its own record, so sending it again appends
+        // a SECOND record under it — the stream keeps every record it ingests — and the
+        // stream stays at its cap by dropping its oldest.
         let kept = fresh[0].clone();
         ingest_stream_ids(&emulator, route, "tracker-1", std::slice::from_ref(&kept)).await;
         let after = stream_event_ids(&emulator, route, "tracker-1");
         assert_eq!(
-            after,
-            revived,
-            "case {route:?} re-sending a retained id: expected the stream unchanged, got {} \
-             record(s) {:?}..{:?}",
+            (after.len(), after.last()),
+            (retained, Some(&kept)),
+            "case {route:?} re-sending a retained id: expected it appended with the stream \
+             still at {retained}, got {} record(s) ending {:?}",
             after.len(),
-            after.first(),
             after.last()
         );
         assert_eq!(
             times_held(&emulator, route, "tracker-1", &kept),
-            1,
-            "case {route:?} re-sending a retained id: expected it held once, got {}",
+            2,
+            "case {route:?} re-sending a retained id: expected the stream to hold both \
+             records sent under it, got {}",
             times_held(&emulator, route, "tracker-1", &kept)
         );
         assert_eq!(
+            stream_training_flags(&emulator, route, "tracker-1")
+                .into_iter()
+                .zip(after.iter())
+                .filter(|(_, id)| *id == &kept)
+                .map(|(used, _)| used)
+                .collect::<Vec<bool>>(),
+            vec![true, false],
+            "case {route:?} re-sending a retained id: expected only the FIRST record under \
+             it to be used in model training"
+        );
+        assert_eq!(
             remembered_stream_event_ids(&emulator, route, "tracker-1"),
-            retained,
-            "case {route:?} after both re-sends: the de-duplication set must stay the size \
-             of the stream, got {}",
+            retained - 1,
+            "case {route:?} after both re-sends: the ids held must stay inside the size \
+             of the stream, one of them now naming two records, got {}",
             remembered_stream_event_ids(&emulator, route, "tracker-1")
         );
     }

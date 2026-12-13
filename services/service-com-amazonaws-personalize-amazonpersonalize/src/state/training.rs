@@ -24,6 +24,11 @@
 //! * its POPULARITY is the number of interactions that mention it — the only signal
 //!   these records carry about how likely it is to be chosen — and an entry nothing
 //!   interacted with carries none;
+//! * an ingested event the ingestion plane recorded as a repeat of an event id that
+//!   stream had already seen is not part of the training data at all: "Any subsequent
+//!   events after the first with the same event ID are not used in model training"
+//!   (`Event$eventId`), which is a rule about TRAINING — the record itself stays in the
+//!   stream, and every other reader of it still sees it;
 //! * its METADATA columns are the other columns of its Items (or Actions) row, which is
 //!   what a `metadataColumns` request and a filter expression read.
 //!
@@ -180,14 +185,23 @@ pub fn train(
         users.extend(streamed.users.keys().cloned());
     }
 
-    // The events the group's own trackers ingested are interactions too.
+    // The events the group's own trackers ingested are interactions too — except the ones
+    // the ingestion plane recorded as repeats of an event id it had already seen: "Any
+    // subsequent events after the first with the same event ID are not used in model
+    // training" (`Event$eventId` / `ActionInteraction$eventId`), so training is where
+    // that exclusion applies, and the stream still holds every record for every other
+    // reader of it.
     if let Some(ingested) = ingested {
         for tracker in ingested
             .event_trackers
             .values()
             .filter(|tracker| tracker.dataset_group_arn.as_deref() == Some(dataset_group_arn))
         {
-            for event in &tracker.events {
+            for event in tracker
+                .events
+                .iter()
+                .filter(|event| event.used_in_model_training)
+            {
                 if let Some(item_id) = &event.item_id {
                     items.entry(item_id.clone()).or_default().interactions += 1;
                     interactions += 1;
@@ -196,7 +210,11 @@ pub fn train(
                     users.insert(user_id.clone());
                 }
             }
-            for interaction in &tracker.action_interactions {
+            for interaction in tracker
+                .action_interactions
+                .iter()
+                .filter(|interaction| interaction.used_in_model_training)
+            {
                 actions
                     .entry(interaction.action_id.clone())
                     .or_default()
@@ -259,4 +277,154 @@ fn ranked(entries: BTreeMap<String, Entry>) -> Vec<(String, Entry)> {
     });
     ranked.truncate(MAX_CATALOG_ENTRIES);
     ranked
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use super::*;
+
+    /// The dataset group whose trackers the cases ingest through.
+    const GROUP: &str = "arn:aws:personalize:us-east-1:000000000000:dataset-group/demo";
+
+    /// One submitted item-interaction event: the `eventId` the caller sent and the item it
+    /// mentions.
+    type Submitted = (&'static str, &'static str);
+
+    /// One case: the batch as sent, how many interactions the training data must then
+    /// hold, and the catalog it must fit (item id and popularity, most popular first).
+    struct TrainingCase {
+        label: &'static str,
+        batch: &'static [Submitted],
+        expected_interactions: usize,
+        expected_items: &'static [(&'static str, f64)],
+    }
+
+    /// Ingest `batch` into the item-interaction stream of one tracker of [`GROUP`], by the
+    /// ingestion plane's OWN pass — so what the stream holds, and which of its records the
+    /// ingestion plane recorded as the first under its event id, are decided exactly as
+    /// `PutEvents` decides them.
+    fn ingested_store(
+        batch: &[Submitted],
+    ) -> ingestion::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState {
+        let mut store =
+            ingestion::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState::default();
+        let mut minted = 0_u64;
+        let tracker = store
+            .register_event_tracker("tracker-1", Some(GROUP.to_string()))
+            .expect("the store accepts the tracker");
+        ingestion::ingest_event_stream_records(
+            tracker,
+            &mut minted,
+            batch,
+            |submitted: &Submitted| ingestion::SubmittedEventStreamRecord {
+                event_id: Some(submitted.0),
+                properties: None,
+            },
+            |submitted, settled, properties| ingestion::StoredEvent {
+                event_id: settled.event_id,
+                used_in_model_training: settled.used_in_model_training,
+                event_type: "click".to_string(),
+                sent_at: ::aws_smithy_types::DateTime::from_secs(1_764_000_000),
+                received_at: SystemTime::UNIX_EPOCH,
+                session_id: "session-1".to_string(),
+                user_id: Some("user-1".to_string()),
+                item_id: Some(submitted.1.to_string()),
+                event_value: None,
+                properties,
+                recommendation_id: None,
+                impression: Vec::new(),
+                metric_attribution: None,
+            },
+        )
+        .expect("the batch ingests");
+        store
+    }
+
+    /// RULE: the training data a solution version is fitted to holds, of the events a
+    /// tracker ingested, only the FIRST under each event id — "Any subsequent events after
+    /// the first with the same event ID are not used in model training" — while the stream
+    /// itself keeps every record the ingestion plane stored, repeats included.
+    ///
+    /// The rows differ along how often an id repeats, where the repeat sits, whether the
+    /// repeat mentions the same item or another one, and how many distinct ids the batch
+    /// carries.
+    #[test]
+    fn model_training_uses_only_the_first_event_under_each_event_id() {
+        let cases = [
+            TrainingCase {
+                label: "one id, sent once",
+                batch: &[("e-1", "item-1")],
+                expected_interactions: 1,
+                expected_items: &[("item-1", 1.0)],
+            },
+            TrainingCase {
+                label: "the same id twice, the same item",
+                batch: &[("e-1", "item-1"), ("e-1", "item-1")],
+                expected_interactions: 1,
+                expected_items: &[("item-1", 1.0)],
+            },
+            TrainingCase {
+                label: "the same id twice, a different item",
+                batch: &[("e-1", "item-1"), ("e-1", "item-2")],
+                expected_interactions: 1,
+                expected_items: &[("item-1", 1.0)],
+            },
+            TrainingCase {
+                label: "two distinct ids",
+                batch: &[("e-1", "item-1"), ("e-2", "item-2")],
+                expected_interactions: 2,
+                expected_items: &[("item-1", 1.0), ("item-2", 1.0)],
+            },
+            TrainingCase {
+                label: "a repeat between distinct ids, one item mentioned twice",
+                batch: &[
+                    ("e-1", "item-1"),
+                    ("e-2", "item-1"),
+                    ("e-1", "item-1"),
+                    ("e-3", "item-2"),
+                ],
+                expected_interactions: 3,
+                expected_items: &[("item-1", 2.0), ("item-2", 1.0)],
+            },
+        ];
+
+        for case in cases {
+            let label = case.label;
+            let ingested = ingested_store(case.batch);
+            // Every record the call carried is still in the stream: the exclusion is about
+            // training, not about ingestion.
+            let held = ingested.event_trackers["tracker-1"].events.len();
+            assert_eq!(
+                held,
+                case.batch.len(),
+                "case {label:?}: expected the stream to hold all {} ingested events, got \
+                 {held}",
+                case.batch.len()
+            );
+
+            let store = ComAmazonawsPersonalizeAmazonpersonalizeState::default();
+            let trained = train(&store, GROUP, Some(&ingested));
+            assert_eq!(
+                trained.interactions, case.expected_interactions,
+                "case {label:?}: expected {} interactions in the training data, got {}",
+                case.expected_interactions, trained.interactions
+            );
+            let items: Vec<(String, f64)> = trained
+                .items
+                .iter()
+                .map(|item| (item.item_id.clone(), item.base_score))
+                .collect();
+            let expected: Vec<(String, f64)> = case
+                .expected_items
+                .iter()
+                .map(|(id, score)| ((*id).to_string(), *score))
+                .collect();
+            assert_eq!(
+                items, expected,
+                "case {label:?}: expected the catalog {expected:?}, got {items:?}"
+            );
+        }
+    }
 }

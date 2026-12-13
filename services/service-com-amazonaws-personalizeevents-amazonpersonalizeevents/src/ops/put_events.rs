@@ -12,8 +12,10 @@
 //! * `eventId` — "If an event ID is not provided, Amazon Personalize generates a unique
 //!   ID for the event. Amazon Personalize uses the event ID to distinguish unique
 //!   events. Any subsequent events after the first with the same event ID are not
-//!   used": an omitted id is generated, and an id the tracker has already seen is
-//!   ingested once, not twice.
+//!   used in model training": an omitted id is generated, and an id the tracker has
+//!   already seen still ingests its event — the model confines the consequence of a
+//!   repeated id to model training, so the stored record carries that and nothing is
+//!   dropped from the stream.
 //! * `properties` — a JSON string map whose keys may not be one of the six names the
 //!   member's documentation reserves (case insensitive). Both are refused with
 //!   `InvalidInputException` (400), the only error this operation models.
@@ -211,8 +213,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| invalid_input(crate::state::invalid_tracking_id_message()))?;
 
         // Both event streams ingest a batch by one pass — validate it whole, stamp a
-        // generated id onto a record that omitted one, skip a record the stream already
-        // holds, push the rest — so this operation states only what its own stream holds
+        // generated id onto a record that omitted one, record whether model training uses
+        // it, push all of them — so this operation states only what its own stream holds
         // and `crate::state` holds that pass.
         crate::state::ingest_event_stream_records(
             tracker,
@@ -222,8 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 event_id: event.event_id.as_deref(),
                 properties: event.properties.as_deref(),
             },
-            |event, event_id, properties| crate::state::StoredEvent {
-                event_id,
+            |event, settled, properties| crate::state::StoredEvent {
+                event_id: settled.event_id,
+                used_in_model_training: settled.used_in_model_training,
                 event_type: event.event_type.clone(),
                 sent_at: event.sent_at,
                 received_at,

@@ -52,9 +52,10 @@
 //!
 //! * an event stream and an action-interaction stream retain their most recent
 //!   [`MAX_EVENTS_PER_TRACKER`] / [`MAX_ACTION_INTERACTIONS_PER_TRACKER`] records; a
-//!   push past that drops the OLDEST record and forgets its event id in step, so a
-//!   de-duplication set can never outgrow the records it guards (an id that fell out of
-//!   retention is a new event if it is sent again);
+//!   push past that drops the OLDEST record and forgets its hold on its event id in
+//!   step, so the ids a stream holds records under can never outgrow the records
+//!   themselves (an id whose last record fell out of retention is unseen again, so the
+//!   next record sent under it is the first with that id);
 //! * a dataset collection holds at most [`MAX_RECORDS_PER_DATASET_COLLECTION`] records,
 //!   and a record beyond that is REFUSED rather than evicted — a metadata record is
 //!   addressable, so dropping one silently would make a later read wrong;
@@ -73,8 +74,8 @@ use std::time::SystemTime;
 mod schema;
 
 /// The ingestion pass both event-stream puts share: validate the whole batch, stamp a
-/// generated `eventId` onto a record that omitted one, skip a record the stream already
-/// holds, push the rest under the retention rule either stream keeps.
+/// generated `eventId` onto a record that omitted one, record whether model training
+/// uses it, and push every one of them under the retention rule either stream keeps.
 mod event_stream;
 
 pub use event_stream::*;
@@ -218,7 +219,7 @@ pub fn parse_properties(
 ///   from another run's.
 ///
 /// The counter lives on the store rather than on a tracker, so an id is unique across
-/// every tracker and both streams, not only within the stream that de-duplicates on it.
+/// every tracker and both streams, not only within the stream the event lands in.
 pub fn generate_event_id(minted: &mut u64) -> String {
     *minted += 1;
     let sequence = *minted;
@@ -243,6 +244,13 @@ pub struct StoredMetricAttribution {
 pub struct StoredEvent {
     /// The caller's `eventId`, or the one [`generate_event_id`] minted for it.
     pub event_id: String,
+    /// Whether model training uses this event: "Any subsequent events after the first
+    /// with the same event ID are not used in model training"
+    /// (`smithy_query(query="doc", shape="Event", member="eventId")`), so this is false
+    /// for an event whose id the stream already held a record under when it arrived.
+    /// Decided once, at ingestion ([`IngestedEventId`]), because it is a fact about the
+    /// stream as it was then — what the store retains later cannot change it.
+    pub used_in_model_training: bool,
     pub event_type: String,
     /// The client-side instant the caller reported (`Event$sentAt`), kept as sent.
     pub sent_at: ::aws_smithy_types::DateTime,
@@ -264,6 +272,9 @@ pub struct StoredEvent {
 #[derive(Debug, Clone)]
 pub struct StoredActionInteraction {
     pub event_id: String,
+    /// The same as [`StoredEvent::used_in_model_training`], for the action-interaction
+    /// stream: `ActionInteraction$eventId` carries that sentence word for word.
+    pub used_in_model_training: bool,
     pub action_id: String,
     pub session_id: String,
     pub user_id: Option<String>,
@@ -289,31 +300,33 @@ pub struct EventTracker {
     /// The action-interaction stream, most recent
     /// [`MAX_ACTION_INTERACTIONS_PER_TRACKER`] records in ingestion order.
     pub action_interactions: VecDeque<StoredActionInteraction>,
-    /// Every event id the ITEM-interaction stream has seen, which is what makes
-    /// ingestion de-duplicating: "Amazon Personalize uses the event ID to distinguish
-    /// unique events. Any subsequent events after the first with the same event ID are
-    /// not used" (`smithy_query(query="doc", shape="Event", member="eventId")`).
-    pub event_ids: BTreeSet<String>,
-    /// The same, for the ACTION-interaction stream. A separate set because the two
+    /// The event ids the ITEM-interaction stream holds its retained records under, which
+    /// is how ingestion tells the first event with an id from a subsequent one:
+    /// "Amazon Personalize uses the event ID to distinguish unique events. Any subsequent
+    /// events after the first with the same event ID are not used in model training"
+    /// (`smithy_query(query="doc", shape="Event", member="eventId")`).
+    pub event_ids: EventIdCounts,
+    /// The same, for the ACTION-interaction stream. Counted separately because the two
     /// streams feed two different datasets (Item interactions and Action interactions),
     /// so an id reused across them identifies two different events, not one.
-    pub action_interaction_event_ids: BTreeSet<String>,
+    pub action_interaction_event_ids: EventIdCounts,
     /// Set by whoever registered the tracker while the resource is busy, to make the
     /// modelled `ResourceInUseException` (409) reachable from state.
     pub in_use: bool,
 }
 
 impl EventTracker {
-    /// Claim `event_id` for this tracker's item-interaction stream: `true` when it is
-    /// the first event with that id (so the record is stored), `false` when an event of
-    /// that stream already used it (so this one is not stored a second time).
-    pub fn claim_event_id(&mut self, event_id: &str) -> bool {
-        self.event_ids.insert(event_id.to_string())
+    /// Whether this tracker's item-interaction stream already holds a record under
+    /// `event_id` — so the next event sent under it is a SUBSEQUENT event with that id,
+    /// which model training does not use. A pure read: ingestion stores that event like
+    /// any other.
+    pub fn holds_event_id(&self, event_id: &str) -> bool {
+        self.event_ids.holds(event_id)
     }
 
-    /// The same for the action-interaction stream, which de-duplicates on its own ids.
-    pub fn claim_action_interaction_event_id(&mut self, event_id: &str) -> bool {
-        self.action_interaction_event_ids.insert(event_id.to_string())
+    /// The same for the action-interaction stream, which counts its own ids.
+    pub fn holds_action_interaction_event_id(&self, event_id: &str) -> bool {
+        self.action_interaction_event_ids.holds(event_id)
     }
 
     /// Append an item-interaction event, retaining the most recent
