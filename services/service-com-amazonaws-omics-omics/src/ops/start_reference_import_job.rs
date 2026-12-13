@@ -16,11 +16,12 @@
 //!    in-process hop every emulated service reaches another through, and derives from
 //!    those bytes what the reference will report: the digest of the file as ingested and
 //!    the FASTA index of its records;
-//! 4. arms the clock, which is what moves the job to its terminal status and turns each
-//!    source that was read into a reference of the store
+//! 4. records the instant that work finished, which is when the job's terminal status
+//!    falls due: the transition that applies it turns each source that was read into a
+//!    reference of the store
 //!    ([`crate::state::ComAmazonawsOmicsOmicsState::settle_reference_imports`]) — so the
 //!    job's outcome is what its sources established and never a status set for work
-//!    nothing did.
+//!    nothing did, and no read of the job waits on work that is already over.
 //!
 //! ## Shape of an operation
 //!
@@ -338,15 +339,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             reference_store_id: input.reference_store_id.clone(),
             role_arn: input.role_arn.clone(),
-            // The job is accepted here and finished by the clock, so it is stored in the
-            // modelled non-terminal status a caller reading it straight away observes. The
-            // terminal status is set by the transition that lands on it (see
-            // `settle_reference_imports`), never here.
+            // The job is stored in the modelled non-terminal status, which is the status
+            // this call ANSWERS with: a start reports `SUBMITTED`. The terminal status is
+            // set by the transition that lands on it (see `settle_reference_imports`),
+            // never here.
             status: crate::state::REFERENCE_IMPORT_JOB_STATUS_SUBMITTED.to_string(),
             status_message: None,
             creation_time_ms: now_ms,
             completion_time_ms: None,
-            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
+            // Every source was READ above, so this job's work is already DONE by the time
+            // the record is stored: there is nothing left for anything to carry out, and
+            // so nothing for a later instant to wait for. Its terminal status is therefore
+            // owed from the instant that work finished — this one — and the first read
+            // after this request reports the outcome the sources established. A span held
+            // open past it would be a job reported as outstanding while nothing is
+            // outstanding, which is how a caller polling for the terminal status (what the
+            // operation documents: "Monitor the status of your reference import job")
+            // waits for a transition no work will ever produce.
+            status_due_at_ms: Some(now_ms),
             region,
             sources: input
                 .sources

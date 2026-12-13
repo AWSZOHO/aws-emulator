@@ -1,13 +1,21 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: omics.get-reference-range-past-content-length-serves-whole-file omics.get-reference-range-with-unit-prefix-rejected omics.deleted-s3-access-policy-denies-read-set-download-rejected omics.update-workflow-version-unknown-storage-type-rejected-keeps-readme
+Issue-Trace-Ids: omics.get-reference-range-past-content-length-serves-whole-file omics.get-reference-range-with-unit-prefix-rejected omics.update-workflow-version-unknown-storage-type-rejected-keeps-readme
 Issue-Shape-Id: com.amazonaws.omics#Omics
 Issue-Key: omics.get-reference-range-past-content-length-serves-whole-file|_wait_for#7|AssertionError|raise AssertionError(f"{what} did not finish in time; last read {got!r}")
 Issue-Key: omics.get-reference-range-with-unit-prefix-rejected|_wait_for#8|AssertionError|raise AssertionError(f"{what} did not finish in time; last read {got!r}")
-Issue-Key: omics.deleted-s3-access-policy-denies-read-set-download-rejected|_s3_get#25|EgressRefused|return "ok", s3.get_object(Bucket=bucket, Key=key)["Body"].read()
 Issue-Key: omics|GetWorkflowVersion|NotImplemented
 Issue-Commit: de71afc6a04dccee2df36a0e919437496f95575b
+Issue-Split-Off: issues/things-that-do-not-work/20261213T143000Z-omics-sequence-store-s3-access-point-is-not-addressable-at-the.md
+
+> _Resolution: causes 1 and 3 of this report are fixed (cause 1 by the reference- and
+> read-set-import settle path, cause 3 by GetWorkflowVersion's README export). Cause 2 — the
+> sequence store's S3 access point — is NOT fixed by that work and is NOT claimed here: it is
+> re-filed on its own, with its trace id and its replay key, as
+> `issues/things-that-do-not-work/20261213T143000Z-omics-sequence-store-s3-access-point-is-not-addressable-at-the.md`,
+> so the unresolved cause stays filed as not working. The cause-2 section below is kept
+> verbatim as the original record of what was observed._
 
 # omics: 3 net-new root causes — reference import jobs never leave SUBMITTED, the sequence store's S3 access point is unreachable, and GetWorkflowVersion refuses any export with 501
 

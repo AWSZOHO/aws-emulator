@@ -17,12 +17,14 @@
 //!    format implies;
 //! 3. stores the job in the modelled non-terminal `SUBMITTED`, one record per source the
 //!    request named, and answers from that record;
-//! 4. arms the clock, which is what moves the job to its terminal status and turns each
-//!    source that was read into a read set of the store
+//! 4. records the instant that work finished, which is when the job's terminal status
+//!    falls due: the transition that applies it turns each source that was read into a
+//!    read set of the store
 //!    ([`crate::state::ComAmazonawsOmicsOmicsState::settle_read_set_imports`]) — so the
 //!    job's outcome is what its sources established and never a status set for work
-//!    nothing did, and the read set it produced is what `ListReadSets`,
-//!    `GetReadSetMetadata` and a data read serve from then on.
+//!    nothing did, no read of the job waits on work that is already over, and the read set
+//!    it produced is what `ListReadSets`, `GetReadSetMetadata` and a data read serve from
+//!    then on.
 //!
 //! ## Shape of an operation
 //!
@@ -358,15 +360,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             sequence_store_id: input.sequence_store_id.clone(),
             role_arn: input.role_arn.clone(),
-            // The job is accepted here and finished by the clock, so it is stored in the
-            // modelled non-terminal status a caller reading it straight away observes. The
-            // terminal status is set by the transition that lands on it (see
-            // `settle_read_set_imports`), never here.
+            // The job is stored in the modelled non-terminal status, which is the status
+            // this call ANSWERS with: a start reports `SUBMITTED`. The terminal status is
+            // set by the transition that lands on it (see `settle_read_set_imports`),
+            // never here.
             status: crate::state::READ_SET_IMPORT_JOB_STATUS_SUBMITTED.to_string(),
             status_message: None,
             creation_time_ms: now_ms,
             completion_time_ms: None,
-            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
+            // Every source was READ above, so this job's work is already DONE by the time
+            // the record is stored, exactly as it is for a reference import: its terminal
+            // status is owed from the instant that work finished — this one — and the
+            // first read after this request reports the outcome the sources established,
+            // rather than reporting the job as outstanding while nothing is outstanding.
+            status_due_at_ms: Some(now_ms),
             region,
             bucket_alias,
             sources: input

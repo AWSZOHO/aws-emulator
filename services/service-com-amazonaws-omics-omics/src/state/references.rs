@@ -13,11 +13,13 @@
 //!   ingested and the index derived from its records — so every later read of that
 //!   reference reports values computed from the content and nothing invented per call.
 //!
-//! The job is not finished when the start call answers: a job is created in a
-//! non-terminal status and the clock owes it its terminal one ([`settle`]), which is where
-//! each source becomes a reference. The CONTENT, though, is read where the request is
-//! served (a handler can await; the clock cannot), so what the clock materialises is
-//! already known by then and no status moves for work nothing did.
+//! The job is not finished when the start call answers: a job is created in the modelled
+//! non-terminal status, and its terminal one is owed from the instant its work finished
+//! ([`settle`]), which is where each source becomes a reference. The CONTENT is read where
+//! the request is served (a handler can await; a later transition cannot), so by the time
+//! the start answers the import has already done everything it will ever do — which is why
+//! the terminal status is owed from that instant and not from one further off: no read of
+//! the job can be left waiting on work that is already over.
 
 use super::*;
 
@@ -379,8 +381,12 @@ pub struct ReferenceImportJob {
     pub creation_time_ms: i64,
     /// When the job reached its terminal status; `None` while it has not.
     pub completion_time_ms: Option<i64>,
-    /// When the terminal status this job owes the clock becomes due, in epoch millis;
-    /// `None` once it has settled, and while the content it imports is still being read.
+    /// When the terminal status this job owes becomes due, in epoch millis; `None` once it
+    /// has settled.
+    ///
+    /// It is the instant the import's own WORK finished, which the start request records
+    /// once it has read every source: nothing of the job is outstanding after that, so the
+    /// terminal status is owed from then on and the first read after the start applies it.
     pub status_due_at_ms: Option<i64>,
     /// The Region the start request was signed for, so the references this job's sources
     /// become carry the ARN of the Region the job ran in.
