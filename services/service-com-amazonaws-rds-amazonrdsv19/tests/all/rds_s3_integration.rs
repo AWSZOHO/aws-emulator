@@ -91,6 +91,36 @@ pub(crate) fn export_role_policy(bucket: &str) -> String {
     )
 }
 
+/// The sentence `StartExportTask` refuses a role the export principal may not assume with:
+/// the modelled `IamRoleNotFoundFault`, which reports the principal not being allowed to
+/// assume the role and the role not existing as one statement.
+///
+/// The three sentences below live in this shared module — the one every export suite of this
+/// target already takes its fixtures from — so that one wording serves them all rather than
+/// each suite carrying its own copy.
+pub(crate) fn export_role_not_found_sentence(role_arn: &str) -> String {
+    format!(
+        "The principal export.rds.amazonaws.com isn't allowed to assume the IAM role \
+         {role_arn} or the IAM role {role_arn} doesn't exist."
+    )
+}
+
+/// The sentence the modelled `IamRoleMissingPermissionsFault` carries: the role, the call on
+/// the destination it could not make, and the bucket that call was made on.
+pub(crate) fn export_role_missing_permissions_sentence(
+    role_arn: &str,
+    action: &str,
+    bucket: &str,
+) -> String {
+    format!("The IAM role {role_arn} isn't authorized to call {action} on the S3 bucket {bucket}.")
+}
+
+/// The sentence the modelled `KMSKeyNotAccessibleFault` carries for a condition of the KEY
+/// itself, naming the reference exactly as the request spelled it.
+pub(crate) fn export_key_not_accessible_sentence(key_id: &str) -> String {
+    format!("The KMS key {key_id} doesn't exist or is disabled.")
+}
+
 /// A bucket policy DENYING `role_arn` the object write, which is the other half of the
 /// permissions decision ("an explicit deny in any policy overrides any allow").
 fn deny_policy(bucket: &str, role_arn: &str) -> String {
@@ -1557,10 +1587,8 @@ async fn the_missing_permissions_refusal_carries_the_service_s_own_sentence() {
         );
         // The sentence Amazon RDS words this fault as, with the role, the call that failed
         // and the bucket of THIS request in it and nothing else.
-        let expected = format!(
-            "The IAM role {} isn't authorized to call {} on the S3 bucket {}.",
-            row.role_arn, row.action, row.bucket
-        );
+        let expected =
+            export_role_missing_permissions_sentence(&row.role_arn, row.action, &row.bucket);
         let message = text(&body, "Message");
         assert_eq!(
             message, expected,
