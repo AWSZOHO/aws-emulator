@@ -152,8 +152,9 @@ fn modeled_operation<'s>(
 }
 
 /// Serves a modelled operation through the framework exactly as the routing table would,
-/// then adds the envelope's `<RequestId>` to the response and publishes the environment
-/// notifications the call's own events owe.
+/// then holds the finished document to the one resolution this service reports an instant
+/// at ([`crate::service::reported_instants`]), adds the envelope's `<RequestId>` to the
+/// response and publishes the environment notifications the call's own events owe.
 ///
 /// It stores no operation of its own: the one it delegates to is the one the service's
 /// routing table names for the request, resolved from the `svc` the framework passes into
@@ -195,7 +196,14 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let answered = match modeled_operation(&self.served, svc, req) {
-                Some(op) => with_request_id(op.run(svc, req, ctx).await),
+                // The document is held to the one resolution this service reports an
+                // instant at before the envelope element is added: both are properties of
+                // the RESPONSE rather than of any one operation, and neither reads what
+                // the other writes (`<RequestId>` carries no instant, and no instant
+                // element carries a request id).
+                Some(op) => with_request_id(crate::service::reported_instants::as_reported(
+                    op.run(svc, req, ctx).await,
+                )),
                 // Unreachable through `Service::override_operation`, which claims a
                 // request only when the routing table holds its key; answered as the
                 // framework answers an unroutable request rather than guessed at. The

@@ -755,14 +755,17 @@ pub const MAX_RETAINED_TERMINATED_ENVIRONMENTS: usize = 200;
 
 /// The server clock, as the modelled timestamp type.
 ///
-/// Dated to the MICROSECOND the wire renders: the `date-time` rendering a client
-/// reads carries at most microseconds, so a timestamp stored with a finer fraction
-/// would be compared against (`DescribeEvents`' `StartTime` / `EndTime` window, the
-/// retention horizon) at a value the client was never shown, and a timestamp read
-/// back out of a response would not select the record it came from. Building from
-/// whole seconds plus truncated subsecond microseconds — rather than from an
-/// `f64` of seconds, whose resolution at the current epoch is a fraction of a
-/// microsecond — keeps the stored instant and the rendered one the same instant.
+/// Dated to the MICROSECOND, which is the finest resolution a `date-time` rendering
+/// states exactly: building from whole seconds plus truncated subsecond
+/// microseconds — rather than from an `f64` of seconds, whose resolution at the
+/// current epoch is a fraction of a microsecond — keeps the stored instant one the
+/// wire can express. What this service REPORTS is coarser, the millisecond form
+/// [`crate::service::reported_instants`] holds every document to, and the two still
+/// agree about every window: that truncation is monotone, so a bound a client copies
+/// out of a reported instant selects exactly the records the report dates at or
+/// after it (`DescribeEvents`' `StartTime` / `EndTime` window, the retention
+/// horizon), while the stored instants keep two records made in one millisecond in
+/// the order they were made.
 pub fn now() -> ::aws_smithy_types::DateTime {
     let since_epoch = ::std::time::SystemTime::now()
         .duration_since(::std::time::UNIX_EPOCH)

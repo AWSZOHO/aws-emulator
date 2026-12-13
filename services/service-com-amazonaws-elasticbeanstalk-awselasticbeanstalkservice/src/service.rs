@@ -57,12 +57,15 @@
 //! [`constraint_clauses`], the layer that states the two things about a constraint-refusal
 //! clause the framework's walk alone cannot: the value the request carried quoted in full,
 //! and the one requirement this service applies that the model declares no `@pattern` for.
-//! Both need the REQUEST, which the refusal seam below is not handed.
+//! Both need the REQUEST, which the refusal seam below is not handed. And it is where the
+//! finished document is held to the one resolution this service reports an instant at
+//! ([`reported_instants`]), which belongs to the response rather than to any one operation.
 
 pub mod authorization;
 pub mod constraint_clauses;
 pub mod environment_plane;
 pub mod query_error_envelope;
+pub mod reported_instants;
 
 use query_error_envelope::{ElasticBeanstalkDefinition, RequestIdEnvelopeOperation};
 use smithy_server_runtime::{
