@@ -1995,14 +1995,18 @@ async fn a_deployment_needs_an_application_a_group_and_a_revision() {
             "RevisionRequiredException",
         ),
         (
+            // A revision stating none of its required parts — neither the type
+            // that says where the revision is nor any location — never stated
+            // them, so it is the MISSING-part refusal and not the one for a
+            // revision this service could not read.
             "empty revision",
             json!({"applicationName": "checked", "deploymentGroupName": group, "revision": {}}),
-            "InvalidRevisionException",
+            "RevisionRequiredException",
         ),
         (
             "revision naming only a type",
             json!({"applicationName": "checked", "deploymentGroupName": group, "revision": {"revisionType": "S3"}}),
-            "InvalidRevisionException",
+            "RevisionRequiredException",
         ),
         (
             "unknown configuration",

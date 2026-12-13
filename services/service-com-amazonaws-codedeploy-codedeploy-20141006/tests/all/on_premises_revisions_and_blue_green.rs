@@ -847,7 +847,9 @@ async fn an_unregistered_application_revision_does_not_exist() {
          {code}"
     );
 
-    // A revision that names no location at all identifies nothing to look up.
+    // A revision that never stated a required part of itself — the type that
+    // says where it is, or the location member that type names — never stated
+    // it, so the read is refused for the MISSING part.
     for (case, revision) in [
         ("an empty revision", json!({})),
         ("a revisionType with no location", json!({"revisionType": "S3"})),
@@ -860,8 +862,8 @@ async fn an_unregistered_application_revision_does_not_exist() {
             )
             .await;
         assert_eq!(
-            code, "InvalidRevisionException",
-            "case {case:?}: expected InvalidRevisionException, got {code}"
+            code, "RevisionRequiredException",
+            "case {case:?}: expected RevisionRequiredException, got {code}"
         );
     }
 }

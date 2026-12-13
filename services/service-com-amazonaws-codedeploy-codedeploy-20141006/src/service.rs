@@ -238,7 +238,10 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
     ),
     (
         "revision",
-        Some(("RevisionRequiredException", crate::state::REVISION_MISSING)),
+        Some((
+            "RevisionRequiredException",
+            crate::state::REVISION_LOCATION_MISSING,
+        )),
         Some(("InvalidRevisionException", None)),
     ),
     // The tag members of the tagging operations: `tags` on `TagResource` (the

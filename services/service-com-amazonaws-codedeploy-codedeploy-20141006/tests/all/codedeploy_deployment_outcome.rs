@@ -784,9 +784,11 @@ async fn create_deployment_resolves_the_resources_it_names_before_its_members() 
             "RevisionRequiredException",
         ),
         (
+            // A revision stating none of its required parts never stated them,
+            // so it earns the same missing-part refusal an absent revision does.
             "every resource resolves, empty revision",
             json!({"applicationName": "ordered", "deploymentGroupName": "dg", "revision": {}}),
-            "InvalidRevisionException",
+            "RevisionRequiredException",
         ),
     ];
 

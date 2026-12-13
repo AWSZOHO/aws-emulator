@@ -204,28 +204,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // Every revision in the batch has to identify an artifact. A
-        // `RevisionLocation` that names no location at all identifies nothing,
-        // and neither does an inline one stating neither its content nor its
-        // digest, so each is the same `InvalidRevisionException` the
-        // single-revision operations answer for one — and the whole batch is
-        // refused, since the answer carries no per-revision error channel to
-        // report it in.
+        // Every revision in the batch has to identify an artifact, and is read
+        // the way the single-revision operations read one
+        // ([`crate::state::revision_location`]): a required part of a revision
+        // the request never stated is answered as a missing part, a part it
+        // stated that identifies nothing as a malformed revision — and the whole
+        // batch is refused, since the answer carries no per-revision error
+        // channel to report it in.
         let keys = requested
             .iter()
             .map(crate::state::revision_location::key)
             .collect::<Result<Vec<String>, crate::state::revision_location::Refusal>>()
-            .map_err(|refusal| {
-                BatchGetApplicationRevisionsError::from(
-                    BatchGetApplicationRevisionsErrorModeled::InvalidRevisionException(
-                        InvalidRevisionException {
-                            message: Some(
-                                crate::state::revision_location::message(refusal).to_string(),
-                            ),
-                        },
-                    ),
-                )
-            })?;
+            .map_err(refused_revision)?;
 
         let found = crate::state::with_state(&*self.engine, |state| {
             let Some(application) = state.applications.get(&name) else {
@@ -287,4 +277,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             revisions: Some(revisions),
         })
     }
+}
+
+/// The refusal a `revision` in the batch this operation cannot read earns: the
+/// one classification every operation taking a revision applies, as
+/// `crate::ops::get_application_revision` states it —
+/// [`crate::state::revision_location::is_part_missing`] divides a required part
+/// the request never stated (`RevisionRequiredException`, naming that part) from
+/// a part it stated that identifies nothing (`InvalidRevisionException`).
+fn refused_revision(
+    refusal: crate::state::revision_location::Refusal,
+) -> BatchGetApplicationRevisionsError {
+    let message = Some(crate::state::revision_location::message(refusal));
+    if crate::state::revision_location::is_part_missing(refusal) {
+        return BatchGetApplicationRevisionsErrorModeled::RevisionRequiredException(
+            RevisionRequiredException { message },
+        )
+        .into();
+    }
+    BatchGetApplicationRevisionsErrorModeled::InvalidRevisionException(InvalidRevisionException {
+        message,
+    })
+    .into()
 }

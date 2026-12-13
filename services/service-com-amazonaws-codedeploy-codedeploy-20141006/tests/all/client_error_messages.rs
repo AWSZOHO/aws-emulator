@@ -667,7 +667,7 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "CreateDeployment",
             json!({"applicationName": "required-members", "deploymentGroupName": group}),
             "RevisionRequiredException",
-            "Revision is missing",
+            "RevisionLocation must be specified",
         ),
         (
             // The BATCH reader's `revisions` list is the same error shape about

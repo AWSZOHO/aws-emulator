@@ -24,19 +24,37 @@
 //! so a location stating fewer than all three addresses no artifact and is
 //! refused where it is read, exactly as an inline form stating nothing is.
 //!
+//! A part of the revision the request never STATED is a different refusal from
+//! one it stated in a form this service cannot read: the revision's own
+//! `revisionType`, and the location member that type names, are required parts,
+//! so a request leaving either out is answered with the missing-required-input
+//! refusal naming the part it left out, while a part that IS there and says too
+//! little to address anything is answered with the malformed-revision refusal.
+//!
 //! Every operation taking a `revision` — the one that deploys it, the one that
 //! registers it, and the two that read one back — asks here, so the same request
 //! earns the same refusal whichever of them it was sent to.
 
 use crate::ops::types::RevisionLocation;
 
-/// Why a `RevisionLocation` names no revision. Both are
-/// `InvalidRevisionException` (HTTP 400), which every operation taking a
-/// revision models; [`message`] carries the sentence each one answers.
+/// Why a `RevisionLocation` names no revision, and therefore WHICH of the two
+/// refusals the request earns: a required part the request never stated is
+/// `RevisionRequiredException` (HTTP 400) and a part it did state in a form the
+/// service cannot read is `InvalidRevisionException` (HTTP 400), both of which
+/// every operation taking a revision models. [`is_part_missing`] tells them
+/// apart and [`message`] carries the sentence each one answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// The revision names no location at all: no member of it says where the
-    /// revision is, so a `revisionType` only says which absent member to read.
+    /// The revision states no `revisionType`, so it says nothing about which
+    /// member its location would be read from — and carries none either.
+    LocationTypeMissing,
+    /// `revisionType` names the member the location is read from and the
+    /// revision does not carry it. The field is that member as the service names
+    /// it in prose ([`location_member`]).
+    LocationMissing(&'static str),
+    /// The revision names no location the model holds: it carries no member that
+    /// says where the revision is, under a `revisionType` that names none of
+    /// them either.
     NoLocation,
     /// The revision is an inline one stating neither its content nor its digest.
     EmptyInlineContent,
@@ -45,18 +63,58 @@ pub enum Refusal {
     IncompleteS3Location,
 }
 
-/// The sentence `refusal` is answered with. Fixed text in both cases: neither
-/// quotes the member or the value the caller sent, so a client matches the
-/// sentence rather than parsing it.
+/// Whether `refusal` is a required PART of the revision the request never stated
+/// — which is `RevisionRequiredException`, the missing-required-input refusal —
+/// rather than a part it did state in a form this service cannot read, which is
+/// `InvalidRevisionException`.
 #[must_use]
-pub fn message(refusal: Refusal) -> &'static str {
+pub fn is_part_missing(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::LocationTypeMissing | Refusal::LocationMissing(_)
+    )
+}
+
+/// The sentence `refusal` is answered with. The only variable part is the name
+/// of the absent member, which is the service's own prose for it and not a value
+/// the caller sent, so a client matches the sentence rather than parsing it.
+#[must_use]
+pub fn message(refusal: Refusal) -> String {
     match refusal {
-        Refusal::NoLocation => {
-            "The revision was specified in an invalid format: it names no S3, GitHub, string or \
-             AppSpec content location"
+        // The absent part named as the service names it: `revisionType` targets
+        // `RevisionLocationType`
+        // (`smithy_query(query="shape",shape="RevisionLocation")`), which this
+        // sentence spells out in prose.
+        Refusal::LocationTypeMissing => "Revision location type must be specified".to_string(),
+        Refusal::LocationMissing(part) => format!("{part} must be specified"),
+        Refusal::NoLocation => "The revision was specified in an invalid format: it names no S3, \
+                                GitHub, string or AppSpec content location"
+            .to_string(),
+        Refusal::EmptyInlineContent => {
+            "Content and Sha256 value of the string can't both be empty".to_string()
         }
-        Refusal::EmptyInlineContent => "Content and Sha256 value of the string can't both be empty",
-        Refusal::IncompleteS3Location => "Bucket, Key and BundleType must be specified",
+        Refusal::IncompleteS3Location => "Bucket, Key and BundleType must be specified".to_string(),
+    }
+}
+
+/// The member of the revision a `revision_type` value names, as the service
+/// names it in prose, and whether the revision CARRIES that member.
+///
+/// The model holds one location per `revisionType`
+/// (`smithy_query(query="shape",shape="RevisionLocation")`: s3Location,
+/// gitHubLocation, string, appSpecContent) and `RevisionLocationType`
+/// (`smithy_query(query="shape",shape="RevisionLocationType")`: S3 | GitHub |
+/// String | AppSpecContent) is the set of values that select one, so every value
+/// a request can carry names exactly one member. `None` for a value outside that
+/// set, which names no member to read — the boundary validator refuses one
+/// before any handler runs.
+fn location_member(revision: &RevisionLocation, revision_type: &str) -> Option<(&'static str, bool)> {
+    match revision_type {
+        "S3" => Some(("S3Location", revision.s3_location.is_some())),
+        "GitHub" => Some(("GitHubLocation", revision.git_hub_location.is_some())),
+        "String" => Some(("String", revision.string.is_some())),
+        "AppSpecContent" => Some(("AppSpecContent", revision.app_spec_content.is_some())),
+        _ => None,
     }
 }
 
@@ -67,6 +125,25 @@ pub fn message(refusal: Refusal) -> &'static str {
 /// naming an artifact elsewhere carries no inline document to be empty, and an
 /// inline member beside such a location is not what that revision is read from.
 pub fn key(revision: &RevisionLocation) -> Result<String, Refusal> {
+    // Which PART of the revision the request left out is read FIRST, because an
+    // absent part and a part that cannot be read are two different refusals:
+    // `revisionType` says which member the location is read from, so a revision
+    // stating neither it nor any location states no type at all, and a type
+    // naming a member the revision does not carry leaves that member absent
+    // rather than unreadable. A revision that states no type but DOES name a
+    // location is read off the member it names, which is the member its identity
+    // is cut from ([`super::revision_key`]).
+    match revision.revision_type.as_deref() {
+        Some(revision_type) => {
+            if let Some((part, false)) = location_member(revision, revision_type) {
+                return Err(Refusal::LocationMissing(part));
+            }
+        }
+        None if super::revision_key(revision).is_none() => {
+            return Err(Refusal::LocationTypeMissing);
+        }
+        None => {}
+    }
     if let Some(s3) = revision.s3_location.as_ref() {
         // An S3 revision is an OBJECT, and all three of `bucket`, `key` and
         // `bundleType` are what say which object and how it is read
@@ -203,12 +280,16 @@ mod tests {
             (
                 "no location at all",
                 RevisionLocation::default(),
-                Some(Refusal::NoLocation),
+                Some(Refusal::LocationTypeMissing),
             ),
             (
-                "a revisionType and nothing else",
+                // Unreachable through the boundary, which refuses a
+                // `revisionType` outside `RevisionLocationType`'s set before any
+                // handler runs; stated so a value that names no member of the
+                // revision is still refused here.
+                "a revisionType the model does not hold, and nothing else",
                 RevisionLocation {
-                    revision_type: Some("S3".to_string()),
+                    revision_type: Some("Elsewhere".to_string()),
                     ..Default::default()
                 },
                 Some(Refusal::NoLocation),
@@ -341,6 +422,101 @@ mod tests {
         }
     }
 
+    /// A revision carrying `revision_type` and the location members the row
+    /// names, built so a row can state a type whose member is absent.
+    fn typed(revision_type: &str, location: RevisionLocation) -> RevisionLocation {
+        RevisionLocation {
+            revision_type: Some(revision_type.to_string()),
+            ..location
+        }
+    }
+
+    #[test]
+    fn a_revision_part_the_request_never_stated_is_a_missing_part_not_a_malformed_one() {
+        // Rows differ along WHICH required part the revision leaves out — the
+        // type itself, or the location member each of `RevisionLocationType`'s
+        // own values names (`smithy_query(query="shape",
+        // shape="RevisionLocationType")`: S3 | GitHub | String | AppSpecContent)
+        // — and along the part being absent rather than unreadable: the last
+        // rows state the member and are therefore judged on what it says.
+        let cases: &[(&str, RevisionLocation, Refusal, bool)] = &[
+            (
+                "a revision stating nothing at all",
+                RevisionLocation::default(),
+                Refusal::LocationTypeMissing,
+                true,
+            ),
+            (
+                "an S3 revision carrying no s3Location",
+                typed("S3", RevisionLocation::default()),
+                Refusal::LocationMissing("S3Location"),
+                true,
+            ),
+            (
+                "a GitHub revision carrying no gitHubLocation",
+                typed("GitHub", RevisionLocation::default()),
+                Refusal::LocationMissing("GitHubLocation"),
+                true,
+            ),
+            (
+                "a String revision carrying no string",
+                typed("String", RevisionLocation::default()),
+                Refusal::LocationMissing("String"),
+                true,
+            ),
+            (
+                "an AppSpecContent revision carrying no appSpecContent",
+                typed("AppSpecContent", RevisionLocation::default()),
+                Refusal::LocationMissing("AppSpecContent"),
+                true,
+            ),
+            (
+                // The type names the member the location is read from, so a
+                // revision carrying another member states nothing under the
+                // type it declared.
+                "an S3 revision carrying only an appSpecContent",
+                typed(
+                    "S3",
+                    RevisionLocation {
+                        app_spec_content: Some(AppSpecContent {
+                            content: Some("version: 0.0\n".to_string()),
+                            sha256: None,
+                        }),
+                        ..Default::default()
+                    },
+                ),
+                Refusal::LocationMissing("S3Location"),
+                true,
+            ),
+            (
+                "an S3 revision whose s3Location addresses no object",
+                s3(Some("artifacts"), None, None),
+                Refusal::IncompleteS3Location,
+                false,
+            ),
+            (
+                "an AppSpecContent revision whose content and digest are both absent",
+                app_spec(None, None),
+                Refusal::EmptyInlineContent,
+                false,
+            ),
+        ];
+
+        for (case, revision, expected, missing) in cases {
+            let answered = key(revision).err();
+            assert_eq!(
+                answered.as_ref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+            let classified = is_part_missing(*expected);
+            assert_eq!(
+                classified, *missing,
+                "case {case:?}: expected a missing part to be {missing}, got {classified}"
+            );
+        }
+    }
+
     #[test]
     fn the_refusals_carry_their_own_sentence() {
         let empty = message(Refusal::EmptyInlineContent);
@@ -360,5 +536,21 @@ mod tests {
             "case the S3 location addressing no object: expected the sentence naming the three \
              members, got {incomplete:?}"
         );
+        // Each absent part is named by the sentence, so a caller learns which
+        // part to state rather than only that the revision was not read.
+        let no_type = message(Refusal::LocationTypeMissing);
+        assert_eq!(
+            no_type, "Revision location type must be specified",
+            "case the revision stating no type: expected the sentence naming the type, got \
+             {no_type:?}"
+        );
+        for part in ["S3Location", "GitHubLocation", "String", "AppSpecContent"] {
+            let absent = message(Refusal::LocationMissing(part));
+            assert_eq!(
+                absent,
+                format!("{part} must be specified"),
+                "case the absent {part}: expected the sentence naming it, got {absent:?}"
+            );
+        }
     }
 }

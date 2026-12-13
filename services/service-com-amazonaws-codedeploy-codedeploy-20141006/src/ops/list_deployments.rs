@@ -156,6 +156,16 @@ impl From<ListDeploymentsErrorModeled> for ListDeploymentsError {
     }
 }
 
+/// `InvalidInputException` (HTTP 400): the sentence a request naming an
+/// `externalId` beside BOTH halves of the `applicationName` /
+/// `deploymentGroupName` pair is refused with.
+///
+/// Fixed text as the service words it — it names the three members the rule is
+/// about and nothing of the request — so a client matches the sentence rather
+/// than parsing it.
+const EXTERNAL_ID_WITH_THE_FILTER_PAIR: &str =
+    "External Id can not be specified with application name and deployment group name together.";
+
 /// The `ListDeployments` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -239,6 +249,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+        // And the `externalId` filter is MUTUALLY EXCLUSIVE with that pair: an
+        // external id names the resource that created the deployments (see
+        // [`crate::state::external_id`]), which selects deployments across the
+        // applications of the account, so a request naming it beside both halves
+        // of the pair asks for two selections of the same listing at once. That
+        // is a fault of the INPUT — `InvalidInputException`, which this
+        // operation models for exactly that — and it is judged from the request
+        // alone, BEFORE any resource the request names is resolved, so the
+        // combination is reported rather than whichever lookup happened to fail
+        // first.
+        if input.external_id.is_some()
+            && input.application_name.is_some()
+            && input.deployment_group_name.is_some()
+        {
+            return Err(ListDeploymentsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(EXTERNAL_ID_WITH_THE_FILTER_PAIR.to_string()),
+                },
+            )
+            .into());
         }
         // A window whose bounds cannot be read as instants, or whose start is
         // after its end, describes no span of time, so it is a refusal rather

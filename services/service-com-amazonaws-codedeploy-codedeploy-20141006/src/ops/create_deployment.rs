@@ -508,27 +508,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(revision) = requested_revision else {
                 return Err(CreateDeploymentErrorModeled::RevisionRequiredException(
                     RevisionRequiredException {
-                        message: Some(crate::state::REVISION_MISSING.to_string()),
+                        message: Some(crate::state::REVISION_LOCATION_MISSING.to_string()),
                     },
                 ));
             };
-            // The revision's own identity, which is also what refuses one that
-            // names nowhere to deploy from, and one whose inline form hands the
-            // service no document at all: both are refused HERE, before a
+            // The revision's own identity, which is also what refuses one whose
+            // required parts the request never stated, and one whose parts
+            // identify nothing to deploy from: both are refused HERE, before a
             // deployment id is minted or anything is recorded against the group.
             // A revision whose content is present but wrong IS a revision, and
             // it is the deployment that fails on it.
             let revision_key = match crate::state::revision_location::key(&revision) {
                 Ok(key) => key,
-                Err(refusal) => {
-                    return Err(CreateDeploymentErrorModeled::InvalidRevisionException(
-                        InvalidRevisionException {
-                            message: Some(
-                                crate::state::revision_location::message(refusal).to_string(),
-                            ),
-                        },
-                    ));
-                }
+                Err(refusal) => return Err(refused_revision(refusal)),
             };
             // An automatic rollback that is enabled but names no triggering event
             // cannot ever fire; an all-empty disabled one carries no information
@@ -725,4 +717,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deployment_id: Some(deployment_id),
         })
     }
+}
+
+/// The refusal a `revision` this operation cannot read earns: the one
+/// classification every operation taking a revision applies, as
+/// `crate::ops::get_application_revision` states it —
+/// [`crate::state::revision_location::is_part_missing`] divides a required part
+/// the request never stated (`RevisionRequiredException`, naming that part) from
+/// a part it stated that identifies nothing (`InvalidRevisionException`).
+fn refused_revision(
+    refusal: crate::state::revision_location::Refusal,
+) -> CreateDeploymentErrorModeled {
+    let message = Some(crate::state::revision_location::message(refusal));
+    if crate::state::revision_location::is_part_missing(refusal) {
+        return CreateDeploymentErrorModeled::RevisionRequiredException(RevisionRequiredException {
+            message,
+        });
+    }
+    CreateDeploymentErrorModeled::InvalidRevisionException(InvalidRevisionException { message })
 }

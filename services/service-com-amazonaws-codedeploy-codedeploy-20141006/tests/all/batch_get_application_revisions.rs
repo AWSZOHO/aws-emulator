@@ -10,7 +10,8 @@
 //! batch-level `errorMessage` with the retrieved and requested counts. It
 //! refuses a batch naming nothing with `RevisionRequiredException`, one past the
 //! shared request-size quota its `BatchLimitExceededException` states (100)
-//! with that code, a revision that names no location with
+//! with that code, a revision that never stated a required part of itself with
+//! `RevisionRequiredException`, a revision whose parts identify nothing with
 //! `InvalidRevisionException` and an application that is not stored with
 //! `ApplicationDoesNotExistException`.
 //!
@@ -482,8 +483,9 @@ async fn the_documented_batch_maximum_is_enforced() {
 }
 
 /// RULE: every way a batch can be unacceptable is answered with CodeDeploy's own
-/// code for it — the revision-required code for a batch naming no revision, the
-/// invalid-revision code for one that names no location, the
+/// code for it — the revision-required code for a batch naming no revision and
+/// for one whose revision never stated a required part of itself, the
+/// invalid-revision code for one whose parts identify nothing, the
 /// name-required/invalid-name codes for an application name outside the modelled
 /// form, and the does-not-exist code for an application that is simply not
 /// stored.
@@ -509,11 +511,21 @@ async fn an_unacceptable_batch_is_answered_with_codedeploys_code_for_it() {
         (
             "a revisionType with no location",
             json!({"applicationName": name, "revisions": [{"revisionType": "S3"}]}),
-            "InvalidRevisionException",
+            "RevisionRequiredException",
         ),
         (
             "a revision with no location beside a stored one",
             json!({"applicationName": name, "revisions": [stored, {}]}),
+            "RevisionRequiredException",
+        ),
+        (
+            // A part the request DID state that addresses no object is the
+            // malformed-revision refusal, not the missing-part one.
+            "a revision whose s3Location addresses no object",
+            json!({
+                "applicationName": name,
+                "revisions": [{"revisionType": "S3", "s3Location": {"bucket": "artifacts"}}],
+            }),
             "InvalidRevisionException",
         ),
         (

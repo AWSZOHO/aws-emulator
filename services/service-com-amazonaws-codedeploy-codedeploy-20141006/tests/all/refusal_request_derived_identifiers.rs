@@ -223,6 +223,18 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
                 resource: "function:orderProcessor",
             },
         },
+        Case {
+            // The id form a Lambda target is reported under also QUALIFIES the
+            // function by the alias traffic shifts on, so the ARN that id
+            // resolves to is the alias-qualified function ARN.
+            case: "a Lambda function name qualified by an alias",
+            deployment: &lambda,
+            target_id: "orderProcessor:live",
+            expected: Identifier::Derived {
+                service: "lambda",
+                resource: "function:orderProcessor:live",
+            },
+        },
     ];
 
     // The region a derived ARN carries is the REQUEST's: both an unsigned call,

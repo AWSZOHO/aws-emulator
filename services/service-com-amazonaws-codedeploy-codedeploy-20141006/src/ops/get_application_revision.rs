@@ -152,23 +152,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         // `applicationName` and `revision` are both @required, and the name's
         // length and pattern are modelled, so the boundary refused an absent,
-        // empty or malformed name. A revision that names no location, and one
-        // whose inline form states neither its content nor its digest, is
-        // refused here — neither identifies anything to look up.
+        // empty or malformed name. What the revision itself has to CARRY is
+        // read next ([`crate::state::revision_location`]): a required part of it
+        // the request never stated is answered as a missing part, and a part it
+        // stated that identifies nothing as a malformed revision.
         let name = input.application_name;
         let revision = input.revision;
         let key = match crate::state::revision_location::key(&revision) {
             Ok(key) => key,
-            Err(refusal) => {
-                return Err(GetApplicationRevisionErrorModeled::InvalidRevisionException(
-                    InvalidRevisionException {
-                        message: Some(
-                            crate::state::revision_location::message(refusal).to_string(),
-                        ),
-                    },
-                )
-                .into())
-            }
+            Err(refusal) => return Err(refused_revision(refusal)),
         };
 
         let found = crate::state::with_state(&*self.engine, |state| {
@@ -213,4 +205,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             revision_info: Some(revision_info),
         })
     }
+}
+
+/// The refusal a `revision` this operation cannot read earns.
+///
+/// Which of the two modelled classes it is, is the DISTINCTION
+/// [`crate::state::revision_location::is_part_missing`] draws: a required part
+/// of the revision the request never stated is the missing-required-input
+/// refusal `RevisionRequiredException`, naming the part it left out, while a
+/// part the request did state that identifies nothing is
+/// `InvalidRevisionException`. Every operation taking a revision classifies it
+/// the same way, so one request earns one code whichever it was sent to.
+fn refused_revision(refusal: crate::state::revision_location::Refusal) -> GetApplicationRevisionError {
+    let message = Some(crate::state::revision_location::message(refusal));
+    if crate::state::revision_location::is_part_missing(refusal) {
+        return GetApplicationRevisionErrorModeled::RevisionRequiredException(
+            RevisionRequiredException { message },
+        )
+        .into();
+    }
+    GetApplicationRevisionErrorModeled::InvalidRevisionException(InvalidRevisionException {
+        message,
+    })
+    .into()
 }

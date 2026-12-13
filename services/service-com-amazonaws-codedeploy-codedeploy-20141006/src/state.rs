@@ -775,7 +775,19 @@ pub const ROLE_MISSING: &str = "Service role ARN is missing";
 /// `ResourceArnRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
 pub const RESOURCE_ARN_MISSING: &str = "Resource ARN is missing";
 
-/// `RevisionRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
+/// `RevisionRequiredException` (HTTP 400): a request that carries no `revision`
+/// at all never stated the revision itself, which is the part this sentence
+/// names — `RevisionLocation`, as the model spells the shape
+/// (`smithy_query(query="shape",shape="RevisionLocation")`). The parts INSIDE a
+/// revision the request did carry are named the same way, by
+/// [`revision_location::message`], so a caller reads one sentence form for every
+/// absent part of a revision.
+pub const REVISION_LOCATION_MISSING: &str = "RevisionLocation must be specified";
+
+/// `RevisionRequiredException` (HTTP 400) as the BATCH reader words it: a
+/// request that names no revision to look up at all. See
+/// [`APPLICATION_NAME_MISSING`] — the batch form of a required-member sentence
+/// is its own, as `DeploymentIdRequiredException`'s two forms are.
 pub const REVISION_MISSING: &str = "Revision is missing";
 
 /// `RevisionRequiredException` (HTTP 400) for the batch reader's `revisions`
@@ -3360,10 +3372,15 @@ pub use target_waves::target_status;
 ///
 /// The FORM of a target id is per compute platform, as the model states it
 /// (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`):
-/// an EC2/on-premises instance id or a Lambda function name is a resource name,
-/// while an Amazon ECS target is "pairs of Amazon ECS clusters and services
-/// specified using the format `<clustername>:<servicename>`". A value outside
-/// the form names no target of ANY deployment on that platform, which is what
+/// an EC2/on-premises instance id is a resource name, while an Amazon ECS target
+/// is "pairs of Amazon ECS clusters and services specified using the format
+/// `<clustername>:<servicename>`". A Lambda target is the function the
+/// deployment shifts traffic on, which is named by its function name and, where
+/// the id is QUALIFIED, by the alias the traffic moves on — the form
+/// `<functionName>:<alias>` the alias-qualified function ARN carries — so both
+/// the bare name and the qualified pair are ids a target of that platform is
+/// reported under. A value outside its platform's form names no target of ANY
+/// deployment on that platform, which is what
 /// `InvalidDeploymentTargetIdException` describes — so every operation taking a
 /// `targetId` gates the form here before it looks the target up, keeping "that
 /// is not a target id" and "no target of this deployment has that id" two
@@ -3376,8 +3393,11 @@ pub fn check_deployment_target_id(
     if target_id.trim().is_empty() {
         return Err(NameRefusal::Missing);
     }
-    // The platform whose targets are named by a PAIR; the other platforms name
-    // a single resource, so the resource-name form answers for them.
+    // The platforms whose targets are named by more than a single resource name:
+    // an Amazon ECS target by a pair, both halves of which name a resource, and
+    // a Lambda target by a function name a qualifier may follow. The remaining
+    // platforms name a single resource, so the resource-name form answers for
+    // them.
     if compute_platform == "ECS" {
         let mut parts = target_id.split(':');
         let (Some(cluster), Some(service), None) = (parts.next(), parts.next(), parts.next())
@@ -3385,6 +3405,17 @@ pub fn check_deployment_target_id(
             return Err(NameRefusal::Malformed);
         };
         return if is_resource_name(cluster) && is_resource_name(service) {
+            Ok(())
+        } else {
+            Err(NameRefusal::Malformed)
+        };
+    }
+    if compute_platform == "Lambda" {
+        let mut parts = target_id.split(':');
+        let (Some(function), qualifier, None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(NameRefusal::Malformed);
+        };
+        return if is_resource_name(function) && qualifier.is_none_or(is_resource_name) {
             Ok(())
         } else {
             Err(NameRefusal::Malformed)
@@ -3693,8 +3724,9 @@ fn on_premises_instance_arn(
 ///   service reserves for an instance id names
 ///   ([`check_on_premises_instance_name`]): `ec2`'s documented instance ARN,
 ///   `arn:<partition>:ec2:<region>:<account>:instance/<instance-id>`;
-/// * a Lambda function, which a `Lambda` target id names:
-///   `arn:<partition>:lambda:<region>:<account>:function:<function-name>`;
+/// * a Lambda function, which a `Lambda` target id names, qualified by the alias
+///   when the id is (see [`check_deployment_target_id`]):
+///   `arn:<partition>:lambda:<region>:<account>:function:<function-name>[:<alias>]`;
 /// * an Amazon ECS service, which an `ECS` target id names as the
 ///   `<clustername>:<servicename>` pair:
 ///   `arn:<partition>:ecs:<region>:<account>:service/<clustername>/<servicename>`.
