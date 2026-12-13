@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: a job run's progression is its own WORK's doing — the run reaches
-//! the terminal `JobRunState` that work settled, with the `CompletedOn` and the `Outputs`
-//! that go with it, the moment the work finishes, and NO later call is needed to materialise
-//! it.
+//! THE RULE UNDER TEST: a job run's progression is its own WORK's doing — the run is
+//! admitted IN FLIGHT, its work proceeds on a task of its own, and the run reaches the
+//! terminal `JobRunState` that work settled, with the `CompletedOn` and the `Outputs` that
+//! go with it, once its completion falls due. No call has to perform the run for it.
 //!
 //! `StartJobRun` admits the run and hands it to a task of its own, which reads the dataset,
 //! applies the recipe or computes the profile, writes what it produced and records what it
-//! came to against the run. This suite asserts that in the only place where a read cannot be
-//! what moved the run: the very store the handlers serve from
-//! (`engine.state::<...>()`), inspected after the start and BEFORE any
-//! `DescribeJobRun` or `ListJobRuns` call is made. Previously the run sat non-terminal in the
-//! store until a read materialised a clock-owed completion, so a client whose poll window was
-//! short never reached the terminal state or the artifact at all.
+//! came to against the run. This suite asserts that where a read cannot be what did the
+//! work: in the very store the handlers serve from (`engine.state::<...>()`),
+//! inspected after the start — which holds the run NOT yet terminal — and in Amazon S3,
+//! where the artifact of a run that succeeds appears without any `DescribeJobRun` or
+//! `ListJobRuns` call being made at all. Only then is the run read, and it reports exactly
+//! the state its work reached.
 //!
 //! Then the artifact itself: one `DescribeJobRun` reports exactly one `Outputs` entry naming
 //! the object the run wrote — in the job's bucket, a `.json` document under the job's own
@@ -28,12 +28,14 @@
 //! output prefix.
 //!
 //! Driven over the emulator's own Amazon S3 and IAM mounted beside this service on one
-//! engine — what `core/router` assembles. Nothing here waits at all: there is nothing to
-//! wait for.
+//! engine — what `core/router` assembles. Nothing here waits for a span: every wait is a
+//! poll for the CONDITION — the object written, the run no longer in flight.
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::{Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES};
+use crate::databrew_harness::{
+    poll_until_terminal, Emulator, Reply, IN_FLIGHT_RUN_STATES, ROLE_ARN, TERMINAL_RUN_STATES,
+};
 
 /// The bucket every row stages its dataset object in and writes its artifact to.
 const BUCKET: &str = "brew-settles";
@@ -180,8 +182,42 @@ fn stored_run(emulator: &Emulator, job: &str, run_id: &str) -> Option<StoredRun>
     })
 }
 
+/// The keys Amazon S3 holds under `prefix`, other than the dataset's own object `input`,
+/// read until `wanted` of them are there or a deadline far larger than any run's own work
+/// passes.
+///
+/// The CONDITION is what is waited for — the object a run's work writes is there once that
+/// work has written it — so nothing here asserts on elapsed time and no case depends on how
+/// fast the host runs. NO read of the run is made in this loop: what puts the object there
+/// is the run's own task.
+async fn poll_until_written(
+    emulator: &Emulator,
+    prefix: &str,
+    input: &str,
+    wanted: usize,
+) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let written: Vec<String> = emulator
+            .keys_under(BUCKET, prefix)
+            .await
+            .into_iter()
+            .filter(|key| key != input)
+            .collect();
+        if written.len() >= wanted {
+            return written;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run's work must write {wanted} object(s) under {prefix:?}, last saw {written:?}"
+        );
+        tokio::task::yield_now().await;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[tokio::test]
-async fn a_runs_own_work_settles_it_before_anything_reads_it() {
+async fn a_runs_own_work_settles_it_without_anything_reading_it() {
     for (nth, row) in rows().iter().enumerate() {
         let case = row.case;
         let emulator = Emulator::with_object_store_and_iam();
@@ -215,13 +251,45 @@ async fn a_runs_own_work_settles_it_before_anything_reads_it() {
         let run_id = started.text("RunId");
 
         // The store itself — no `DescribeJobRun`, no `ListJobRuns`, nothing that could have
-        // moved the run — already holds the state the run's work settled.
+        // moved the run — holds the admitted run IN FLIGHT: the start answered while its
+        // work was still going.
+        let admitted = stored_run(&emulator, &job, &run_id)
+            .unwrap_or_else(|| panic!("case {case:?}: the started run must be recorded"));
+        assert!(
+            IN_FLIGHT_RUN_STATES.contains(&admitted.state.as_str()),
+            "case {case:?}: expected the admitted run in one of {IN_FLIGHT_RUN_STATES:?}, \
+             got {:?}",
+            admitted.state
+        );
+        assert!(
+            !admitted.completed,
+            "case {case:?}: a run in flight has not completed, got state {:?}",
+            admitted.state
+        );
+
+        // What the run LEFT BEHIND, under the job's own output prefix: the artifact of work
+        // that finished, and nothing at all for work that did not. The dataset's own object
+        // lives in the same bucket, so it is not one of the objects the run wrote. For a run
+        // that succeeds this is polled for BEFORE the run is read at all, so what wrote it
+        // is the run's own task and not a call.
+        let expected_objects = usize::from(row.expected == "SUCCEEDED");
+        if expected_objects > 0 {
+            let written = poll_until_written(&emulator, row.prefix, &key, expected_objects).await;
+            assert_eq!(
+                written.len(),
+                expected_objects,
+                "case {case:?}: expected {expected_objects} object(s) under {:?}, got {written:?}",
+                row.prefix
+            );
+        }
+
+        // Only now is the run read, and it reports the state its own work settled.
+        let described = poll_until_terminal(&emulator, &format!("/jobs/{job}/jobRun/{run_id}")).await;
         let stored = stored_run(&emulator, &job, &run_id)
             .unwrap_or_else(|| panic!("case {case:?}: the started run must be recorded"));
         assert_eq!(
             stored.state, row.expected,
-            "case {case:?}: expected the store to hold {:?} with nothing having read the \
-             run, got {:?}",
+            "case {case:?}: expected the state the run's work settled, {:?}, got {:?}",
             row.expected, stored.state
         );
         assert!(
@@ -255,16 +323,12 @@ async fn a_runs_own_work_settles_it_before_anything_reads_it() {
             ),
         }
 
-        // What the run LEFT BEHIND, under the job's own output prefix: the artifact of work
-        // that finished, and nothing at all for work that did not. The dataset's own object
-        // lives in the same bucket, so it is not one of the objects the run wrote.
         let keys: Vec<String> = emulator
             .keys_under(BUCKET, row.prefix)
             .await
             .into_iter()
             .filter(|written| *written != key)
             .collect();
-        let expected_objects = usize::from(row.expected == "SUCCEEDED");
         assert_eq!(
             keys.len(),
             expected_objects,
@@ -272,16 +336,8 @@ async fn a_runs_own_work_settles_it_before_anything_reads_it() {
             row.prefix
         );
 
-        // And what a client READS is that same run: one read, reporting the state the store
-        // holds and the output the run wrote.
-        let described = emulator
-            .call("GET", &format!("/jobs/{job}/jobRun/{run_id}"), None)
-            .await;
-        assert_eq!(
-            described.status, 200,
-            "case {case:?}: the minted RunId must resolve, got {} {:?}",
-            described.status, described.body
-        );
+        // And what a client READS is that same run, reporting the state the store holds and
+        // the output the run wrote.
         assert_eq!(
             described.text("State"),
             stored.state,

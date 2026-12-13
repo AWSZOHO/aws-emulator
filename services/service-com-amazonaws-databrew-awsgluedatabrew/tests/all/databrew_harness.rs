@@ -294,6 +294,9 @@ impl Emulator {
                 dataset_name: None,
                 // The non-terminal state a run is admitted in.
                 state: "STARTING".to_string(),
+                // Nothing has performed this run, so it has no outcome of its own: it
+                // stays in flight until the clock gives up on it.
+                settled_work: None,
                 attempt: 0,
                 execution_time: 0,
                 started_on,

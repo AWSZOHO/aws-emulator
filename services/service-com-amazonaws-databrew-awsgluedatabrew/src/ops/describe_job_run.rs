@@ -3,12 +3,13 @@
 //! @op DescribeJobRun
 //!
 //! Answers from the run `StartJobRun` persisted, after materialising the transitions the
-//! clock already owed it — the `STARTING -> RUNNING` of a run still in flight and the
+//! clock already owed it — the `STARTING -> RUNNING` of a run still in flight, the end of a
+//! run whose work has answered and whose completion has fallen due, and the
 //! `STOPPING -> STOPPED` of one a caller asked to stop — changes that were due at this
-//! instant whether or not anybody described the run. A run's END is not the clock's at
-//! all: its own work settled the terminal state when it finished
+//! instant whether or not anybody described the run. WHICH state a run ends in is not the
+//! clock's at all: its own work settled that when it finished
 //! (`crate::state::JobRunRecord::finish`), so a read only ever reports where the
-//! work got to, and never has to make a run's completion happen. Every member comes from
+//! work got to, and never decides it. Every member comes from
 //! the stored record.
 //!
 //! ## Shape of an operation

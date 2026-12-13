@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: a job run's reported state is the state its own WORK reached, and
-//! it reports it as soon as that work finishes — no span defers it and no second call has
-//! to materialise it.
+//! THE RULE UNDER TEST: `StartJobRun` admits a run and answers its id while that run is
+//! still IN FLIGHT, and the run then reaches the terminal `JobRunState` its own WORK
+//! settled, without anybody asking for the transition.
 //!
-//! `StartJobRun` admits the run and hands it to a task of its own, which reads the dataset,
-//! applies the recipe or computes the profile, writes what it produced and records what it
-//! came to against the run. So the FIRST read of the minted id already reports the terminal
-//! `JobRunState` that work settled — `SUCCEEDED` where the artifact was written, `FAILED`
-//! with the reason where the input could not be read, `TIMEOUT` where the job's own period
-//! cut the work off before it began — with the `CompletedOn` and `ExecutionTime` that go
-//! with it, and `ListJobRuns` reports the same. A job whose run has finished takes a new run
-//! again, under an id of its own, which the listing then carries beside the first.
+//! So the FIRST read of the minted id reports one of the non-terminal states a run of a
+//! started job is in (`STARTING`, `RUNNING`) with no completion to report, and a client that
+//! keeps reading sees the state that work reached — `SUCCEEDED` where the artifact was
+//! written, `FAILED` with the reason where the input could not be read, `TIMEOUT` where the
+//! job's own period cut the work off before it began — with the `CompletedOn` and
+//! `ExecutionTime` that go with it, which `ListJobRuns` reports too. A job whose run has
+//! finished takes a new run again, under an id of its own, which the listing then carries
+//! beside the first.
 //!
 //! The rule is the RUN's rather than a job type's or an outcome's, so the table spans both
 //! kinds of job (`CreateProfileJob` and `CreateRecipeJob`) and the outcomes a run's work
 //! reaches, over datasets of different sizes and two forms of output prefix. What each run
-//! LEAVES BEHIND is `crate::job_run_state_progression`'s; the window a second start is
-//! refused in — a run that is still in flight — is `crate::job_run_in_flight_window`'s.
+//! LEAVES BEHIND is `crate::job_run_state_progression`'s; the refusal a second start inside
+//! the in-flight window gets is `crate::start_job_run_serialises_a_jobs_runs`'s.
 //!
 //! Driven end to end with the emulator's own Amazon S3 and IAM mounted beside this service
-//! on one engine — what `core/router` assembles. Nothing here waits for a span.
+//! on one engine — what `core/router` assembles. Nothing here waits for a span: the one wait
+//! is a poll for the CONDITION (`crate::databrew_harness::poll_until_terminal`).
 
 use serde_json::json;
 
-use crate::databrew_harness::{Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES};
+use crate::databrew_harness::{
+    poll_until_terminal, Emulator, Reply, IN_FLIGHT_RUN_STATES, ROLE_ARN, TERMINAL_RUN_STATES,
+};
 
 /// The bucket every case stages its dataset object in and writes its artifact to.
 const BUCKET: &str = "brew-first-read";
@@ -132,7 +135,7 @@ async fn listed_run_ids(emulator: &Emulator, job: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
+async fn a_started_run_is_in_flight_and_then_reports_the_state_its_work_reached() {
     let cases = [
         Case {
             case: "a profile job whose run writes its profile",
@@ -212,9 +215,8 @@ async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
             case.case
         );
 
-        // The FIRST read of the minted id: the state the run's own work reached, with the
-        // completion that goes with it. Nothing was read before it, so nothing materialised
-        // the run's end on a read.
+        // The FIRST read of the minted id: the run is still in flight, so it reports a
+        // non-terminal state and has no completion to report.
         let run_uri = format!("/jobs/{job}/jobRun/{first_id}");
         let first_read = emulator.call("GET", &run_uri, None).await;
         assert_eq!(
@@ -222,11 +224,27 @@ async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
             "case {:?}: the minted RunId must resolve, got {} {:?}",
             case.case, first_read.status, first_read.body
         );
-        let state = first_read.text("State");
+        assert!(
+            IN_FLIGHT_RUN_STATES.contains(&first_read.text("State").as_str()),
+            "case {:?}: expected the started run in one of {IN_FLIGHT_RUN_STATES:?}, got {:?}",
+            case.case,
+            first_read.body
+        );
+        assert!(
+            first_read.is_absent("CompletedOn"),
+            "case {:?}: a run in flight has not completed, got {:?}",
+            case.case,
+            first_read.member("CompletedOn")
+        );
+
+        // And the state the run's own work settled, reported without anybody asking for the
+        // transition, with the completion that goes with it.
+        let settled = poll_until_terminal(&emulator, &run_uri).await;
+        let state = settled.text("State");
         assert_eq!(
             state, case.expected,
             "case {:?}: expected {}, got {state:?} {:?}",
-            case.case, case.expected, first_read.body
+            case.case, case.expected, settled.body
         );
         assert!(
             TERMINAL_RUN_STATES.contains(&state.as_str()),
@@ -234,29 +252,29 @@ async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
             case.case
         );
         assert!(
-            !first_read.is_absent("CompletedOn"),
+            !settled.is_absent("CompletedOn"),
             "case {:?}: a run that has finished reports when it completed, got {:?}",
             case.case,
-            first_read.body
+            settled.body
         );
         assert!(
-            first_read.body["ExecutionTime"].as_i64().unwrap_or(-1) >= 0,
+            settled.body["ExecutionTime"].as_i64().unwrap_or(-1) >= 0,
             "case {:?}: expected the seconds the run consumed, got {:?}",
             case.case,
-            first_read.body["ExecutionTime"]
+            settled.body["ExecutionTime"]
         );
         match case.expected {
             "FAILED" => assert!(
-                !first_read.text("ErrorMessage").is_empty(),
+                !settled.text("ErrorMessage").is_empty(),
                 "case {:?}: a FAILED run must report why, got {:?}",
                 case.case,
-                first_read.body
+                settled.body
             ),
             _ => assert!(
-                first_read.is_absent("ErrorMessage"),
+                settled.is_absent("ErrorMessage"),
                 "case {:?}: expected no ErrorMessage, got {:?}",
                 case.case,
-                first_read.body["ErrorMessage"]
+                settled.body["ErrorMessage"]
             ),
         }
 
