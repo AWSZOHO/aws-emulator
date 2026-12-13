@@ -9,6 +9,29 @@ Issue-Commit: d3cdc3eb833ca7c473426cfa360f1f212d67d6fd
 
 # ecs: 2 net-new causes — an EC2 launch-type one-shot task never settles to STOPPED (so the bridge fixed-hostPort RESOURCE:PORTS collision is never exercised), and the UpdateTaskProtection expiration refresh never becomes observable
 
+Cause 1 replays as PASSED against the current tree: a task whose essential container's program
+ends is taken to `lastStatus` `STOPPED` by the clock with `stopCode` `EssentialContainerExited`,
+a `stoppedReason` and the container's `exitCode`, and a placement needing a host port already
+bound on the only candidate instance answers 200 with `tasks` empty and
+`failures [{arn: <that instance>, reason: 'RESOURCE:PORTS'}]`, creating no task — the code base
+had drifted past this cause, as the note below warns, and it stays pinned by
+`tests/all/essential_container_exit.rs`, `tests/all/bridge_host_port_serves_the_sibling.rs` and
+`tests/all/host_port_reservation.rs`.
+
+Cause 2 remains DECLINED, as it was when it was last filed
+(`issues/things-that-now-work/20261125T221450Z-ecs-the-service-scheduler-never-converges-5-net.md`
+and `issues/things-that-now-work/20261111T010150Z-ecs-4-net-new-causes-essential-container-exit-runtask.md`):
+`ProtectedTask$expirationDate` is a per-run clock value whose rule the emulator implements. Every
+call that turns protection on stores the instant of THAT call plus the period it named (120
+minutes when it names none), replacing any window the task held, and every read answers that one
+stored instant — now pinned for a service task of BOTH launch types by
+`tests/all/task_protection_window_follows_each_call.rs`, beside the periods and the scale-in
+selection already pinned by `tests/all/task_protection_scale_in.rs` and
+`tests/all/fargate_service_steady_state.rs`. Its check reaches a RUNNING service task in under a
+second here and then holds roughly 70 s of wall clock between its two `UpdateTaskProtection`
+calls, which exceeds the 60 s replay budget on its own, so the cut-off is the hold rather than a
+wrong answer and no emulator change shortens it.
+
 > _Note: this issue was identified against the code base at commit `d3cdc3eb833ca7c473426cfa360f1f212d67d6fd`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
