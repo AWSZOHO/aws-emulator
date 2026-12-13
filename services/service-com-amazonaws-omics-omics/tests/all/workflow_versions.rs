@@ -818,7 +818,7 @@ async fn a_workflow_that_still_holds_versions_cannot_be_deleted() {
 }
 
 #[tokio::test]
-async fn an_export_of_a_version_is_refused_rather_than_answered() {
+async fn an_export_of_a_version_this_service_holds_no_object_for_is_refused() {
     let router = emulator();
     let workflow_id = workflow_for_versions(&router, "export").await;
     let (status, body) = create_version(
@@ -829,15 +829,15 @@ async fn an_export_of_a_version_is_refused_rather_than_answered() {
     .await;
     assert_eq!(status, 201, "expected 201, got {body:?}");
 
-    // An export asks for a presigned URL to an exported object; this emulator serves no
-    // object store, so the request is refused with 501 `NotImplemented` instead of a 200
-    // that would read as an export which succeeded and produced nothing. The rule
-    // generalises over every value the modelled export list admits and over asking for
-    // more than one.
+    // A version answers an export exactly as its workflow does: the DEFINITION export asks
+    // for the definition ARCHIVE, whose bytes this emulator does not keep, so there is no
+    // object to address and the request is refused with 501 `NotImplemented` instead of a 200
+    // that would read as an export which succeeded and produced nothing — including when the
+    // same request also asks for an export this service does serve. The README export, which
+    // this service holds the content for, is `workflow_readme_export`'s own suite.
     // Source: `smithy_query(query="shape",shape="WorkflowExport")` -> DEFINITION | README.
     for (case, query) in [
         ("DEFINITION", "?export=DEFINITION"),
-        ("README", "?export=README"),
         ("both", "?export=DEFINITION&export=README"),
     ] {
         let (status, body) = call(
@@ -858,9 +858,24 @@ async fn an_export_of_a_version_is_refused_rather_than_answered() {
         );
     }
 
-    // A read that asks for no export is served in full from state.
+    // A read that asks for no export is served in full from state, and so is one asking for
+    // the README of a version no README content was given — which reports no address, because
+    // there is no content to serve at one.
     let (status, body) = get_version(&router, &workflow_id, "exported").await;
     assert_eq!(status, 200, "a read without an export must succeed, got {body:?}");
+    assert_absent("version with no export", &["readme"], &body);
+    let (status, body) = call(
+        &router,
+        "GET",
+        &format!("/workflow/{workflow_id}/version/exported?export=README"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a README export of a version with no content must succeed, got {body:?}"
+    );
+    assert_absent("version README export with no content", &["readme"], &body);
 }
 
 #[tokio::test]

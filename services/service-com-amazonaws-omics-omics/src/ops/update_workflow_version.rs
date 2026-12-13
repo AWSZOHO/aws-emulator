@@ -194,7 +194,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The lengths and patterns on `description` and `versionName`, and
         // `storageCapacity`'s 0..100000 range, are modelled constraints the centralized
         // walk has already refused anything outside of: reaching here means every value
-        // this request carries is admissible for the member it was sent in.
+        // this request carries is admissible for the member it was sent in. `readmeMarkdown`
+        // carries no modelled length, and its content is held in this process's memory, so
+        // the published bound on a README's content is checked here.
+        if let Some(why) = crate::state::readme_bounds_rejection(input.readme_markdown.as_ref()) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.version_name),
+            );
+            return Err(UpdateWorkflowVersionErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::audit(
                 Self::NAME,
@@ -250,11 +265,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.storage_capacity,
         );
         // `readmeMarkdown` is the CONTENT of the version's README file, which this API hands
-        // back only as the presigned URL of an exported object (`GetWorkflowVersion`'s
-        // `readme`). This emulator serves no object store, so it exports nothing and an
-        // export request is refused there rather than answered: the content has no read
-        // path, and `CreateWorkflowVersion` carries it no further either. Nothing is stored
-        // for it here rather than keeping a copy no reader could ever reach.
+        // back as the address of an exported object (`GetWorkflowVersion`'s `readme`): the
+        // content is held on the version, and a read that asks for the README export reports
+        // the URL this emulator serves it at (`crate::state::workflow_readme`).
+        crate::state::apply_readme_markdown(&mut version.readme_markdown, input.readme_markdown);
 
         crate::state::audit(
             Self::NAME,

@@ -278,6 +278,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `readmeMarkdown` carries no modelled length either, and its content is held in this
+        // process's memory, so the published bound on a README's content is checked here.
+        if let Some(why) = crate::state::readme_bounds_rejection(input.readme_markdown.as_ref()) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(CreateWorkflowVersionErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());
@@ -403,6 +418,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             storage_type: input.storage_type,
             accelerators: input.accelerators,
             readme_path: input.readme_path,
+            // The README's CONTENT, as `readmeMarkdown` carried it: the version holds it, and
+            // a read that asks for the README export reports the address this emulator serves
+            // it at (`crate::state::workflow_readme`).
+            readme_markdown: input.readme_markdown,
             container_registry_map: input.container_registry_map,
             definition_repository: input.definition_repository,
             workflow_bucket_owner_id: input.workflow_bucket_owner_id,

@@ -963,28 +963,25 @@ pub(crate) async fn workflow_for_runs(router: &MultiServiceRouter, request_id: &
 }
 
 #[tokio::test]
-async fn an_export_request_is_refused_rather_than_answered() {
+async fn an_export_this_service_holds_no_object_for_is_refused_rather_than_answered() {
     let router = emulator();
     let workflow_id = workflow_for_runs(&router, "export").await;
     let body = start_run_body(&workflow_id, "export-run", &json!({}));
     let (status, response) = start_run(&router, &body).await;
     let run_id = created_id("export run", status, &response);
 
-    // An export asks for a presigned URL to an exported object; this emulator serves no
-    // object store, so the request is refused with 501 `NotImplemented` instead of a 200
-    // that would read as an export which succeeded and produced nothing. The rule
-    // generalises over every value the modelled export lists admit and over asking for
-    // more than one.
+    // An export asks for the address of an exported object. The DEFINITION export asks for
+    // the definition ARCHIVE, whose bytes this emulator does not keep, so there is no object
+    // to address and the request is refused with 501 `NotImplemented` instead of a 200 that
+    // would read as an export which succeeded and produced nothing — including when the same
+    // request also asks for an export this service does serve. The README export, which this
+    // service holds the content for, is `workflow_readme_export`'s own suite.
     // Source: `smithy_query(query="shape",shape="WorkflowExport")` -> DEFINITION |
     // README, and `smithy_query(query="shape",shape="RunExport")` -> DEFINITION.
     let rows: Vec<(&str, String)> = vec![
         (
             "workflow export DEFINITION",
             format!("/workflow/{workflow_id}?export=DEFINITION"),
-        ),
-        (
-            "workflow export README",
-            format!("/workflow/{workflow_id}?export=README"),
         ),
         (
             "workflow export both",
@@ -1008,16 +1005,23 @@ async fn an_export_request_is_refused_rather_than_answered() {
         );
     }
 
-    // A read that asks for no export is served in full from state.
+    // A read that asks for no export is served in full from state, and so is one asking for
+    // the README of a workflow no README content was given — which reports no address,
+    // because there is no content to serve at one.
     for (case, uri) in [
         ("workflow with no export", format!("/workflow/{workflow_id}")),
         ("run with no export", format!("/run/{run_id}")),
+        (
+            "workflow README export with no content",
+            format!("/workflow/{workflow_id}?export=README"),
+        ),
     ] {
         let (status, body) = call(&router, "GET", &uri, None).await;
         assert_eq!(
             status, 200,
             "case {case:?}: a read without an export must succeed, got {body:?}"
         );
+        assert_absent(case, &["readme"], &body);
     }
 }
 

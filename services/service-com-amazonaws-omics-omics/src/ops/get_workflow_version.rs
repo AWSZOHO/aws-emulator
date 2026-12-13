@@ -5,6 +5,11 @@
 //! from the record `CreateWorkflowVersion` persisted inside that workflow, plus the status
 //! transition the clock already owed it.
 //!
+//! A read that asks for the README `export` is answered with the ADDRESS this emulator serves
+//! that version's README content at, under the rule `GetWorkflow` answers its own by
+//! (`crate::state::workflow_readme`); a `DEFINITION` export is refused there for the same
+//! reason it is refused here.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -210,21 +215,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reporting only: this answers from the one stored version record and changes
         // nothing beyond the status transition the clock already owed it.
         //
-        // An export asks this emulator to produce a presigned URL to an exported
-        // definition or README. It serves no object store for them, so there is nothing
-        // to export and nothing to sign: the request is refused with the scaffold's 501
-        // rather than answered 200 with the member unset, which would read as an export
-        // that succeeded and produced nothing — the same answer `GetWorkflow` gives.
-        if input.export.as_deref().is_some_and(|export| !export.is_empty()) {
+        // An export asks for an object this API serves separately from the record: the
+        // README's content is held here, so a request for it is answered with the address
+        // this emulator serves that content at (below). `DEFINITION` asks for the definition
+        // ARCHIVE, whose bytes this emulator does not keep, so there is no object to address
+        // for one and that request keeps the scaffold's 501 rather than being answered 200
+        // with the member unset — the same answer `GetWorkflow` gives.
+        if let Some(unserved) = crate::state::unserved_export(input.export.as_deref()) {
             crate::state::audit(
                 Self::NAME,
                 ctx,
                 crate::state::AuditOutcome::NotImplemented,
                 Some(&input.workflow_id),
             );
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "GetWorkflowVersion with an export requested",
-            ));
+            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                "GetWorkflowVersion with a {unserved} export requested"
+            )));
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -305,11 +311,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             uuid: Some(version.uuid.clone()),
             workflow_bucket_owner_id: version.workflow_bucket_owner_id.clone(),
             container_registry_map: version.container_registry_map.clone(),
-            // `readme`, and the presigned form of `definition`, are the S3 URLs the
-            // real service mints for an export. No export reaches here (one is refused
-            // above), so nothing is reported for them; `definition` and `readmePath`,
-            // which the create supplied, are reported from state.
-            readme: None,
+            // `readme` is the address this version's README content is served at, reported
+            // for a read that asks for the README export and only for a version whose README
+            // content this service was given, under the rule `GetWorkflow` reports its own
+            // by. The presigned form of `definition` is the other export, refused above;
+            // `definition` and `readmePath`, which the create supplied, come from state.
+            readme: crate::state::names_readme_export(input.export.as_deref())
+                .then_some(version.readme_markdown.as_ref())
+                .flatten()
+                .and_then(|_| {
+                    crate::state::readme_url(
+                        ctx,
+                        &input.workflow_id,
+                        Some(&version.version_name),
+                    )
+                }),
             definition_repository_details: version.definition_repository_details(),
             readme_path: version.readme_path.clone(),
             // Workflow profiles are declared inside the definition file, which this

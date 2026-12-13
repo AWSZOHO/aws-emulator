@@ -6,13 +6,16 @@
 //! the same instant whether or not anybody called) and writes nothing else. An id no
 //! stored workflow carries answers the modelled `ResourceNotFoundException` (HTTP 404).
 //!
-//! The `export` query is NOT served, and a request that asks for one is REFUSED rather
-//! than answered: each value it names (`DEFINITION`, `README`) asks for an S3 presigned
-//! URL to an exported object, and this emulator serves no object store for workflow
-//! definitions, so there is no URL to mint. Answering 200 with the member simply unset
-//! would report success for an export nobody performed, so an `export` request gets the
-//! scaffold's HTTP 501 instead, naming what is not implemented. A request that asks for
-//! no export is served in full from state.
+//! A read that asks for the README `export` is answered with the ADDRESS this emulator
+//! serves that README's content at: the content is what `readmeMarkdown` handed this service
+//! on the create or an update, held on the workflow, and the address is presigned against
+//! this emulator's own endpoint so the caller that follows it reads the very content stored
+//! (`crate::state::workflow_readme`). A workflow given no README content has no such object,
+//! so the member stays unset. The other modelled export value, `DEFINITION`, asks for the
+//! definition ARCHIVE as an object; this emulator keeps a definition's documents rather than
+//! the archive bytes a create carried, so there is nothing to address for one and that
+//! request is REFUSED with the scaffold's HTTP 501 rather than answered with the member
+//! unset, which would read as an export that succeeded and produced nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -212,21 +215,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Every branch below records the call through `crate::state::audit`, so one log
         // reader sees the whole slice's traffic and not only its state changes.
-        // An export asks this emulator to produce a presigned URL to an exported
-        // definition or README. It serves no object store for them, so there is nothing
-        // to export and nothing to sign: the request is refused with the scaffold's 501
-        // rather than answered 200 with the member unset, which would read as an export
+        // An export asks for an object this API serves separately from the record: the
+        // README's content is held here, so a request for it is answered with the address
+        // this emulator serves that content at (below). `DEFINITION` asks for the definition
+        // ARCHIVE, whose bytes this emulator does not keep — only the documents inside it —
+        // so there is no object to address for one and that request keeps the scaffold's 501
+        // rather than being answered 200 with the member unset, which would read as an export
         // that succeeded and produced nothing.
-        if input.export.as_deref().is_some_and(|export| !export.is_empty()) {
+        if let Some(unserved) = crate::state::unserved_export(input.export.as_deref()) {
             crate::state::audit(
                 Self::NAME,
                 ctx,
                 crate::state::AuditOutcome::NotImplemented,
                 Some(&input.id),
             );
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "GetWorkflow with an export requested",
-            ));
+            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                "GetWorkflow with a {unserved} export requested"
+            )));
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -302,11 +307,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             storage_type: workflow.storage_type.clone(),
             uuid: Some(workflow.uuid.clone()),
             container_registry_map: workflow.container_registry_map.clone(),
-            // `readme`, and the presigned form of `definition`, are the S3 URLs the real
-            // service mints for an export. No export reaches here (one is refused above),
-            // so nothing is reported for them; `definition` and `readmePath`, which the
-            // create supplied, are reported from state.
-            readme: None,
+            // `readme` is the address the README's content is served at, reported for a read
+            // that asks for the README export and only for a workflow whose README content
+            // this service was given: a workflow given none has no object to address, so the
+            // member stays unset rather than naming one that answers with nothing. The
+            // presigned form of `definition` is the other export, refused above; `definition`
+            // and `readmePath`, which the create supplied, are reported from state.
+            readme: crate::state::names_readme_export(input.export.as_deref())
+                .then_some(workflow.readme_markdown.as_ref())
+                .flatten()
+                .and_then(|_| crate::state::readme_url(ctx, &workflow.id, None)),
             definition_repository_details: workflow.definition_repository_details(),
             readme_path: workflow.readme_path.clone(),
             // Workflow profiles are declared inside the definition file, which this

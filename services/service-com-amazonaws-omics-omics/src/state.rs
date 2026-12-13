@@ -59,6 +59,11 @@ pub use read_set_imports::*;
 mod workflow_definition;
 pub use workflow_definition::*;
 
+/// The README content a workflow, or one of its versions, was given, and the address a read's
+/// export reports it at.
+mod workflow_readme;
+pub use workflow_readme::*;
+
 /// The values a workflow's performance computes.
 mod workflow_values;
 pub use workflow_values::*;
@@ -840,6 +845,10 @@ pub struct Workflow {
     pub storage_type: Option<String>,
     pub accelerators: Option<String>,
     pub readme_path: Option<String>,
+    /// The CONTENT of the workflow's README file, as `readmeMarkdown` carried it on the
+    /// create or on an update. `None` for a workflow no README content was given: a read of
+    /// one reports no `readme` address ([`workflow_readme`]).
+    pub readme_markdown: Option<String>,
     pub container_registry_map: Option<ContainerRegistryMap>,
     /// The code repository the create sourced the definition from, when it named
     /// one; reported back as `definitionRepositoryDetails`.
@@ -929,6 +938,9 @@ pub struct WorkflowVersion {
     pub storage_type: Option<String>,
     pub accelerators: Option<String>,
     pub readme_path: Option<String>,
+    /// The CONTENT of this version's own README file, kept for the same reason the
+    /// workflow's record keeps one.
+    pub readme_markdown: Option<String>,
     pub container_registry_map: Option<ContainerRegistryMap>,
     pub definition_repository: Option<DefinitionRepository>,
     pub workflow_bucket_owner_id: Option<String>,

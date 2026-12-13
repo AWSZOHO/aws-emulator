@@ -54,6 +54,11 @@
 //! file's bytes are labelled with the media type this API's storage endpoint announces
 //! rather than with the one the payload's blob implies ([`payload_media_type`]). It is NOT a
 //! re-route — the operation served is the one the generated routing table names.
+//!
+//! It is taken for one request the routing table names NO operation for as well: a fetch of
+//! the README address a workflow read reports for a README export, which this emulator serves
+//! itself because a URL it announces has to be one a caller can reach
+//! ([`workflow_readmes`]).
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -69,6 +74,9 @@ mod payload_media_type;
 /// How a request the framework refused before any handler ran is worded.
 mod validation;
 
+/// Serves the README content behind the address a workflow read reports for a README export.
+mod workflow_readmes;
+
 /// The `com-amazonaws-omics-omics` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -79,6 +87,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: service_common::date_time_json::DateTimeRestJson,
+    /// Serves the README addresses `GetWorkflow` and `GetWorkflowVersion` report for a README
+    /// export, from the SAME shared engine the generated entry threads into every operation —
+    /// not a second copy of the store (see [`workflow_readmes`]).
+    readmes: workflow_readmes::WorkflowReadmes<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -87,8 +99,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             protocol: service_common::date_time_json::DateTimeRestJson::new(),
+            readmes: workflow_readmes::WorkflowReadmes::new(engine),
         }
     }
 }
@@ -124,6 +137,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // file's bytes are labelled with (see [`data_plane`]). Only this API's data plane is
         // claimed; every control-plane key resolves to `None` here, so every other request
         // walks the generated table exactly as before.
+        // A fetch of a README address this service announced names no modelled operation at
+        // all, so there is no routing key to resolve for it: the plane that serves the
+        // content is named here. Every method addressed to one reaches that plane, which
+        // decides the method itself — a read is served and anything else is refused as a
+        // method — rather than falling through to the router's answer for an unrouted request.
+        if workflow_readmes::addresses_readme_content(req) {
+            return Some(&self.readmes as &dyn ErasedOperation);
+        }
         let definition = self.definition();
         let key = definition.wire_protocol(req).protocol().routing_key(req).ok()?;
         (data_plane::serves_the_data_plane(key) && definition.routing_table().get(key).is_some())
