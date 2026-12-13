@@ -42,6 +42,10 @@ pub mod account_public_access_block;
 /// The paging every S3 Access Grants listing reads: the page size a request asked
 /// for, and where a continuation token resumes the scan.
 pub mod access_grants_listing;
+/// What an S3 Access Grants request may CARRY — the S3 URI scheme its paths are
+/// written in and the text its tags are held to — and the one refusal this
+/// surface answers input outside it with.
+pub mod access_grants_input;
 /// The containers every answer about a job carries whether or not the job
 /// holds anything in them.
 pub mod batch_job_answer;

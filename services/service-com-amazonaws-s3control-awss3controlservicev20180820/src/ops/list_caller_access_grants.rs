@@ -186,6 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let page_size = crate::state::access_grants_listing::page_size(input.max_results)?;
+        // "The S3 path of the data that you would like to access. Must start
+        // with `s3://`" (`ListCallerAccessGrantsRequest$GrantScope`): a filter
+        // that is not an S3 path at all is input this surface will not take
+        // ([`crate::state::access_grants_input`]), answered before any grant is
+        // read. A fragment is still a path — "you can optionally pass only the
+        // beginning characters of a path" — so what is read is the SCHEME and
+        // not how much of a path follows it.
+        crate::state::access_grants_input::check_s3_path(input.grant_scope.as_deref())?;
         // The token is the opaque form of the last grant id the previous page
         // reported; the scan resumes strictly after it.
         let resume_after =

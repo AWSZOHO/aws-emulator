@@ -172,6 +172,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let page_size = crate::state::access_grants_listing::page_size(input.max_results)?;
+        // The grant scope a listing narrows on is "the S3 path of the data …
+        // the result of appending the `Subprefix` to the location scope"
+        // (`ListAccessGrantsRequest$GrantScope`), so it is an S3 path like every
+        // other path of this surface: one that is not is input this surface will
+        // not take ([`crate::state::access_grants_input`]), answered before any
+        // grant is read.
+        crate::state::access_grants_input::check_s3_path(input.grant_scope.as_deref())?;
         // The token is the opaque form of the last grant id the previous page
         // reported; the scan resumes strictly after it.
         let resume_after =

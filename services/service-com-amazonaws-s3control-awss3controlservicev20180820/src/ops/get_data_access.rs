@@ -210,6 +210,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "The S3 URI path of the data to which you are requesting temporary
+        // access credentials" (`GetDataAccessRequest$Target`): a target that is
+        // not an S3 path at all is input this surface will not take
+        // ([`crate::state::access_grants_input`]), answered before any grant is
+        // read and before any credential is vended — it is not a question about
+        // what the caller is granted, which is what the authorization refusal
+        // answers.
+        crate::state::access_grants_input::check_s3_path(Some(input.target.as_str()))?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::state_unavailable());
         };

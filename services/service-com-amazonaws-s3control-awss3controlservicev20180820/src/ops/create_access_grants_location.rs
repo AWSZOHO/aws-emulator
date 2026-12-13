@@ -173,10 +173,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The TEXT of every tag this registration would record, held to the
         // published tag rules before anything is resolved or recorded
-        // ([`crate::state::resource_tag_text`]): a tag outside the character
-        // class or the length limits is refused as an invalid tag, and no
-        // location is registered.
-        crate::state::resource_tag_text::check(input.tags.as_deref().unwrap_or_default())?;
+        // ([`crate::state::resource_tag_text`]), and the S3 PATH the location is
+        // registered under, held to the S3 URI scheme the model states the
+        // location scope is written in: either one outside its rule is input
+        // this Access Grants surface will not take
+        // ([`crate::state::access_grants_input`]), and no location is
+        // registered.
+        crate::state::access_grants_input::check_tags(input.tags.as_deref().unwrap_or_default())?;
+        crate::state::access_grants_input::check_s3_path(Some(input.location_scope.as_str()))?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::state_unavailable());

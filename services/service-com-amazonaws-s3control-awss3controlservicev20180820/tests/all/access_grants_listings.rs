@@ -813,12 +813,12 @@ async fn the_caller_listing_reports_the_grants_made_to_the_caller() {
     for (case, query, expected) in [
         (
             "narrowed by a fragment of the path",
-            format!("grantscope={}", query_escape("daily")),
+            format!("grantscope={}", query_escape("s3://reports/daily")),
             vec![granted_to_the_caller[0].clone()],
         ),
         (
             "narrowed by a fragment no grant's path contains",
-            format!("grantscope={}", query_escape("hourly")),
+            format!("grantscope={}", query_escape("s3://reports/hourly")),
             Vec::new(),
         ),
         (

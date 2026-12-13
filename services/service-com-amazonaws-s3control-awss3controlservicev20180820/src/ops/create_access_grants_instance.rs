@@ -178,9 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The TEXT of every tag this create would record, held to the published
         // tag rules before anything is resolved or recorded
         // ([`crate::state::resource_tag_text`]): a tag outside the character
-        // class or the length limits is refused as an invalid tag, and no
-        // instance is created.
-        crate::state::resource_tag_text::check(input.tags.as_deref().unwrap_or_default())?;
+        // class or the length limits is input this Access Grants surface will
+        // not take, so it is refused the way this surface refuses every such
+        // value ([`crate::state::access_grants_input`]), and no instance is
+        // created.
+        crate::state::access_grants_input::check_tags(input.tags.as_deref().unwrap_or_default())?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::state_unavailable());
