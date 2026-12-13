@@ -244,7 +244,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (separators only) names nothing to suggest, so it matches no record and
         // suggests nothing — an empty `ResultItems`, never a refusal the model does
         // not declare nor the catalog unfiltered.
-        let query_text = input.query_text.trim();
+        //
+        // The text is kept AS THE REQUEST CARRIED IT, separators and all: matching
+        // is word-based, so normalizing it would change nothing about which records
+        // answer the query, but a `QueryRefinement` reports the indices of the span
+        // it replaces, and those are offsets into the caller's own text.
+        let query_text = input.query_text.as_str();
 
         let filter = input.filter.as_ref();
         let bounding_box = filter.and_then(|filter| filter.bounding_box.as_deref());

@@ -113,7 +113,7 @@ fn query_terms(body: &Value) -> Vec<(String, String)> {
 
 /// `(OriginalTerm, RefinedTerm, StartIndex, EndIndex)` of each refinement, in the
 /// order reported. An absent index reads as -1, which no assertion accepts.
-fn refinements(body: &Value) -> Vec<(String, String, i64, i64)> {
+pub(crate) fn refinements(body: &Value) -> Vec<(String, String, i64, i64)> {
     body.get("QueryRefinements")
         .and_then(Value::as_array)
         .map(|list| {

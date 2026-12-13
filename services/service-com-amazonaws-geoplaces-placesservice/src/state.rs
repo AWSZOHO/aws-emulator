@@ -874,6 +874,11 @@ pub struct QueryTokens<'a> {
 impl<'a> QueryTokens<'a> {
     /// Tokenize a query text: [`normalize_tokens`] with the positions kept, so a
     /// parsed component can point back into the text the caller sent.
+    ///
+    /// `text` is the text AS THE REQUEST CARRIED IT: every index taken from these
+    /// tokens is an offset into this string, so a caller slicing its own text with
+    /// a reported span gets the reported value back. Normalizing the text first
+    /// (trimming it, say) would shift every span off the value it points at.
     pub fn new(text: &'a str) -> Self {
         let mut tokens: Vec<QueryToken> = Vec::new();
         let mut current = String::new();
@@ -918,6 +923,24 @@ impl<'a> QueryTokens<'a> {
     /// QUERY are not needed (highlighting a response, scoring a term).
     pub fn normalized(&self) -> Vec<String> {
         self.tokens.iter().map(|token| token.text.clone()).collect()
+    }
+
+    /// The span the text's words occupy as a whole: the `[start, end)` CHAR span
+    /// from the first word through the last, with the text of that span, or `None`
+    /// when the text spells no word at all.
+    ///
+    /// This is how a value that names ONE thing is parsed — a `QueryComponents`
+    /// member names its address component with everything it spells — so the span
+    /// reported for it locates its words inside the value the request carried,
+    /// separators and all.
+    pub fn whole_span(&self) -> Option<(i32, i32, &str)> {
+        let first = self.tokens.first()?;
+        let last = self.tokens.last()?;
+        Some((
+            first.start as i32,
+            last.end as i32,
+            &self.text[first.byte_start..last.byte_end],
+        ))
     }
 
     /// Each token with the span it occupies in the query: the text AS THE CALLER
@@ -2458,12 +2481,19 @@ impl PlaceRecord {
             let Some(score) = self.address.component_affinity(component, value) else {
                 continue;
             };
+            // The span a supplied component is parsed at points into the value
+            // the request carried for THAT member, so it is measured in the
+            // member's own text: the words it spells, wherever they sit in it.
+            let supplied = QueryTokens::new(value);
+            let Some((start_index, end_index, parsed)) = supplied.whole_span() else {
+                continue;
+            };
             explanation.components.push(ComponentMatch {
                 component,
                 score,
-                start_index: 0,
-                end_index: value.chars().count() as i32,
-                value: value.clone(),
+                start_index,
+                end_index,
+                value: parsed.to_string(),
                 query_component: modeled_query_component(component),
             });
         }
@@ -3610,6 +3640,10 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// already spells a term of a matched record is complete, so there is nothing
     /// to refine about it. At most `limit` refinements are reported, in the order
     /// the words occur in the query.
+    ///
+    /// `query` is the text the request carried, so every span reported is an
+    /// offset into it: a caller slicing its own query text with one gets the
+    /// original term back.
     pub fn query_refinements(
         &self,
         query: &str,

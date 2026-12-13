@@ -242,7 +242,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // spells: a query the caller typed that names no word at all is a value the
         // service read and matched — against no record, so it matches nothing — not
         // an input that is missing.
-        let query_text = input.query_text.as_deref().map(str::trim);
+        //
+        // The text is kept AS THE REQUEST CARRIED IT, separators and all: matching
+        // is word-based, so normalizing it would change nothing about which records
+        // answer the query, but `ParsedQuery` reports the indices of the spans it
+        // recognized, and those are offsets into the caller's own text.
+        let query_text = input.query_text.as_deref();
         let supplied = supplied_components(input.query_components.as_ref());
         if query_text.is_none() && supplied.is_empty() {
             return Err(GeocodeErrorModeled::ValidationException(
@@ -258,7 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // matched against, so it narrows the catalog by nothing.
         let components: Vec<(&'static str, String)> = supplied
             .into_iter()
-            .filter(|(_, value)| !value.is_empty())
+            .filter(|(_, value)| !value.trim().is_empty())
             .collect();
 
         // Candidates: records matching the text, the components, or — when both are
@@ -450,6 +455,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// component it must match. A member whose value names no word is still a member
 /// the request supplied, so it is reported here and dropped from the matching set
 /// by the caller.
+///
+/// Each value is the text the request carried for that member: matching is
+/// word-based, so the separators around its words change no match, and the span
+/// `ParsedQuery` reports for the member is an offset into that very text.
 fn supplied_components(components: Option<&GeocodeQueryComponents>) -> Vec<(&'static str, String)> {
     let Some(components) = components else {
         return Vec::new();
@@ -465,7 +474,7 @@ fn supplied_components(components: Option<&GeocodeQueryComponents>) -> Vec<(&'st
         ("PostalCode", components.postal_code.as_ref()),
     ]
     .into_iter()
-    .filter_map(|(name, value)| value.map(|value| (name, value.trim().to_string())))
+    .filter_map(|(name, value)| value.map(|value| (name, value.clone())))
     .collect()
 }
 
