@@ -20,7 +20,8 @@
 //! objectives whose published sets the catalog records, and differ in the SIZE of that
 //! set (two, three, four, five and seven common controls) and in the domain that owns it
 //! (asset management, business continuity and recovery, secure development lifecycle and
-//! change management, data protection — five of whose objectives' sets are recorded);
+//! change management, identity and access management, data protection — six of whose
+//! objectives' sets are recorded);
 //! the per-entry rows additionally cover an entry published under an objective whose whole
 //! set is not recorded, and every page size the set is walked with.
 
@@ -66,6 +67,10 @@ const DATA_PROTECTION_ID: &str = "884eyhr622uy73h6i1mjb9lfb";
 const BUSINESS_CONTINUITY_AND_RECOVERY: &str = "Business continuity and recovery";
 /// The published identifier of that domain.
 const BUSINESS_CONTINUITY_AND_RECOVERY_ID: &str = "33mjpzadrlwo1by3c1012ai5i";
+/// The name of the domain the identity-management objective below belongs to.
+const IDENTITY_AND_ACCESS_MANAGEMENT: &str = "Identity and access management";
+/// The published identifier of that domain.
+const IDENTITY_AND_ACCESS_MANAGEMENT_ID: &str = "avh1ncrx6oyndrbsv0rfywvat";
 
 /// The objectives whose whole published common-control set the catalog records, spanning
 /// set sizes from two to seven and four different owning domains.
@@ -91,7 +96,9 @@ const BUSINESS_CONTINUITY_AND_RECOVERY_ID: &str = "33mjpzadrlwo1by3c1012ai5i";
 /// "Crisis management planning", "Disaster
 /// recovery and planning", "High
 /// availability architecture", "Fault tolerance and redundancy", "Business continuity and
-/// planning", "Business impact analysis" and "Backup and recovery procedures and testing"
+/// planning", "Business impact analysis", "Backup and recovery procedures and testing",
+/// "Data anonymization", "Tokenization", "Masking techniques", "User and system account
+/// provisioning and de-provisioning" and "Identity verification and proofing"
 /// — and
 /// otherwise the entry's subject written in the library's voice (as
 /// `src/state/published_ontology.rs`'s header records); for the latter the name assertion
@@ -326,6 +333,47 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "5nzyjix1vm9734750ghlfxew7",
                 "Backup and recovery procedures and testing",
             ),
+        ],
+    },
+    // The objective the catalog publishes under the data protection domain for rendering
+    // sensitive data useless, with the three common controls published under it, each under
+    // the identifier and the name the catalog publishes for it: de-identifying the data,
+    // representing it with tokens, and masking it where it is viewed.
+    PublishedObjective {
+        identifier: "3azzgv15si1e2ccfnil9nev0p",
+        name: "Data anonymization, tokenization, masking, and redaction",
+        domain_identifier: DATA_PROTECTION_ID,
+        domain_name: DATA_PROTECTION,
+        common_controls: &[
+            ("y9o7z5n7c1ddywbqm32d7mdc", "Data anonymization"),
+            ("asgdyk4huc2ld6cparhji9b9k", "Tokenization"),
+            ("7hlznelc19pgpar3vet4oikw2", "Masking techniques"),
+        ],
+    },
+    // The objective the catalog publishes under the identity and access management domain
+    // for the management of digital identities, with the five common controls published
+    // under it: the two the catalog names "User and system account provisioning and
+    // de-provisioning" and "Identity verification and proofing", and the three further
+    // identifiers it publishes under this objective, whose records carry the catalog's own
+    // names for them (`src/state/published_ontology.rs`'s entry for this objective records
+    // which is which).
+    PublishedObjective {
+        identifier: "8z4woj2af765fxhlxc1cn7u4y",
+        name: "Identity management",
+        domain_identifier: IDENTITY_AND_ACCESS_MANAGEMENT_ID,
+        domain_name: IDENTITY_AND_ACCESS_MANAGEMENT,
+        common_controls: &[
+            (
+                "7vr7xm03nj4wqp8ihz1stt8qe",
+                "User and system account provisioning and de-provisioning",
+            ),
+            (
+                "dpxoc5djlpbcjf7ozson9va1c",
+                "Identity verification and proofing",
+            ),
+            ("c7bwq3g3wz18ex8m2xqgr77lj", "Approved temporary access"),
+            ("4gywlbmv92f1ni0q3bs9xhmfp", "Credential rotation"),
+            ("70b0wfs9xvqey2um7ev7ipm5i", "Dormant identity removal"),
         ],
     },
 ];

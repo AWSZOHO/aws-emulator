@@ -1089,6 +1089,71 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              procedures.",
         ),
     },
+    // The three common controls the catalog publishes under the de-identification objective
+    // of the data protection domain, each under the identifier a recorded
+    // `ListCommonControls` page narrowed to that objective keys THAT record to, with the
+    // name and the paragraph the page quotes for it in full.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "y9o7z5n7c1ddywbqm32d7mdc",
+        name: "Data anonymization",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "Enforce data sanitization techniques to render sensitive information useless \
+             by de-identifying it through anonymization and minimization strategies \
+             including generalization, suppression, and pseudonymization.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "asgdyk4huc2ld6cparhji9b9k",
+        name: "Tokenization",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "Render sensitive data useless by enforcing the use of tokens to represent \
+             sensitive data.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "7hlznelc19pgpar3vet4oikw2",
+        name: "Masking techniques",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "Render sensitive data useless by enforcing appropriate techniques for masking \
+             sensitive data, including when viewing or displayed on screen.",
+        ),
+    },
+    // Two of the five common controls the catalog publishes under the identity-management
+    // objective of the identity and access management domain: a recorded
+    // `ListCommonControls` page narrowed to that objective names these two and quotes the
+    // paragraph of each in full. That page's remaining three identifiers carry records whose
+    // published wording this project does not hold, so no paragraph is recorded for them
+    // here.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "7vr7xm03nj4wqp8ihz1stt8qe",
+        name: "User and system account provisioning and de-provisioning",
+        domain: Some(IDENTITY_AND_ACCESS_MANAGEMENT),
+        description: Some(
+            "Implement procedures for creating and removing user and system accounts using \
+             identity management to enforce unique identities with minimum necessary \
+             entitlements for duties (least privilege). Enforce user attribution and \
+             accountability. Automate de-provisioning workflows where possible. Enforce \
+             identity re-use controls.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "dpxoc5djlpbcjf7ozson9va1c",
+        name: "Identity verification and proofing",
+        domain: Some(IDENTITY_AND_ACCESS_MANAGEMENT),
+        description: Some(
+            "Verify the identity of users before establishing, creating, modifying, or \
+             resetting access credentials, including user identities/accounts, tokens, \
+             passwords, pins, etc.",
+        ),
+    },
 ];
 
 /// One Security Hub-implemented control's published identity: `(designator, published

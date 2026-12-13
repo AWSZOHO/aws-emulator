@@ -698,16 +698,17 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // own right, under the identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS
             // below, under the library's own name for THAT identifier, and in the domain the
             // library publishes it under: a recorded `ListObjectives` page carries all
-            // library publishes it under: a recorded `ListObjectives` page carries all
             // three, and it quotes the objective's paragraph in full — two sentences, the
             // second naming the substitution the first one's techniques are applied by —
             // so the entry carries that paragraph whole and not its opening clause.
             //
-            // Its published common-control set is not recorded in this project, so the
-            // entries below are the records this table can name for the objective's own
-            // subjects, written in its voice and served under identifiers minted from their
-            // slugs; no record is authored here for an identifier the library assigns and
-            // this crate does not hold.
+            // Its published common-control set is the three records below, each served under
+            // the identifier the library names it by (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below) and carrying the library's own name and
+            // paragraph for THAT identifier, quoted in full from a recorded
+            // `ListCommonControls` page narrowed to this objective: rendering the data
+            // useless by de-identifying it, by representing it with tokens, and by masking it
+            // where it is viewed.
             (
                 "data-anonymization-tokenization-masking-and-redaction",
                 "Data anonymization, tokenization, masking, and redaction",
@@ -716,17 +717,17 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "data-anonymization",
                         "Data anonymization",
-                        "Transform personal data so that the individual it describes can no longer be identified from it.",
+                        "Enforce data sanitization techniques to render sensitive information useless by de-identifying it through anonymization and minimization strategies including generalization, suppression, and pseudonymization.",
                     ),
                     (
                         "data-tokenization",
-                        "Data tokenization",
-                        "Replace a sensitive value with a token, and keep the mapping back to it under separate control.",
+                        "Tokenization",
+                        "Render sensitive data useless by enforcing the use of tokens to represent sensitive data.",
                     ),
                     (
                         "data-masking-and-redaction",
-                        "Data masking and redaction",
-                        "Hide or remove sensitive values in the copies, interfaces and documents that have no need of them.",
+                        "Masking techniques",
+                        "Render sensitive data useless by enforcing appropriate techniques for masking sensitive data, including when viewing or displayed on screen.",
                     ),
                 ],
             ),
@@ -798,6 +799,25 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // and it quotes the paragraph below in full. The slug stays as it is — it never
             // appears on the wire, and it is the hash input for the entries this table
             // records no published identifier for.
+            //
+            // Its published common-control set is the five records below, each served under
+            // the identifier the library names it by (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below): a recorded `ListCommonControls` page
+            // narrowed to this objective carries exactly those five identifiers, so no
+            // record of this table's own identification is served here — a minted identifier
+            // would hand a client a reference no other call of this catalog resolves — and
+            // no sixth record rides along.
+            //
+            // That page names the records served under the first two identifiers "User and
+            // system account provisioning and de-provisioning" and "Identity verification and
+            // proofing" and quotes the paragraph of each in full, so those two carry the
+            // library's own wording byte for byte, each under the identifier that page keys
+            // THAT record to. The library's wording for the remaining three this crate does
+            // not hold, so they carry their subject written in the library's voice — the
+            // approved, time-bound access the third identifier's record is published for, and
+            // the maintenance of a live identity the objective's own paragraph names beside
+            // creation, verification and retirement — and which of the remaining identifiers
+            // each takes is this table's arrangement rather than a recorded fact.
             (
                 "identity-lifecycle-management",
                 "Identity management",
@@ -805,8 +825,18 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 &[
                     (
                         "identity-provisioning-and-deprovisioning",
-                        "Identity provisioning and deprovisioning",
-                        "Create an identity when a role starts, and remove it when the role ends.",
+                        "User and system account provisioning and de-provisioning",
+                        "Implement procedures for creating and removing user and system accounts using identity management to enforce unique identities with minimum necessary entitlements for duties (least privilege). Enforce user attribution and accountability. Automate de-provisioning workflows where possible. Enforce identity re-use controls.",
+                    ),
+                    (
+                        "identity-verification-and-proofing",
+                        "Identity verification and proofing",
+                        "Verify the identity of users before establishing, creating, modifying, or resetting access credentials, including user identities/accounts, tokens, passwords, pins, etc.",
+                    ),
+                    (
+                        "approved-temporary-access",
+                        "Approved temporary access",
+                        "Grant access to a resource for the duration of an approved request only, and withdraw it when that request's period ends.",
                     ),
                     (
                         "credential-rotation",
@@ -817,11 +847,6 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "dormant-identity-removal",
                         "Dormant identity removal",
                         "Disable or remove identities that have not been used within a defined period.",
-                    ),
-                    (
-                        "service-identity-inventory",
-                        "Service identity inventory",
-                        "Record the non-human identities in use, and what each one is for.",
                     ),
                 ],
             ),
@@ -2028,6 +2053,59 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "crisis-management-planning",
         "f23qb01nmegwilcco67p4dv7k",
     ),
+    // The three common controls the library publishes under the
+    // `data-anonymization-tokenization-masking-and-redaction` objective: a recorded
+    // `ListCommonControls` page narrowed to that objective carries these three identifiers,
+    // and quotes the name and the paragraph of each in full.
+    (
+        COMMON_CONTROL,
+        "data-anonymization",
+        "y9o7z5n7c1ddywbqm32d7mdc",
+    ),
+    (
+        COMMON_CONTROL,
+        "data-tokenization",
+        "asgdyk4huc2ld6cparhji9b9k",
+    ),
+    (
+        COMMON_CONTROL,
+        "data-masking-and-redaction",
+        "7hlznelc19pgpar3vet4oikw2",
+    ),
+    // The five common controls the library publishes under the
+    // `identity-lifecycle-management` objective, which it publishes as "Identity
+    // management": a recorded `ListCommonControls` page narrowed to that objective carries
+    // these five identifiers, and names the records served under the first two "User and
+    // system account provisioning and de-provisioning" and "Identity verification and
+    // proofing", each recorded against the identifier that page keys THAT record to. The
+    // library's own wording for the remaining three this crate does not hold (see the
+    // objective's entry above), and which of those three identifiers each of its records
+    // takes is this table's arrangement rather than a recorded fact.
+    (
+        COMMON_CONTROL,
+        "identity-provisioning-and-deprovisioning",
+        "7vr7xm03nj4wqp8ihz1stt8qe",
+    ),
+    (
+        COMMON_CONTROL,
+        "identity-verification-and-proofing",
+        "dpxoc5djlpbcjf7ozson9va1c",
+    ),
+    (
+        COMMON_CONTROL,
+        "approved-temporary-access",
+        "c7bwq3g3wz18ex8m2xqgr77lj",
+    ),
+    (
+        COMMON_CONTROL,
+        "credential-rotation",
+        "4gywlbmv92f1ni0q3bs9xhmfp",
+    ),
+    (
+        COMMON_CONTROL,
+        "dormant-identity-removal",
+        "70b0wfs9xvqey2um7ev7ipm5i",
+    ),
     // The three common controls published under the `disaster-recovery` objective.
     (
         COMMON_CONTROL,
@@ -2121,4 +2199,70 @@ pub(super) fn every_domain_has_a_published_identifier() -> bool {
     PUBLISHED_ONTOLOGY
         .iter()
         .all(|(slug, _, _, _)| published_catalog_identifier(DOMAIN, slug).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The common controls an objective publishes, as `(slug, whether this module records
+    /// the catalog's own identifier for it)`.
+    fn common_control_identification(
+        common_controls: &'static [CommonControlSeed],
+    ) -> Vec<(&'static str, bool)> {
+        common_controls
+            .iter()
+            .map(|(slug, _, _)| {
+                (
+                    *slug,
+                    published_catalog_identifier(COMMON_CONTROL, slug).is_some(),
+                )
+            })
+            .collect()
+    }
+
+    /// An objective whose own published identifier this module records, and for any of
+    /// whose common controls it records one, records one for EVERY common control it
+    /// publishes.
+    ///
+    /// A listing narrowed to an objective serves that objective's whole common-control set
+    /// in one page sequence, so the identifiers in it are published identities or nothing a
+    /// client can resolve: the moment one record of the set carries the catalog's own
+    /// identifier, the set the catalog publishes under that objective is known, and a
+    /// sibling served under an identifier minted here would both take the place of a
+    /// published record and hand the client a reference no other call of this catalog
+    /// resolves. The check spans every objective in the table rather than the ones one page
+    /// named, so a record added to a recorded set without its published identifier fails
+    /// here rather than on a client's join.
+    #[test]
+    fn a_recorded_objectives_common_control_set_is_recorded_in_full() {
+        let mut checked = 0usize;
+        for (_, _, _, objectives) in PUBLISHED_ONTOLOGY {
+            for (objective_slug, objective_name, _, common_controls) in *objectives {
+                if published_catalog_identifier(OBJECTIVE, objective_slug).is_none() {
+                    continue;
+                }
+                let identification = common_control_identification(common_controls);
+                if !identification.iter().any(|(_, recorded)| *recorded) {
+                    continue;
+                }
+                checked += 1;
+                let minted: Vec<&str> = identification
+                    .iter()
+                    .filter(|(_, recorded)| !*recorded)
+                    .map(|(slug, _)| *slug)
+                    .collect();
+                assert!(
+                    minted.is_empty(),
+                    "case objective {objective_name:?} ({objective_slug}): its page carries \
+                     common controls served under the catalog's own identifiers, so every \
+                     common control it publishes must carry one, got {minted:?} without",
+                );
+            }
+        }
+        assert!(
+            checked > 0,
+            "case table: the ontology must record published common-control sets, checked none"
+        );
+    }
 }
