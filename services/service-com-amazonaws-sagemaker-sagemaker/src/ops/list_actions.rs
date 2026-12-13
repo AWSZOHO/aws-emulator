@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListActions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListActions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListActions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: filters, sorts and pages the lineage actions stored in `crate::state`,
+//! replaying each one's stored members as `CreateAction`/`UpdateAction` left them, and
+//! refuses a request that narrows by both value filters at once. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -135,6 +130,31 @@ impl<Eng> ListActions<Eng> {
     }
 }
 
+/// `MaxResults`' documented default for this operation ("The maximum number of actions to
+/// return in the response. The default value is 10."), applied when the caller sends none.
+/// An explicit `MaxResults` is still capped by [`crate::state::MAX_PAGE_SIZE`].
+///
+/// `SortBy`'s and `SortOrder`'s documented defaults are [`crate::state::DEFAULT_SORT_BY`]
+/// and [`crate::state::DEFAULT_SORT_ORDER`] ("The property used to sort results. The
+/// default value is CreationTime." / "The sort order. The default value is Descending."),
+/// shared with the service's other listings; the accepted value sets are the generated
+/// `*_VALUES` slices in `super::types`, so a refusal stays in step with the model rather
+/// than with a transcription of it.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
+/// The `SortActionsBy` member that sorts by `ActionName` rather than by `CreationTime`;
+/// named here so the branch below and the accepted set (`SORT_ACTIONS_BY_VALUES`) stay in
+/// step with the model.
+const SORT_BY_NAME: &str = "Name";
+
+/// What a request that carries BOTH of this listing's value filters is refused with.
+///
+/// Recorded behaviour: the operation's model marks neither `SourceUri` nor `ActionType`
+/// as excluding the other, and the service nonetheless refuses a request naming both
+/// rather than intersecting them, so the sentence names the two members as the request
+/// spells them.
+const BOTH_VALUE_FILTERS: &str = "Only one of SourceUri and ActionType may be specified.";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListActions<Eng>
 {
@@ -152,18 +172,169 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListActions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListActionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListActions"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // WHO is asking is settled before the store is read: a principal IAM does not allow
+        // to perform this action is told that and nothing about what the account holds (see
+        // `crate::service::authorization`). A listing names no resource of its own, so it is
+        // judged against the resource IAM writes for such a request.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::ANY_RESOURCE,
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
+        // This listing narrows by ONE value filter: a request naming the source URI and
+        // the type together is refused rather than answered with their intersection.
+        if input.source_uri.is_some() && input.action_type.is_some() {
+            return Err(crate::scaffolded::Scaffolded::validation(BOTH_VALUE_FILTERS));
+        }
+
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !SORT_ACTIONS_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                SORT_ACTIONS_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        let after = input.created_after.map(crate::state::timestamp_key);
+        let before = input.created_before.map(crate::state::timestamp_key);
+        // A lineage action is a REGIONAL resource — its ARN names the Region it was created
+        // in — so a listing reports the actions of the Region this request signed for and
+        // never one whose ARN names another.
+        let region = crate::state::request_region(ctx);
+
+        // A read: the guard is taken, the matching records are copied out and NOTHING is
+        // written back, so a listing leaves the store exactly as a later caller finds it.
+        let store = state.lock();
+        // Each record's creation key is computed ONCE, here, and carried beside the record:
+        // the bounds below and the sort further down both read it, rather than converting
+        // the stored instant again on every comparison.
+        let mut matching: Vec<((i64, u32), &crate::state::Action)> = store
+            .actions
+            .values()
+            .filter(|action| action.region == region)
+            .filter(|action| {
+                // `SourceUri` and `ActionType` are documented as returning only the actions
+                // WITH the specified value, so each is an equality filter on the stored
+                // member rather than a substring or prefix match. At most one of them is
+                // present here: a request carrying both was refused above.
+                input
+                    .source_uri
+                    .as_deref()
+                    .is_none_or(|wanted| action.source.source_uri == wanted)
+                    && input
+                        .action_type
+                        .as_deref()
+                        .is_none_or(|wanted| action.action_type == wanted)
+            })
+            .filter_map(|action| {
+                // "created on or after" / "created on or before": both bounds are
+                // inclusive, so a timestamp copied straight out of a prior response's
+                // `CreationTime` still selects that action.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(action.creation_time));
+                let selected = after.is_none_or(|bound| created >= bound)
+                    && before.is_none_or(|bound| created <= bound);
+                selected.then_some((created, action))
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `ActionArn` ascending
+        // in both directions — the ARN is the identifier every action has, and it carries
+        // the name that is unique to the account in the Region — so two actions created in
+        // the same instant keep one order whichever way the page is sorted, and a
+        // `NextToken` resolved against a freshly computed result set lands on the same
+        // boundary.
+        matching.sort_by(|(left_created, left), (right_created, right)| {
+            let by_key = if sort_by == SORT_BY_NAME {
+                left.name.cmp(&right.name)
+            } else {
+                // The only other member is `CreationTime`, this operation's default.
+                left_created.cmp(right_created)
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.arn.cmp(&right.arn))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|arn| matching.iter().position(|(_, action)| action.arn == arn))
+                    .ok_or_else(|| {
+                        // The crate's one wording for a token it cannot resolve, so every
+                        // paginated listing of this service refuses alike.
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // An absent `MaxResults` takes this operation's documented default of 10; an
+        // explicit one is capped by the service's own ceiling, so no single call can
+        // serialise the whole store. The token below is emitted whenever anything is left,
+        // so a paginating client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        // The clamp leaves the value in `1..=MAX_PAGE_SIZE`, so the conversion cannot lose
+        // anything; the fallback keeps that invariant stated rather than asserted.
+        let page_size = usize::try_from(
+            input
+                .max_results
+                .unwrap_or(DEFAULT_MAX_RESULTS)
+                .clamp(1, crate::state::MAX_PAGE_SIZE),
+        )
+        .unwrap_or(DEFAULT_MAX_RESULTS as usize);
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        // A token only where a further page exists, so a paginating client stops.
+        let next_token = page
+            .last()
+            .filter(|_| end < matching.len())
+            .map(|(_, last)| crate::state::encode_page_token(&last.arn));
+
+        Ok(ListActionsOutput {
+            // The member is always present, the empty list included: a listing that selects
+            // nothing answers an empty list rather than omitting the member.
+            action_summaries: Some(
+                page.iter()
+                    .map(|(_, action)| ActionSummary {
+                        // The ARN the create minted, replayed rather than re-rendered, so a
+                        // summary and `DescribeAction` report one ARN for one action.
+                        action_arn: Some(action.arn.clone()),
+                        action_name: Some(action.name.clone()),
+                        source: Some(action.source.clone()),
+                        action_type: Some(action.action_type.clone()),
+                        // Absent where the action carries no status, exactly as
+                        // `DescribeAction` reports it: the member says what the action
+                        // holds, not what a reader would like it to hold.
+                        status: action.status.clone(),
+                        creation_time: Some(crate::state::timestamp(action.creation_time)),
+                        last_modified_time: Some(crate::state::timestamp(
+                            action.last_modified_time,
+                        )),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
