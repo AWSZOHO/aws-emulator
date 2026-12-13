@@ -317,7 +317,11 @@ fn members_naming(body: &Value, arn: &str) -> Vec<String> {
 /// and resolves nothing. Derived by the sibling census (`regional_single_resource_scope`),
 /// which holds that derivation against the model on disk, so a member the model gains lands
 /// in this class without being written out here.
-fn arn_resolving_members() -> BTreeSet<(String, String)> {
+///
+/// Shared with the sibling suites whose own tables claim to span this same class, so the
+/// class is derived ONCE in this crate and every table that claims completeness is held
+/// against that one derivation.
+pub(crate) fn arn_resolving_members() -> BTreeSet<(String, String)> {
     let declared = arn_members_of_the_model();
     let filters: BTreeSet<(String, String)> = FILTERS_A_LISTING
         .iter()

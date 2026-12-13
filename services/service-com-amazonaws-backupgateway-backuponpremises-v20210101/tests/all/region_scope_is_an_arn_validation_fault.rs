@@ -35,7 +35,7 @@
 //! whose own gate would otherwise answer first, where the contrast with the in-Region
 //! refusal is what the rule turns on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -52,6 +52,8 @@ use crate::gateway_lifecycle::{
 };
 use crate::gateway_server_association::message_of;
 use crate::hypervisor_configuration_test::store_snapshot;
+use crate::missing_resource_refusal_has_one_constructor::arn_resolving_members;
+use crate::regional_single_resource_scope::own_arn_members;
 
 /// The region whose records every cross-region call below names: the one the sibling suites
 /// sign for.
@@ -151,10 +153,14 @@ struct Arns {
 /// Every other modelled constraint on the body is satisfied, so the only thing left for a
 /// handler to decide is the ARN.
 struct Row {
-    /// The resource kind the ARN member names, for the assertion text.
+    /// The resource kind the ARN member under test names, for the assertion text.
     resource: &'static str,
     operation: &'static str,
-    body: fn(&Arns) -> Value,
+    /// The request body. The first set carries the ARN the row is ABOUT; the second is what
+    /// the region the request is addressed to really holds, which is what the OTHER end of
+    /// an operation taking two ARNs names — so such a row is about its own member and not
+    /// about the pair. A row whose operation takes one ARN ignores the second set.
+    body: fn(&Arns, &Arns) -> Value,
 }
 
 /// The operations whose ONE ARN member takes any of the three kinds this service names —
@@ -185,8 +191,13 @@ fn property_mappings() -> Value {
 
 /// Every operation of this service that takes one of its resource ARNs, over all three
 /// resource kinds — including both ARN members of `AssociateGatewayToServer`, each crossed
-/// with an ARN of the owner's region while the other end is a record the refusing region
-/// really holds, so the row is about the member and not about the pair.
+/// with an ARN of the owner's region while the other end is an ARN of the region the request
+/// is addressed to, so the row is about the member and not about the pair.
+///
+/// That completeness claim is not kept by hand: `the_table_spans_every_arn_member_the_model_declares`
+/// below holds this table against the ARN input members this service's MODEL declares, the
+/// same derivation the sibling censuses are held against, so a member the service gains
+/// fails here instead of quietly dropping out of the sentence above.
 ///
 /// `TagResource` and `UntagResource` spell the member `ResourceARN` and
 /// `ListTagsForResource` spells it `ResourceArn`, as this service's model does; the three
@@ -197,39 +208,39 @@ fn rows() -> Vec<Row> {
         Row {
             resource: "gateway",
             operation: "GetGateway",
-            body: |arns| json!({ "GatewayArn": arns.gateway }),
+            body: |arns, _| json!({ "GatewayArn": arns.gateway }),
         },
         Row {
             resource: "gateway",
             operation: "DeleteGateway",
-            body: |arns| json!({ "GatewayArn": arns.gateway }),
+            body: |arns, _| json!({ "GatewayArn": arns.gateway }),
         },
         Row {
             resource: "gateway",
             operation: "UpdateGatewayInformation",
-            body: |arns| {
+            body: |arns, _| {
                 json!({ "GatewayArn": arns.gateway, "GatewayDisplayName": "renamed-elsewhere" })
             },
         },
         Row {
             resource: "gateway",
             operation: "UpdateGatewaySoftwareNow",
-            body: |arns| json!({ "GatewayArn": arns.gateway }),
+            body: |arns, _| json!({ "GatewayArn": arns.gateway }),
         },
         Row {
             resource: "gateway",
             operation: "PutMaintenanceStartTime",
-            body: |arns| json!({ "GatewayArn": arns.gateway, "HourOfDay": 3, "MinuteOfHour": 30 }),
+            body: |arns, _| json!({ "GatewayArn": arns.gateway, "HourOfDay": 3, "MinuteOfHour": 30 }),
         },
         Row {
             resource: "gateway",
             operation: "GetBandwidthRateLimitSchedule",
-            body: |arns| json!({ "GatewayArn": arns.gateway }),
+            body: |arns, _| json!({ "GatewayArn": arns.gateway }),
         },
         Row {
             resource: "gateway",
             operation: "PutBandwidthRateLimitSchedule",
-            body: |arns| {
+            body: |arns, _| {
                 json!({
                     "GatewayArn": arns.gateway,
                     "BandwidthRateLimitIntervals": [{
@@ -243,40 +254,58 @@ fn rows() -> Vec<Row> {
                 })
             },
         },
+        // Both ARN members of the one operation that takes TWO, each a row of its own: the
+        // member under test names a record of the region that minted it while the other end
+        // names an ARN of the region the request is addressed to, so what each row drives is
+        // its own member.
+        Row {
+            resource: "gateway the GatewayArn names",
+            operation: "AssociateGatewayToServer",
+            body: |arns, addressed| {
+                json!({ "GatewayArn": arns.gateway, "ServerArn": addressed.hypervisor })
+            },
+        },
+        Row {
+            resource: "hypervisor the ServerArn names",
+            operation: "AssociateGatewayToServer",
+            body: |arns, addressed| {
+                json!({ "GatewayArn": addressed.gateway, "ServerArn": arns.hypervisor })
+            },
+        },
         Row {
             resource: "gateway",
             operation: "DisassociateGatewayFromServer",
-            body: |arns| json!({ "GatewayArn": arns.gateway }),
+            body: |arns, _| json!({ "GatewayArn": arns.gateway }),
         },
         Row {
             resource: "gateway",
             operation: "UntagResource",
-            body: |arns| json!({ "ResourceARN": arns.gateway, "TagKeys": [TAG_KEY] }),
+            body: |arns, _| json!({ "ResourceARN": arns.gateway, "TagKeys": [TAG_KEY] }),
         },
         Row {
             resource: "hypervisor",
             operation: "GetHypervisor",
-            body: |arns| json!({ "HypervisorArn": arns.hypervisor }),
+            body: |arns, _| json!({ "HypervisorArn": arns.hypervisor }),
         },
         Row {
             resource: "hypervisor",
             operation: "UpdateHypervisor",
-            body: |arns| json!({ "HypervisorArn": arns.hypervisor, "Name": "renamed" }),
+            body: |arns, _| json!({ "HypervisorArn": arns.hypervisor, "Name": "renamed" }),
         },
         Row {
             resource: "hypervisor",
             operation: "DeleteHypervisor",
-            body: |arns| json!({ "HypervisorArn": arns.hypervisor }),
+            body: |arns, _| json!({ "HypervisorArn": arns.hypervisor }),
         },
         Row {
             resource: "hypervisor",
             operation: "GetHypervisorPropertyMappings",
-            body: |arns| json!({ "HypervisorArn": arns.hypervisor }),
+            body: |arns, _| json!({ "HypervisorArn": arns.hypervisor }),
         },
         Row {
             resource: "hypervisor",
             operation: "PutHypervisorPropertyMappings",
-            body: |arns| {
+            body: |arns, _| {
                 json!({
                     "HypervisorArn": arns.hypervisor,
                     "IamRoleArn": role_arn(),
@@ -287,12 +316,12 @@ fn rows() -> Vec<Row> {
         Row {
             resource: "hypervisor",
             operation: "StartVirtualMachinesMetadataSync",
-            body: |arns| json!({ "HypervisorArn": arns.hypervisor }),
+            body: |arns, _| json!({ "HypervisorArn": arns.hypervisor }),
         },
         Row {
             resource: "hypervisor",
             operation: "TagResource",
-            body: |arns| {
+            body: |arns, _| {
                 json!({
                     "ResourceARN": arns.hypervisor,
                     "Tags": [{ "Key": TAG_KEY, "Value": "written-elsewhere" }],
@@ -302,17 +331,17 @@ fn rows() -> Vec<Row> {
         Row {
             resource: "virtual machine",
             operation: "GetVirtualMachine",
-            body: |arns| json!({ "ResourceArn": arns.machine }),
+            body: |arns, _| json!({ "ResourceArn": arns.machine }),
         },
         Row {
             resource: "virtual machine",
             operation: "ListTagsForResource",
-            body: |arns| json!({ "ResourceArn": arns.machine }),
+            body: |arns, _| json!({ "ResourceArn": arns.machine }),
         },
         Row {
             resource: "gateway",
             operation: "TestHypervisorConfiguration",
-            body: |arns| json!({ "GatewayArn": arns.gateway, "Host": arns.host }),
+            body: |arns, _| json!({ "GatewayArn": arns.gateway, "Host": arns.host }),
         },
     ]
 }
@@ -378,6 +407,21 @@ struct Fixture {
     router: MultiServiceRouter,
     owner: Arns,
     neighbour: Arns,
+}
+
+/// What the region a request is ADDRESSED to really holds, which is what the other end of
+/// an operation taking two ARNs names: the records that region minted where this fixture
+/// seeded it, and ARNs of that very region naming nothing where it holds no record at all.
+/// Either way an ARN of the region addressed, so the only thing left for a handler to refuse
+/// is the member the row is about.
+fn held_by(fixture: &Fixture, region: &str) -> Arns {
+    if region == OWNER {
+        fixture.owner.clone()
+    } else if region == NEIGHBOUR {
+        fixture.neighbour.clone()
+    } else {
+        absent_arns(region)
+    }
 }
 
 /// One call that must be SERVED, and its reply.
@@ -508,12 +552,13 @@ async fn an_out_of_region_arn_is_one_invalid_resource_arn_refusal() {
 
     for row in rows() {
         for (region_case, region) in OTHER_REGIONS {
+            let addressed = held_by(&seeded, region);
             let crossed = refusal_of(
                 &call_in_region(
                     &seeded.router,
                     region,
                     row.operation,
-                    &(row.body)(&seeded.owner),
+                    &(row.body)(&seeded.owner, &addressed),
                 )
                 .await,
             );
@@ -541,11 +586,12 @@ async fn an_out_of_region_arn_is_one_invalid_resource_arn_refusal() {
     // Taken row by row on a fresh fixture, because several of these rows WRITE.
     for row in rows() {
         let owner = fixture().await;
+        let addressed = held_by(&owner, OWNER);
         let owned = call_in_region(
             &owner.router,
             OWNER,
             row.operation,
-            &(row.body)(&owner.owner),
+            &(row.body)(&owner.owner, &addressed),
         )
         .await;
         assert_eq!(
@@ -708,7 +754,8 @@ async fn an_arn_of_another_kind_is_one_invalid_resource_arn_refusal() {
                 continue;
             }
             let refused = refusal_of(
-                &call_in_region(&seeded.router, OWNER, row.operation, &(row.body)(arns)).await,
+                &call_in_region(&seeded.router, OWNER, row.operation, &(row.body)(arns, owner))
+                    .await,
             );
             assert_eq!(
                 refused,
@@ -721,32 +768,44 @@ async fn an_arn_of_another_kind_is_one_invalid_resource_arn_refusal() {
         }
     }
 
-    // Both ends of the operation that takes two ARNs, each crossed with the kind the OTHER
-    // end names, while the end under test is a record this endpoint really holds.
-    let both_ends: [(&str, Value); 2] = [
-        (
-            "the GatewayArn naming a hypervisor",
-            json!({ "GatewayArn": owner.hypervisor, "ServerArn": owner.hypervisor }),
-        ),
-        (
-            "the ServerArn naming a gateway",
-            json!({ "GatewayArn": owner.gateway, "ServerArn": owner.gateway }),
-        ),
-    ];
-    for (case, body) in &both_ends {
-        let refused =
-            refusal_of(&call_in_region(&seeded.router, OWNER, "AssociateGatewayToServer", body).await);
-        assert_eq!(
-            refused,
-            expected_refusal(UNEXPECTED_TYPE),
-            "case {case:?}: an ARN of another kind must take this service's one \
-             invalid-resource-ARN refusal, got {refused:?}"
-        );
-    }
+    // The two ARN members of the operation that takes two are rows of the table above, so
+    // the loop over the sets has already driven each of them for every kind it does not
+    // name, with the other end naming a record this endpoint really holds.
 
     let after = store_snapshot(&seeded.engine);
     assert_eq!(
         after, before,
         "a refused call must leave the store as it was, got {after} against {before}"
+    );
+}
+
+/// The ARN members the table above really drives, read off the bodies it builds rather than
+/// written out a second time: whatever a row sends is what it covers, both ends of the
+/// operation that takes two included.
+fn arn_members_of_the_table() -> BTreeSet<(String, String)> {
+    let arns = absent_arns(OWNER);
+    let mut covered = BTreeSet::new();
+    for row in rows() {
+        for member in own_arn_members(&(row.body)(&arns, &arns)) {
+            covered.insert((row.operation.to_string(), member));
+        }
+    }
+    covered
+}
+
+/// RULE: a census of this crate that claims to span every operation taking one of this
+/// service's resource ARNs is COMPLETE exactly when it drives every ARN input member the
+/// model declares, the listing's filter member aside — so the claim is held against that one
+/// derivation instead of being maintained by hand, and a member this service gains, or one a
+/// table drops, fails here rather than leaving the sentence over the table stale.
+#[test]
+fn the_table_spans_every_arn_member_the_model_declares() {
+    let resolved = arn_resolving_members();
+    let covered = arn_members_of_the_table();
+    assert_eq!(
+        covered, resolved,
+        "case the census of {}: the table must drive exactly the ARN members the model \
+         declares beside the listing filter, got {covered:?} against {resolved:?}",
+        module_path!()
     );
 }

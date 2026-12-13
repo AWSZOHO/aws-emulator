@@ -141,7 +141,10 @@ fn property_mappings() -> Value {
 /// `StartMinuteOfHour`/`EndMinuteOfHour` 0..59, `DaysOfWeek` ordinals 0..6 and
 /// `AverageUploadRateLimitInBitsPerSec` 51200..8000000000000
 /// (`smithy_query(query="shape",shape="BandwidthRateLimitInterval")`).
-fn rate_limit_intervals() -> Value {
+///
+/// Shared with the sibling suites whose tables carry a bandwidth schedule, so one request
+/// body this service may persist is written out once in this crate.
+pub(crate) fn rate_limit_intervals() -> Value {
     json!([{
         "StartHourOfDay": 1,
         "StartMinuteOfHour": 0,
@@ -956,7 +959,10 @@ pub(crate) fn arn_members_of_the_model() -> BTreeSet<(String, String)> {
 ///
 /// Read the same way the model's own constraint reads it: the service segment of the ARN is
 /// this service's ARN namespace, whichever partition the row spelled it in.
-fn own_arn_members(body: &Value) -> Vec<String> {
+///
+/// Shared with the sibling suites whose own tables have to span the same class, so what a
+/// row COVERS is read off the body it builds the one way in this crate.
+pub(crate) fn own_arn_members(body: &Value) -> Vec<String> {
     let names_own_resource = |value: &str| {
         let mut segments = value.split(':');
         segments.next() == Some("arn")

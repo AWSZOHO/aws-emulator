@@ -25,11 +25,15 @@
 //! the Regions a request is addressed to — plus the two operations whose own gate answers
 //! first, which is the carve-out the rule has to state.
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use crate::gateway_lifecycle::{build_engine, build_router, call_in_region, Reply, REGION};
 use crate::gateway_server_association::message_of;
 use crate::hypervisor_configuration_test::store_snapshot;
+use crate::missing_resource_refusal_has_one_constructor::arn_resolving_members;
+use crate::regional_single_resource_scope::{own_arn_members, rate_limit_intervals};
 
 /// The regions every call below is addressed to, and why each is a row: the rule is about
 /// the refusal an operation states, so the rows differ in the region the request names its
@@ -163,9 +167,14 @@ fn property_mappings() -> Value {
     }])
 }
 
-/// Every operation of this service that resolves a single ARN, paired with the refusal it
-/// states — the three missing-resource refusals for the operations that resolve the ARN,
-/// and each gated operation's own.
+/// Every operation of this service that resolves one of its resource ARNs, paired with the
+/// refusal it states — the three missing-resource refusals for the operations that resolve
+/// the ARN, and each gated operation's own.
+///
+/// That completeness claim is not kept by hand: `the_table_spans_every_arn_member_the_model_declares`
+/// below holds this table against the ARN input members this service's MODEL declares, the
+/// same derivation the sibling censuses are held against, so a member the service gains
+/// fails here instead of quietly dropping out of the sentence above.
 ///
 /// `TagResource` and `UntagResource` spell the member `ResourceARN` and
 /// `ListTagsForResource` spells it `ResourceArn`, as this service's model does; the three
@@ -209,6 +218,20 @@ fn rows() -> Vec<Row> {
             resource: "gateway",
             operation: "GetBandwidthRateLimitSchedule",
             body: |arns| json!({ "GatewayArn": arns.gateway }),
+            expected: MISSING_GATEWAY,
+        },
+        Row {
+            resource: "gateway",
+            operation: "PutBandwidthRateLimitSchedule",
+            // The schedule itself is a rule about the REQUEST, asked before the ARN is
+            // resolved, so the intervals are a schedule this service may persist and the
+            // only thing left for the handler to decide is the ARN.
+            body: |arns| {
+                json!({
+                    "GatewayArn": arns.gateway,
+                    "BandwidthRateLimitIntervals": rate_limit_intervals(),
+                })
+            },
             expected: MISSING_GATEWAY,
         },
         Row {
@@ -423,5 +446,36 @@ async fn a_gated_operation_answers_an_unresolvable_arn_through_its_own_gate() {
     assert_eq!(
         after, before,
         "a gate refusal must leave the store as it was, got {after} against {before}"
+    );
+}
+
+/// The ARN members the table above really drives, read off the bodies it builds rather than
+/// written out a second time: whatever a row sends is what it covers, both ends of the
+/// operation that takes two included.
+fn arn_members_of_the_table() -> BTreeSet<(String, String)> {
+    let arns = absent_arns(REGION);
+    let mut covered = BTreeSet::new();
+    for row in rows() {
+        for member in own_arn_members(&(row.body)(&arns)) {
+            covered.insert((row.operation.to_string(), member));
+        }
+    }
+    covered
+}
+
+/// RULE: a census of this crate that claims to span every operation resolving one of this
+/// service's resource ARNs is COMPLETE exactly when it drives every ARN input member the
+/// model declares, the listing's filter member aside — so the claim is held against that one
+/// derivation instead of being maintained by hand, and a member this service gains, or one a
+/// table drops, fails here rather than leaving the sentence over the table stale.
+#[test]
+fn the_table_spans_every_arn_member_the_model_declares() {
+    let resolved = arn_resolving_members();
+    let covered = arn_members_of_the_table();
+    assert_eq!(
+        covered, resolved,
+        "case the census of {}: the table must drive exactly the ARN members the model \
+         declares beside the listing filter, got {covered:?} against {resolved:?}",
+        module_path!()
     );
 }
