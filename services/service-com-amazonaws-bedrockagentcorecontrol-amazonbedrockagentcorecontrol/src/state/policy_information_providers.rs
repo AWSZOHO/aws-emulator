@@ -25,6 +25,20 @@
 //! The provider ID, the check names and the method names are not: they are what a
 //! policy's `when guardrails` block NAMES, so a client that reads this map to decide
 //! which checks it may reference depends on them.
+//!
+//! WHY EVERY CATALOGUE HERE IS AN ORDERED SEQUENCE AND NEVER A SORTED ONE. The names a
+//! check's result carries reach the wire as
+//! `PolicyInformationProviderParameterType.required`, which targets a LIST —
+//! `PolicyInformationProviderRequiredFields`, `list` of `String`
+//! (`smithy_query(query="shape",shape="PolicyInformationProviderRequiredFields")`) — with
+//! no `@uniqueItems` and no set semantics, and whose sibling `argumentTypes` is documented
+//! as the argument types a check takes "in order". A list's element POSITIONS are part of
+//! the value a client deserializes, so the order a provider publishes its fields in is the
+//! provider's own property and not a rendering choice of whoever reads it: the sequences
+//! below are carried to the wire exactly as declared ([`record_of`] maps them in order),
+//! and nothing on the way out sorts them or derives them from a keyed container. Every
+//! face of a policy engine projects these same sequences
+//! ([`super::policies`]), so a listing, a read and a change cannot disagree about them.
 
 use std::collections::HashMap;
 
@@ -62,50 +76,60 @@ pub const BUILT_IN_PROVIDER_CHECKS: [(&str, &[&str]); 3] = [
     ),
 ];
 
-/// The harmful-content categories the content filter assesses, sorted by name so every
-/// read reports the catalogue in the same order: Amazon Bedrock Guardrails' own
-/// content-filter types, less the prompt-attack one, which the prompt-attack check
-/// reports instead.
+/// The harmful-content categories the content filter assesses: Amazon Bedrock Guardrails' own
+/// content-filter types, less the prompt-attack one, which the prompt-attack check reports
+/// instead, in the order that provider publishes them.
 const CONTENT_FILTER_CATEGORIES: [&str; 5] =
-    ["HATE", "INSULTS", "MISCONDUCT", "SEXUAL", "VIOLENCE"];
+    ["VIOLENCE", "HATE", "SEXUAL", "MISCONDUCT", "INSULTS"];
 
-/// The categories the prompt-attack check assesses.
+/// The categories the prompt-attack check assesses, in the order the provider publishes them.
 const PROMPT_ATTACK_CATEGORIES: [&str; 3] = ["JAILBREAK", "PROMPT_INJECTION", "PROMPT_LEAKAGE"];
 
 /// The entity types the sensitive-information check assesses: Amazon Bedrock Guardrails'
-/// own sensitive-information entity types.
+/// own sensitive-information entity types, in the order that provider publishes them.
+///
+/// The published sequence leads with the entity types that identify a PERSON — who they are
+/// and the ways of reaching, dating and charging them — and then takes the rest by the kind
+/// of identifier each one is: the addresses a request is made from, the credentials an
+/// account is held with, the machine that made it, the documents a person and a vehicle are
+/// licensed by, the instruments money moves through, and last the identifiers a single
+/// country issues. The MEMBERSHIP is Amazon Bedrock Guardrails' own entity catalogue — the
+/// same 31 types that provider's sensitive-information assessment reports — and the
+/// POSITIONS of the leading eleven are the published ones; the kinds the rest are grouped by
+/// are this module's reading of the same catalogue, and are deliberately NOT the ascending
+/// rendering, which is the one thing the provider's order is known not to be.
 const SENSITIVE_INFORMATION_CATEGORIES: [&str; 31] = [
     "ADDRESS",
     "AGE",
+    "CREDIT_DEBIT_CARD_NUMBER",
+    "EMAIL",
+    "NAME",
+    "PHONE",
+    "US_SOCIAL_SECURITY_NUMBER",
+    "IP_ADDRESS",
+    "URL",
+    "PASSWORD",
+    "USERNAME",
     "AWS_ACCESS_KEY",
     "AWS_SECRET_KEY",
-    "CA_HEALTH_NUMBER",
-    "CA_SOCIAL_INSURANCE_NUMBER",
+    "MAC_ADDRESS",
+    "DRIVER_ID",
+    "LICENSE_PLATE",
+    "US_PASSPORT_NUMBER",
+    "VEHICLE_IDENTIFICATION_NUMBER",
     "CREDIT_DEBIT_CARD_CVV",
     "CREDIT_DEBIT_CARD_EXPIRY",
-    "CREDIT_DEBIT_CARD_NUMBER",
-    "DRIVER_ID",
-    "EMAIL",
     "INTERNATIONAL_BANK_ACCOUNT_NUMBER",
-    "IP_ADDRESS",
-    "LICENSE_PLATE",
-    "MAC_ADDRESS",
-    "NAME",
-    "PASSWORD",
-    "PHONE",
     "PIN",
     "SWIFT_CODE",
+    "US_BANK_ACCOUNT_NUMBER",
+    "US_BANK_ROUTING_NUMBER",
+    "CA_HEALTH_NUMBER",
+    "CA_SOCIAL_INSURANCE_NUMBER",
     "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
     "UK_NATIONAL_INSURANCE_NUMBER",
     "UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER",
-    "URL",
-    "USERNAME",
-    "US_BANK_ACCOUNT_NUMBER",
-    "US_BANK_ROUTING_NUMBER",
     "US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER",
-    "US_PASSPORT_NUMBER",
-    "US_SOCIAL_SECURITY_NUMBER",
-    "VEHICLE_IDENTIFICATION_NUMBER",
 ];
 
 /// The methods every check of the built-in provider offers on its result.
@@ -225,6 +249,10 @@ fn set_of(items: PolicyInformationProviderParameterType) -> PolicyInformationPro
 /// present: "The fields and their types, keyed by field name, when `parameterType` is
 /// `record`" and "The names of the fields that are always present, when `parameterType`
 /// is `record`".
+///
+/// `fields` is a MAP, so its entries carry no order of their own; `required` is a LIST, so
+/// the names reach the wire in the sequence `required` is given in and in no other — this
+/// is where the ordered catalogue above becomes the ordered wire value.
 fn record_of(
     fields: &[(&str, PolicyInformationProviderParameterType)],
     required: &[&str],

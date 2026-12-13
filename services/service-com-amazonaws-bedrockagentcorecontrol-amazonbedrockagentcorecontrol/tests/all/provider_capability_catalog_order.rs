@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The ORDER in which a policy engine reports the field names of a guardrail provider's
+//! capability, read where a client reads it: off the `restJson1` wire.
+//!
+//! The rule under test: **a capability's `outputType.required` is a modelled LIST
+//! (`PolicyInformationProviderRequiredFields`, `list` of `String`, no `@uniqueItems`,
+//! `smithy_query(query="shape",shape="PolicyInformationProviderRequiredFields")`), so its
+//! element POSITIONS are part of the value a client deserializes: every read reports the
+//! field names of a built-in provider's capability in the order that provider publishes
+//! them, identically on every face of the engine and on every element of a page, and never
+//! in an order derived from a sorted or keyed container.**
+//!
+//! A sorted rendering of the right NAMES is still the wrong value: index 0 of a capability's
+//! required fields is then a different field name than the provider publishes there, so
+//! anything positional — a client reading `required[0]`, a generated schema, a snapshot, a
+//! signature over the catalogue — disagrees with the same capability read from a real
+//! account even though the name set matches.
+//!
+//! The rows differ along what the rule generalises over:
+//!
+//! * the CAPABILITY, since each check publishes its own sequence — a five-name one whose
+//!   published order is not the ascending one, a three-name one whose published order happens
+//!   to be ascending, and a thirty-one-name one;
+//! * the FACE that reports the engine — the create, the read, a listing entry, the delete and
+//!   the update — all of which project the same provider catalogue;
+//! * the PAGE SHAPE, since the fault this pins showed on every element of a multi-engine page:
+//!   a page holding one engine and a page holding three;
+//! * the REGION the engine was created in, which the catalogue does not vary with.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService;
+
+/// The provider ID the built-in guardrail provider is keyed by in the map every read of a
+/// policy engine reports.
+const BUILT_IN_PROVIDER: &str = "BedrockGuardrails";
+
+/// The checks the built-in provider offers, each with the field names its result carries, in
+/// the order the provider publishes them.
+///
+/// Source: `src/state/policy_information_providers.rs`, which holds this service's one
+/// reading of the built-in provider's published catalogue (the content-filter types, the
+/// prompt-attack categories and the sensitive-information entity types of Amazon Bedrock
+/// Guardrails). The rows below are that catalogue written out, so a projection that re-orders
+/// it — alphabetically or by any other key — fails here whatever the name set is. Every row
+/// names entity types the issue this suite answers did not cite (its account stops at the
+/// eleventh entity name), so a catalogue that reproduced only the cited positions would fail
+/// here too.
+const PUBLISHED_CATALOGUE: [(&str, &[&str]); 3] = [
+    (
+        "BedrockGuardrails::ContentFilter",
+        &[
+            "VIOLENCE",
+            "HATE",
+            "SEXUAL",
+            "MISCONDUCT",
+            "INSULTS",
+        ],
+    ),
+    (
+        "BedrockGuardrails::PromptAttack",
+        &["JAILBREAK", "PROMPT_INJECTION", "PROMPT_LEAKAGE"],
+    ),
+    (
+        "BedrockGuardrails::SensitiveInformation",
+        &[
+            "ADDRESS",
+            "AGE",
+            "CREDIT_DEBIT_CARD_NUMBER",
+            "EMAIL",
+            "NAME",
+            "PHONE",
+            "US_SOCIAL_SECURITY_NUMBER",
+            "IP_ADDRESS",
+            "URL",
+            "PASSWORD",
+            "USERNAME",
+            "AWS_ACCESS_KEY",
+            "AWS_SECRET_KEY",
+            "MAC_ADDRESS",
+            "DRIVER_ID",
+            "LICENSE_PLATE",
+            "US_PASSPORT_NUMBER",
+            "VEHICLE_IDENTIFICATION_NUMBER",
+            "CREDIT_DEBIT_CARD_CVV",
+            "CREDIT_DEBIT_CARD_EXPIRY",
+            "INTERNATIONAL_BANK_ACCOUNT_NUMBER",
+            "PIN",
+            "SWIFT_CODE",
+            "US_BANK_ACCOUNT_NUMBER",
+            "US_BANK_ROUTING_NUMBER",
+            "CA_HEALTH_NUMBER",
+            "CA_SOCIAL_INSURANCE_NUMBER",
+            "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
+            "UK_NATIONAL_INSURANCE_NUMBER",
+            "UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER",
+            "US_INDIVIDUAL_TAX_IDENTIFICATION_NUMBER",
+        ],
+    ),
+];
+
+/// The status a policy engine settles to, and how long a row waits for it. Generous: the
+/// CONDITION is polled, never timed, so a loaded host only takes more turns of the loop.
+const ACTIVE: &str = "ACTIVE";
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+fn router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::default();
+    router.register_service(EmulatedService::new(engine));
+    router
+}
+
+/// A SigV4 `Authorization` header for this service in `region`: what the router routes on, and
+/// what the handlers read the Region from.
+fn authorization(region: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/bedrock-agentcore/\
+         aws4_request, SignedHeaders=host, Signature=abc"
+    )
+}
+
+async fn send(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    region: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let payload = body.map_or_else(Bytes::new, |value| {
+        Bytes::from(serde_json::to_vec(value).expect("the request body serializes"))
+    });
+    let mut request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", authorization(region))
+        .header("host", "bedrock-agentcore-control.amazonaws.com");
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    let request = request.body(payload).expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, parsed)
+}
+
+/// Send one request and require it to have succeeded: a row says nothing about a wire form the
+/// service never produced.
+async fn ok(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    region: &str,
+    body: Option<&Value>,
+) -> Value {
+    let (status, answer) = send(router, method, uri, region, body).await;
+    assert!(
+        (200..300).contains(&status),
+        "{method} {uri}: expected a success for this row to say anything, got {status} with \
+         {answer}"
+    );
+    answer
+}
+
+/// Create one policy engine and report its id.
+async fn create_engine(router: &MultiServiceRouter, region: &str, name: &str) -> (String, Value) {
+    let created = ok(
+        router,
+        "POST",
+        "/policy-engines",
+        region,
+        Some(&json!({ "name": name })),
+    )
+    .await;
+    let id = created
+        .get("policyEngineId")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {name:?}: the create reports no id, got {created}"))
+        .to_string();
+    (id, created)
+}
+
+/// Read the engine back until the clock has settled it, then report that read: a row about the
+/// update path has to reach an engine whose own asynchronous work is done.
+async fn settled(router: &MultiServiceRouter, region: &str, id: &str) -> Value {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let read = ok(
+            router,
+            "GET",
+            &format!("/policy-engines/{id}"),
+            region,
+            None,
+        )
+        .await;
+        if read.get("status").and_then(Value::as_str) == Some(ACTIVE) {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {id:?}: the engine never reached {ACTIVE}, last read {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The field names `body` reports for `capability` of the built-in provider, in the order they
+/// are on the wire.
+fn reported_required(case: &str, body: &Value, capability: &str) -> Vec<String> {
+    let pointer = format!(
+        "/policyInformationProviderConfiguration/{BUILT_IN_PROVIDER}/providerCapabilities/\
+         {capability}/outputType/required"
+    );
+    body.pointer(&pointer)
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no {pointer} in {body}"))
+        .iter()
+        .map(|name| {
+            name.as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: {pointer} holds {name}, not a name"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// The names `body` keys `capability`'s result record by: the MAP beside the list, which has to
+/// name exactly the same fields.
+fn reported_fields(case: &str, body: &Value, capability: &str) -> BTreeSet<String> {
+    let pointer = format!(
+        "/policyInformationProviderConfiguration/{BUILT_IN_PROVIDER}/providerCapabilities/\
+         {capability}/outputType/fields"
+    );
+    body.pointer(&pointer)
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("case {case:?}: no {pointer} in {body}"))
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// Hold one projection of an engine to the published catalogue: the sequence, the set beside it,
+/// and the fact that the sequence is the published one rather than a sorted rendering of it.
+fn assert_published_order(case: &str, body: &Value) {
+    for (capability, published) in PUBLISHED_CATALOGUE {
+        let case = format!("{case} / {capability}");
+        let reported = reported_required(&case, body, capability);
+        assert_eq!(
+            reported, published,
+            "case {case:?}: expected the published field order {published:?}, got {reported:?}"
+        );
+
+        let fields = reported_fields(&case, body, capability);
+        let named: BTreeSet<String> = reported.iter().cloned().collect();
+        assert_eq!(
+            named, fields,
+            "case {case:?}: expected the required names to be exactly the record's fields \
+             {fields:?}, got {named:?}"
+        );
+
+        // The fault this pins was a sorted rendering, so a capability whose published order is
+        // NOT the ascending one states that difference here too.
+        let mut ascending = reported.clone();
+        ascending.sort_unstable();
+        let published_is_ascending = published.windows(2).all(|pair| pair[0] <= pair[1]);
+        if !published_is_ascending {
+            assert_ne!(
+                reported, ascending,
+                "case {case:?}: expected the published order, got the ascending one {ascending:?}"
+            );
+        }
+    }
+}
+
+/// The create, the read, a listing entry and the delete all report the published order, in more
+/// than one Region.
+#[tokio::test]
+async fn every_face_of_an_engine_reports_the_published_field_order() {
+    for region in ["us-east-1", "eu-west-1"] {
+        let router = router();
+        let (id, created) = create_engine(&router, region, "CatalogueOrderEngine").await;
+
+        let read = ok(
+            &router,
+            "GET",
+            &format!("/policy-engines/{id}"),
+            region,
+            None,
+        )
+        .await;
+        let listed = ok(&router, "GET", "/policy-engines?maxResults=100", region, None).await;
+        let entry = listed
+            .pointer("/policyEngines")
+            .and_then(Value::as_array)
+            .and_then(|engines| {
+                engines
+                    .iter()
+                    .find(|entry| entry.get("policyEngineId").and_then(Value::as_str) == Some(&id))
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("case {region:?}: the page holds no engine, got {listed}"));
+        let deleted = ok(
+            &router,
+            "DELETE",
+            &format!("/policy-engines/{id}"),
+            region,
+            None,
+        )
+        .await;
+
+        for (face, body) in [
+            ("CreatePolicyEngine", &created),
+            ("GetPolicyEngine", &read),
+            ("ListPolicyEngines entry", &entry),
+            ("DeletePolicyEngine", &deleted),
+        ] {
+            assert_published_order(&format!("{face} in {region}"), body);
+        }
+    }
+}
+
+/// Every element of a page reports the published order, whatever else the page holds: the fault
+/// this pins showed on each engine of a multi-engine page, so a one-engine page and a
+/// three-engine page are both rows.
+#[tokio::test]
+async fn every_element_of_a_page_reports_the_published_field_order() {
+    let region = "us-west-2";
+    for count in [1_usize, 3] {
+        let router = router();
+        let mut ids = Vec::new();
+        for index in 0..count {
+            let (id, _) = create_engine(&router, region, &format!("PageOrderEngine{index}")).await;
+            ids.push(id);
+        }
+
+        let listed = ok(&router, "GET", "/policy-engines?maxResults=100", region, None).await;
+        let engines = listed
+            .pointer("/policyEngines")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| panic!("case {count}: the listing reports no page, got {listed}"));
+        assert_eq!(
+            engines.len(),
+            count,
+            "case {count}: expected a page of {count}, got {}",
+            engines.len()
+        );
+        for (position, entry) in engines.iter().enumerate() {
+            assert_published_order(&format!("a page of {count}, element {position}"), entry);
+        }
+    }
+}
+
+/// The update answers with the published order too, so the catalogue a client read before a
+/// change and the one it reads after are the same value.
+#[tokio::test]
+async fn the_update_reports_the_published_field_order() {
+    let region = "us-east-1";
+    let router = router();
+    let (id, _) = create_engine(&router, region, "UpdatedOrderEngine").await;
+    settled(&router, region, &id).await;
+
+    let updated = ok(
+        &router,
+        "PATCH",
+        &format!("/policy-engines/{id}"),
+        region,
+        // `UpdatedDescription` is the wrapper a change to the member carries
+        // (`smithy_query(query="shape",shape="UpdatedDescription")`).
+        Some(&json!({
+            "description": { "optionalValue": "the catalogue does not move with the description" }
+        })),
+    )
+    .await;
+    assert_published_order("UpdatePolicyEngine", &updated);
+
+    let read = settled(&router, region, &id).await;
+    assert_published_order("GetPolicyEngine after the update", &read);
+}
