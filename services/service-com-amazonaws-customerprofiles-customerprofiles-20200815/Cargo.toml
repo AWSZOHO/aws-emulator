@@ -53,6 +53,11 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # needed — the emulator supplies the transport, so the SDK's own HTTPS stack and runtime
 # are left out.
 aws-sdk-sqs = { version = "1", default-features = false }
+# Amazon AppFlow: a `PutIntegration` carrying a `FlowDefinition` has that service create the
+# flow it describes ("Customer Profiles uses this information to create an AppFlow flow on
+# behalf of customers"), so the flow is written into the AppFlow store in the same shared
+# engine through that service's own entry point (`state::integration_flow`).
+service-com-amazonaws-appflow-sandstoneconfigurationservicelambda = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

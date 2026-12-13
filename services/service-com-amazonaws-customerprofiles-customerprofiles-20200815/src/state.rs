@@ -112,6 +112,27 @@ pub use standard_calculated_attributes::{
     is_standard_calculated_attribute, seeded_definitions, standard_calculated_attribute_names,
 };
 
+/// The integrations a domain holds: the data source each one ingests from, and the
+/// sentences the operations addressing one word their refusals with.
+pub mod integrations;
+
+pub use integrations::{
+    integration_not_found, too_many_integrations, StoredIntegration,
+    INTEGRATION_OBJECT_TYPE_MISSING, INTEGRATION_SOURCE_MISSING, MAX_INTEGRATIONS_PER_DOMAIN,
+    SCOPE_PROFILE, UNSTRUCTURED_OBJECT_TYPE,
+};
+
+/// The Amazon AppFlow flow an integration reads its source through: the flow this service
+/// has that one create on the caller's behalf, and the rendering of the definition it is
+/// created from.
+pub mod integration_flow;
+
+pub use integration_flow::{
+    delete_integration_flow, flow_name_in_use, integration_flow_trigger_incomplete,
+    put_integration_flow, IntegrationFlowTarget, IntegrationFlowWrite,
+    CUSTOMER_PROFILES_CONNECTOR, FLOW_QUOTA_EXCEEDED, FLOW_SCHEDULE_MISSING,
+};
+
 /// The event streams a domain holds: the destination each one delivers profile events to,
 /// and the sentences the operations addressing one word their refusals with.
 pub mod event_streams;
@@ -692,6 +713,11 @@ pub struct Domain {
     /// by the `IntentDomain` enum: a domain holds at most one definition per declared value.
     pub intent_definitions: BTreeMap<String, StoredIntentDefinition>,
 
+    /// The domain's integrations, keyed by `Uri` — the value every operation addressing
+    /// one names it by, and the ARN of the Amazon AppFlow flow for an integration whose
+    /// source is read through one. A `BTreeMap`, so a listing walks them in one stable
+    /// order, and bounded by [`MAX_INTEGRATIONS_PER_DOMAIN`].
+    pub integrations: BTreeMap<String, StoredIntegration>,
     /// The event streams defined in this domain, by `EventStreamName` — the name every
     /// event-stream operation addresses one by. Ordered, so one page of a listing resumes
     /// where the previous page stopped.
@@ -1210,6 +1236,7 @@ impl Domain {
             segment_definitions: BTreeMap::new(),
             intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
+            integrations: BTreeMap::new(),
             domain_layouts: BTreeMap::new(),
             segment_stream: None,
             replica_definitions: BTreeMap::new(),

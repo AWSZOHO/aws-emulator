@@ -42,6 +42,9 @@ mod service_principal_call;
 /// What a flow RUN does: the transfer `StartFlow` performs between the source and the
 /// destination a flow's definition names.
 mod flow_run;
+/// The flow another Amazon Web Services service has AppFlow create on a customer's behalf
+/// as part of configuring its own ingestion.
+mod managed_flow;
 /// The sentences this service refuses a request with.
 mod refusals;
 
@@ -51,6 +54,7 @@ pub use connector_profile_urls::*;
 pub use managed_credentials_secret::*;
 pub use service_principal_call::*;
 pub use flow_run::*;
+pub use managed_flow::*;
 pub use refusals::*;
 
 /// The region an ARN carries when the request is not SigV4-signed (an anonymous

@@ -15101,6 +15101,7 @@ dependencies = [
  "http",
  "md-5 0.10.6",
  "serde_json",
+ "service-com-amazonaws-appflow-sandstoneconfigurationservicelambda",
  "service-common",
  "sha2 0.10.9",
  "smithy-model-embed",
