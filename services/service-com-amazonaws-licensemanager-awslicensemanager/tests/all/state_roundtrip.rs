@@ -28,13 +28,16 @@
 //!   carrying another token mints another ruleset;
 //! * a ruleset carries at most five rules, and a request carrying more is refused with
 //!   the modelled 400 and stores nothing;
-//! * an ARN that names no stored ruleset is refused with that same modelled 400.
+//! * an ARN that names no stored ruleset is refused with that same modelled 400;
+//! * `ListLicenseAssetRulesets` reports those same stored rulesets, one page at a time,
+//!   scoped by the documented `Name` filter, and refuses a page size outside the range
+//!   it pages in and a page token it never issued.
 //!
 //! Every assertion is about STORED state: a response is checked against what an earlier
 //! call persisted, never against a value this file hands the service and reads straight
 //! back out of the same response.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -650,5 +653,487 @@ async fn an_arn_that_names_no_ruleset_is_refused() {
         read["Name"].as_str(),
         Some("a stored ruleset"),
         "a refused read must leave the stored ruleset exactly as it was, got {read}"
+    );
+}
+
+/// The smallest and largest page this service builds, which every list operation of it
+/// shares: the `MaxSize100` bound the model declares on the page members that DO carry
+/// one (`smithy_query(query="operation",operation="ListLicenseVersions")`), applied here
+/// because this operation's own `MaxResults` declares none.
+const MIN_PAGE_SIZE: i64 = 1;
+
+/// See [`MIN_PAGE_SIZE`].
+const MAX_PAGE_SIZE: i64 = 100;
+
+/// How many pages a walk below may take before the walk is treated as endless: the
+/// stores these cases build hold a handful of rulesets, so no honest walk comes near it.
+const PAGE_WALK_LIMIT: usize = 64;
+
+/// Walk every page `ListLicenseAssetRulesets` answers for `scope`, asking for pages of
+/// `max_results`, and return the rulesets in the order the walk reported them.
+///
+/// The walk follows `NextToken` until the service stops handing one out, which is what
+/// makes it a walk of the WHOLE scope rather than of one page.
+async fn list_all_rulesets(
+    router: &MultiServiceRouter,
+    case: &str,
+    max_results: Option<i64>,
+    scope: &Value,
+) -> Vec<Value> {
+    let mut walked: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+
+    for page in 0..PAGE_WALK_LIMIT {
+        let mut request = scope.clone();
+        {
+            let members = request
+                .as_object_mut()
+                .unwrap_or_else(|| panic!("case {case:?}: the scope must be a JSON object"));
+            if let Some(size) = max_results {
+                members.insert("MaxResults".to_string(), json!(size));
+            }
+            if let Some(issued) = &token {
+                members.insert("NextToken".to_string(), json!(issued));
+            }
+        }
+
+        let (status, response) = call(router, "ListLicenseAssetRulesets", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected page {page} of the walk to answer 200, got {status} \
+             {response}"
+        );
+        let reported = response["LicenseAssetRulesets"]
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: page {page} answered no LicenseAssetRulesets: {response}")
+            })
+            .clone();
+        if let Some(size) = max_results {
+            assert!(
+                reported.len() as i64 <= size,
+                "case {case:?}: page {page} carried {} rulesets for a page size of {size}",
+                reported.len()
+            );
+        }
+        walked.extend(reported);
+
+        match response.get("NextToken").and_then(Value::as_str) {
+            None => return walked,
+            Some(next) => {
+                assert!(
+                    !next.is_empty(),
+                    "case {case:?}: page {page} handed back an empty NextToken: {response}"
+                );
+                token = Some(next.to_string());
+            }
+        }
+    }
+    panic!("case {case:?}: ListLicenseAssetRulesets never stopped handing out a NextToken");
+}
+
+/// The ARNs of `rulesets`, as the reported entries carry them.
+fn reported_arns(case: &str, rulesets: &[Value]) -> Vec<String> {
+    rulesets
+        .iter()
+        .map(|ruleset| {
+            ruleset["LicenseAssetRulesetArn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a reported ruleset carries no ARN: {ruleset}")
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn list_pages_report_every_stored_ruleset_exactly_once() {
+    let router = ruleset_emulator();
+
+    // Six rulesets that differ along what a reported entry is built from: the name, the
+    // description, how many rules it carries, and the Region its ARN belongs to.
+    let created: Vec<(&str, usize, Option<&str>, &str)> = vec![
+        ("alpha", 0, None, DEFAULT_REGION),
+        ("beta", 1, Some("one rule"), DEFAULT_REGION),
+        ("gamma", 2, Some(""), "eu-west-2"),
+        ("delta", 3, None, "ap-southeast-1"),
+        ("epsilon", MAX_RULES, Some("a full ruleset"), "us-west-2"),
+        ("zeta", 1, Some("the last one"), DEFAULT_REGION),
+    ];
+
+    // What a Get reports for each created ruleset: the record the list has to answer
+    // from, so the list is checked against stored state rather than against this file's
+    // own request bodies.
+    let mut stored: BTreeMap<String, Value> = BTreeMap::new();
+    for (name, rule_count, description, region) in &created {
+        let extra: Vec<(&str, Value)> = description
+            .map(|text| vec![("Description", json!(text))])
+            .unwrap_or_default();
+        let body = create_body(name, &format!("token-list-{name}"), &rules(*rule_count), &extra);
+        let arn = create_ruleset_ok(&router, name, region, &body).await;
+        let read = read_ruleset_ok(&router, name, &arn).await;
+        stored.insert(arn, read);
+    }
+
+    // The rule generalises over the page size: pages smaller than, equal to and larger
+    // than the store, the published bounds, and no page size at all.
+    for max_results in [
+        Some(MIN_PAGE_SIZE),
+        Some(2),
+        Some(3),
+        Some(created.len() as i64),
+        Some(created.len() as i64 + 2),
+        Some(MAX_PAGE_SIZE),
+        None,
+    ] {
+        let case = format!("MaxResults={max_results:?}");
+        let walked = list_all_rulesets(&router, &case, max_results, &json!({})).await;
+        let arns = reported_arns(&case, &walked);
+        assert_eq!(
+            arns.len(),
+            stored.len(),
+            "case {case:?}: the walk reported {} rulesets for {} stored: {arns:?}",
+            arns.len(),
+            stored.len()
+        );
+        assert_eq!(
+            arns.iter().cloned().collect::<BTreeSet<String>>(),
+            stored.keys().cloned().collect::<BTreeSet<String>>(),
+            "case {case:?}: the walk did not cover every stored ruleset exactly once: {arns:?}"
+        );
+        for ruleset in &walked {
+            let arn = ruleset["LicenseAssetRulesetArn"].as_str().unwrap_or_default();
+            assert_eq!(
+                Some(ruleset),
+                stored.get(arn),
+                "case {case:?}: the listed ruleset must be the record a read reports, got \
+                 {ruleset}"
+            );
+        }
+    }
+
+    // A list is a read: walking it again reports the same rulesets, so no page changed
+    // what a later caller sees.
+    let first = list_all_rulesets(&router, "a repeated walk", Some(2), &json!({})).await;
+    let again = list_all_rulesets(&router, "a repeated walk", Some(2), &json!({})).await;
+    assert_eq!(
+        first, again,
+        "a list must report the same rulesets on a second walk"
+    );
+}
+
+#[tokio::test]
+async fn list_scopes_on_the_documented_name_filter() {
+    let router = ruleset_emulator();
+
+    // Four rulesets: two under one name, one under a name that differs only in case, and
+    // one under a name of its own — so a filter is judged on the name it matches rather
+    // than on how many rulesets the store holds.
+    let mut arns: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (token, name) in [
+        ("first-shared", "shared"),
+        ("second-shared", "shared"),
+        ("other-case", "Shared"),
+        ("own-name", "a name of its own"),
+    ] {
+        let body = create_body(name, token, &rules(1), &[]);
+        let arn = create_ruleset_ok(&router, token, DEFAULT_REGION, &body).await;
+        arns.entry(name).or_default().push(arn);
+    }
+
+    // The rule generalises over the value the filter carries: a name two rulesets share,
+    // a name only one carries, a name that differs from a stored one only in case (filter
+    // values are case-sensitive), and a name no ruleset carries.
+    let cases: Vec<(&str, &str, BTreeSet<String>)> = vec![
+        (
+            "a name two rulesets share",
+            "shared",
+            arns["shared"].iter().cloned().collect(),
+        ),
+        (
+            "a name one ruleset carries",
+            "a name of its own",
+            arns["a name of its own"].iter().cloned().collect(),
+        ),
+        (
+            "a name differing only in case",
+            "Shared",
+            arns["Shared"].iter().cloned().collect(),
+        ),
+        ("a name no ruleset carries", "absent", BTreeSet::new()),
+        ("the empty name", "", BTreeSet::new()),
+    ];
+
+    for (case, value, expected) in cases {
+        let scope = json!({"Filters": [{"Name": "Name", "Values": [value]}]});
+        // A page size of one makes the scope span several pages wherever it matches more
+        // than one ruleset, so the filter is applied to the whole walk.
+        let walked = list_all_rulesets(&router, case, Some(MIN_PAGE_SIZE), &scope).await;
+        assert_eq!(
+            reported_arns(case, &walked)
+                .into_iter()
+                .collect::<BTreeSet<String>>(),
+            expected,
+            "case {case:?}: scoping on Name={value:?} reported {walked:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_refuses_a_filter_it_does_not_scope_on() {
+    let router = ruleset_emulator();
+    let body = create_body("a stored ruleset", "token-filter-refusals", &rules(1), &[]);
+    create_ruleset_ok(&router, "filter refusals", DEFAULT_REGION, &body).await;
+
+    // `Name` is the one filter the member's own documentation lists
+    // (`smithy_query(query="doc",shape="ListLicenseAssetRulesetsRequest",member="Filters")`),
+    // and filter names are case-sensitive, so every other spelling is a filter this
+    // operation does not scope on.
+    let unsupported = ["name", "NAME", "LicenseAssetRulesetArn", "Description", ""];
+    for name in unsupported {
+        let case = format!("a filter named {name:?}");
+        let (status, response) = call(
+            &router,
+            "ListLicenseAssetRulesets",
+            &json!({"Filters": [{"Name": name, "Values": ["anything"]}]}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected an unsupported filter to be refused with 400, got {status} \
+             {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected the modelled refusal of a parameter value, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!("{name} is not a supported filter."),
+            "case {case:?}: expected the refusal to name the filter, got {response}"
+        );
+    }
+
+    // One value per filter — "You can only specify one value for the filter", the
+    // `Values` member's own documentation
+    // (`smithy_query(query="shape",shape="Filter")`).
+    let value_counts: Vec<(&str, Value)> = vec![
+        ("a filter with no Values member", json!({"Name": "Name"})),
+        (
+            "a filter carrying no value",
+            json!({"Name": "Name", "Values": []}),
+        ),
+        (
+            "a filter carrying two values",
+            json!({"Name": "Name", "Values": ["shared", "other"]}),
+        ),
+    ];
+    for (case, filter) in value_counts {
+        let (status, response) = call(
+            &router,
+            "ListLicenseAssetRulesets",
+            &json!({"Filters": [filter]}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a filter that carries no single value to be refused with \
+             400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected the modelled refusal of a parameter value, got {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_reports_the_callers_rulesets_whichever_way_the_managed_setting_is_set() {
+    let router = ruleset_emulator();
+
+    let mut created = BTreeSet::new();
+    for name in ["managed-flag-one", "managed-flag-two"] {
+        let body = create_body(name, &format!("token-{name}"), &rules(1), &[]);
+        created.insert(create_ruleset_ok(&router, name, DEFAULT_REGION, &body).await);
+    }
+
+    // `ShowAWSManagedLicenseAssetRulesets` asks for the rulesets License Manager itself
+    // manages to be shown beside the caller's own, which are reported either way, so no
+    // setting of it hides a ruleset a create minted. The member defaults to false
+    // (`smithy_query(query="operation",operation="ListLicenseAssetRulesets")`), so the
+    // request that omits it is the third case.
+    let cases: Vec<(&str, Value)> = vec![
+        ("the setting omitted", json!({})),
+        (
+            "the setting false",
+            json!({"ShowAWSManagedLicenseAssetRulesets": false}),
+        ),
+        (
+            "the setting true",
+            json!({"ShowAWSManagedLicenseAssetRulesets": true}),
+        ),
+    ];
+    for (case, scope) in cases {
+        let walked = list_all_rulesets(&router, case, Some(MIN_PAGE_SIZE), &scope).await;
+        assert_eq!(
+            reported_arns(case, &walked)
+                .into_iter()
+                .collect::<BTreeSet<String>>(),
+            created,
+            "case {case:?}: every ruleset this store holds was created by a caller, so each \
+             setting must report all of them, got {walked:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_refuses_a_page_size_outside_the_range_it_pages_in() {
+    let router = ruleset_emulator();
+    let body = create_body("a stored ruleset", "token-page-sizes", &rules(1), &[]);
+    create_ruleset_ok(&router, "page sizes", DEFAULT_REGION, &body).await;
+
+    // Each published bound, one value past each, and the extremes of the modelled
+    // integer.
+    let refused: Vec<(&str, Value)> = vec![
+        ("a page size of zero", json!(0)),
+        ("a negative page size", json!(-1)),
+        ("one past the page ceiling", json!(MAX_PAGE_SIZE + 1)),
+        ("a very large page size", json!(2_147_483_647_i64)),
+        ("a very negative page size", json!(-2_147_483_648_i64)),
+    ];
+    for (case, max_results) in refused {
+        let (status, response) = call(
+            &router,
+            "ListLicenseAssetRulesets",
+            &json!({"MaxResults": max_results}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a page size outside the range to be refused with 400, got \
+             {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected the modelled refusal of a parameter value, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!(
+                "Invalid parameter value. Valid range is from {MIN_PAGE_SIZE} to {MAX_PAGE_SIZE} \
+                 for MaxResults"
+            ),
+            "case {case:?}: expected the refusal to state the range and the member, got \
+             {response}"
+        );
+    }
+
+    // Both published bounds are served.
+    for max_results in [MIN_PAGE_SIZE, MAX_PAGE_SIZE] {
+        let case = format!("MaxResults={max_results}");
+        let (status, response) = call(
+            &router,
+            "ListLicenseAssetRulesets",
+            &json!({"MaxResults": max_results}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the list to succeed, got {status} {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_refuses_a_page_token_it_did_not_issue_for_this_query() {
+    let router = ruleset_emulator();
+    for name in ["token-scope-one", "token-scope-two", "token-scope-three"] {
+        let body = create_body(name, &format!("token-{name}"), &rules(1), &[]);
+        create_ruleset_ok(&router, name, DEFAULT_REGION, &body).await;
+    }
+
+    // A token this operation did issue, for the unscoped walk.
+    let (status, response) = call(
+        &router,
+        "ListLicenseAssetRulesets",
+        &json!({"MaxResults": 1}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the first page must succeed, got {status} {response}"
+    );
+    let issued = response["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a NextToken on the first page: {response}"))
+        .to_string();
+
+    // Each row is a token this operation never issued for the query it is presented
+    // with: text that is no token at all, an empty one, a truncated one, and the issued
+    // token presented with another scope — another filter, or the other setting of the
+    // managed-ruleset member.
+    let cases: Vec<(&str, Value)> = vec![
+        ("text that is not a token", json!({"NextToken": "not-a-token"})),
+        ("an empty token", json!({"NextToken": ""})),
+        (
+            "a truncated token",
+            json!({"NextToken": issued[..issued.len() / 2].to_string()}),
+        ),
+        (
+            "the token of another filter scope",
+            json!({
+                "NextToken": issued.clone(),
+                "Filters": [{"Name": "Name", "Values": ["token-scope-one"]}],
+            }),
+        ),
+        (
+            "the token of another managed setting",
+            json!({
+                "NextToken": issued.clone(),
+                "ShowAWSManagedLicenseAssetRulesets": true,
+            }),
+        ),
+    ];
+    for (case, scope) in cases {
+        let mut request = scope;
+        request["MaxResults"] = json!(1);
+        let (status, response) = call(&router, "ListLicenseAssetRulesets", &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a token this query was not issued to be refused with 400, \
+             got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected the modelled refusal of a parameter value, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            "Invalid value for nextToken parameter.",
+            "case {case:?}: expected the refusal to name the member and echo no token, got \
+             {response}"
+        );
+    }
+
+    // The token is still good for the query it WAS issued for.
+    let (status, response) = call(
+        &router,
+        "ListLicenseAssetRulesets",
+        &json!({"MaxResults": 1, "NextToken": issued}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the issued token must resume the query it was issued for, got {status} {response}"
+    );
+    assert_eq!(
+        response["LicenseAssetRulesets"].as_array().map(Vec::len),
+        Some(1),
+        "the resumed page must carry the page size it asked for, got {response}"
     );
 }

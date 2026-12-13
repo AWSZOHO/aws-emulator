@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLicenseAssetRulesets
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLicenseAssetRulesets`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLicenseAssetRulesets::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the license asset rulesets [`crate::state`] holds, one page at a time,
+//! scoped by the documented filters. A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +111,156 @@ impl From<ListLicenseAssetRulesetsErrorModeled> for ListLicenseAssetRulesetsErro
     }
 }
 
+/// The one name `Filters` accepts, and what it scopes on.
+///
+/// The catalog comes from the `Filters` member's own documentation
+/// (`smithy_query(query="doc",shape="ListLicenseAssetRulesetsRequest",member="Filters")`),
+/// which lists exactly `Name`; filter names are case-sensitive and one value may be
+/// given per filter (`smithy_query(query="shape",shape="Filter")`).
+const FILTER_NAME: &str = "Name";
+
+/// Every filter name this operation accepts, in the order the documentation lists
+/// them.
+const FILTER_NAMES: &[&str] = &[FILTER_NAME];
+
+/// The most filters one request may carry. Emulator resource guard: the model
+/// publishes no length for `Filters`, and there are only [`FILTER_NAMES`] names to
+/// scope on, so a request carrying more than a handful is refused rather than walked.
+/// This operation models no filter-limit error, so the refusal travels on the
+/// parameter-value channel it does model.
+const MAX_FILTERS: usize = 8;
+
+/// The wire name of the member that asks for a page size, as the refusal states it.
+const MAX_RESULTS_MEMBER: &str = "MaxResults";
+
+/// The wire name of the member a page token travels in, as the refusal states it.
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// The page size the request asked for, refused when it is outside the range this
+/// service pages in ([`crate::state::requested_page_size`], the one bound every list
+/// operation of this service shares).
+fn page_size(max_results: Option<i32>) -> Result<usize, ListLicenseAssetRulesetsError> {
+    crate::state::requested_page_size(MAX_RESULTS_MEMBER, max_results).map_err(invalid_parameter)
+}
+
+/// A page token naming the ARN the NEXT page starts at, bound to the scope the page
+/// was issued under.
+///
+/// `NextToken` is modelled opaque, so the token is hex-encoded rather than handed back
+/// in the clear. That makes it opaque to a caller, not secret: hex is trivially
+/// reversible and the token carries nothing beyond a fingerprint of the request's own
+/// scope and an ARN the caller just saw. The fingerprint is what makes a page a
+/// continuation of THIS query: presenting the token with other `Filters` — or with the
+/// other setting of `ShowAWSManagedLicenseAssetRulesets` — is refused rather than
+/// silently resuming a different walk at this ARN.
+fn encode_page_token(fingerprint: u64, arn: &str) -> String {
+    hex::encode(format!("{fingerprint:016x}:{arn}"))
+}
+
+/// The ARN a page token names, or a modelled 400 when the token is not one this
+/// operation issued for this scope.
+fn decode_page_token(
+    token: &str,
+    fingerprint: u64,
+) -> Result<String, ListLicenseAssetRulesetsError> {
+    hex::decode(token)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|decoded| {
+            let (issued_for, arn) = decoded.split_once(':')?;
+            // Both halves have to be ones this operation wrote: the scope it issued
+            // the token under, and a WHOLE ruleset ARN. A token cut short would
+            // otherwise name an ARN prefix and resume the walk somewhere no page ever
+            // ended.
+            (issued_for == format!("{fingerprint:016x}")
+                && crate::state::is_asset_ruleset_arn(arn))
+            .then(|| arn.to_string())
+        })
+        .ok_or_else(|| {
+            invalid_parameter(crate::state::invalid_parameter_message(NEXT_TOKEN_MEMBER))
+        })
+}
+
+/// A fingerprint of everything that scopes a walk, so a page token can be bound to the
+/// query it was issued for.
+///
+/// Only an equality check is ever made against it, and it travels inside a token the
+/// caller already holds the inputs of, so a non-cryptographic hash is what this needs;
+/// `DefaultHasher` is seeded identically on every call, so the same scope always
+/// fingerprints the same way within one emulator.
+fn scope_fingerprint(show_managed: bool, filters: &[ScopedFilter]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    show_managed.hash(&mut hasher);
+    for filter in filters {
+        match filter {
+            ScopedFilter::Name(name) => (1u8, name).hash(&mut hasher),
+        }
+    }
+    hasher.finish()
+}
+
+/// One filter, reduced to what it scopes on.
+enum ScopedFilter {
+    /// `Name`: the name the ruleset was created under.
+    Name(String),
+}
+
+/// The requested filters, refused when a name is not in [`FILTER_NAMES`] or when a
+/// filter does not carry exactly one value.
+fn scoped_filters(
+    filters: Option<Vec<Filter>>,
+) -> Result<Vec<ScopedFilter>, ListLicenseAssetRulesetsError> {
+    let filters = filters.unwrap_or_default();
+    if filters.len() > MAX_FILTERS {
+        return Err(invalid_parameter(format!(
+            "the request carries {} filters, more than the {MAX_FILTERS} this service accepts",
+            filters.len()
+        )));
+    }
+
+    filters
+        .into_iter()
+        .map(|filter| {
+            let name = filter.name.unwrap_or_default();
+            if !FILTER_NAMES.contains(&name.as_str()) {
+                return Err(invalid_parameter(crate::state::unsupported_filter_message(
+                    &name,
+                )));
+            }
+            // "You can only specify one value for the filter" — the `Values` member's
+            // own documentation.
+            let mut values = filter.values.unwrap_or_default();
+            if values.len() != 1 {
+                return Err(invalid_parameter(format!(
+                    "filter '{name}' must carry exactly one value, got {}",
+                    values.len()
+                )));
+            }
+            Ok(ScopedFilter::Name(values.remove(0)))
+        })
+        .collect()
+}
+
+/// Whether `ruleset` satisfies every requested filter.
+fn matches_filters(ruleset: &crate::state::StoredAssetRuleset, filters: &[ScopedFilter]) -> bool {
+    filters.iter().all(|filter| match filter {
+        // A filter value is case-sensitive, so the name has to match as it was stored.
+        ScopedFilter::Name(name) => ruleset.name == *name,
+    })
+}
+
+/// The modelled 400 this service answers for a parameter value it will not accept.
+fn invalid_parameter(message: impl Into<String>) -> ListLicenseAssetRulesetsError {
+    ListLicenseAssetRulesetsErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message.into()),
+        },
+    )
+    .into()
+}
+
 /// The `ListLicenseAssetRulesets` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,18 +297,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLicenseAssetRulesets` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLicenseAssetRulesetsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLicenseAssetRulesets"))
+        // A read reports stored state; the request metadata `ctx` carries decides
+        // nothing here.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListLicenseAssetRulesetsErrorModeled::ServerInternalException(ServerInternalException {
+                message: Some("the license asset ruleset store is unavailable".to_string()),
+            })
+        })?;
+
+        let filters = scoped_filters(input.filters)?;
+        // `ShowAWSManagedLicenseAssetRulesets` asks for the rulesets License Manager
+        // itself manages to be shown BESIDE the caller's own, which are reported either
+        // way. Every ruleset this store holds was minted for the caller by
+        // `CreateLicenseAssetRuleset`, and this emulator provisions no service-managed
+        // ones, so the setting widens the walk by the rulesets there are none of — it
+        // never hides one a caller created. It does scope the query, so a page token is
+        // bound to the setting it was issued under.
+        let show_managed = input.show_aws_managed_license_asset_rulesets;
+        let fingerprint = scope_fingerprint(show_managed, &filters);
+
+        let page_size = page_size(input.max_results)?;
+        let start = input
+            .next_token
+            .as_deref()
+            .map(|token| decode_page_token(token, fingerprint))
+            .transpose()?;
+
+        let store = state.lock();
+        // One stable, total order on every call: the store is keyed by ARN, so a token
+        // naming the ARN the next page starts at resumes exactly where the page ended.
+        let mut walk = match &start {
+            Some(arn) => store.asset_rulesets.range(arn.clone()..),
+            None => store.asset_rulesets.range::<String, _>(..),
+        }
+        .filter(|(_, ruleset)| matches_filters(ruleset, &filters));
+
+        let mut license_asset_rulesets =
+            Vec::with_capacity(page_size.min(store.asset_rulesets.len()));
+        let mut next_token = None;
+        for (arn, ruleset) in walk.by_ref() {
+            // The first ruleset that does not fit becomes the next page's start, and
+            // only then is a `NextToken` emitted — the last page carries none.
+            if license_asset_rulesets.len() == page_size {
+                next_token = Some(encode_page_token(fingerprint, arn));
+                break;
+            }
+            license_asset_rulesets.push(ruleset.wire());
+        }
+
+        Ok(ListLicenseAssetRulesetsOutput {
+            license_asset_rulesets: Some(license_asset_rulesets),
+            next_token,
+        })
     }
 }

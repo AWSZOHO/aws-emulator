@@ -34,6 +34,10 @@ pub const ASSET_RULESET_ARN_RESOURCE_PREFIX: &str = "license-asset-ruleset:";
 /// mints: a short kind prefix followed by 32 hex characters.
 pub const ASSET_RULESET_ID_PREFIX: &str = "lar-";
 
+/// Number of hex characters after [`ASSET_RULESET_ID_PREFIX`] in a ruleset id, the
+/// same width every id this service mints carries.
+pub const ASSET_RULESET_ID_HEX_LEN: usize = 32;
+
 /// How many license asset rulesets this emulator holds at once, matching the bound on
 /// the other resources this store keeps: every map in it is finite, so no sequence of
 /// accepted requests can grow one without end.
@@ -116,6 +120,22 @@ pub fn asset_ruleset_arn(region: &str, id: &str) -> String {
         region,
         &format!("{ASSET_RULESET_ARN_RESOURCE_PREFIX}{id}"),
     )
+}
+
+/// Whether `arn` is spelled like a license-asset-ruleset ARN this service mints: one
+/// whose resource part is [`ASSET_RULESET_ARN_RESOURCE_PREFIX`] followed by an
+/// [`ASSET_RULESET_ID_PREFIX`] id of [`ASSET_RULESET_ID_HEX_LEN`] hex characters.
+///
+/// It says nothing about whether the store HOLDS one — that is
+/// [`ComAmazonawsLicensemanagerAwslicensemanagerState::asset_ruleset`]'s answer. What
+/// it is for: text this service hands a caller and reads back, where only a complete
+/// ARN can have come from here.
+pub fn is_asset_ruleset_arn(arn: &str) -> bool {
+    let resource = format!("{ASSET_RULESET_ARN_RESOURCE_PREFIX}{ASSET_RULESET_ID_PREFIX}");
+    arn.starts_with("arn:")
+        && arn.split_once(&resource).is_some_and(|(_, id)| {
+            id.len() == ASSET_RULESET_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 /// The members a ruleset-writing request persists, borrowed for validation.
