@@ -340,10 +340,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // ... and it must be in a state a connection can be made to. The mapping from
-        // lifecycle state to outcome lives on the state enum, shared with the serial-console
-        // push: a launching instance is "currently unavailable" (HTTP 503); one on its way
-        // down, stopped or terminated is an invalid state (HTTP 400).
+        // ... and it must be in a state that can still take a key. The mapping from lifecycle
+        // state to outcome lives on the state enum, shared with the serial-console push: an
+        // instance that is still LAUNCHING takes the key exactly as a running one does — the
+        // key is stored against it and its guest is served it once that guest has come up —
+        // while one on its way down, stopped or terminated is an invalid state (HTTP 400).
+        // The `NotYetAvailable` arm below is the answer for a transient unavailability of an
+        // instance that could otherwise take a key (HTTP 503), which no lifecycle state maps
+        // to.
         if let Some(blocked) = instance.state.blocks_connect() {
             return Err(match blocked {
                 crate::state::ConnectBlocked::NotYetAvailable => {

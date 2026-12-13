@@ -359,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // ... and it must be in a state a connection can be made to. Same rule, and the same
+        // ... and it must be in a state that can still take a key. Same rule, and the same
         // shared mapping, as `SendSSHPublicKey`.
         if let Some(blocked) = instance.state.blocks_connect() {
             return Err(match blocked {

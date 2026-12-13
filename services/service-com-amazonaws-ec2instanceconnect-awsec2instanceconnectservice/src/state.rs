@@ -931,6 +931,53 @@ mod tests {
         }
     }
 
+    /// One row of the lifecycle table: a state as EC2 names `instance-state-name`, and why a
+    /// push at an instance in it cannot be served (`None` for a state that still takes a key).
+    type LifecycleRow = (&'static str, Option<ConnectBlocked>);
+
+    /// Every lifecycle state decides a push the same way for both operations: an instance
+    /// that is still launching takes the key exactly as a running one does, one stopped,
+    /// terminated or on its way to either is refused as an invalid state, and no lifecycle
+    /// state is answered as a transient unavailability.
+    #[test]
+    fn every_lifecycle_state_either_takes_a_key_or_is_an_invalid_state() {
+        // One row per state this service knows, named with EC2's own `instance-state-name`
+        // value for it (`InstanceState::from_ec2_name`/`as_str`, the two directions of that
+        // spelling).
+        let rows: Vec<LifecycleRow> = vec![
+            ("pending", None),
+            ("running", None),
+            ("stopping", Some(ConnectBlocked::InvalidState)),
+            ("stopped", Some(ConnectBlocked::InvalidState)),
+            ("shutting-down", Some(ConnectBlocked::InvalidState)),
+            ("terminated", Some(ConnectBlocked::InvalidState)),
+        ];
+
+        for (case, expected) in rows {
+            let state = InstanceState::from_ec2_name(case).unwrap_or_else(|| {
+                panic!("case {case:?}: expected EC2's own state name to be one this service knows")
+            });
+            assert_eq!(
+                state.as_str(),
+                case,
+                "case {case:?}: expected the state to be written back as EC2 names it, got {:?}",
+                state.as_str()
+            );
+
+            let blocked = state.blocks_connect();
+            assert_eq!(
+                blocked, expected,
+                "case {case:?}: expected the push to be blocked by {expected:?}, got {blocked:?}"
+            );
+            assert_ne!(
+                blocked,
+                Some(ConnectBlocked::NotYetAvailable),
+                "case {case:?}: expected no lifecycle state to be answered as a transient \
+                 unavailability, got {blocked:?}"
+            );
+        }
+    }
+
     /// A serial-console push is refused for the instance type only where the type AND its
     /// lack of serial-console support were both reported.
     #[test]
