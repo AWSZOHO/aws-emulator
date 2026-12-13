@@ -21,10 +21,12 @@
 //! 3. `ManagedScaling$minimumScalingStepSize` and `$maximumScalingStepSize` are the floor
 //!    and the ceiling of one scale-out step, so a block whose minimum is above its maximum
 //!    is refused — before the request is weighed against what the account already holds.
-//! 4. `ContinueServiceDeployment$hookId` takes the form the service mints
-//!    (`ecs-{hookType}-{id}`, the id spelled as a UUID); a hookId naming a hook of that
-//!    rollout whose action has already been taken asks for an action that has already
-//!    happened, so it is answered and changes nothing.
+//! 4. `ContinueServiceDeployment$hookId` names the hook the rollout is WAITING at; a hookId
+//!    naming a hook of that rollout whose action has already been taken asks for an action
+//!    that has already happened, so it is answered and changes nothing, and every other
+//!    value — a well-formed id of no hook of the rollout, a value outside the form the
+//!    service mints one in, the hook that took the other action — earns the one sentence
+//!    that says the id names no hook this call can act on.
 //! 5. The `cluster` a request names is the SCOPE it acts in, so it is resolved before any
 //!    other resource the request references: a request naming a cluster this account does
 //!    not hold earns `ClusterNotFoundException` whatever else it names, and the refusal the
@@ -808,8 +810,15 @@ async fn managed_scaling_step_sizes_must_bound_each_other() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. A hookId is the form the service mints, and the action is taken once
+// 4. A hookId names the hook waiting for an action, and the action is taken once
 // ---------------------------------------------------------------------------
+
+/// The whole sentence a `hookId` that is not the hook waiting for an action earns — one
+/// fixed sentence covering every way a value names no hook this call can act on, echoing
+/// neither the id nor the rollout the request named (`state`'s
+/// `LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`).
+const HOOK_UNAVAILABLE: &str = "Provided hookId is either completed, unavailable, or not \
+                                associated with the given Resource ARN";
 
 #[tokio::test]
 async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
@@ -833,7 +842,10 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
                 "bakeTimeInMinutes": 1,
                 "lifecycleHooks": [{
                     "targetType": "PAUSE",
-                    "lifecycleStages": ["POST_SCALE_UP"],
+                    // TWO stages, so the rollout still has a wait ahead of it once the
+                    // first hook's action is taken: it stays ONGOING for every row below,
+                    // whose subject is the hookId rather than the rollout's own state.
+                    "lifecycleStages": ["POST_SCALE_UP", "PRODUCTION_TRAFFIC_SHIFT"],
                 }],
             },
         }),
@@ -861,19 +873,10 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
             arn,
             "case {case:?}: expected the continued rollout's own ARN"
         );
-        let deployment = describe_deployment(&router, &arn, &case).await;
-        let hooks = list(&deployment, "lifecycleHookDetails", &case);
         assert_eq!(
-            hooks.len(),
-            1,
-            "case {case:?}: expected the rollout to hold the one hook it reached, got \
-             {deployment}"
-        );
-        assert_eq!(
-            string(&hooks[0], "status", &case),
+            hook_status(&describe_deployment(&router, &arn, &case).await, &hook_id, &case),
             SUCCEEDED,
-            "case {case:?}: expected the hook to carry the status its taken action left, \
-             got {deployment}"
+            "case {case:?}: expected the hook to carry the status its taken action left"
         );
     }
 
@@ -889,47 +892,34 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
     )
     .await;
     assert_eq!(
-        code, INVALID_PARAMETER,
-        "case {case:?}: expected an {INVALID_PARAMETER}, got {code} with {message:?}"
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, HOOK_UNAVAILABLE),
+        "case {case:?}: expected the hook to be reported as one this call cannot act on, got \
+         {code} with {message:?}"
     );
-    assert!(
-        message.contains(&hook_id) && message.contains(&arn),
-        "case {case:?}: expected the refusal to name {hook_id} and {arn}, got {message:?}"
-    );
-    let deployment = describe_deployment(&router, &arn, case).await;
     assert_eq!(
-        string(&list(&deployment, "lifecycleHookDetails", case)[0], "status", case),
+        hook_status(&describe_deployment(&router, &arn, case).await, &hook_id, case),
         SUCCEEDED,
-        "case {case:?}: expected the refused action to leave the hook as its taken one did, \
-         got {deployment}"
+        "case {case:?}: expected the refused action to leave the hook as its taken one did"
     );
 
-    // A hookId of the FORM this service mints that names no hook of that rollout is still
-    // refused, and says so about the hook and the rollout it was asked for.
-    let case = "a well-formed id of no hook of this rollout";
-    let unminted = "ecs-pause-00000000-0000-0000-0000-0000000000ff";
-    let (code, message) = refusal(
-        &router,
-        "ContinueServiceDeployment",
-        json!({ "serviceDeploymentArn": arn, "hookId": unminted }),
-        case,
-    )
-    .await;
-    assert_eq!(
-        code, INVALID_PARAMETER,
-        "case {case:?}: expected an {INVALID_PARAMETER}, got {code} with {message:?}"
-    );
-    assert!(
-        message.contains(unminted) && message.contains(&arn),
-        "case {case:?}: expected the refusal to name {unminted} and {arn}, got {message:?}"
-    );
-
-    // And a hookId outside that form is refused for its FORM, whichever part of it is
-    // wrong: the id segment is spelled as a UUID, so a value that is not one names no hook.
+    // And every OTHER value of `hookId` earns that same one sentence: Amazon ECS publishes no
+    // form a hookId has to take here, so a value outside the form this service mints one in
+    // names none of the rollout's hooks exactly as a well-formed id of no hook does. The rows
+    // differ along what about the value is wrong — the minted form with an id of no hook, each
+    // segment of that form, and a value of no form at all.
     for (case, hook_id) in [
+        (
+            "a well-formed id of no hook of this rollout",
+            "ecs-pause-00000000-0000-0000-0000-0000000000ff",
+        ),
         ("an id segment that is not a UUID", "ecs-pause-not-a-real-hook-id"),
         ("an id segment of one group", "ecs-pause-0001"),
+        ("an empty id segment", "ecs-pause-"),
+        ("only the literal segment", "ecs"),
+        ("another service's prefix", "lambda-pause-0001"),
         ("no form at all", "not-a-paused-hook"),
+        ("an empty hookId", ""),
     ] {
         let (code, message) = refusal(
             &router,
@@ -939,14 +929,24 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         )
         .await;
         assert_eq!(
-            code, INVALID_PARAMETER,
-            "case {case:?}: expected an {INVALID_PARAMETER}, got {code} with {message:?}"
-        );
-        assert_eq!(
-            message, "Invalid hookId: hookId must follow the format: ecs-{hookType}-{id}",
-            "case {case:?}: expected the format refusal, got {message:?}"
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, HOOK_UNAVAILABLE),
+            "case {case:?}: expected the one sentence for a hookId naming no hook this call \
+             can act on, got {code} with {message:?}"
         );
     }
+}
+
+/// The `DeploymentLifecycleHookStatus` the rollout `deployment` reports for the hook
+/// `hook_id` — read by ID rather than by position, since a rollout that has stages ahead of
+/// it reaches a further hook as the clock takes it there.
+fn hook_status(deployment: &Value, hook_id: &str, case: &str) -> String {
+    let hooks = list(deployment, "lifecycleHookDetails", case);
+    let hook = hooks
+        .iter()
+        .find(|hook| hook["hookId"].as_str() == Some(hook_id))
+        .unwrap_or_else(|| panic!("case {case:?}: expected a hook {hook_id} in {deployment}"));
+    string(hook, "status", case)
 }
 
 // ---------------------------------------------------------------------------

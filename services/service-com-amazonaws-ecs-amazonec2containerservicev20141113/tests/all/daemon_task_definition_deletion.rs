@@ -441,11 +441,20 @@ async fn a_listing_reports_the_status_a_deleted_revision_stands_in() {
 
     // The rows are the listings a client can ask for, each one narrowed by the status
     // filter the model defines, and each answered from the statuses the store holds at
-    // that instant.
-    async fn arns(router: &MultiServiceRouter, status: Option<&str>, case: &str) -> Vec<String> {
+    // that instant. The widest status is served only alongside the one revision filter the
+    // operation pairs it with, so a row that asks for it names both.
+    async fn arns(
+        router: &MultiServiceRouter,
+        status: Option<&str>,
+        revision: Option<&str>,
+        case: &str,
+    ) -> Vec<String> {
         let mut request = json!({ "family": FAMILY });
         if let Some(status) = status {
             request["status"] = json!(status);
+        }
+        if let Some(revision) = revision {
+            request["revision"] = json!(revision);
         }
         let body = ok(router, "ListDaemonTaskDefinitions", request, case).await;
         crate::ecs_wire::list(&body, "daemonTaskDefinitions", case)
@@ -456,7 +465,7 @@ async fn a_listing_reports_the_status_a_deleted_revision_stands_in() {
 
     // "By default, only ACTIVE daemon task definitions are listed."
     let case = "the default listing while the delete is under way";
-    let active = arns(&router, None, case).await;
+    let active = arns(&router, None, None, case).await;
     assert_eq!(
         active,
         vec![daemon_arn(FAMILY, 1), daemon_arn(FAMILY, 3)],
@@ -465,32 +474,49 @@ async fn a_listing_reports_the_status_a_deleted_revision_stands_in() {
     // "If you set this parameter to DELETE_IN_PROGRESS, only daemon task definitions that
     // are in the process of being deleted are listed."
     let case = "the in-progress listing while the delete is under way";
-    let deleting = arns(&router, Some("DELETE_IN_PROGRESS"), case).await;
+    let deleting = arns(&router, Some("DELETE_IN_PROGRESS"), None, case).await;
     assert_eq!(
         deleting,
         vec![daemon_arn(FAMILY, 2)],
         "case {case:?}: expected the revision whose delete is under way, got {deleting:?}"
     );
 
-    // Once the deletion completes on the clock, the same two listings report it: the
-    // revision is in neither, and only the listing that asks for every status holds it.
-    tokio::time::sleep(ONE_SPAN).await;
+    // The deletion completes on the CLOCK, so the listing is looked at again until it
+    // reports that: a revision whose delete has been carried out is in no in-progress
+    // listing any more.
     let case = "the in-progress listing once the delete has completed";
-    let deleting = arns(&router, Some("DELETE_IN_PROGRESS"), case).await;
-    assert!(
-        deleting.is_empty(),
-        "case {case:?}: expected no delete still under way, got {deleting:?}"
-    );
+    crate::ecs_wire::poll_until(
+        case,
+        "the requested delete to be carried out",
+        || async {
+            ok(
+                &router,
+                "ListDaemonTaskDefinitions",
+                json!({ "family": FAMILY, "status": "DELETE_IN_PROGRESS" }),
+                case,
+            )
+            .await
+        },
+        |body| {
+            body["daemonTaskDefinitions"]
+                .as_array()
+                .is_some_and(|listed| listed.is_empty())
+        },
+    )
+    .await;
+
+    // "If you set this parameter to ALL, all daemon task definitions are listed regardless
+    // of status": that status is served alongside the `LAST_REGISTERED` revision filter, so
+    // the listing reports the family's last registered revision whichever status it stands
+    // in — here the ACTIVE one the delete left alone, which the in-progress listing above
+    // never reported.
     let case = "the listing of every status";
-    let all = arns(&router, Some("ALL"), case).await;
+    let all = arns(&router, Some("ALL"), Some("LAST_REGISTERED"), case).await;
     assert_eq!(
         all,
-        vec![
-            daemon_arn(FAMILY, 1),
-            daemon_arn(FAMILY, 2),
-            daemon_arn(FAMILY, 3)
-        ],
-        "case {case:?}: expected every stored revision regardless of status, got {all:?}"
+        vec![daemon_arn(FAMILY, 3)],
+        "case {case:?}: expected the last registered revision regardless of status, got \
+         {all:?}"
     );
 }
 

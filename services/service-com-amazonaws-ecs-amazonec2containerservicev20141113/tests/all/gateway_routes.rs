@@ -118,8 +118,16 @@ async fn create_gateway(
 /// revision, so a service may be created under either launch type.
 const FAMILY: &str = "routes-family";
 
-/// Register that revision.
+/// Register that revision. Its container publishes the ports the connectors below route
+/// ingress traffic to: `GatewayConnector$portName` is "the name of the service port that the
+/// gateway routes ingress traffic to", and a port is named by a `portMappings` entry of the
+/// revision the service deploys.
 async fn register_family(router: &MultiServiceRouter, case: &str) {
+    let mut container = crate::task_lifecycle::container("web", "public.ecr.aws/nginx/nginx:latest");
+    container["portMappings"] = json!([
+        { "name": "http", "containerPort": 80, "protocol": "tcp" },
+        { "name": "grpc", "containerPort": 50051, "protocol": "tcp" },
+    ]);
     ok(
         router,
         "RegisterTaskDefinition",
@@ -128,9 +136,7 @@ async fn register_family(router: &MultiServiceRouter, case: &str) {
             "networkMode": "awsvpc",
             "cpu": "256",
             "memory": "512",
-            "containerDefinitions": [
-                crate::task_lifecycle::container("web", "public.ecr.aws/nginx/nginx:latest"),
-            ],
+            "containerDefinitions": [container],
         }),
         case,
     )

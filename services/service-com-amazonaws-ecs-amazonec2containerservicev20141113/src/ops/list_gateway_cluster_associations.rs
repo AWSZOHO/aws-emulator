@@ -2,7 +2,9 @@
 
 //! @op ListGatewayClusterAssociations
 //! Implemented: the associations this service's state holds are reported, filtered as the
-//! request asks and paginated.
+//! request asks and paginated. A `gateway` filter naming a gateway this account resolves
+//! none of is refused, as it is everywhere else on this surface, rather than reported as a
+//! gateway holding no associations.
 //!
 //! ## Shape of an operation
 //!
@@ -106,14 +108,17 @@ pub enum ListGatewayClusterAssociationsErrorModeled {
 
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::list_gateway_cluster_associations::ListGatewayClusterAssociationsError`).
+/// It carries the modelled errors, the scaffold's 501 — and this surface's own refusal of a
+/// gateway it will not act on ([`crate::state::GatewayWireRefusal`]), whose status the model
+/// does not state.
 pub type ListGatewayClusterAssociationsError =
-    crate::scaffolded::Scaffolded<ListGatewayClusterAssociationsErrorModeled>;
+    crate::state::GatewayRefusable<ListGatewayClusterAssociationsErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so the handler
 /// writes `Err(SomeModeledError.into())` rather than naming the wrapper variant.
 impl From<ListGatewayClusterAssociationsErrorModeled> for ListGatewayClusterAssociationsError {
     fn from(modeled: ListGatewayClusterAssociationsErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -225,6 +230,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owed at this instant whether or not anybody called — here, the removals a
         // disassociation started and the clock has carried out.
         guard.advance_clock(::std::time::SystemTime::now());
+
+        // A `gateway` filter addresses ONE gateway of this account, so a reference it resolves
+        // no gateway of its own for is refused rather than reported as a gateway holding no
+        // associations — the same reading every operation of this surface gives a `gateway`
+        // reference. This listing's model declares no `GatewayNotFoundException` (the sibling
+        // `ListGatewayRoutes` does, and answers it with its own sentence), so the condition is
+        // answered with the ONE refusal this surface publishes for a gateway it will not act
+        // on, which says no more to a caller that may not see the gateway than to one naming a
+        // gateway that is not there ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]).
+        if let Some(reference) = input.gateway.as_deref() {
+            if guard.gateway(reference).is_none() {
+                return Err(crate::state::GatewayWireRefusal::reference_denied().into());
+            }
+        }
 
         // "Returns a list of the associations between gateways and clusters": every association
         // every gateway of this account holds, less the ones the filters leave out.

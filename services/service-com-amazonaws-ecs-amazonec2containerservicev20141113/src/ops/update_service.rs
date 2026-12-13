@@ -1267,6 +1267,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A gateway connector routes ingress traffic to a port the service PUBLISHES, so the
+        // `portName` each entry names has to be one the revision this update leaves the
+        // service on declares among its `portMappings` — the list the request names, else the
+        // one the service already holds, since moving the service onto another revision can
+        // take the named mapping away ([`crate::state::gateway_connector_port_violation`]).
+        let effective_connectors = input
+            .gateway_connectors
+            .as_deref()
+            .unwrap_or(&snapshot.gateway_connectors);
+        if let Some(message) = crate::state::gateway_connector_port_violation(
+            definition.as_ref(),
+            effective_connectors,
+        ) {
+            return Err(UpdateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // And a target group this update binds the service to still has to be one a load
         // balancer forwards to, exactly as at create.
         if let Some(message) =

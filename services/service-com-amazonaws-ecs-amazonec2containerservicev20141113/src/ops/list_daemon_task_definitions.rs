@@ -4,6 +4,8 @@
 //! Reports the daemon task-definition revisions this account holds, narrowed by the
 //! filters the request sets, ordered by family name and revision, and paged with an
 //! opaque token. Every entry summarises a revision `RegisterDaemonTaskDefinition` stored.
+//! The `status` and `revision` filters are read as a PAIR: the widest status is served only
+//! alongside the revision filter that narrows the listing to one revision per family.
 //!
 //! ## Shape of an operation
 //!
@@ -194,6 +196,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ListDaemonTaskDefinitionsErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "If you set this parameter to ALL, all daemon task definitions are listed
+        // regardless of status" — but that widest status filter is served only together
+        // with the revision filter that narrows the listing to one revision per family, so
+        // the two filters are read as a PAIR and a request carrying `ALL` without
+        // `LAST_REGISTERED` names a listing this operation does not serve
+        // ([`crate::state::DAEMON_TASK_DEFINITION_ALL_STATUS_MESSAGE`]).
+        if input.status.as_deref() == Some(crate::state::DAEMON_TASK_DEFINITION_STATUS_FILTER_ALL)
+            && input.revision.as_deref()
+                != Some(crate::state::DAEMON_REVISION_FILTER_LAST_REGISTERED)
+        {
+            return Err(
+                ListDaemonTaskDefinitionsErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            crate::state::DAEMON_TASK_DEFINITION_ALL_STATUS_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

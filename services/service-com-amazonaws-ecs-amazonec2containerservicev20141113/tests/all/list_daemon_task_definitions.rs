@@ -232,9 +232,13 @@ async fn the_listing_reports_the_stored_revisions_narrowed_by_every_filter() {
             every.clone(),
         ),
         (
-            "status ALL lists every revision regardless of status",
-            json!({ "status": status_filter("ALL") }),
-            every.clone(),
+            "status ALL, which is served with the LAST_REGISTERED revision filter, lists \
+             every family's last revision regardless of status",
+            json!({
+                "status": status_filter("ALL"),
+                "revision": revision_filter("LAST_REGISTERED"),
+            }),
+            last_registered.clone(),
         ),
         (
             "status DELETE_IN_PROGRESS matches no revision while no delete was requested",

@@ -10,9 +10,12 @@
 //! `serviceDeploymentArn` that is not SHAPED like one this service mints is refused for its
 //! syntax before any state is read, a well-formed one that names a rollout nothing recorded
 //! is refused as that rollout not existing — the hook is a hook OF that rollout, so the
-//! rollout is resolved before the `hookId` is read at all — and a `hookId` outside the
-//! minted form, or one that is not the hook waiting for an action, is refused and changes
-//! nothing. The state it reads and writes is the service deployment
+//! rollout is resolved before the `hookId` is read at all, and a rollout that has reached a
+//! terminal `ServiceDeploymentStatus` is refused for the state it stands in, since it has
+//! neither a next stage to go on to nor a release to undo — and a `hookId` that is not the
+//! hook waiting for an action is refused and changes nothing, with the one sentence that
+//! covers every way an id names no hook this call can act on. The state it reads and writes
+//! is the service deployment
 //! in [`crate::state`]; the waits themselves are the clock's
 //! (`state::ServiceDeploymentRecord`).
 //!
@@ -217,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of the service deployment"), so the rollout the ARN names is resolved BEFORE the
         // hook id is read: a well-formed ARN that names no stored rollout is reported as
         // that, whatever the `hookId` beside it spells.
-        if !guard.service_deployments.contains_key(&deployment_arn) {
+        let Some(deployment) = guard.service_deployments.get(&deployment_arn) else {
             return Err(
                 ContinueServiceDeploymentErrorModeled::ClientException(ClientException {
                     message: Some(
@@ -226,21 +229,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into(),
             );
-        }
-        // The rollout IS there, so the hook id is read next — for its FORM first, which is
-        // a property of the value and so is answered before the rollout's own hooks are
-        // looked through.
-        if !crate::state::is_lifecycle_hook_id(&hook_id) {
+        };
+        // The rollout is there, so WHAT STATE it stands in is read next: this call continues
+        // or undoes a rollout that is still under way, and one that has reached a terminal
+        // `ServiceDeploymentStatus` has neither a next stage to go on to nor a release to
+        // undo ([`crate::state::ServiceDeploymentRecord::is_in_terminal_status`]). That is a
+        // property of the rollout the ARN names rather than of any hook within it, so it is
+        // answered before the `hookId` is read at all — and nothing is written, so a rollout
+        // that has ended keeps the end it reached.
+        if deployment.is_in_terminal_status() {
             return Err(
                 ContinueServiceDeploymentErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: Some(crate::state::invalid_lifecycle_hook_id_message()),
+                        message: Some(
+                            crate::state::SERVICE_DEPLOYMENT_TERMINAL_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),
             );
         }
 
+        // The rollout is under way, so the hook id is read against the hooks it HOLDS. There
+        // is no separate syntax reading of it: Amazon ECS publishes no form a `hookId` has to
+        // take, so a value outside the form this service mints one in names none of those
+        // hooks exactly as a well-formed id of another rollout does, and both earn the one
+        // sentence that states it ([`crate::state::LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
         let acted = guard.act_on_lifecycle_hook(&deployment_arn, &hook_id, &action, now);
         // An action that ROLLS the service back puts the previous revision's task set in
         // place, so this call has placed tasks: their launch steps are taken here, with the
@@ -257,8 +271,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A well-formed ARN is an identity, and one this store holds no rollout under
             // names a rollout that is not there — the client-side condition
             // `ClientException` states ("it might be specifying an identifier that isn't
-            // valid"), told apart from the SYNTAX refusal above so a caller can tell a
-            // mis-assembled ARN from a rollout that is gone.
+            // valid"), told apart from the ARN's own SYNTAX refusal above so a caller can
+            // tell a mis-assembled ARN from a rollout that is gone.
             Err(crate::state::LifecycleHookRefusal::NoSuchDeployment) => Err(
                 ContinueServiceDeploymentErrorModeled::ClientException(ClientException {
                     message: Some(
@@ -270,10 +284,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Err(crate::state::LifecycleHookRefusal::NotAwaitingAction) => Err(
                 ContinueServiceDeploymentErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: Some(crate::state::lifecycle_hook_not_awaiting_message(
-                            &hook_id,
-                            &deployment_arn,
-                        )),
+                        message: Some(
+                            crate::state::LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

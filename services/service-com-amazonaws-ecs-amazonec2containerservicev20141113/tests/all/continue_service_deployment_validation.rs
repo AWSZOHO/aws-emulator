@@ -12,7 +12,7 @@
 //! rollout that ARN names is then resolved — a `hookId` names a hook OF one service
 //! deployment, so a well-formed ARN that names no stored rollout is reported as that
 //! (`ClientException`) whatever the `hookId` beside it spells — and only then is the `hookId`
-//! read, for its own form first and then against the hooks that rollout is waiting at.
+//! read, against the hooks that rollout is waiting at.
 //!
 //! The same two readings of the ARN are asserted here for the SIBLING operations that
 //! address a service deployment by ARN (`DescribeServiceDeployments` and
@@ -69,10 +69,11 @@ const DOES_NOT_EXIST_MESSAGE: &str = "The service deployment does not exist.";
 /// resource could not be found".
 const MISSING: &str = "MISSING";
 
-/// The whole message a `hookId` outside the minted form is refused with. Fixed text: it
-/// states the format and echoes nothing the request carried.
-const INVALID_HOOK_ID_MESSAGE: &str = "Invalid hookId: hookId must follow the format: \
-                                       ecs-{hookType}-{id}";
+/// The whole message a `hookId` that is not the hook waiting for an action is refused with.
+/// Fixed text: it covers every way an id names no hook this call can act on and echoes
+/// nothing the request carried.
+const HOOK_UNAVAILABLE_MESSAGE: &str = "Provided hookId is either completed, unavailable, or \
+                                        not associated with the given Resource ARN";
 
 /// The whole message a value CLAIMING to be a service-deployment ARN of this service, and
 /// outside the form it mints, is refused with. Fixed text: it names the parameter whose
@@ -227,17 +228,18 @@ fn deployment_id(width: usize) -> String {
     "0".repeat(width)
 }
 
-/// A `hookId` whose format is right but which belongs to no hook of the rollout: the minted
-/// form is `ecs-{hookType}-{id}`, and `id` is spelled as a UUID.
+/// A `hookId` of the form this service MINTS one in that belongs to no hook of the rollout:
+/// the form is `ecs-{hookType}-{id}`, and `id` is spelled as a UUID.
 fn unminted_hook_id(hook_type: &str) -> String {
     format!("ecs-{hook_type}-00000000-0000-0000-0000-00000000ffff")
 }
 
-/// A `hookId` outside the `ecs-{hookType}-{id}` form is refused for its SHAPE, with the
-/// fixed sentence that states the form — while a well-formed id that is not the one waiting
-/// earns the state refusal, which names what the request asked for.
+/// Every `hookId` that is not the hook the rollout is waiting at earns the SAME sentence —
+/// Amazon ECS publishes no form a `hookId` has to take here, so a value outside the form this
+/// service mints one in names none of the rollout's hooks exactly as a well-formed id of no
+/// hook does, and neither is reported as a syntax fault.
 #[tokio::test]
-async fn a_hook_id_outside_the_minted_form_is_refused_by_shape() {
+async fn a_hook_id_naming_no_waiting_hook_is_refused_with_one_sentence() {
     let router = service();
     cluster_with_capacity(&router, CLUSTER, "hook id shapes").await;
     let definition = register_definition(&router, "hook-id-shapes", "hook id shapes").await;
@@ -256,56 +258,12 @@ async fn a_hook_id_outside_the_minted_form_is_refused_by_shape() {
         "hook id shapes",
     );
 
-    // The rows differ along WHAT about the form is wrong: the leading segment, the
-    // separator, an empty segment, a missing segment, the letter case of the literal
-    // segment, an id segment that is not spelled as a UUID, and a bare id of the kind the
-    // format wraps.
-    let malformed = [
-        ("no segment of the form at all", "not-a-paused-hook"),
-        ("an empty hookId", ""),
-        ("only the literal segment", "ecs"),
-        ("the literal segment and a separator", "ecs-"),
-        ("no id segment", "ecs-pause"),
-        ("an empty id segment", "ecs-pause-"),
-        (
-            "an empty hook-type segment",
-            "ecs--00000000-0000-0000-0000-000000000001",
-        ),
-        ("the literal segment in upper case", "ECS-pause-0001"),
-        ("an id segment that is not a UUID", "ecs-p-1"),
-        (
-            "an id segment of a UUID's groups in the wrong widths",
-            "ecs-pause-0000000-0000-0000-0000-000000000001",
-        ),
-        (
-            "an id segment whose groups are not hexadecimal",
-            "ecs-pause-0000000g-0000-0000-0000-000000000001",
-        ),
-        (
-            "a bare id with no literal segment",
-            "00000000-0000-0000-0000-000000000001",
-        ),
-        ("the hook type without the literal segment", "pause-0001"),
-        ("underscores for the separators", "ecs_pause_0001"),
-        ("another service's prefix", "lambda-pause-0001"),
-    ];
-    for (case, hook_id) in malformed {
-        let (code, message) = refused_continue(&router, &arn, hook_id, case).await;
-        assert_eq!(
-            code, INVALID_PARAMETER,
-            "case {case:?}: expected a {INVALID_PARAMETER}, got {code} with {message:?}"
-        );
-        assert_eq!(
-            message, INVALID_HOOK_ID_MESSAGE,
-            "case {case:?}: expected the format refusal, got {message:?}"
-        );
-    }
-
-    // A hookId of the right FORM that names no waiting hook is a state condition, not a
-    // syntax one: it earns the refusal that names the hook and the rollout it was asked
-    // for. The hook type varies with the row, because the form fixes only that there IS
-    // one.
-    for (case, hook_id) in [
+    // The rows span the class: values of the MINTED form that name no hook of this rollout
+    // (the hook type varies, because the form fixes only that there is one), and values
+    // outside that form — the leading segment, the separator, an empty segment, a missing
+    // segment, the letter case of the literal segment, an id segment that is not spelled as a
+    // UUID, and a bare id of the kind the form wraps.
+    let naming_no_hook = [
         ("a well-formed id of a PAUSE hook", unminted_hook_id("pause")),
         (
             "a well-formed id of another hook type",
@@ -315,19 +273,44 @@ async fn a_hook_id_outside_the_minted_form_is_refused_by_shape() {
             "a well-formed id spelled in upper-case hexadecimal",
             "ecs-pause-ABCDEF00-0000-0000-0000-0000000000FF".to_string(),
         ),
-    ] {
-        let (code, message) = refused_continue(&router, &arn, &hook_id, case).await;
+        ("no segment of the form at all", "not-a-paused-hook".to_string()),
+        ("an empty hookId", String::new()),
+        ("only the literal segment", "ecs".to_string()),
+        ("the literal segment and a separator", "ecs-".to_string()),
+        ("no id segment", "ecs-pause".to_string()),
+        ("an empty id segment", "ecs-pause-".to_string()),
+        (
+            "an empty hook-type segment",
+            "ecs--00000000-0000-0000-0000-000000000001".to_string(),
+        ),
+        ("the literal segment in upper case", "ECS-pause-0001".to_string()),
+        ("an id segment that is not a UUID", "ecs-p-1".to_string()),
+        (
+            "an id segment of a UUID's groups in the wrong widths",
+            "ecs-pause-0000000-0000-0000-0000-000000000001".to_string(),
+        ),
+        (
+            "an id segment whose groups are not hexadecimal",
+            "ecs-pause-0000000g-0000-0000-0000-000000000001".to_string(),
+        ),
+        (
+            "a bare id with no literal segment",
+            "00000000-0000-0000-0000-000000000001".to_string(),
+        ),
+        (
+            "the hook type without the literal segment",
+            "pause-0001".to_string(),
+        ),
+        ("underscores for the separators", "ecs_pause_0001".to_string()),
+        ("another service's prefix", "lambda-pause-0001".to_string()),
+    ];
+    for (case, hook_id) in &naming_no_hook {
+        let (code, message) = refused_continue(&router, &arn, hook_id, case).await;
         assert_eq!(
-            code, INVALID_PARAMETER,
-            "case {case:?}: expected a {INVALID_PARAMETER}, got {code} with {message:?}"
-        );
-        assert_ne!(
-            message, INVALID_HOOK_ID_MESSAGE,
-            "case {case:?}: a well-formed hookId is not a format refusal, got {message:?}"
-        );
-        assert!(
-            message.contains(&hook_id) && message.contains(&arn),
-            "case {case:?}: expected the refusal to name {hook_id} and {arn}, got {message:?}"
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, HOOK_UNAVAILABLE_MESSAGE),
+            "case {case:?}: expected the one sentence for a hookId naming no hook this call \
+             can act on, got {code} with {message:?}"
         );
     }
 
@@ -347,8 +330,8 @@ async fn a_hook_id_outside_the_minted_form_is_refused_by_shape() {
         "case {case:?}: expected a refused request to leave the rollout ongoing, got {status}"
     );
 
-    // And the id that rollout reports is one this operation ACCEPTS, so the form the
-    // refusal states is the form the service hands out.
+    // And the id that rollout REPORTS is the one this operation acts on, so the hook the
+    // refusals named none of is reachable through the value the service hands out.
     let answered = ok(
         &router,
         "ContinueServiceDeployment",

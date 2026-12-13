@@ -776,11 +776,44 @@ pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> V
     stops
 }
 
+/// The TERMINAL values of `ServiceDeploymentStatus`
+/// (`smithy_query(query="shape",shape="ServiceDeploymentStatus")`): the end states a rollout
+/// reaches and never leaves again.
+///
+/// The other values of that enum — `PENDING`, `IN_PROGRESS`, and the two REQUESTED states a
+/// stop or a rollback stands in until the clock carries it out, with the
+/// [`SERVICE_DEPLOYMENT_ROLLBACK_IN_PROGRESS`] it travels through — are states a rollout is
+/// still moving through, so a request can still act on it there.
+pub const TERMINAL_SERVICE_DEPLOYMENT_STATUSES: [&str; 4] = [
+    SERVICE_DEPLOYMENT_SUCCESSFUL,
+    SERVICE_DEPLOYMENT_STOPPED,
+    SERVICE_DEPLOYMENT_ROLLBACK_SUCCESSFUL,
+    SERVICE_DEPLOYMENT_ROLLBACK_FAILED,
+];
+
 impl ServiceDeploymentRecord {
     /// Whether this rollout has ended — which is exactly when it carries a `finishedAt`,
     /// so a reported status and a reported finish time can never disagree.
     pub fn is_finished(&self) -> bool {
         self.finished_at.is_some()
+    }
+
+    /// Whether the status this rollout reports is a TERMINAL `ServiceDeploymentStatus`: one
+    /// of the end states a rollout reaches and never leaves again
+    /// ([`TERMINAL_SERVICE_DEPLOYMENT_STATUSES`]), as against the states it is still
+    /// travelling through.
+    ///
+    /// What tells a rollout nothing can be asked of any more from one a request can still
+    /// act on, whichever end it came to: the steady state it was rolling out, a stop, or a
+    /// rollback that ran its course or could not be carried out.
+    ///
+    /// Keyed on the STATUS rather than on the finish instant [`Self::is_finished`] reads,
+    /// because what a refusal of this kind is about is the `ServiceDeploymentStatus` the
+    /// rollout REPORTS — the value a client reads and the model names its end states in. The
+    /// two agree by construction: [`finish_deployment`] is the only writer of a terminal
+    /// status and it sets `finishedAt` in the same call.
+    pub fn is_in_terminal_status(&self) -> bool {
+        TERMINAL_SERVICE_DEPLOYMENT_STATUSES.contains(&self.status.as_str())
     }
 
     /// Whether this rollout is STOPPING: a stop has been asked for and not carried out

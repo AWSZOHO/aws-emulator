@@ -664,17 +664,35 @@ async fn rollback_puts_the_service_back_on_the_previous_revision() {
 }
 
 /// One row of the no-waiting-hook table: the ARN and the hook the request names, the action
-/// it asks for, the modelled error it earns, and whether that refusal names the rollout the
-/// request carried — an ARN that names no stored rollout at all is answered with the fixed
-/// sentence for that condition, which carries none of the request's values.
+/// it asks for, and the modelled error and the whole sentence it earns.
+///
+/// WHICH sentence is decided by how far the request gets: an ARN that names no stored rollout
+/// is answered as that, a rollout in a terminal status cannot be continued at all whatever
+/// the `hookId` beside it spells, and a rollout still under way is refused for the hook the
+/// request named.
 struct RefusedRow {
     case: &'static str,
     arn: String,
     hook_id: String,
     action: Option<&'static str>,
     expected: &'static str,
-    names_the_arn: bool,
+    /// The whole sentence the row earns, and `None` for the one refusal that is about the
+    /// SERVICE rather than the rollout or the hook — a ROLLBACK with no earlier service
+    /// revision to put back, which names the rollout it could not undo.
+    message: Option<&'static str>,
 }
+
+/// `ClientException$message` for an ARN no rollout was recorded under.
+const DOES_NOT_EXIST: &str = "The service deployment does not exist.";
+
+/// `InvalidParameterException$message` for a rollout that has reached one of its end states.
+const TERMINAL_STATES: &str = "Continuing a service deployment is not allowed for service \
+                              deployment in terminal states.";
+
+/// `InvalidParameterException$message` for a `hookId` that is not the hook the rollout is
+/// waiting at.
+const HOOK_UNAVAILABLE: &str = "Provided hookId is either completed, unavailable, or not \
+                               associated with the given Resource ARN";
 
 /// Every request that names no hook waiting for an action is refused, and changes nothing.
 #[tokio::test]
@@ -727,6 +745,11 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
     )
     .await;
 
+    // The rollout that configured no hook reaches its own end on the CLOCK, so the row about
+    // it waits for that end rather than for a span: from there it stands in a terminal status
+    // and stays there, which is what its row expects.
+    poll_deployment_status(&router, &plain, "SUCCESSFUL", "no hook").await;
+
     // Each row names the ARN and the hook the request carries; see [`RefusedRow`].
     let cases: Vec<RefusedRow> = vec![
         RefusedRow {
@@ -735,7 +758,7 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
             hook_id: waiting_hook_id.clone(),
             action: None,
             expected: "ClientException",
-            names_the_arn: false,
+            message: Some(DOES_NOT_EXIST),
         },
         RefusedRow {
             case: "a rollout that configured no lifecycle hook",
@@ -743,7 +766,7 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
             hook_id: waiting_hook_id.clone(),
             action: None,
             expected: "InvalidParameterException",
-            names_the_arn: true,
+            message: Some(TERMINAL_STATES),
         },
         RefusedRow {
             case: "a hook id of another rollout",
@@ -751,7 +774,7 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
             hook_id: ended_hook_id.clone(),
             action: Some("CONTINUE"),
             expected: "InvalidParameterException",
-            names_the_arn: true,
+            message: Some(HOOK_UNAVAILABLE),
         },
         RefusedRow {
             case: "a rollout that already ended",
@@ -759,7 +782,7 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
             hook_id: ended_hook_id.clone(),
             action: Some("CONTINUE"),
             expected: "InvalidParameterException",
-            names_the_arn: true,
+            message: Some(TERMINAL_STATES),
         },
         RefusedRow {
             case: "a ROLLBACK of the first rollout of a service",
@@ -767,7 +790,7 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
             hook_id: waiting_hook_id.clone(),
             action: Some("ROLLBACK"),
             expected: "InvalidParameterException",
-            names_the_arn: true,
+            message: None,
         },
     ];
 
@@ -786,17 +809,19 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
             "case {case:?}: expected a {}, got {code} with {message:?}",
             row.expected
         );
-        if row.names_the_arn {
-            assert!(
+        // The ROLLBACK row is the one refusal that is about the SERVICE rather than about the
+        // rollout or the hook — there is no earlier service revision to put back — so it names
+        // the rollout it could not undo.
+        match row.message {
+            Some(expected) => assert_eq!(
+                message, expected,
+                "case {case:?}: expected the sentence its own condition earns, got {message:?}"
+            ),
+            None => assert!(
                 message.contains(&row.arn),
                 "case {case:?}: expected the refusal to name {}, got {message:?}",
                 row.arn
-            );
-        } else {
-            assert_eq!(
-                message, "The service deployment does not exist.",
-                "case {case:?}: expected the not-found refusal, got {message:?}"
-            );
+            ),
         }
     }
 

@@ -124,17 +124,8 @@ pub fn gateway_status_filter_message(
     }
     let of_this_surface = GATEWAY_STATUS_FILTER_SETS
         .iter()
-        .any(|published| publishes_exactly(published, accepted));
+        .any(|published| super::publishes_exactly(published, accepted));
     of_this_surface.then(|| format!("Invalid status filter value: {value}"))
-}
-
-/// Whether `accepted` is exactly the set `published` names, in whatever order the model
-/// declares them.
-fn publishes_exactly(published: &[&str], accepted: &[String]) -> bool {
-    published.len() == accepted.len()
-        && published
-            .iter()
-            .all(|value| accepted.iter().any(|named| named == value))
 }
 
 /// How many gateways this emulator holds. EMULATOR-CHOSEN, so a caller cannot grow the
@@ -378,7 +369,7 @@ pub fn gateway_enum_value_message(
     let in_a_gateway_configuration = member_path
         .split('.')
         .any(|segment| segment == GATEWAY_CONFIGURATION_VARIANT);
-    let gateway_tag_propagation = publishes_exactly(&PROPAGATE_GATEWAY_TAGS, accepted);
+    let gateway_tag_propagation = super::publishes_exactly(&PROPAGATE_GATEWAY_TAGS, accepted);
     if !in_a_gateway_configuration && !gateway_tag_propagation {
         return None;
     }

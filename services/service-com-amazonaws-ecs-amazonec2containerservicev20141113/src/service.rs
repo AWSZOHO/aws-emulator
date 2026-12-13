@@ -208,7 +208,10 @@ const CAPACITY_PROVIDER_STRATEGY_SUFFIX: &str = "capacityproviderstrategy";
 /// refusal this service derives from a request does. The GATEWAY operations word that one
 /// condition differently — the member as the model spells it with the value quoted
 /// ([`crate::state::gateway_enum_value_message`]) — so a member of that surface takes their
-/// sentence. Every other one keeps the
+/// sentence, and the daemon task-definition listing's own filters state the options each
+/// takes ([`crate::state::daemon_filter_value_message`]). A `gatewayConnectors` list
+/// longer than the one connector a service may hold states that rule in Amazon ECS's words
+/// too ([`crate::state::single_gateway_connector_message`]). Every other one keeps the
 /// framework's clause, which states the value, the position and the requirement it
 /// failed, falling back to [`INVALID_PARAMETER_MESSAGE`] when there is no clause to
 /// state.
@@ -220,6 +223,9 @@ fn refusal_message(violations: &[Violation]) -> String {
         return crate::state::INVALID_TAG_CHARACTERS_MESSAGE.to_string();
     }
     if let Some(message) = violations.iter().find_map(capacity_provider_strategy_bound) {
+        return message;
+    }
+    if let Some(message) = violations.iter().find_map(single_gateway_connector) {
         return message;
     }
     let outside_an_enum = violations.iter().find_map(|violation| match &violation.kind {
@@ -237,10 +243,28 @@ fn refusal_message(violations: &[Violation]) -> String {
         {
             return message;
         }
+        // And the daemon task-definition listing's own FILTERS state the options each takes
+        // ([`crate::state::daemon_filter_value_message`]).
+        if let Some(message) = crate::state::daemon_filter_value_message(path, accepted) {
+            return message;
+        }
         return crate::state::enum_value_message(path, accepted);
     }
     ::aws_smithy_schema_server::envelope(violations)
         .unwrap_or_else(|| INVALID_PARAMETER_MESSAGE.to_string())
+}
+
+/// The sentence a `gatewayConnectors` list longer than the one connector a service may hold
+/// earns, or `None` when `violation` is about something else.
+///
+/// The bound is a rule Amazon ECS states in its own words — "a service can have at most one
+/// gateway connector" ([`crate::state::single_gateway_connector_message`]) — so the list that
+/// crossed it does not keep the framework's generic length clause.
+fn single_gateway_connector(violation: &Violation) -> Option<String> {
+    if !matches!(violation.kind, ViolationKind::MaxLength(_)) {
+        return None;
+    }
+    crate::state::single_gateway_connector_message(&violation.path)
 }
 
 /// Whether `violation` is a gateway listing's `status` filter carrying a value its own enum

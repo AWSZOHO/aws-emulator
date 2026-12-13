@@ -1048,6 +1048,94 @@ pub fn invalid_member_value_message(member: &str) -> String {
     format!("Invalid value for {member}")
 }
 
+/// The member a daemon task-definition listing applies its revision filter through
+/// (`ListDaemonTaskDefinitions$revision`).
+const DAEMON_REVISION_FILTER_MEMBER: &str = "revision";
+
+/// The member a daemon task-definition listing applies its status filter through
+/// (`ListDaemonTaskDefinitions$status`).
+const DAEMON_STATUS_FILTER_MEMBER: &str = "status";
+
+/// The `DaemonTaskDefinitionStatusFilter` values in the order the MODEL DECLARES them
+/// (`smithy_query(query="shape",shape="DaemonTaskDefinitionStatusFilter")`), which is the
+/// order the refusal below lists them in — the generated value set
+/// ([`crate::ops::types::DAEMON_TASK_DEFINITION_STATUS_FILTER_VALUES`]) holds the same values
+/// sorted, which is not the order Amazon ECS states them in.
+const DAEMON_STATUS_FILTER_VALUES: [&str; 3] = [
+    DAEMON_TASK_DEFINITION_ACTIVE,
+    DAEMON_TASK_DEFINITION_DELETE_IN_PROGRESS,
+    DAEMON_TASK_DEFINITION_STATUS_FILTER_ALL,
+];
+
+/// `InvalidParameterException$message` for one of a daemon task-definition listing's own
+/// FILTERS carrying a value its own enum does not publish, and `None` for any other member
+/// outside an enum's set.
+///
+/// RECORDED wording of these two filters: the fixed words `Invalid <filter> provided` and the
+/// options the filter takes, stated as options rather than as a value set — in the singular
+/// for the revision filter, which publishes exactly one
+/// ([`crate::state::DAEMON_REVISION_FILTER_LAST_REGISTERED`]), and in the model's own
+/// declaration order for the status filter. Neither echoes anything the request carried. Every
+/// other member outside its enum keeps the sentence this service states for one
+/// ([`enum_value_message`]).
+pub fn daemon_filter_value_message(member_path: &str, accepted: &[String]) -> Option<String> {
+    match member_named(member_path) {
+        DAEMON_REVISION_FILTER_MEMBER
+            if publishes_exactly(&[DAEMON_REVISION_FILTER_LAST_REGISTERED], accepted) =>
+        {
+            Some(format!(
+                "Invalid {DAEMON_REVISION_FILTER_MEMBER} provided, valid option is \
+                 {DAEMON_REVISION_FILTER_LAST_REGISTERED}"
+            ))
+        }
+        DAEMON_STATUS_FILTER_MEMBER
+            if publishes_exactly(&DAEMON_STATUS_FILTER_VALUES, accepted) =>
+        {
+            // Destructured rather than indexed: the array's length is fixed here, so the
+            // sentence is built without a bound this code could cross.
+            let [leading @ .., last] = DAEMON_STATUS_FILTER_VALUES;
+            Some(format!(
+                "Invalid {DAEMON_STATUS_FILTER_MEMBER} provided, valid options are {}, or \
+                 {last}",
+                leading.join(", ")
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `accepted` is exactly the set `published` names, in whatever order the model
+/// declares them — what tells one member's enum from another's when a refusal is worded from
+/// the value set the framework reported.
+///
+/// The ONE such comparison this service makes, so two refusals keyed on a value set cannot
+/// come to read one differently — the gateway surface's own status-filter sentence reaches it
+/// here ([`crate::state::gateway_status_filter_message`]).
+pub(super) fn publishes_exactly(published: &[&str], accepted: &[String]) -> bool {
+    published.len() == accepted.len()
+        && published
+            .iter()
+            .all(|value| accepted.iter().any(|named| named == value))
+}
+
+/// The member a service's gateway connectors are submitted through
+/// (`CreateService$gatewayConnectors` and `UpdateService$gatewayConnectors`).
+const GATEWAY_CONNECTORS_MEMBER: &str = "gatewayConnectors";
+
+/// `InvalidParameterException$message` for a `gatewayConnectors` list longer than the one
+/// entry a service may hold, and `None` for a length bound crossed anywhere else.
+///
+/// `GatewayConnectorList` is "a list of gateway connectors. A service can have at most one
+/// gateway connector", and `GatewayConnector` itself documents the same rule, so the refusal
+/// states that rule in Amazon ECS's own words — all fixed text, echoing neither the list's
+/// length nor the bound's number — rather than keeping the framework's generic length clause.
+/// Shared by every operation that takes the member, so a create and an update refuse the same
+/// list alike.
+pub fn single_gateway_connector_message(member_path: &str) -> Option<String> {
+    (member_named(member_path) == GATEWAY_CONNECTORS_MEMBER)
+        .then(|| "Only one gatewayConnector is supported".to_string())
+}
+
 /// `InvalidParameterException$message` for a placement that asks for the SERVICE tag set on
 /// a task no service placed.
 ///
@@ -1718,65 +1806,63 @@ pub fn service_deployment_not_found_to_stop_message(arn: &str) -> String {
     format!("Service deployment: {arn}, not found")
 }
 
-/// The `InvalidParameterException` message for a hook action asked for where no such hook
-/// is waiting for one — the one state `ContinueServiceDeployment` acts in: "When a service
-/// deployment reaches a lifecycle stage that has a PAUSE hook configured, the deployment
-/// pauses and waits for an explicit action."
+/// The `InvalidParameterException` message for a `hookId` that is not the hook the rollout
+/// is waiting for an action at — one of its hooks that has already run, a hook of another
+/// rollout, and a value that names no hook of any rollout alike.
 ///
-/// The fixed text follows the error shape's own doc — "The specified parameter isn't valid.
-/// Review the available parameters for the API request" — naming the member that isn't
-/// (`hookId`); the hook id and the service deployment are the ones the request named.
-pub fn lifecycle_hook_not_awaiting_message(hook_id: &str, arn: &str) -> String {
-    format!(
-        "The specified hookId {hook_id} isn't valid for service deployment {arn}. Review \
-         the available parameters for the API request."
-    )
-}
+/// RECORDED wording: ONE fixed sentence covering every way the id fails to name a hook this
+/// call can act on, echoing neither the id nor the rollout the request named. Amazon ECS
+/// publishes no form a `hookId` has to take here, so a value outside the form this service
+/// MINTS one in ([`lifecycle_hook_id`]) is not reported as a syntax fault: it simply names
+/// none of the rollout's hooks, which is what this sentence says.
+pub const LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE: &str =
+    "Provided hookId is either completed, unavailable, or not associated with the given \
+     Resource ARN";
+
+/// The `InvalidParameterException` message for a `ContinueServiceDeployment` on a rollout
+/// that has already reached one of its end states.
+///
+/// `ContinueServiceDeployment` acts on a rollout that is WAITING: "When a service deployment
+/// reaches a lifecycle stage that has a PAUSE hook configured, the deployment pauses and
+/// waits for an explicit action. Use this API to either continue the deployment to the next
+/// stage or roll back to the previous service revision." A rollout in a terminal
+/// `ServiceDeploymentStatus` has nothing left to continue or to undo, so the condition is
+/// stated over the rollout's STATE rather than over any member the request carried: all
+/// fixed text, naming neither the rollout nor the hook.
+pub const SERVICE_DEPLOYMENT_TERMINAL_MESSAGE: &str =
+    "Continuing a service deployment is not allowed for service deployment in terminal \
+     states.";
+
+/// The `InvalidParameterException` message for a daemon task-definition listing whose
+/// `status` filter is `ALL` without the one `revision` filter that value may be paired with.
+///
+/// All fixed text, naming the two values the rule is about rather than echoing the request:
+/// the filters are read together, so the sentence states the pairing that is allowed.
+pub const DAEMON_TASK_DEFINITION_ALL_STATUS_MESSAGE: &str =
+    "ALL status can only be used with LAST_REGISTERED revision";
 
 /// The literal first segment of every lifecycle hook id, as the format
 /// [`LIFECYCLE_HOOK_ID_FORMAT`] spells it.
 pub(super) const LIFECYCLE_HOOK_ID_PREFIX: &str = "ecs";
 
-/// The form of a `DeploymentLifecycleHookDetail$hookId`: the literal `ecs`, the type of the
-/// hook, and the id that makes one hook of that type distinct from another, joined by
-/// hyphens. A refusal states this format rather than the value it was given.
+/// The form a `DeploymentLifecycleHookDetail$hookId` is MINTED in: the literal `ecs`, the
+/// type of the hook, and the id that makes one hook of that type distinct from another,
+/// joined by hyphens.
+///
+/// What this service hands a client back. It is not a rule a request is held to: Amazon ECS
+/// publishes no syntax requirement for `ContinueServiceDeployment$hookId`, so a value outside
+/// this form is read as naming none of the rollout's hooks
+/// ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
 pub const LIFECYCLE_HOOK_ID_FORMAT: &str = "ecs-{hookType}-{id}";
 
 /// The id of ONE lifecycle hook of `hook_type`: the [`LIFECYCLE_HOOK_ID_FORMAT`] form, whose
 /// hook-type segment is the hook's `DeploymentLifecycleHookTargetType` spelled the way an id
 /// spells it.
-///
-/// Minting and checking ([`is_lifecycle_hook_id`]) read the same format, so an id this
-/// service hands a client back is always one it accepts again.
 pub fn lifecycle_hook_id(hook_type: &str, id: &str) -> String {
     format!(
         "{LIFECYCLE_HOOK_ID_PREFIX}-{}-{id}",
         hook_type.to_ascii_lowercase()
     )
-}
-
-/// Whether `hook_id` has the [`LIFECYCLE_HOOK_ID_FORMAT`] form: the `ecs` segment, then a
-/// non-empty hook type, then the id of the hook — which Amazon ECS spells as a UUID
-/// ([`is_uuid`]), so the id segment keeps the hyphens of its own groups and is ONE value and
-/// not five.
-///
-/// A `hookId` whose id segment is not spelled that way is not an id this service could have
-/// minted, so it names no hook at all and is refused for its FORMAT — before any rollout or
-/// hook of one is looked up, which is what tells that refusal apart from the one a
-/// well-formed id that is not the waiting hook earns.
-pub fn is_lifecycle_hook_id(hook_id: &str) -> bool {
-    hook_id
-        .strip_prefix(LIFECYCLE_HOOK_ID_PREFIX)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(hook_type, id)| !hook_type.is_empty() && is_uuid(id))
-}
-
-/// The `InvalidParameterException` message for a `hookId` that is not of the form
-/// [`LIFECYCLE_HOOK_ID_FORMAT`]: the whole sentence is fixed text, stating the format the
-/// value has to take and echoing nothing the request carried.
-pub fn invalid_lifecycle_hook_id_message() -> String {
-    format!("Invalid hookId: hookId must follow the format: {LIFECYCLE_HOOK_ID_FORMAT}")
 }
 
 /// The `InvalidParameterException` message for a ROLLBACK asked for on a rollout that has
@@ -3229,6 +3315,48 @@ pub fn load_balancer_binding_port_violation(
         }
     }
     None
+}
+
+/// The refusal a `gatewayConnectors` list earns when a connector names a port the service's
+/// task definition does not publish, or `None` when every connector's `portName` is one a
+/// `portMappings` entry of that revision carries.
+///
+/// `GatewayConnector$portName` is "the name of the service port that the gateway routes
+/// ingress traffic to", and a port is named in exactly one place — `PortMapping$name` of the
+/// revision the service deploys — so a connector naming something no mapping of it carries
+/// addresses no port of the service at all. The fixed text names the member and carries the
+/// value the request sent, which is the only thing about it the caller can correct. A
+/// revision this store has not resolved (a service whose stored revision is gone) publishes
+/// no names to judge the list against, so nothing is refused for it.
+pub fn gateway_connector_port_violation(
+    definition: Option<&TaskDefinitionRecord>,
+    connectors: &[GatewayConnector],
+) -> Option<String> {
+    let definition = definition?;
+    connectors
+        .iter()
+        .map(|connector| connector.port_name.as_str())
+        .find(|port_name| !declares_port_mapping_named(definition, port_name))
+        .map(|port_name| {
+            format!("portName '{port_name}' not found in task definition portMappings")
+        })
+}
+
+/// Whether `definition` publishes a `portMappings` entry NAMED `name`, across every
+/// container it declares.
+///
+/// The NAME alone: `PortMapping$name` is "the name that you use in the
+/// `serviceConnectConfiguration` and the `vpcLatticeConfigurations` of a service", so what a
+/// configuration of the service addresses a mapping by is the name, whether the mapping
+/// publishes a single `containerPort` or a `containerPortRange`.
+fn declares_port_mapping_named(definition: &TaskDefinitionRecord, name: &str) -> bool {
+    let wanted = name.trim();
+    definition
+        .container_definitions
+        .iter()
+        .flat_map(|container| container.port_mappings.iter().flatten())
+        .filter_map(|mapping| mapping.name.as_deref())
+        .any(|declared| declared.trim() == wanted)
 }
 
 /// Whether one `portMapping` declares `port` as a container port: either as its own
