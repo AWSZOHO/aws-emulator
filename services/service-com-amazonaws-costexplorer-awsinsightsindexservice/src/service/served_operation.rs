@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! WHICH sentences follow the OPERATION a request named rather than the member the refusal
+//! is about.
+//!
+//! Almost every sentence [`super::refusal_wording`] states is keyed on the member or on the
+//! shape whose constraint a value broke, because that is what the rule belongs to. Two are
+//! not: the recommendation requests weigh their own page size and their own enum members in
+//! their own words, while another request binding a member of the SAME shape under the SAME
+//! member path is refused by the front door's generic constraint report. Neither the member
+//! path nor the shape tells those apart, so the operation decides — and the tables that say
+//! which operations state them live here, away from the rows a member or a shape decides.
+//!
+//! Only the layer that knows the operation asks them
+//! ([`super::refusal_wording::request_refusal`], reached for every modelled operation through
+//! `crate::service`'s own wrapper); the refusal seam the framework calls is handed the
+//! violations alone, and there a sentence keyed on the operation cannot be decided at all.
+
+/// The operations whose own sentence states the whole page-size range: the recommendation
+/// purchase request (`smithy_query(query="shape",
+/// shape="GetReservationPurchaseRecommendationRequest")`, whose `PageSize` targets
+/// `RecommendationsPageSize`).
+///
+/// Every other request that pages recommendations — the Savings Plans purchase
+/// recommendation, the rightsizing recommendation, and the request that LISTS recommendation
+/// generations — declares a `PageSize` targeting the SAME shape at the same member path, and
+/// a page size of its own outside the same range is reported in the framework's generic
+/// constraint report rather than in this sentence. Which is why this table is by operation.
+pub(super) const PAGE_SIZE_STATED_BY: &[&str] = &["GetReservationPurchaseRecommendation"];
+
+/// The operations whose own sentence names an enum member and lists the values that member
+/// supports (`super::refusal_wording`'s `SERVICE_LISTED_ENUMS`).
+///
+/// The recommendation purchase request weighs those members itself; the Savings Plans
+/// purchase recommendation binds members of the same enum shapes under the same member paths
+/// and is refused for them by the front door, whose report states the value set rather than
+/// the member's supported values.
+pub(super) const ENUM_MEMBERS_STATED_BY: &[&str] = &["GetReservationPurchaseRecommendation"];

@@ -9,9 +9,7 @@
 //!
 //! * the GENERIC constraint report the framework renders ("1 validation error detected:
 //!   Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>"),
-//!   which is what the service answers for nearly every member — with the value set of an
-//!   enum stated in the order the service itself reports that enum in, which need not be
-//!   the model's declaration order;
+//!   which is what the service answers for nearly every member;
 //! * the service's OWN sentence, for the few members whose rule it explains in its own
 //!   words. Such a sentence carries no member path and no constraint vocabulary; it names
 //!   the member, the accepted format or the admissible values when the service's text does.
@@ -31,17 +29,34 @@
 //! and the grouping and the aggregate wrapper are the TREE's
 //! (`service_common::validation_message`) rather than this crate's. [`service_refusal`] is
 //! the same wording for a refusal that reaches the centralized walk with the violations
-//! alone, which can state neither of those two.
+//! alone, which can state neither of those two — nor the two sentences a served OPERATION
+//! decides (`super::served_operation`).
+//!
+//! Two more things about that report are the service's rather than the framework's, and both
+//! are ORDERS rather than words:
+//!
+//! * INSIDE one clause, an enumerated type's value set is listed from the front door's own
+//!   table of the admissible values rather than from the type's declaration
+//!   ([`service_value_set`]), so the order is computed from the values and belongs to the
+//!   type;
+//! * ACROSS the clauses of one member, the expression that value had to match is stated
+//!   before the bounds on it, the members themselves staying where the validating walk
+//!   found them ([`in_pattern_first_order`]).
+//!
+//! Each clause itself — the envelope, the member path, the requirement and the value — stays
+//! the framework's, so neither order can reword a constraint.
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{envelope, Violation, ViolationKind};
 use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{
-    aws_validation_refusal_over_elements_quoting, quoting_the_submitted_collection,
+    aws_validation_refusal_over_elements_quoting, in_hashed_enum_order, in_pattern_first_order,
+    quoting_the_submitted_collection,
 };
 use smithy_server_runtime::{Refusal, Refused};
 use std::collections::HashMap;
 
+use super::served_operation::{ENUM_MEMBERS_STATED_BY, PAGE_SIZE_STATED_BY};
 use crate::ops::get_dimension_values::{ADMISSIBLE_CONTEXTS, CONTEXT_REJECTION_MESSAGE};
 use crate::ops::types::{
     ACCOUNT_SCOPE_VALUES, GROUP_DEFINITION_TYPE_VALUES, LOOKBACK_PERIOD_IN_DAYS_VALUES,
@@ -84,29 +99,13 @@ pub fn missing_time_period_end_refusal(role: &str) -> String {
 /// `RecommendationsPageSize`'s modelled `@range` (`smithy_query(query="shape",
 /// shape="RecommendationsPageSize")`), as the bounds a violation reports them in.
 ///
-/// The recommendation requests' `PageSize` members target that shape, and the service
-/// states the WHOLE range for a value outside either bound, so the sentence needs both
-/// while a violation carries only the bound that failed.
+/// The recommendation requests' `PageSize` members target that shape, and the operation that
+/// weighs its own page size states the WHOLE range, so the sentence needs both bounds while
+/// a violation carries only the bound that failed.
 const RECOMMENDATIONS_PAGE_SIZE_RANGE: (&str, &str) = ("0", "6000");
 
 /// The validation path of the recommendation requests' `PageSize` member.
 const PAGE_SIZE_PATH: &str = "pageSize";
-
-/// The operations whose own sentence states the whole page-size range: the requests that GET
-/// a page of recommendations (`smithy_query(query="digest")` — each declares a `PageSize`
-/// targeting `RecommendationsPageSize`).
-///
-/// This is the one row of [`service_sentence`] that is keyed on the OPERATION rather than on
-/// the member or the shape, because neither tells the two apart: the request that LISTS
-/// recommendation generations declares a `PageSize` targeting the SAME shape at the same
-/// member path, and its page size outside the same range is reported in the framework's
-/// generic constraint report rather than in this sentence. So an operation reaching this
-/// table is asked by name, and one whose page size is not stated here keeps that report.
-const PAGE_SIZE_STATED_BY: &[&str] = &[
-    "GetReservationPurchaseRecommendation",
-    "GetSavingsPlansPurchaseRecommendation",
-    "GetRightsizingRecommendation",
-];
 
 /// What Cost Explorer answers a group definition whose `Type` is outside the modelled
 /// `GroupDefinitionType` enum.
@@ -152,27 +151,17 @@ pub const BILLING_VIEW_ARN_REFUSAL: &str = "Billing View Arn type not supported 
 const BILLING_VIEW_ARN_PATTERN: &str =
     r"^arn:aws[a-z-]*:(billing)::[0-9]{12}:billingview/[-a-zA-Z0-9/:_+=.-@]{1,43}$";
 
-/// The `Granularity` value set in the order the SERVICE states it, which is not the order
-/// the model declares (`smithy_query(query="shape", shape="Granularity")` reports DAILY,
-/// MONTHLY, HOURLY).
+/// The enum shapes whose refusal an operation that weighs its own members words as "Invalid
+/// <Member>. Supported value(s): …" — the recommendation purchase request's own enum members
+/// (`smithy_query(query="shape", shape="GetReservationPurchaseRecommendationRequest")`:
+/// `AccountScope`, `LookbackPeriodInDays`, `TermInYears`, `PaymentOption`, and the
+/// `OfferingClass` of its `ServiceSpecification`).
 ///
-/// The service reports this enum's values in its own order inside the generic constraint
-/// report, so the report is re-rendered with this order rather than the model's. The set is
-/// identical to the modelled one — only the order differs — which is what
-/// [`same_values`] checks before restating a violation.
-const GRANULARITY_SERVICE_VALUE_SET: &[&str] = &["MONTHLY", "HOURLY", "DAILY"];
-
-/// The enum shapes whose refusal Cost Explorer words as "Invalid <Member>. Supported
-/// value(s): …" — the recommendation requests' own enum members (`smithy_query(
-/// query="shape", shape="GetReservationPurchaseRecommendationRequest")`: `AccountScope`,
-/// `LookbackPeriodInDays`, `TermInYears`, `PaymentOption`, and the `OfferingClass` of its
-/// `ServiceSpecification`).
-///
-/// Each row is the modelled value set of one such shape, matched as a SET so the row is
-/// tied to the shape and not to a member name; the sentence itself is built from the
-/// member's own name and the value set the member was checked against. Enums NOT listed
-/// here — `Granularity`, `Dimension`, `Metric`, the anomaly and cost category enums — keep
-/// the framework's generic constraint report, which is what the service answers for them.
+/// Each row is the modelled value set of one such shape, matched as a SET so a row is tied
+/// to the shape rather than to a member name; the sentence itself is built from the member's
+/// own name and the value set the member was checked against. WHICH operations state it is
+/// [`ENUM_MEMBERS_STATED_BY`]'s, asked by whoever knows the operation ([`request_refusal`]);
+/// every other enum of the model keeps the front door's generic constraint report.
 const SERVICE_LISTED_ENUMS: &[&[&str]] = &[
     ACCOUNT_SCOPE_VALUES,
     LOOKBACK_PERIOD_IN_DAYS_VALUES,
@@ -184,19 +173,36 @@ const SERVICE_LISTED_ENUMS: &[&[&str]] = &[
 /// How this service words the refusal the framework described as `violations`, or `None` to
 /// keep the framework's own wording.
 ///
-/// A member the service explains in its own words answers that sentence alone; otherwise
-/// the generic report serves, re-rendered when one of its value sets is stated in an order
-/// of the service's own.
+/// A member the service words itself answers that sentence alone; otherwise the front door's
+/// generic report serves, with each enum's value set listed in the order this service lists
+/// that enum ([`service_value_set`]) and the clauses of one member in the order this service
+/// states them ([`in_pattern_first_order`]: the expression a value had to match before the
+/// bounds on it, the members themselves left where the validating walk found them).
 pub fn service_refusal(violations: &[Violation]) -> Option<Refused> {
     if let Some(message) = violations.iter().find_map(service_sentence) {
         return Some(refused(message));
     }
-    let restated: Vec<Violation> = violations.iter().map(service_value_set).collect();
+    let restated = in_this_services_order(violations);
     if restated.as_slice() == violations {
-        // Nothing to restate: the framework's own report is what the service answers.
+        // Nothing to restate and nothing to reorder: the framework's own report is what the
+        // service answers.
         return None;
     }
     envelope(&restated).map(refused)
+}
+
+/// `violations` as this service states them: each enum's value set in the order this service
+/// lists that enum, and the clauses of one member with the expression its value had to match
+/// before the bounds on it.
+///
+/// The ONE place both orders are applied, so a refusal that reaches the centralized walk and
+/// one worded with the request in hand ([`request_refusal`]) cannot state the same clauses
+/// in two different orders.
+fn in_this_services_order(violations: &[Violation]) -> Vec<Violation> {
+    in_pattern_first_order(violations)
+        .into_iter()
+        .map(service_value_set)
+        .collect()
 }
 
 /// The caller-visible answer for a message this service chose.
@@ -207,13 +213,15 @@ fn refused(message: String) -> Refused {
     }
 }
 
-/// The sentence Cost Explorer words `violation` with itself, or `None` when the member
-/// keeps the framework's generic constraint report.
+/// The sentence Cost Explorer words `violation` with itself, or `None` when the member keeps
+/// the front door's generic constraint report.
 ///
 /// ONE ROW PER MEMBER (or per constraint, where the rule belongs to the shape rather than
 /// to a position in one request). Every row is tied to the model — to the constraint the
 /// value was checked against, not just to a name — so a same-named member of an unrelated
-/// shape added later does not silently inherit a sentence written for this one.
+/// shape added later does not silently inherit a sentence written for this one. Two rows are
+/// an operation's rather than a member's or a shape's, and WHICH operations state them is
+/// `super::served_operation`'s, asked by whoever knows the operation ([`request_refusal`]).
 fn service_sentence(violation: &Violation) -> Option<String> {
     let path = violation.path.as_str();
     match &violation.kind {
@@ -227,14 +235,12 @@ fn service_sentence(violation: &Violation) -> Option<String> {
         {
             Some(CONTEXT_REJECTION_MESSAGE.to_string())
         }
-        // `GetReservationPurchaseRecommendationRequest`'s own enum members: the service
-        // names the member and lists the values it supports, in the order the value set
-        // arrives in.
-        ViolationKind::EnumValue(checked)
-            if SERVICE_LISTED_ENUMS
-                .iter()
-                .any(|modelled| same_values(modelled, checked)) =>
-        {
+        // The enum members an operation of its own weighs: it names the member and lists
+        // the values it supports, in the order the value set arrives in. WHICH operations
+        // state it is [`ENUM_MEMBERS_STATED_BY`]'s, asked by whoever knows the operation
+        // ([`request_refusal`]); a caller that does not know it keeps this sentence, which
+        // is what the member alone can say.
+        ViolationKind::EnumValue(checked) if service_listed_enum(violation) => {
             Some(unsupported_value_refusal(path, checked))
         }
         // A group definition's `Type`, wherever in a request's `GroupBy` list it sits.
@@ -252,11 +258,11 @@ fn service_sentence(violation: &Violation) -> Option<String> {
         ViolationKind::MissingRequiredMember => {
             time_period_role(path).map(missing_time_period_end_refusal)
         }
-        // A recommendation request's page size: the service states the whole range it
-        // accepts, whichever of the two bounds the value fell outside. WHICH operations
-        // state it is [`PAGE_SIZE_STATED_BY`]'s, asked by whoever knows the operation
-        // ([`request_refusal`]); a caller that does not know it keeps this sentence, which
-        // is what the member alone can say.
+        // A recommendation request's page size outside the range it publishes: the operation
+        // that weighs its own page size states the whole range, whichever of the two bounds
+        // the value fell outside. WHICH operations state it is [`PAGE_SIZE_STATED_BY`]'s,
+        // asked by whoever knows the operation ([`request_refusal`]); a caller that does not
+        // know it keeps this sentence, which is what the member alone can say.
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
             if recommendations_page_size(violation) =>
         {
@@ -290,8 +296,8 @@ fn service_sentence(violation: &Violation) -> Option<String> {
 const CONTEXT_PATH: &str = "context";
 
 /// Whether `violation` is a `PageSize` outside the range `RecommendationsPageSize` declares
-/// — the one refusal whose sentence follows the OPERATION the request named rather than the
-/// member it is about (see [`PAGE_SIZE_STATED_BY`]).
+/// — one of the two refusals whose sentence follows the OPERATION the request named rather
+/// than the member it is about (see `super::served_operation`'s [`PAGE_SIZE_STATED_BY`]).
 fn recommendations_page_size(violation: &Violation) -> bool {
     if violation.path != PAGE_SIZE_PATH {
         return false;
@@ -304,27 +310,32 @@ fn recommendations_page_size(violation: &Violation) -> bool {
     }
 }
 
-/// `violation` with each value set stated in the order the SERVICE reports it, for an enum
-/// shape whose order the service does not take from the model; unchanged for every other
-/// violation.
+/// Whether `violation` is a value outside one of the enum shapes an operation of its own
+/// lists the supported values of ([`SERVICE_LISTED_ENUMS`]) — the other refusal whose
+/// sentence follows the operation (`super::served_operation`'s [`ENUM_MEMBERS_STATED_BY`]).
+fn service_listed_enum(violation: &Violation) -> bool {
+    let ViolationKind::EnumValue(checked) = &violation.kind else {
+        return false;
+    };
+    SERVICE_LISTED_ENUMS
+        .iter()
+        .any(|modelled| same_values(modelled, checked))
+}
+
+/// `violation` with an enumerated type's value set stated in the order the SERVICE lists
+/// that type's values; unchanged for every other violation.
 ///
-/// Keyed on the value SET rather than on a member path, because the order belongs to the
-/// enum shape: every member targeting it is reported the same way.
+/// The front door holds the values a member admits in a table keyed on each value's own
+/// text and lists them by walking that table — ascending bucket, a bucket holding two
+/// values read from the head each was pushed onto — rather than by walking the type's
+/// declaration. So the order belongs to the enumerated TYPE and is computed from its values:
+/// every member targeting one type, in any operation and at any depth, is stated alike, and
+/// a type the model gains needs no row here. The derivation is the fleet's one home for it
+/// ([`in_hashed_enum_order`]), shared with every other service whose refusals list a value
+/// set that way, and it only re-orders what goes into the clause — the member path, the
+/// echoed value and the requirement's wording stay the framework's.
 fn service_value_set(violation: &Violation) -> Violation {
-    match &violation.kind {
-        ViolationKind::EnumValue(checked) if same_values(GRANULARITY_SERVICE_VALUE_SET, checked) => {
-            Violation {
-                kind: ViolationKind::EnumValue(
-                    GRANULARITY_SERVICE_VALUE_SET
-                        .iter()
-                        .map(|value| (*value).to_string())
-                        .collect(),
-                ),
-                ..violation.clone()
-            }
-        }
-        _ => violation.clone(),
-    }
+    in_hashed_enum_order(violation)
 }
 
 /// The sentence that names a member and the values it supports, built from the member's
@@ -409,12 +420,14 @@ fn same_values(expected: &[&str], checked: &[String]) -> bool {
 ///   count, which is not a value any caller sent.
 ///
 /// `operation` is the operation the request named, which this path knows and
-/// [`service_refusal`] does not: it decides the one sentence that follows the operation
-/// rather than the member ([`PAGE_SIZE_STATED_BY`]).
+/// [`service_refusal`] does not: it decides the two sentences that follow the operation
+/// rather than the member (`super::served_operation`'s [`PAGE_SIZE_STATED_BY`] and
+/// [`ENUM_MEMBERS_STATED_BY`]).
 ///
 /// Every other clause, the member paths, the requirements and the envelope stay the
-/// framework's, and a member this service words itself still answers that sentence alone.
-/// `None` when the request breaks no modelled constraint.
+/// framework's, the clauses are stated in this service's own order
+/// ([`in_this_services_order`]'s two halves), and a member this service words itself still
+/// answers that sentence alone. `None` when the request breaks no modelled constraint.
 pub fn request_refusal(
     echoed: Vec<(Violation, SubmittedEcho)>,
     lists: &HashMap<String, String>,
@@ -424,16 +437,14 @@ pub fn request_refusal(
     if echoed.is_empty() {
         return None;
     }
-    let stated: Vec<Violation> = echoed
-        .into_iter()
-        .map(|(violation, echo)| {
-            quoting_the_submitted_collection(service_value_set(&violation), echo)
-        })
-        .collect();
-    let sentence = stated.iter().find_map(|violation| {
-        // The page-size sentence belongs to the operations that state it; for every other
-        // operation that member's refusal is the framework's own report.
+    let sentence = echoed.iter().find_map(|(violation, _)| {
+        // The two sentences an operation of its own states belong to the operations that
+        // state them; for every other operation those members' refusals are the framework's
+        // own report.
         if recommendations_page_size(violation) && !PAGE_SIZE_STATED_BY.contains(&operation) {
+            return None;
+        }
+        if service_listed_enum(violation) && !ENUM_MEMBERS_STATED_BY.contains(&operation) {
             return None;
         }
         service_sentence(violation)
@@ -441,8 +452,19 @@ pub fn request_refusal(
     if let Some(message) = sentence {
         return Some(refused(message));
     }
+    // Asked AFTER the sentences above, which an operation states over the values the member
+    // admits as the MODEL declares them: the order below is the front door's own listing of
+    // that set, and the two layers do not share it.
+    let stated: Vec<Violation> = echoed
+        .into_iter()
+        .map(|(violation, echo)| {
+            quoting_the_submitted_collection(service_value_set(&violation), echo)
+        })
+        .collect();
     aws_validation_refusal_over_elements_quoting(
-        &Refusal::Invalid(stated),
+        // The clauses in the order this service states them, which is the same order
+        // [`service_refusal`] states them in.
+        &Refusal::Invalid(in_pattern_first_order(&stated).into_iter().cloned().collect()),
         &[input_schema],
         // Cost Explorer quotes a `@pattern` requirement as the MODEL writes it, anchors
         // included: the expression its recorded refusals advertise is the whole-value match
@@ -512,12 +534,13 @@ mod tests {
         }
     }
 
-    /// RULE: a member Cost Explorer words itself is answered with that service sentence —
-    /// which carries no constraint vocabulary and no member path — and nothing else.
+    /// RULE: a member Cost Explorer words itself through a sentence belonging to the SHAPE
+    /// the value broke is answered with that sentence — which carries no constraint
+    /// vocabulary and no member path — whichever operation was addressed.
     ///
-    /// The table spans every such member: a narrowed enum, an enum the service lists itself,
-    /// an absent required list, the tag character set (reached through a key, a value and a
-    /// list element, which is what proves the row is tied to the shape rather than to one
+    /// The table spans every such member: a narrowed enum, a group definition's type, an
+    /// absent required list, the tag character set (reached through a key, a value and a list
+    /// element, which is what proves the row is tied to the shape rather than to one
     /// position), and each member of a time period (through the period of an operation the
     /// issue did not cite as well).
     #[test]
@@ -527,21 +550,6 @@ mod tests {
                 "a context narrowed by its operation",
                 violation("context", ViolationKind::EnumValue(context_enum())),
                 CONTEXT_REJECTION_MESSAGE.to_string(),
-            ),
-            (
-                "a lookback period outside the enum",
-                violation(
-                    "lookbackPeriodInDays",
-                    ViolationKind::EnumValue(lookback_period_enum()),
-                ),
-                "Invalid LookbackPeriodInDays. Supported value(s): SEVEN_DAYS, THIRTY_DAYS, \
-                 SIXTY_DAYS"
-                    .to_string(),
-            ),
-            (
-                "a term in years outside the enum, on another recommendation member",
-                violation("termInYears", ViolationKind::EnumValue(term_in_years_enum())),
-                "Invalid TermInYears. Supported value(s): ONE_YEAR, THREE_YEARS".to_string(),
             ),
             (
                 "a group definition type outside the enum",
@@ -578,16 +586,6 @@ mod tests {
                     ViolationKind::Pattern(BILLING_VIEW_ARN_PATTERN.to_string()),
                 ),
                 BILLING_VIEW_ARN_REFUSAL.to_string(),
-            ),
-            (
-                "a page size below the modelled range",
-                violation("pageSize", ViolationKind::MinValue("0".to_string())),
-                "PageSize should be between 0 and 6000 inclusive".to_string(),
-            ),
-            (
-                "a page size above the modelled range",
-                violation("pageSize", ViolationKind::MaxValue("6000".to_string())),
-                "PageSize should be between 0 and 6000 inclusive".to_string(),
             ),
             (
                 "a tag key outside the admissible character set",
@@ -661,39 +659,348 @@ mod tests {
         }
     }
 
-    /// RULE: an enum the service states in an order of its own keeps the generic constraint
-    /// report, with the value set re-stated in that order — the rejected value and the
-    /// member path stay as the framework reported them.
+    /// RULE: a sentence that follows the OPERATION (`super::served_operation`) is what the
+    /// member alone can say where the operation is not known — a refusal reaching the
+    /// centralized walk with the violations alone.
+    ///
+    /// The table spans the members an operation of its own weighs: four of its enum members,
+    /// one of them nested inside a structure, and both ends of its page-size range. WHICH
+    /// operations state them is exercised end to end, where the operation is known.
     #[test]
-    fn an_enum_the_service_orders_itself_keeps_the_generic_report() {
-        let reported = violation("granularity", ViolationKind::EnumValue(granularity_enum()));
-        let refused = service_refusal(std::slice::from_ref(&reported))
-            .expect("case \"granularity\": expected the value set to be restated");
-        assert_eq!(
-            (refused.code.as_str(), refused.message.as_str()),
+    fn a_sentence_the_operation_decides_is_what_the_member_alone_can_say() {
+        let cases = [
             (
-                VALIDATION_EXCEPTION,
-                "1 validation error detected: Value 'whatever the caller sent' at \
-                 'granularity' failed to satisfy constraint: Member must satisfy enum value \
-                 set: [MONTHLY, HOURLY, DAILY]"
+                "a lookback period outside the enum",
+                violation(
+                    "lookbackPeriodInDays",
+                    ViolationKind::EnumValue(lookback_period_enum()),
+                ),
+                "Invalid LookbackPeriodInDays. Supported value(s): SEVEN_DAYS, THIRTY_DAYS, \
+                 SIXTY_DAYS"
+                    .to_string(),
             ),
-            "case \"granularity\": got {refused:?}"
-        );
+            (
+                "a term in years outside the enum",
+                violation("termInYears", ViolationKind::EnumValue(term_in_years_enum())),
+                "Invalid TermInYears. Supported value(s): ONE_YEAR, THREE_YEARS".to_string(),
+            ),
+            (
+                "an account scope outside the enum",
+                violation(
+                    "accountScope",
+                    ViolationKind::EnumValue(owned(ACCOUNT_SCOPE_VALUES)),
+                ),
+                format!(
+                    "Invalid AccountScope. Supported value(s): {}",
+                    ACCOUNT_SCOPE_VALUES.join(", ")
+                ),
+            ),
+            (
+                "an offering class outside the enum, nested in a service specification",
+                violation(
+                    "serviceSpecification.offeringClass",
+                    ViolationKind::EnumValue(owned(OFFERING_CLASS_VALUES)),
+                ),
+                format!(
+                    "Invalid OfferingClass. Supported value(s): {}",
+                    OFFERING_CLASS_VALUES.join(", ")
+                ),
+            ),
+            (
+                "a page size outside the published range",
+                violation("pageSize", ViolationKind::MaxValue("6000".to_string())),
+                "PageSize should be between 0 and 6000 inclusive".to_string(),
+            ),
+            (
+                "a page size under the published range",
+                violation("pageSize", ViolationKind::MinValue("0".to_string())),
+                "PageSize should be between 0 and 6000 inclusive".to_string(),
+            ),
+        ];
+
+        for (label, violation, own) in cases {
+            let refused = service_refusal(std::slice::from_ref(&violation))
+                .unwrap_or_else(|| panic!("case {label:?}: expected the member's own sentence"));
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (VALIDATION_EXCEPTION, own.as_str()),
+                "case {label:?}: got {refused:?}"
+            );
+        }
     }
 
-    /// The restated value set holds exactly the modelled values: the service's order is an
-    /// order OF the modelled set, never a different set.
+    /// One row per enumerated type a refusal of this service is seen listing: the type, the
+    /// values in the order the MODEL declares them (`smithy_query(query="shape",
+    /// shape="<the type>")`), and the values in the order the SERVICE lists them.
+    ///
+    /// The rows span the class along the value COUNT (two, three and four values), along how
+    /// far the stated order moves (a swap, a rotation, a full reshuffle) and along the shape
+    /// of a value's text (one word, several words, a trailing abbreviation). `Granularity`
+    /// is the type none of the refusals behind this table's other rows covers, so no row is
+    /// a transcript of the others.
+    const STATED_VALUE_SETS: &[(&str, &[&str], &[&str])] = &[
+        (
+            "Granularity",
+            &["DAILY", "MONTHLY", "HOURLY"],
+            &["MONTHLY", "HOURLY", "DAILY"],
+        ),
+        (
+            "AnalysisType",
+            &["MAX_SAVINGS", "CUSTOM_COMMITMENT", "TARGET_AVERAGE_COVERAGE"],
+            &["CUSTOM_COMMITMENT", "TARGET_AVERAGE_COVERAGE", "MAX_SAVINGS"],
+        ),
+        (
+            "AnomalyFeedbackType",
+            &["YES", "NO", "PLANNED_ACTIVITY"],
+            &["NO", "YES", "PLANNED_ACTIVITY"],
+        ),
+        (
+            "ApproximationDimension",
+            &["SERVICE", "RESOURCE"],
+            &["RESOURCE", "SERVICE"],
+        ),
+        (
+            "SupportedSavingsPlansType",
+            &[
+                "COMPUTE_SP",
+                "EC2_INSTANCE_SP",
+                "SAGEMAKER_SP",
+                "DATABASE_SP",
+            ],
+            &[
+                "DATABASE_SP",
+                "SAGEMAKER_SP",
+                "COMPUTE_SP",
+                "EC2_INSTANCE_SP",
+            ],
+        ),
+        (
+            "RecommendationTarget",
+            &["SAME_INSTANCE_FAMILY", "CROSS_INSTANCE_FAMILY"],
+            &["CROSS_INSTANCE_FAMILY", "SAME_INSTANCE_FAMILY"],
+        ),
+    ];
+
+    /// The generic constraint report over one violation, as the framework renders it.
+    fn generic_report(path: &str, requirement: &str) -> String {
+        format!(
+            "1 validation error detected: Value 'whatever the caller sent' at '{path}' failed \
+             to satisfy constraint: {requirement}"
+        )
+    }
+
+    /// RULE: a value outside an enumerated type keeps the generic constraint report, with
+    /// that type's value set listed in the order the SERVICE lists it — the rejected value
+    /// and the member path staying as the framework reported them.
     #[test]
-    fn the_service_value_set_order_is_a_reordering_of_the_modelled_set() {
-        assert!(
-            same_values(
-                crate::ops::types::GRANULARITY_VALUES,
-                &owned(GRANULARITY_SERVICE_VALUE_SET)
+    fn an_enum_value_set_is_listed_in_the_order_the_service_lists_it() {
+        for (enumerated, modelled, stated) in STATED_VALUE_SETS {
+            let reported = violation("someMember", ViolationKind::EnumValue(owned(modelled)));
+            let refused = service_refusal(std::slice::from_ref(&reported)).unwrap_or_else(|| {
+                panic!("case {enumerated:?}: expected the value set to be listed by the service")
+            });
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (
+                    VALIDATION_EXCEPTION,
+                    generic_report(
+                        "someMember",
+                        &format!("Member must satisfy enum value set: [{}]", stated.join(", "))
+                    )
+                    .as_str()
+                ),
+                "case {enumerated:?}: got {refused:?}"
+            );
+        }
+    }
+
+    /// The order belongs to the enumerated TYPE: the same values reported in another order —
+    /// the one the crate's generated value lists carry, which is alphabetical and not the
+    /// model's — are listed exactly the same way, and so is a member at any depth.
+    #[test]
+    fn the_listed_order_follows_the_values_and_not_how_they_were_reported() {
+        for (enumerated, modelled, stated) in STATED_VALUE_SETS {
+            let mut otherwise = owned(modelled);
+            otherwise.sort();
+            let reported = violation(
+                "configuration.1.member.someMember",
+                ViolationKind::EnumValue(otherwise),
+            );
+            // A set already reported in the order this service lists it needs no restating,
+            // and the framework's own report is then what the caller sees.
+            let message = service_refusal(std::slice::from_ref(&reported)).map_or_else(
+                || {
+                    envelope(std::slice::from_ref(&reported))
+                        .expect("one violation renders an envelope")
+                },
+                |refused| refused.message,
+            );
+            assert_eq!(
+                message,
+                generic_report(
+                    "configuration.1.member.someMember",
+                    &format!("Member must satisfy enum value set: [{}]", stated.join(", "))
+                ),
+                "case {enumerated:?}: a reported order must not change the listed one, got \
+                 {message:?}"
+            );
+        }
+    }
+
+    /// Every enumerated type of this model, from the crate's generated value lists
+    /// (`crate::ops::types`), including the two largest ones no row above pins an order of.
+    const MODELLED_VALUE_SETS: &[(&str, &[&str])] = &[
+        ("Granularity", crate::ops::types::GRANULARITY_VALUES),
+        ("AnalysisType", crate::ops::types::ANALYSIS_TYPE_VALUES),
+        (
+            "AnomalyFeedbackType",
+            crate::ops::types::ANOMALY_FEEDBACK_TYPE_VALUES,
+        ),
+        (
+            "ApproximationDimension",
+            crate::ops::types::APPROXIMATION_DIMENSION_VALUES,
+        ),
+        (
+            "SupportedSavingsPlansType",
+            crate::ops::types::SUPPORTED_SAVINGS_PLANS_TYPE_VALUES,
+        ),
+        (
+            "RecommendationTarget",
+            crate::ops::types::RECOMMENDATION_TARGET_VALUES,
+        ),
+        ("Dimension", crate::ops::types::DIMENSION_VALUES),
+        ("MatchOption", crate::ops::types::MATCH_OPTION_VALUES),
+    ];
+
+    /// The listed set is an ORDER OF the modelled set, never a different set: the values a
+    /// member admits are the model's, whatever order they are listed in. Checked for every
+    /// enumerated type the crate carries a value list for, so a type no recording pins an
+    /// order of is still only re-ordered.
+    #[test]
+    fn the_listed_value_set_holds_exactly_the_modelled_values() {
+        for (enumerated, modelled) in MODELLED_VALUE_SETS {
+            let reported = violation("someMember", ViolationKind::EnumValue(owned(modelled)));
+            let listed = match service_value_set(&reported).kind {
+                ViolationKind::EnumValue(listed) => listed,
+                other => panic!("case {enumerated:?}: expected an enum violation, got {other:?}"),
+            };
+            assert!(
+                same_values(modelled, &listed) && listed.len() == modelled.len(),
+                "case {enumerated:?}: the listed set {listed:?} must hold exactly the modelled \
+                 values {modelled:?}"
+            );
+        }
+    }
+
+    /// The `@pattern` of `ZonedDateTime`, the shape `ListCostCategoryDefinitions`'
+    /// `EffectiveOn` targets (`smithy_query(query="shape", shape="ZonedDateTime")`, which
+    /// also declares `@length(min: 20, max: 25)`).
+    const ZONED_DATE_TIME_PATTERN: &str =
+        r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(([+-]\d\d:\d\d)|Z)$";
+
+    /// The `@pattern` of `RecommendationDetailId` (`smithy_query(query="shape",
+    /// shape="RecommendationDetailId")`, which also declares `@length(min: 36, max: 36)`).
+    const RECOMMENDATION_DETAIL_ID_PATTERN: &str =
+        r"^[\S\s]{8}-[\S\s]{4}-[\S\s]{4}-[\S\s]{4}-[\S\s]{12}$";
+
+    /// RULE: where one member broke SEVERAL requirements, the expression that member's value
+    /// had to match is stated before the bounds on it — the validating walk reports the bound
+    /// first — and the members themselves stay in the order the walk found them.
+    ///
+    /// The table spans the class along the other requirement (a length floor, a length
+    /// ceiling, a value set), along the member (two shapes declaring an expression and a
+    /// bound, one of them nested) and along how many members a refusal names.
+    #[test]
+    fn a_members_expression_is_stated_before_the_bounds_on_it() {
+        let cases = [
+            (
+                "a timestamp under its length floor and outside its expression",
+                vec![
+                    violation("effectiveOn", ViolationKind::MinLength(20)),
+                    violation(
+                        "effectiveOn",
+                        ViolationKind::Pattern(ZONED_DATE_TIME_PATTERN.to_string()),
+                    ),
+                ],
+                vec![
+                    violation(
+                        "effectiveOn",
+                        ViolationKind::Pattern(ZONED_DATE_TIME_PATTERN.to_string()),
+                    ),
+                    violation("effectiveOn", ViolationKind::MinLength(20)),
+                ],
             ),
-            "the stated granularity value set {GRANULARITY_SERVICE_VALUE_SET:?} must hold \
-             exactly the modelled values {:?}",
-            crate::ops::types::GRANULARITY_VALUES
-        );
+            (
+                "an id under its fixed length and outside its expression",
+                vec![
+                    violation("recommendationDetailId", ViolationKind::MinLength(36)),
+                    violation(
+                        "recommendationDetailId",
+                        ViolationKind::Pattern(RECOMMENDATION_DETAIL_ID_PATTERN.to_string()),
+                    ),
+                ],
+                vec![
+                    violation(
+                        "recommendationDetailId",
+                        ViolationKind::Pattern(RECOMMENDATION_DETAIL_ID_PATTERN.to_string()),
+                    ),
+                    violation("recommendationDetailId", ViolationKind::MinLength(36)),
+                ],
+            ),
+            (
+                "a nested member over its length ceiling and outside its expression",
+                vec![
+                    violation(
+                        "costCategory.rules.1.member.value",
+                        ViolationKind::MaxLength(25),
+                    ),
+                    violation(
+                        "costCategory.rules.1.member.value",
+                        ViolationKind::Pattern(ZONED_DATE_TIME_PATTERN.to_string()),
+                    ),
+                ],
+                vec![
+                    violation(
+                        "costCategory.rules.1.member.value",
+                        ViolationKind::Pattern(ZONED_DATE_TIME_PATTERN.to_string()),
+                    ),
+                    violation(
+                        "costCategory.rules.1.member.value",
+                        ViolationKind::MaxLength(25),
+                    ),
+                ],
+            ),
+            (
+                "two members, one of them breaking its expression as well as a bound",
+                vec![
+                    violation("nextToken", ViolationKind::MaxLength(8192)),
+                    violation("effectiveOn", ViolationKind::MinLength(20)),
+                    violation(
+                        "effectiveOn",
+                        ViolationKind::Pattern(ZONED_DATE_TIME_PATTERN.to_string()),
+                    ),
+                ],
+                vec![
+                    violation("nextToken", ViolationKind::MaxLength(8192)),
+                    violation(
+                        "effectiveOn",
+                        ViolationKind::Pattern(ZONED_DATE_TIME_PATTERN.to_string()),
+                    ),
+                    violation("effectiveOn", ViolationKind::MinLength(20)),
+                ],
+            ),
+        ];
+
+        for (label, walked, stated) in cases {
+            let refused = service_refusal(&walked)
+                .unwrap_or_else(|| panic!("case {label:?}: expected the clauses to be reordered"));
+            let expected = envelope(&stated).expect("the clauses render an envelope");
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (VALIDATION_EXCEPTION, expected.as_str()),
+                "case {label:?}: got {refused:?}"
+            );
+        }
     }
 
     /// Everything else keeps the framework's generic report untouched — including a
@@ -703,51 +1010,12 @@ mod tests {
     fn every_other_violation_keeps_the_generic_report() {
         let cases = [
             (
-                "a context member of an unrelated enum",
-                violation(
-                    "context",
-                    ViolationKind::EnumValue(owned(&["ALPHA", "BETA", "GAMMA", "DELTA"])),
-                ),
-            ),
-            (
-                "a context member checked against exactly the admissible set",
-                violation(
-                    "context",
-                    ViolationKind::EnumValue(owned(&ADMISSIBLE_CONTEXTS)),
-                ),
-            ),
-            (
                 "a context member failing a constraint that is not the enum",
                 violation("context", ViolationKind::MaxLength(8)),
             ),
             (
-                "another enum member this service does not word itself",
-                violation("dimension", ViolationKind::EnumValue(context_enum())),
-            ),
-            (
-                "a lookback period member of an unrelated enum",
-                violation(
-                    "lookbackPeriodInDays",
-                    ViolationKind::EnumValue(owned(&["SEVEN_DAYS", "NINETY_DAYS"])),
-                ),
-            ),
-            (
-                "a granularity member of an unrelated enum",
-                violation(
-                    "granularity",
-                    ViolationKind::EnumValue(owned(&["HOURLY", "WEEKLY"])),
-                ),
-            ),
-            (
                 "a granularity member failing a constraint that is not the enum",
                 violation("granularity", ViolationKind::MaxLength(7)),
-            ),
-            (
-                "a group definition type member of an unrelated enum",
-                violation(
-                    "groupBy.1.member.type",
-                    ViolationKind::EnumValue(owned(&["DIMENSION", "RESOURCE"])),
-                ),
             ),
             (
                 "another absent required member",
@@ -785,6 +1053,101 @@ mod tests {
                 service_refusal(std::slice::from_ref(&violation)),
                 None,
                 "case {label:?}: expected the framework's own wording"
+            );
+        }
+    }
+
+    /// An enumerated type the service does not word a sentence of its own for keeps the
+    /// generic report as well — the framework's envelope, clause, member path and echoed
+    /// value, over exactly the values the member admits. Only the ORDER of those values is
+    /// the service's, so this says nothing about it.
+    ///
+    /// The table spans a type of the model, a type whose values are exactly the subset one
+    /// operation narrows its member to (which is not a narrowing, so no sentence of the
+    /// service's applies), and three sets that are near misses of a type the service DOES
+    /// word itself — which is what stops a row written for one type from spreading to
+    /// another added later.
+    #[test]
+    fn an_enum_the_service_does_not_word_itself_keeps_the_generic_clause() {
+        let cases = [
+            (
+                "a context member of an unrelated enum",
+                violation(
+                    "context",
+                    ViolationKind::EnumValue(owned(&["ALPHA", "BETA", "GAMMA", "DELTA"])),
+                ),
+            ),
+            (
+                "a context member checked against exactly the admissible set",
+                violation(
+                    "context",
+                    ViolationKind::EnumValue(owned(&ADMISSIBLE_CONTEXTS)),
+                ),
+            ),
+            (
+                "another enum member this service does not word itself",
+                violation("dimension", ViolationKind::EnumValue(context_enum())),
+            ),
+            (
+                "a lookback period member of an unrelated enum",
+                violation(
+                    "lookbackPeriodInDays",
+                    ViolationKind::EnumValue(owned(&["SEVEN_DAYS", "NINETY_DAYS"])),
+                ),
+            ),
+            (
+                "a granularity member of an unrelated enum",
+                violation(
+                    "granularity",
+                    ViolationKind::EnumValue(owned(&["HOURLY", "WEEKLY"])),
+                ),
+            ),
+            (
+                "a group definition type member of an unrelated enum",
+                violation(
+                    "groupBy.1.member.type",
+                    ViolationKind::EnumValue(owned(&["DIMENSION", "RESOURCE"])),
+                ),
+            ),
+        ];
+        for (label, reported) in cases {
+            let ViolationKind::EnumValue(admitted) = reported.kind.clone() else {
+                panic!("case {label:?}: every row of this table is an enum violation")
+            };
+            let message = service_refusal(std::slice::from_ref(&reported)).map_or_else(
+                || {
+                    envelope(std::slice::from_ref(&reported))
+                        .expect("one violation renders an envelope")
+                },
+                |refused| {
+                    assert_eq!(
+                        refused.code, VALIDATION_EXCEPTION,
+                        "case {label:?}: got {refused:?}"
+                    );
+                    refused.message
+                },
+            );
+            let listed: Vec<String> = message
+                .split_once("enum value set: [")
+                .and_then(|(_, tail)| tail.strip_suffix(']'))
+                .unwrap_or_else(|| {
+                    panic!("case {label:?}: expected an enum-set clause, got {message:?}")
+                })
+                .split(", ")
+                .map(str::to_string)
+                .collect();
+            assert_eq!(
+                message,
+                generic_report(
+                    &reported.path,
+                    &format!("Member must satisfy enum value set: [{}]", listed.join(", "))
+                ),
+                "case {label:?}: expected the framework's generic report"
+            );
+            let admits: Vec<&str> = admitted.iter().map(String::as_str).collect();
+            assert!(
+                listed.len() == admits.len() && same_values(&admits, &listed),
+                "case {label:?}: expected exactly the admitted values {admits:?}, got {listed:?}"
             );
         }
     }

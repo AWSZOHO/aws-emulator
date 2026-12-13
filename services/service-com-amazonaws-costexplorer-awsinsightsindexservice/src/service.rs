@@ -73,6 +73,11 @@ use std::sync::Arc;
 /// not part of how the service claims and routes a request.
 mod refusal_wording;
 
+/// WHICH sentences follow the OPERATION a request named rather than the member the refusal
+/// is about. Kept beside the wording table because it is the one part of it that no member
+/// path or shape decides.
+mod served_operation;
+
 pub use refusal_wording::{
     missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL,
     MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,

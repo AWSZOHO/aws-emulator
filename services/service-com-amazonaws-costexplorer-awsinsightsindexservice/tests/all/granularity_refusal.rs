@@ -9,6 +9,10 @@
 //! members whose rule it explains in its own words. Each test below pins which of the two a
 //! class of member takes, over a table of inputs spanning that class.
 //!
+//! Two of the tests are about the generic report's ORDER rather than its words: the order an
+//! enumerated type's value set is listed in, and the order the clauses of one member are
+//! stated in.
+//!
 //! Every test drives the service over its real wire protocol through the shared
 //! [`crate::harness`].
 
@@ -101,13 +105,28 @@ fn one_violation_report(value: &str, path: &str, requirement: &str) -> String {
     )
 }
 
-/// The requirement clause an out-of-set enum value fails, with the value set stated in the
-/// order the SERVICE reports it — which for `Granularity` is not the model's declaration
-/// order.
+/// The requirement clause an out-of-set enum value fails, with the value set listed in the
+/// order the SERVICE lists it — which is not the model's declaration order.
 fn enum_requirement(value_set: &[&str]) -> String {
     format!(
         "Member must satisfy enum value set: [{}]",
         value_set.join(", ")
+    )
+}
+
+/// One clause of the generic constraint report: the rejected value, the member path and the
+/// requirement that value failed.
+fn clause(value: &str, path: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{path}' failed to satisfy constraint: {requirement}")
+}
+
+/// The report the framework's envelope renders over `clauses`, in the order it is given them.
+fn report(clauses: &[String]) -> String {
+    let plural = if clauses.len() == 1 { "" } else { "s" };
+    format!(
+        "{} validation error{plural} detected: {}",
+        clauses.len(),
+        clauses.join("; ")
     )
 }
 
@@ -669,9 +688,9 @@ async fn a_group_definition_type_outside_the_enum_takes_the_services_own_sentenc
     }
 }
 
-/// RULE: a recommendation request's `PageSize` outside the range its modelled shape declares
-/// is refused 400 `ValidationException` with the service's own sentence, which states the
-/// WHOLE inclusive range whichever bound the value fell outside.
+/// RULE: the page size of the recommendation purchase request outside the range its modelled
+/// shape declares is refused 400 `ValidationException` with that operation's own sentence,
+/// which states the WHOLE inclusive range whichever bound the value fell outside.
 ///
 /// The rows are one past each published bound of `RecommendationsPageSize` (range 0..6000)
 /// and a value far outside it; each published bound itself must be admitted.
@@ -717,23 +736,35 @@ async fn a_page_size_outside_the_published_range_states_the_whole_range() {
     }
 }
 
-/// RULE: the whole-range page-size sentence belongs to the requests that GET a page of
-/// recommendations; a request that LISTS, whose `PageSize` targets the SAME modelled shape at
-/// the same member path, states its page size in the generic constraint report — so the
-/// sentence follows the operation and not the member or its shape.
+/// RULE: the whole-range page-size sentence belongs to the recommendation PURCHASE request;
+/// every other request whose `PageSize` targets the SAME modelled shape at the same member
+/// path — the Savings Plans purchase recommendation, the rightsizing recommendation, and the
+/// request that LISTS recommendation generations — states its page size in the generic
+/// constraint report, so the sentence follows the operation and not the member or its shape.
 ///
-/// The table spans each operation that states the sentence (three of them) and, on the
-/// listing request, each bound of the same range and a value far outside it.
+/// The table spans the operation (the one that states the sentence, and three that do not)
+/// and, on the operations that do not, each bound of the same range and a value far outside
+/// it.
 #[tokio::test]
 async fn the_page_size_sentence_follows_the_operation_that_states_it() {
     let stated = "PageSize should be between 0 and 6000 inclusive";
     let emulator = Emulator::start();
 
-    for (operation, body) in [
-        (
+    let (status, answered) = emulator
+        .call(
             "GetReservationPurchaseRecommendation",
-            json!({"Service": "Amazon Elastic Compute Cloud - Compute", "PageSize": 6001}),
-        ),
+            &json!({"Service": "Amazon Elastic Compute Cloud - Compute", "PageSize": 6001}),
+        )
+        .await;
+    let message = error_message(&answered);
+    assert_eq!(
+        (status, error_code(&answered).as_str(), message.as_str()),
+        (400, "ValidationException", stated),
+        "case \"GetReservationPurchaseRecommendation\": got {status}: {answered}"
+    );
+
+    // The same member, one past the same bound, on the operations that do not state it.
+    for (operation, body) in [
         (
             "GetSavingsPlansPurchaseRecommendation",
             json!({"SavingsPlansType": "COMPUTE_SP", "TermInYears": "ONE_YEAR",
@@ -749,7 +780,16 @@ async fn the_page_size_sentence_follows_the_operation_that_states_it() {
         let message = error_message(&answered);
         assert_eq!(
             (status, error_code(&answered).as_str(), message.as_str()),
-            (400, "ValidationException", stated),
+            (
+                400,
+                "ValidationException",
+                one_violation_report(
+                    "6001",
+                    "pageSize",
+                    "Member must have value less than or equal to 6000"
+                )
+                .as_str()
+            ),
             "case {operation:?}: got {status}: {answered}"
         );
     }
@@ -860,6 +900,343 @@ async fn a_billing_view_arn_of_the_wrong_kind_takes_the_services_own_sentence() 
         message, BILLING_VIEW_ARN_REFUSAL,
         "case \"an ARN of the billing view kind\": it must be admitted, got {status}: {answered}"
     );
+}
+
+/// A request for `operation` whose every member other than the enumerated one under test is
+/// valid, with that member set to `value`.
+///
+/// One body per operation the enum table below names, carrying the members that operation
+/// requires (`smithy_query(query="operation", operation="<the operation>")`).
+fn enum_request(operation: &str, value: &str) -> Value {
+    match operation {
+        // The analysis type sits two structures deep, beside the Savings Plans the analysis
+        // covers and the period it is asked over, both required.
+        "StartCommitmentPurchaseAnalysis" => json!({
+            "CommitmentPurchaseAnalysisConfiguration": {
+                "SavingsPlansPurchaseAnalysisConfiguration": {
+                    "AnalysisType": value,
+                    "SavingsPlansToAdd": [{
+                        "SavingsPlansType": "COMPUTE_SP",
+                        "TermInYears": "ONE_YEAR",
+                        "PaymentOption": "ALL_UPFRONT",
+                        "SavingsPlansCommitment": 1.0,
+                    }],
+                    "LookBackTimePeriod": time_period(),
+                },
+            },
+        }),
+        "ProvideAnomalyFeedback" => json!({
+            "AnomalyId": "11111111-2222-3333-4444-555555555555",
+            "Feedback": value,
+        }),
+        "GetApproximateUsageRecords" => json!({
+            "Granularity": "DAILY",
+            "ApproximationDimension": value,
+        }),
+        "GetSavingsPlansPurchaseRecommendation" => json!({
+            "SavingsPlansType": value,
+            "TermInYears": "ONE_YEAR",
+            "PaymentOption": "ALL_UPFRONT",
+            "LookbackPeriodInDays": "THIRTY_DAYS",
+        }),
+        "GetRightsizingRecommendation" => json!({
+            "Service": "AmazonEC2",
+            "Configuration": {"RecommendationTarget": value, "BenefitsConsidered": true},
+        }),
+        other => panic!("no request body is defined for {other}"),
+    }
+}
+
+/// One row of the enum-order table below: the operation addressed, the rejected value, the
+/// member's validation path, the type's values in the order the SERVICE lists them, and the
+/// values in the order the MODEL declares them.
+type EnumOrderCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// RULE: a value outside an enumerated type is refused 400 `ValidationException` with the
+/// generic constraint report, whose value set lists that type's values in the order the
+/// SERVICE lists them — which is not the order the model declares.
+///
+/// One row per enumerated type ([`EnumOrderCase`]), read off the model
+/// (`smithy_query(query="shape", shape="<the type>")`). The rows span the value count (two,
+/// three and four), the depth of the member (top level, inside one structure, inside two),
+/// and the form of the rejected value (an unmodelled name, an admissible value in the wrong
+/// case, the empty string, a padded admissible value).
+#[tokio::test]
+async fn an_enum_value_set_is_listed_in_the_order_the_service_lists_it() {
+    let cases: [EnumOrderCase; 5] = [
+        (
+            "StartCommitmentPurchaseAnalysis",
+            "NOT_AN_ANALYSIS_TYPE",
+            "commitmentPurchaseAnalysisConfiguration.savingsPlansPurchaseAnalysisConfiguration\
+             .analysisType",
+            &["CUSTOM_COMMITMENT", "TARGET_AVERAGE_COVERAGE", "MAX_SAVINGS"],
+            &["MAX_SAVINGS", "CUSTOM_COMMITMENT", "TARGET_AVERAGE_COVERAGE"],
+        ),
+        (
+            "ProvideAnomalyFeedback",
+            "MAYBE",
+            "feedback",
+            &["NO", "YES", "PLANNED_ACTIVITY"],
+            &["YES", "NO", "PLANNED_ACTIVITY"],
+        ),
+        (
+            "GetApproximateUsageRecords",
+            "service",
+            "approximationDimension",
+            &["RESOURCE", "SERVICE"],
+            &["SERVICE", "RESOURCE"],
+        ),
+        (
+            "GetSavingsPlansPurchaseRecommendation",
+            "",
+            "savingsPlansType",
+            &[
+                "DATABASE_SP",
+                "SAGEMAKER_SP",
+                "COMPUTE_SP",
+                "EC2_INSTANCE_SP",
+            ],
+            &[
+                "COMPUTE_SP",
+                "EC2_INSTANCE_SP",
+                "SAGEMAKER_SP",
+                "DATABASE_SP",
+            ],
+        ),
+        (
+            "GetRightsizingRecommendation",
+            " CROSS_INSTANCE_FAMILY ",
+            "configuration.recommendationTarget",
+            &["CROSS_INSTANCE_FAMILY", "SAME_INSTANCE_FAMILY"],
+            &["SAME_INSTANCE_FAMILY", "CROSS_INSTANCE_FAMILY"],
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (operation, rejected, path, listed, modelled) in cases {
+        let (status, answered) = emulator
+            .call(operation, &enum_request(operation, rejected))
+            .await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "ValidationException"),
+            "case {operation:?} ({path}={rejected:?}): expected a 400 ValidationException, got \
+             {status}: {answered}"
+        );
+        assert_eq!(
+            message,
+            one_violation_report(rejected, path, &enum_requirement(listed)),
+            "case {operation:?} ({path}={rejected:?}): expected the value set listed as the \
+             service lists it, got {message:?}"
+        );
+
+        // The other half: every value the model declares passes the boundary, so the clause
+        // above belongs to a value outside the type and not to the member.
+        for admitted in modelled {
+            let (status, answered) = emulator
+                .call(operation, &enum_request(operation, admitted))
+                .await;
+            let message = error_message(&answered);
+            assert!(
+                !message.contains("enum value set"),
+                "case {operation:?} ({path}={admitted:?}): a modelled value must not fail the \
+                 enum-set validator, got {status}: {answered}"
+            );
+        }
+    }
+}
+
+/// RULE: where one member's value broke SEVERAL of that member's requirements, the report
+/// states the EXPRESSION that value had to match before the bounds on it — the expression is
+/// the shape of the value and every bound is a measure of it.
+///
+/// One row per member and per bound it broke beside its expression: a length floor and a
+/// length ceiling, on two shapes that declare both an expression and a length
+/// (`smithy_query(query="shape", shape="ZonedDateTime")` and `shape="RecommendationDetailId"`,
+/// whose expressions and bounds the comments below carry).
+#[tokio::test]
+async fn a_members_expression_is_stated_before_the_bounds_on_it() {
+    /// The `@pattern` of `ZonedDateTime` (`smithy_query(query="shape",
+    /// shape="ZonedDateTime")`, which also declares `@length(min: 20, max: 25)`).
+    const ZONED_DATE_TIME_PATTERN: &str = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(([+-]\d\d:\d\d)|Z)$";
+
+    /// The `@pattern` of `RecommendationDetailId` (`smithy_query(query="shape",
+    /// shape="RecommendationDetailId")`, which also declares `@length(min: 36, max: 36)`).
+    const RECOMMENDATION_DETAIL_ID_PATTERN: &str =
+        r"^[\S\s]{8}-[\S\s]{4}-[\S\s]{4}-[\S\s]{4}-[\S\s]{12}$";
+
+    let cases = [
+        (
+            "a date under the timestamp's length floor",
+            "ListCostCategoryDefinitions",
+            "EffectiveOn",
+            "effectiveOn",
+            "2026-01-01",
+            ZONED_DATE_TIME_PATTERN,
+            "Member must have length greater than or equal to 20",
+        ),
+        (
+            "a sub-second timestamp over its length ceiling",
+            "ListCostCategoryDefinitions",
+            "EffectiveOn",
+            "effectiveOn",
+            "2026-01-01T00:00:00.000000+00:00",
+            ZONED_DATE_TIME_PATTERN,
+            "Member must have length less than or equal to 25",
+        ),
+        (
+            "an id under its fixed length",
+            "GetSavingsPlanPurchaseRecommendationDetails",
+            "RecommendationDetailId",
+            "recommendationDetailId",
+            "0f0f0f0f-0f0f",
+            RECOMMENDATION_DETAIL_ID_PATTERN,
+            "Member must have length greater than or equal to 36",
+        ),
+        (
+            "an id over its fixed length",
+            "GetSavingsPlanPurchaseRecommendationDetails",
+            "RecommendationDetailId",
+            "recommendationDetailId",
+            "0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f0000",
+            RECOMMENDATION_DETAIL_ID_PATTERN,
+            "Member must have length less than or equal to 36",
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (label, operation, member, path, rejected, pattern, bound) in cases {
+        let (status, answered) = emulator
+            .call(operation, &json!({member: rejected}))
+            .await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "ValidationException"),
+            "case {label:?} ({operation} {member}={rejected:?}): expected a 400 \
+             ValidationException, got {status}: {answered}"
+        );
+        assert_eq!(
+            message,
+            report(&[
+                clause(
+                    rejected,
+                    path,
+                    &format!("Member must satisfy regular expression pattern: {pattern}")
+                ),
+                clause(rejected, path, bound),
+            ]),
+            "case {label:?} ({operation} {member}={rejected:?}): expected the expression before \
+             the bound, got {message:?}"
+        );
+    }
+}
+
+/// RULE: the sentence that names an enum member and lists the values it supports belongs to
+/// the OPERATION that weighs its own members — another operation binding a member of the same
+/// enum shape under the same name is refused for it by the front door's generic constraint
+/// report, whose clause lists the value set in the order the front door lists it.
+///
+/// The table spans the enum member (three of the recommendation purchase request's own, one
+/// of them nested) on an operation that does NOT state them, and the other direction checks
+/// two of them on the operation that does.
+#[tokio::test]
+async fn an_operations_own_sentence_does_not_reach_another_operations_member() {
+    let front_door = [
+        (
+            "a lookback period outside the enum, on the Savings Plans recommendation",
+            json!({
+                "SavingsPlansType": "COMPUTE_SP",
+                "TermInYears": "ONE_YEAR",
+                "PaymentOption": "ALL_UPFRONT",
+                "LookbackPeriodInDays": "NINETY_DAYS",
+            }),
+            "NINETY_DAYS",
+            "lookbackPeriodInDays",
+            enum_requirement(&["SEVEN_DAYS", "SIXTY_DAYS", "THIRTY_DAYS"]),
+        ),
+        (
+            "a term in years outside the enum, on the Savings Plans recommendation",
+            json!({
+                "SavingsPlansType": "COMPUTE_SP",
+                "TermInYears": "FOUR_YEARS",
+                "PaymentOption": "ALL_UPFRONT",
+                "LookbackPeriodInDays": "THIRTY_DAYS",
+            }),
+            "FOUR_YEARS",
+            "termInYears",
+            enum_requirement(&["THREE_YEARS", "ONE_YEAR"]),
+        ),
+        (
+            "an account scope outside the enum, on the Savings Plans recommendation",
+            json!({
+                "SavingsPlansType": "COMPUTE_SP",
+                "TermInYears": "ONE_YEAR",
+                "PaymentOption": "ALL_UPFRONT",
+                "LookbackPeriodInDays": "THIRTY_DAYS",
+                "AccountScope": "ORGANIZATION",
+            }),
+            "ORGANIZATION",
+            "accountScope",
+            enum_requirement(&["PAYER", "LINKED"]),
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (label, body, rejected, path, requirement) in front_door {
+        let (status, answered) = emulator
+            .call("GetSavingsPlansPurchaseRecommendation", &body)
+            .await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (
+                400,
+                "ValidationException",
+                one_violation_report(rejected, path, &requirement).as_str()
+            ),
+            "case {label:?}: expected the generic constraint report, got {status}: {answered}"
+        );
+    }
+
+    // The other half: the operation whose own layer weighs those members still words them
+    // itself, so the rule is about which operation was addressed and not about the member.
+    for (label, body, expected) in [
+        (
+            "a lookback period outside the enum",
+            json!({
+                "Service": "Amazon Elastic Compute Cloud - Compute",
+                "LookbackPeriodInDays": "NINETY_DAYS",
+            }),
+            "Invalid LookbackPeriodInDays. Supported value(s): SEVEN_DAYS, THIRTY_DAYS, SIXTY_DAYS",
+        ),
+        (
+            "a term in years outside the enum",
+            json!({
+                "Service": "Amazon Elastic Compute Cloud - Compute",
+                "TermInYears": "FOUR_YEARS",
+            }),
+            "Invalid TermInYears. Supported value(s): ONE_YEAR, THREE_YEARS",
+        ),
+    ] {
+        let (status, answered) = emulator
+            .call("GetReservationPurchaseRecommendation", &body)
+            .await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (400, "ValidationException", expected),
+            "case {label:?} (GetReservationPurchaseRecommendation): expected that operation's \
+             own sentence, got {status}: {answered}"
+        );
+    }
 }
 
 /// The constraint set the `AnalysisId` element shape declares, in the order a clause states
@@ -1130,3 +1507,4 @@ async fn a_member_inside_a_structure_element_keeps_its_own_path() {
         );
     }
 }
+
