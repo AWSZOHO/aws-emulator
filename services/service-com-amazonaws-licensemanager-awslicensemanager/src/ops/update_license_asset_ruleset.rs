@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateLicenseAssetRuleset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateLicenseAssetRuleset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Replaces what the one stored license asset ruleset [`crate::state`] holds under the
+//! ARN the request names carries: the rule list wholesale, and the `Name` and
+//! `Description` the request supplies, so the next `GetLicenseAssetRuleset` reports
+//! exactly what this call wrote. An ARN the store resolves to no ruleset is a modelled
+//! 400.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateLicenseAssetRuleset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! `ClientToken` is the caller's idempotency key, and this operation needs no replay
+//! record to honour it: the update REPLACES the rule list and overwrites the members
+//! the request carries, so repeating the same request leaves the record in exactly the
+//! state the first one left it in.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +86,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The lowerCamel wire name of the `Name` member, which this operation's refusal of
+/// an absent one names, spelled the way every parameter of a request is spelled in
+/// this service's refusals.
+const NAME_MEMBER: &str = "name";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -158,18 +164,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateLicenseAssetRuleset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateLicenseAssetRulesetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateLicenseAssetRuleset"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        // `Name` is optional in the model, but License Manager will not hold a ruleset
+        // without one: an update that omits it is refused as an absent parameter rather
+        // than silently keeping the stored name. A request's STRUCTURE is answered
+        // before its values, so this comes first.
+        let Some(name) = input.name else {
+            return Err(invalid_parameter(crate::state::absent_parameter_message(
+                NAME_MEMBER,
+            )));
+        };
+
+        // The modelled lengths of `Name` and `Description` are refused before this
+        // handler runs. What is checked here is what the model publishes no bound for:
+        // how many rules a ruleset may carry, and the size of the strings and lists
+        // the rules themselves hold — the same rule a create's body is judged by,
+        // because both persist the same body.
+        if let Some(why) =
+            crate::state::asset_ruleset_input_rejection(&crate::state::AssetRulesetInput {
+                name: Some(&name),
+                description: input.description.as_deref(),
+                rules: &input.rules,
+                tags: None,
+            })
+        {
+            return Err(invalid_parameter(why));
+        }
+
+        let mut store = state.lock();
+        // `Rules` is `@required`, so the list always arrives complete and always
+        // replaces the stored one; `Name` overwrites the stored name and `Description`
+        // the stored description where the request carries one. The ARN and the id stay
+        // as the create minted them, so this update renames a ruleset rather than
+        // replacing it. An ARN the store resolves to nothing is refused in the one
+        // sentence this service states for an unresolvable ruleset ARN.
+        if !store.update_asset_ruleset(
+            &input.license_asset_ruleset_arn,
+            Some(name),
+            input.description,
+            input.rules,
+        ) {
+            return Err(unresolved_ruleset());
+        }
+
+        crate::state::record_mutation(Self::NAME, &input.license_asset_ruleset_arn, ctx.parts());
+        Ok(UpdateLicenseAssetRulesetOutput {
+            license_asset_ruleset_arn: input.license_asset_ruleset_arn,
+        })
     }
+}
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> UpdateLicenseAssetRulesetError {
+    UpdateLicenseAssetRulesetErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license asset ruleset store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a parameter value it will not accept.
+fn invalid_parameter(message: impl Into<String>) -> UpdateLicenseAssetRulesetError {
+    UpdateLicenseAssetRulesetErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message.into()),
+        },
+    )
+    .into()
+}
+
+/// The modelled 400 this service answers for a `LicenseAssetRulesetArn` that resolves
+/// to no stored ruleset: the fixed sentence `GetLicenseAssetRuleset` states for one,
+/// because both resolve a ruleset by the same ARN.
+fn unresolved_ruleset() -> UpdateLicenseAssetRulesetError {
+    UpdateLicenseAssetRulesetErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::INVALID_ASSET_RULESET_ARN_MESSAGE.to_string()),
+    })
+    .into()
 }

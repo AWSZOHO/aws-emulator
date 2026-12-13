@@ -155,20 +155,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
-        // An ARN this store resolves to no ruleset is refused in the words this
-        // service states for an ARN that names no resource of that kind, so an ARN
-        // whose grammar is not a ruleset's and one that merely resolves to nothing
-        // are answered the same way.
+        // An ARN this store resolves to no ruleset — one that was deleted, or never
+        // created — is refused as invalid input, in the one fixed sentence this
+        // service states for an unresolvable ruleset ARN.
         let ruleset = store
             .asset_ruleset(&input.license_asset_ruleset_arn)
             .ok_or_else(|| {
-                GetLicenseAssetRulesetErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(crate::state::invalid_asset_ruleset_arn_message(
-                            &input.license_asset_ruleset_arn,
-                        )),
-                    },
-                )
+                GetLicenseAssetRulesetErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::INVALID_ASSET_RULESET_ARN_MESSAGE.to_string()),
+                })
             })?;
 
         // Every member is read off the stored record.

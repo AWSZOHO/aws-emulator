@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The license-asset-ruleset slice of this service's state: the resource
-//! `CreateLicenseAssetRuleset` mints and `GetLicenseAssetRuleset` reports.
+//! `CreateLicenseAssetRuleset` mints, `UpdateLicenseAssetRuleset` replaces the body
+//! of, `GetLicenseAssetRuleset` reports and `DeleteLicenseAssetRuleset` removes.
 //!
 //! A **license asset ruleset** is a named, caller-supplied list of rules. It is
 //! stored exactly once, keyed by its ARN, beside the `ClientToken` the request that
@@ -11,8 +12,11 @@
 //!
 //! A created ruleset is usable at once, so it owes the clock no transition and the
 //! read shape the service reports for it carries no status at all
-//! (`smithy_query(query="shape",shape="LicenseAssetRuleset")`): what a create stored
-//! is what the next read answers.
+//! (`smithy_query(query="shape",shape="LicenseAssetRuleset")`): what a create or an
+//! update stored is what the next read answers. The one thing the store does not take
+//! verbatim is the operator spelling of a rule's matching statements, which it
+//! canonicalizes on the way in ([`canonical_rules`]), so every read of a ruleset
+//! reports the operator rather than the rendering of it a request happened to use.
 
 use crate::ops::types::{
     AndRuleStatement, InstanceRuleStatement, LicenseAssetRule, LicenseAssetRuleset,
@@ -29,6 +33,17 @@ use super::{
 /// generated ARN reads
 /// `arn:aws:license-manager:<region>:<account>:license-asset-ruleset:lar-<32 hex>`.
 pub const ASSET_RULESET_ARN_RESOURCE_PREFIX: &str = "license-asset-ruleset:";
+
+/// How `GetLicenseAssetRuleset` and `UpdateLicenseAssetRuleset` refuse a
+/// `LicenseAssetRulesetArn` that resolves to no stored ruleset — one that was deleted,
+/// or never created.
+///
+/// Fully fixed text: the sentence interpolates nothing, so it names neither the ARN
+/// the request carried nor the ruleset's own name. `DeleteLicenseAssetRuleset` words
+/// its own refusal differently
+/// ([`super::invalid_asset_ruleset_arn_message`]), as its recorded refusal of a
+/// ruleset ARN it will not act on shows.
+pub const INVALID_ASSET_RULESET_ARN_MESSAGE: &str = "Invalid LicenseAssetRuleset Arn.";
 
 /// The prefix of a license-asset-ruleset id, spelled like every other id this service
 /// mints: a short kind prefix followed by 32 hex characters.
@@ -120,6 +135,116 @@ pub fn asset_ruleset_arn(region: &str, id: &str) -> String {
         region,
         &format!("{ASSET_RULESET_ARN_RESOURCE_PREFIX}{id}"),
     )
+}
+
+/// The canonical spelling of every logical operator a matching statement's
+/// `Constraint` can name.
+///
+/// `Constraint` targets `String` with no `@enum`
+/// (`smithy_query(query="shape",shape="MatchingRuleStatement")`), so the model
+/// publishes no value list; what names the operators is `KeyToMatch`'s own
+/// documentation, which lists the same two for every key it describes and no others
+/// (`smithy_query(query="doc",shape="MatchingRuleStatement",member="KeyToMatch")`).
+/// License Manager STORES and REPORTS each operator in one spelling, the PascalCase
+/// form listed here, whatever spelling the request that wrote the rule used — the
+/// documentation spells them in SCREAMING_SNAKE, and both are the same operator.
+pub const CANONICAL_CONSTRAINTS: &[&str] = &["Equals", "NotEquals"];
+
+/// `constraint` as this service stores it: the canonical spelling of the operator it
+/// names ([`CANONICAL_CONSTRAINTS`]), or the text exactly as the request wrote it when
+/// it names none of them.
+///
+/// Two spellings name the same operator when they agree letter for letter ignoring
+/// case and whatever separators a rendering inserts, so `NOT_EQUALS`, `not-equals` and
+/// `NotEquals` are one operator and all three are stored as `NotEquals`. Text that
+/// names no operator this service knows is kept as it arrived: there is no canonical
+/// spelling to rewrite it to.
+pub fn canonical_constraint(constraint: &str) -> String {
+    CANONICAL_CONSTRAINTS
+        .iter()
+        .find(|canonical| same_operator(canonical, constraint))
+        .map_or_else(
+            || constraint.to_string(),
+            |canonical| (*canonical).to_string(),
+        )
+}
+
+/// Whether two operator spellings name the same operator: the letters and digits of
+/// each, lowercased, with every separator dropped.
+fn same_operator(left: &str, right: &str) -> bool {
+    fn letters(text: &str) -> Vec<u8> {
+        text.bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|byte| byte.to_ascii_lowercase())
+            .collect()
+    }
+    letters(left) == letters(right)
+}
+
+/// `rules` as this service stores them: every matching statement's `Constraint` in its
+/// canonical spelling, at any depth.
+///
+/// A matching statement is reachable three ways from one rule — directly, and inside
+/// the `MatchingRuleStatements` list of an `And` or an `Or` statement — under each of
+/// the resource branches a `RuleStatement` holds, so the walk below visits all of
+/// them and nothing else about a rule is touched.
+pub fn canonical_rules(mut rules: Vec<LicenseAssetRule>) -> Vec<LicenseAssetRule> {
+    for rule in &mut rules {
+        canonicalize_statement(&mut rule.rule_statement);
+    }
+    rules
+}
+
+/// Canonicalize every matching statement under one rule's statement.
+fn canonicalize_statement(statement: &mut RuleStatement) {
+    if let Some(branch) = statement.license_configuration_rule_statement.as_mut() {
+        canonicalize_branch(
+            branch.and_rule_statement.as_mut(),
+            branch.or_rule_statement.as_mut(),
+            branch.matching_rule_statement.as_mut(),
+        );
+    }
+    if let Some(branch) = statement.license_rule_statement.as_mut() {
+        canonicalize_branch(
+            branch.and_rule_statement.as_mut(),
+            branch.or_rule_statement.as_mut(),
+            branch.matching_rule_statement.as_mut(),
+        );
+    }
+    if let Some(branch) = statement.instance_rule_statement.as_mut() {
+        canonicalize_branch(
+            branch.and_rule_statement.as_mut(),
+            branch.or_rule_statement.as_mut(),
+            branch.matching_rule_statement.as_mut(),
+        );
+    }
+}
+
+/// Canonicalize the matching statements one rule branch holds: the one for every
+/// branch that holds this same set of statements.
+fn canonicalize_branch(
+    and_statement: Option<&mut AndRuleStatement>,
+    or_statement: Option<&mut OrRuleStatement>,
+    matching: Option<&mut MatchingRuleStatement>,
+) {
+    if let Some(and_statement) = and_statement {
+        canonicalize_matching_list(and_statement.matching_rule_statements.as_mut());
+    }
+    if let Some(or_statement) = or_statement {
+        canonicalize_matching_list(or_statement.matching_rule_statements.as_mut());
+    }
+    if let Some(matching) = matching {
+        matching.constraint = canonical_constraint(&matching.constraint);
+    }
+}
+
+/// Canonicalize every matching statement of one `And`/`Or` statement's list.
+fn canonicalize_matching_list(statements: Option<&mut Vec<MatchingRuleStatement>>) {
+    if let Some(statements) = statements {
+        for matching in statements.iter_mut() {
+            matching.constraint = canonical_constraint(&matching.constraint);
+        }
+    }
 }
 
 /// Whether `arn` is spelled like a license-asset-ruleset ARN this service mints: one
@@ -340,8 +465,11 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// in this module, so no handler can grow the store past it by forgetting a
     /// pre-check, and an ARN collision can never silently replace a stored ruleset.
     /// `false` means nothing was stored.
+    ///
+    /// The rules are stored in their canonical spelling ([`canonical_rules`]), so no
+    /// handler can write a constraint spelling a read would report back.
     #[must_use]
-    pub fn insert_asset_ruleset(&mut self, ruleset: StoredAssetRuleset) -> bool {
+    pub fn insert_asset_ruleset(&mut self, mut ruleset: StoredAssetRuleset) -> bool {
         if self.asset_rulesets.len() >= MAX_ASSET_RULESETS
             || self.asset_rulesets.contains_key(&ruleset.arn)
         {
@@ -353,7 +481,39 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
             self.asset_ruleset_client_tokens
                 .insert(ruleset.client_token.clone(), ruleset.arn.clone());
         }
+        ruleset.rules = canonical_rules(ruleset.rules);
         self.asset_rulesets.insert(ruleset.arn.clone(), ruleset);
+        true
+    }
+
+    /// Replace what the stored ruleset `arn` names carries: `rules` wholesale, and
+    /// `name` and `description` where the request carried them. `false` when no
+    /// stored ruleset is held under that ARN, in which case nothing changed.
+    ///
+    /// The identity stays exactly as the create minted it — the ARN this record is
+    /// keyed by, its id, and the `ClientToken` it was minted under — so every handle a
+    /// client holds keeps naming this ruleset. A member the request omits keeps its
+    /// stored value; the rule list is `@required` on the update
+    /// (`smithy_query(query="operation",operation="UpdateLicenseAssetRuleset")`), so it
+    /// always arrives complete and always replaces the stored one.
+    #[must_use]
+    pub fn update_asset_ruleset(
+        &mut self,
+        arn: &str,
+        name: Option<String>,
+        description: Option<String>,
+        rules: Vec<LicenseAssetRule>,
+    ) -> bool {
+        let Some(ruleset) = self.asset_rulesets.get_mut(arn) else {
+            return false;
+        };
+        if let Some(name) = name {
+            ruleset.name = name;
+        }
+        if let Some(description) = description {
+            ruleset.description = Some(description);
+        }
+        ruleset.rules = canonical_rules(rules);
         true
     }
 

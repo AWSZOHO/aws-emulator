@@ -1506,6 +1506,17 @@ pub fn invalid_parameter_value_message(member: &str, value: &str) -> String {
     format!("Invalid parameter value {value} for {member}")
 }
 
+/// How this service states that a request omitted a parameter it requires: fixed
+/// text around the one variable part, the member's own lowerCamel wire name.
+///
+/// Shared by the pre-handler refusal of a `@required` member the request left out
+/// ([`crate::service::modelled_refusal`]) and by the handlers that require a member
+/// the MODEL leaves optional, so a parameter this service insists on is refused in
+/// one sentence wherever the omission is caught.
+pub fn absent_parameter_message(member: &str) -> String {
+    format!("Required parameter {member} must not be null.")
+}
+
 /// How this service refuses a filter name it does not scope on: fixed text after
 /// the name the request asked for.
 ///
@@ -1751,11 +1762,13 @@ pub fn invalid_configuration_arn_message(arn: &str) -> String {
     invalid_arn_message(CONFIGURATION_RESOURCE, arn)
 }
 
-/// How this service refuses a license-asset-ruleset ARN it resolves to no stored
-/// ruleset.
+/// How this service refuses a license-asset-ruleset ARN whose grammar no ruleset ARN
+/// could have, or one a `DeleteLicenseAssetRuleset` resolves to no stored ruleset.
 ///
-/// The same sentence the pre-handler layer states for an ARN whose grammar no ruleset
-/// ARN could have, so both say the ARN names no such resource.
+/// The same sentence the pre-handler layer states for an ARN at this parameter, so
+/// both say the ARN names no such resource. `GetLicenseAssetRuleset` answers an ARN
+/// it resolves to nothing differently
+/// ([`INVALID_ASSET_RULESET_ARN_MESSAGE`]), as its own recorded refusal shows.
 pub fn invalid_asset_ruleset_arn_message(arn: &str) -> String {
     invalid_arn_message(ASSET_RULESET_RESOURCE, arn)
 }

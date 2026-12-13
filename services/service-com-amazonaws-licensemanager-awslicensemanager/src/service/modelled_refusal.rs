@@ -91,9 +91,10 @@ enum RefusalScope {
 }
 
 /// The sentence for a `@required` member the request omitted: fixed text around the
-/// one variable part, the member's own wire name.
+/// one variable part, the member's own wire name. The one the handlers' own guards
+/// state too ([`crate::state::absent_parameter_message`]).
 fn absent_member_message(member: &str) -> String {
-    format!("Required parameter {member} must not be null.")
+    crate::state::absent_parameter_message(member)
 }
 
 /// The sentence for a value a modelled constraint refuses: fixed text around the

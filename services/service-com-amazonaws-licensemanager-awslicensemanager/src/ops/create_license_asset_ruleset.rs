@@ -188,6 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: arn.clone(),
             name: input.name,
             description: input.description,
+            // The store canonicalizes the operator spelling of every matching
+            // statement as it takes the rules, so what a read reports is the operator
+            // rather than the rendering of it the request happened to use.
             rules: input.rules,
             client_token: input.client_token,
         };

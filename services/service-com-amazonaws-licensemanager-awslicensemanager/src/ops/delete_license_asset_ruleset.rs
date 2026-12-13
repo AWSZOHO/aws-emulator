@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteLicenseAssetRuleset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteLicenseAssetRuleset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteLicenseAssetRuleset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the one stored license asset ruleset [`crate::state`] holds under the ARN
+//! the request names, with its tags and the client token it was minted under, so the
+//! next `GetLicenseAssetRuleset` on that ARN resolves nothing. An ARN the store
+//! resolves to no ruleset is a modelled 400.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +142,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteLicenseAssetRuleset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteLicenseAssetRulesetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteLicenseAssetRuleset"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteLicenseAssetRulesetErrorModeled::ServerInternalException(
+                ServerInternalException {
+                    message: Some("the license asset ruleset store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+        // The removal drops the record, its tags and the client token it was minted
+        // under, so the token is free again and nothing is left naming a ruleset the
+        // store no longer holds. An ARN that resolves to nothing — one already
+        // deleted, or never created — is refused in the same sentence this operation
+        // states for an ARN whose grammar no ruleset ARN could have.
+        if store
+            .remove_asset_ruleset(&input.license_asset_ruleset_arn)
+            .is_none()
+        {
+            return Err(
+                DeleteLicenseAssetRulesetErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::invalid_asset_ruleset_arn_message(
+                            &input.license_asset_ruleset_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        crate::state::record_mutation(Self::NAME, &input.license_asset_ruleset_arn, ctx.parts());
+        Ok(DeleteLicenseAssetRulesetOutput {})
     }
 }

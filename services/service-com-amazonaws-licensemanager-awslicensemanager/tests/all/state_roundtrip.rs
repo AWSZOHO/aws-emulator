@@ -12,23 +12,33 @@
 //! COMPILES — and hands that request a private store that is dropped when it returns.
 //! The write looks like it succeeded and the next call sees nothing.
 //!
-//! The tests after it drive `CreateLicenseAssetRuleset`, `GetLicenseAssetRuleset` and
-//! `ListTagsForResource` as awsJson1_1 requests (`POST /`,
+//! The tests after it drive `CreateLicenseAssetRuleset`, `GetLicenseAssetRuleset`,
+//! `UpdateLicenseAssetRuleset`, `DeleteLicenseAssetRuleset` and `ListTagsForResource`
+//! as awsJson1_1 requests (`POST /`,
 //! `X-Amz-Target: AWSLicenseManager.<Operation>`) through the same `MultiServiceRouter`
 //! the production emulator mounts, so that same contract is proved where it matters:
-//! what a create PERSISTED is what the next read reports.
+//! what a create or an update PERSISTED is what the next read reports.
 //!
 //! The rules they pin:
 //!
 //! * a create mints one ruleset under a license-asset-ruleset ARN of the Region the
 //!   request was signed for, and a later read answers that ruleset's stored name,
 //!   description and rules — whichever rule statements they are built from;
+//! * a matching statement's `Constraint` is stored and reported in the canonical
+//!   spelling of the operator it names, at any depth, whatever spelling the request
+//!   used;
 //! * `ClientToken` is the request's idempotency key: a repeat of an accepted create
 //!   reports the ruleset the first call minted and mints no second one, and a request
 //!   carrying another token mints another ruleset;
 //! * a ruleset carries at most five rules, and a request carrying more is refused with
 //!   the modelled 400 and stores nothing;
-//! * an ARN that names no stored ruleset is refused with that same modelled 400;
+//! * an update replaces the stored rule list wholesale and overwrites the members it
+//!   carries, keeping the identity, so the next read reports what the update wrote,
+//!   and an update that carries no `Name` is refused as an absent parameter;
+//! * a delete removes the ruleset, so a later read of that ARN resolves nothing;
+//! * an ARN that names no stored ruleset is refused with 400 `ValidationException` and
+//!   one fixed sentence by the reader and the writer, and in `DeleteLicenseAssetRuleset`'s
+//!   own words by the delete;
 //! * `ListLicenseAssetRulesets` reports those same stored rulesets, one page at a time,
 //!   scoped by the documented `Name` filter, and refuses a page size outside the range
 //!   it pages in and a page token it never issued.
@@ -178,6 +188,10 @@ fn is_ruleset_arn(arn: &str, region: &str) -> bool {
         .is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// The fixed sentence every operation of this service that reaches a ruleset by ARN
+/// states for one that resolves to no stored ruleset.
+const UNRESOLVABLE_RULESET_ARN_MESSAGE: &str = "Invalid LicenseAssetRuleset Arn.";
+
 /// One `MatchingRuleStatement`, whose three members the model all requires
 /// (`smithy_query(query="shape",shape="MatchingRuleStatement")`).
 fn matching(key: &str, constraint: &str, values: &[&str]) -> Value {
@@ -201,24 +215,29 @@ fn rule(statement: Value) -> Value {
 /// Every statement form the model admits, one per rule, so a case can take as many
 /// rules as it needs and no two of them are the same shape.
 ///
+/// The constraints are written in the canonical spelling this service stores and
+/// reports, so a read of a ruleset built from this catalog reports it unchanged; the
+/// spellings a request may ARRIVE with are the subject of
+/// [`a_read_reports_the_canonical_constraint_spelling`].
+///
 /// Order is the order a create sends them in and a read must report them in.
 fn rule_catalog() -> Vec<Value> {
     vec![
         rule(json!({"LicenseConfigurationRuleStatement": {
-            "MatchingRuleStatement": matching("licenseConfigurationArn", "EQUALS", &["lic-1"]),
+            "MatchingRuleStatement": matching("LicenseConfigurationArn", "Equals", &["lic-1"]),
         }})),
         rule(json!({"LicenseRuleStatement": {
             "AndRuleStatement": {
                 "MatchingRuleStatements": [
-                    matching("productName", "EQUALS", &["Database Pro"]),
-                    matching("issuerName", "BEGINS_WITH", &["Example", "Other"]),
+                    matching("ProductSKU", "Equals", &["Database Pro"]),
+                    matching("Issuer", "NotEquals", &["Example", "Other"]),
                 ],
             },
         }})),
         rule(json!({"InstanceRuleStatement": {
             "OrRuleStatement": {
-                "MatchingRuleStatements": [matching("platform", "EQUALS", &["Linux"])],
-                "ScriptRuleStatements": [script("instanceId", "return true;")],
+                "MatchingRuleStatements": [matching("Platform", "Equals", &["Linux"])],
+                "ScriptRuleStatements": [script("InstanceId", "return true;")],
             },
         }})),
         rule(json!({"InstanceRuleStatement": {
@@ -227,26 +246,32 @@ fn rule_catalog() -> Vec<Value> {
         rule(json!({"LicenseRuleStatement": {
             "OrRuleStatement": {
                 "MatchingRuleStatements": [
-                    matching("productSKU", "EQUALS", &["sku-1", "sku-2", "sku-3"]),
+                    matching("ProductSKU", "Equals", &["sku-1", "sku-2", "sku-3"]),
                 ],
             },
         }})),
         rule(json!({"LicenseConfigurationRuleStatement": {
             "AndRuleStatement": {
-                "MatchingRuleStatements": [matching("countingType", "EQUALS", &["vCPU"])],
+                "MatchingRuleStatements": [matching("AccountId", "Equals", &["000000000000"])],
             },
         }})),
         rule(json!({"InstanceRuleStatement": {
-            "MatchingRuleStatement": matching("instanceType", "EQUALS", &["m5.large"]),
+            "MatchingRuleStatement": matching("InstanceType", "Equals", &["m5.large"]),
         }})),
     ]
 }
 
 /// The first `count` rules of the catalog, cycled when a case needs more than it holds.
 fn rules(count: usize) -> Vec<Value> {
+    rules_from(0, count)
+}
+
+/// `count` rules of the catalog taken from `offset`, cycled, so an update can carry
+/// statement forms the create it replaces never held.
+fn rules_from(offset: usize, count: usize) -> Vec<Value> {
     let catalog = rule_catalog();
     (0..count)
-        .map(|position| catalog[position % catalog.len()].clone())
+        .map(|position| catalog[(offset + position) % catalog.len()].clone())
         .collect()
 }
 
@@ -623,10 +648,55 @@ async fn an_arn_that_names_no_ruleset_is_refused() {
         ("an id this store never minted", unminted.as_str()),
     ];
 
-    for (case, arn) in cases {
+    // The rule is about the ARN rather than about the operation: a reader and a writer
+    // that resolve a ruleset by it both refuse an ARN that resolves to none, in the one
+    // fixed sentence. The update carries the members it requires beside the ARN.
+    /// One operation to call and how to build the request that names `arn` for it.
+    type Caller = (&'static str, fn(&str) -> Value);
+    let operations: Vec<Caller> = vec![
+        ("GetLicenseAssetRuleset", |arn| {
+            json!({"LicenseAssetRulesetArn": arn})
+        }),
+        ("UpdateLicenseAssetRuleset", |arn| {
+            json!({
+                "LicenseAssetRulesetArn": arn,
+                "ClientToken": "token-unresolvable",
+                "Name": "a ruleset this store does not hold",
+                "Rules": rules(1),
+            })
+        }),
+    ];
+
+    for (operation, request) in operations {
+        for (how, arn) in cases {
+            let case = format!("{operation} with {how}");
+            let (status, response) = call(&router, operation, &request(arn)).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected an unresolvable ARN to be refused with 400, got {status} \
+                 {response}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "ValidationException",
+                "case {case:?}: expected the modelled validation refusal, got {response}"
+            );
+            assert_eq!(
+                error_message(&response),
+                UNRESOLVABLE_RULESET_ARN_MESSAGE,
+                "case {case:?}: expected the fixed unresolvable-ARN sentence, got {response}"
+            );
+        }
+    }
+
+    // `DeleteLicenseAssetRuleset` states the sentence IT states for a ruleset ARN it
+    // will not act on — the one its pre-handler ARN-grammar refusal states, naming the
+    // resource and the ARN the request carried.
+    for (how, arn) in cases {
+        let case = format!("DeleteLicenseAssetRuleset with {how}");
         let (status, response) = call(
             &router,
-            "GetLicenseAssetRuleset",
+            "DeleteLicenseAssetRuleset",
             &json!({"LicenseAssetRulesetArn": arn}),
         )
         .await;
@@ -647,13 +717,481 @@ async fn an_arn_that_names_no_ruleset_is_refused() {
         );
     }
 
-    // The stored ruleset is still readable, so none of those reads changed the store.
+    // The stored ruleset is still readable, so none of those calls changed the store.
     let read = read_ruleset_ok(&router, "the stored ruleset", &stored).await;
     assert_eq!(
         read["Name"].as_str(),
         Some("a stored ruleset"),
         "a refused read must leave the stored ruleset exactly as it was, got {read}"
     );
+}
+
+/// The canonical spelling of each logical operator a `MatchingRuleStatement`'s
+/// `Constraint` can name, with spellings a request may arrive carrying for it.
+///
+/// `Constraint` targets `String` with no `@enum`, so the catalog is not the model's;
+/// the operators are the ones `KeyToMatch`'s own documentation names for every key it
+/// lists, and lists no others
+/// (`smithy_query(query="doc",shape="MatchingRuleStatement",member="KeyToMatch")`):
+/// `EQUALS` and `NOT_EQUALS`. The canonical column is the spelling License Manager
+/// stores and reports.
+const CONSTRAINT_SPELLINGS: &[(&str, &[&str])] = &[
+    ("Equals", &["EQUALS", "equals", "Equals", "eQuAlS"]),
+    (
+        "NotEquals",
+        &["NOT_EQUALS", "not_equals", "NotEquals", "not-equals"],
+    ),
+];
+
+/// One rule per place a matching statement can sit, each carrying `constraint`: the
+/// statement itself under a resource branch, and the `MatchingRuleStatements` list of
+/// an `And` and of an `Or` statement, under more than one of the branches a
+/// `RuleStatement` holds (`smithy_query(query="shape",shape="RuleStatement")`).
+fn rules_constrained_by(constraint: &str) -> Vec<Value> {
+    vec![
+        rule(json!({"InstanceRuleStatement": {
+            "MatchingRuleStatement": matching("InstanceType", constraint, &["t3.micro"]),
+        }})),
+        rule(json!({"LicenseRuleStatement": {
+            "AndRuleStatement": {"MatchingRuleStatements": [
+                matching("ProductSKU", constraint, &["sku-1"]),
+                matching("Issuer", constraint, &["Example"]),
+            ]},
+        }})),
+        rule(json!({"LicenseConfigurationRuleStatement": {
+            "OrRuleStatement": {"MatchingRuleStatements": [
+                matching("AccountId", constraint, &[ACCOUNT_ID]),
+            ]},
+        }})),
+        rule(json!({"InstanceRuleStatement": {
+            "OrRuleStatement": {"MatchingRuleStatements": [
+                matching("Platform", constraint, &["Linux"]),
+            ]},
+        }})),
+        rule(json!({"LicenseConfigurationRuleStatement": {
+            "MatchingRuleStatement": matching("LicenseConfigurationArn", constraint, &["lic-1"]),
+        }})),
+    ]
+}
+
+/// Every `Constraint` value `value` carries, at any depth, in the order the walk met
+/// them.
+fn reported_constraints(value: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_constraints(value, &mut found);
+    found
+}
+
+/// See [`reported_constraints`].
+fn collect_constraints(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(members) => {
+            for (member, nested) in members {
+                match (member.as_str(), nested.as_str()) {
+                    ("Constraint", Some(text)) => found.push(text.to_string()),
+                    _ => collect_constraints(nested, found),
+                }
+            }
+        }
+        Value::Array(entries) => {
+            for entry in entries {
+                collect_constraints(entry, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn a_read_reports_the_canonical_constraint_spelling() {
+    let router = ruleset_emulator();
+
+    // Each row is one spelling a request may arrive with, for each operator: the read
+    // reports the operator's canonical spelling whichever of them was submitted, and
+    // reports it at every depth a matching statement sits at.
+    let mut rows: Vec<(String, &str, String)> = Vec::new();
+    for (canonical, submitted) in CONSTRAINT_SPELLINGS {
+        for spelling in *submitted {
+            rows.push((
+                format!("{spelling} stored as {canonical}"),
+                *spelling,
+                (*canonical).to_string(),
+            ));
+        }
+    }
+    // Text that names no operator this service knows has no canonical spelling to be
+    // rewritten to, so it is reported exactly as it was stored.
+    rows.push((
+        "an operator this service knows nothing about".to_string(),
+        "BEGINS_WITH",
+        "BEGINS_WITH".to_string(),
+    ));
+
+    for (case, submitted, expected) in rows {
+        let sent = rules_constrained_by(submitted);
+        let body = create_body(
+            &format!("ruleset for {case}"),
+            &format!("token-{case}"),
+            &sent,
+            &[],
+        );
+        let arn = create_ruleset_ok(&router, &case, DEFAULT_REGION, &body).await;
+        let read = read_ruleset_ok(&router, &case, &arn).await;
+
+        let submitted_count = reported_constraints(&json!(sent)).len();
+        let reported = reported_constraints(&read["Rules"]);
+        assert_eq!(
+            reported.len(),
+            submitted_count,
+            "case {case:?}: expected {submitted_count} constraints in the read, got {reported:?}"
+        );
+        for (position, constraint) in reported.iter().enumerate() {
+            assert_eq!(
+                constraint, &expected,
+                "case {case:?}: constraint {position} must be reported as {expected:?}, got \
+                 {constraint:?}"
+            );
+        }
+
+        // An update writes the same rule bodies, so the read after it reports the same
+        // canonical spelling: the rule is about what is stored, not about which
+        // operation stored it.
+        let updated = update_ruleset_ok(
+            &router,
+            &case,
+            &json!({
+                "LicenseAssetRulesetArn": arn,
+                "ClientToken": format!("update-{case}"),
+                "Name": format!("ruleset for {case}"),
+                "Rules": rules_constrained_by(submitted),
+            }),
+        )
+        .await;
+        let read = read_ruleset_ok(&router, &case, &updated).await;
+        let reported = reported_constraints(&read["Rules"]);
+        assert!(
+            reported.len() == submitted_count && reported.iter().all(|c| c == &expected),
+            "case {case:?}: an update must store the canonical spelling too, got {reported:?}"
+        );
+    }
+}
+
+/// Update the ruleset `body` names and return the ARN the service answered with,
+/// failing the case when the call did not succeed.
+async fn update_ruleset_ok(router: &MultiServiceRouter, case: &str, body: &Value) -> String {
+    let (status, response) = call(router, "UpdateLicenseAssetRuleset", body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected UpdateLicenseAssetRuleset to answer 200, got {status} {response}"
+    );
+    let arn = response["LicenseAssetRulesetArn"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the update answered no LicenseAssetRulesetArn: {response}")
+        })
+        .to_string();
+    assert_eq!(
+        Some(arn.as_str()),
+        body["LicenseAssetRulesetArn"].as_str(),
+        "case {case:?}: an update must answer the ARN it was given, got {arn:?}"
+    );
+    arn
+}
+
+#[tokio::test]
+async fn an_update_is_reported_by_the_following_read() {
+    let router = ruleset_emulator();
+
+    /// One update: which members it carries beside the rule list it replaces the
+    /// stored one with. `Name` is carried by every update — License Manager refuses
+    /// one that omits it, which [`an_update_that_omits_the_name_is_refused`] pins.
+    struct Update {
+        case: &'static str,
+        name: &'static str,
+        description: Option<&'static str>,
+        /// Where in the catalog the replacement rules are taken from, and how many:
+        /// an offset the create did not use carries statement forms it never held.
+        rules: (usize, usize),
+    }
+
+    // The create every row replaces: one rule, named and described.
+    let created_name = "the ruleset as created";
+    let created_description = "as created";
+
+    // Each row differs in what the update carries — another name or the stored one,
+    // a description or none — and in how many rules it replaces the stored list with,
+    // from none to the cap.
+    let cases = [
+        Update {
+            case: "a rename and a wider rule list",
+            name: "the renamed ruleset",
+            description: None,
+            rules: (2, 3),
+        },
+        Update {
+            case: "a new description",
+            name: created_name,
+            description: Some("re-described"),
+            rules: (4, 1),
+        },
+        Update {
+            case: "both members",
+            name: "renamed and re-described",
+            description: Some("both at once"),
+            rules: (1, 2),
+        },
+        Update {
+            case: "the stored name again",
+            name: created_name,
+            description: None,
+            rules: (3, MAX_RULES),
+        },
+        Update {
+            case: "an empty rule list",
+            name: "emptied",
+            description: Some("no rules at all"),
+            rules: (0, 0),
+        },
+    ];
+
+    for update in cases {
+        let case = update.case;
+        let token = format!("token-{case}");
+        let created = create_body(
+            created_name,
+            &token,
+            &rules(1),
+            &[("Description", json!(created_description))],
+        );
+        let arn = create_ruleset_ok(&router, case, DEFAULT_REGION, &created).await;
+
+        let (offset, count) = update.rules;
+        let sent = rules_from(offset, count);
+        let mut body = serde_json::Map::new();
+        body.insert("LicenseAssetRulesetArn".to_string(), json!(arn));
+        body.insert("ClientToken".to_string(), json!(format!("update-{case}")));
+        body.insert("Rules".to_string(), json!(sent));
+        body.insert("Name".to_string(), json!(update.name));
+        if let Some(description) = update.description {
+            body.insert("Description".to_string(), json!(description));
+        }
+        let body = Value::Object(body);
+        let updated = update_ruleset_ok(&router, case, &body).await;
+        assert_eq!(
+            updated, arn,
+            "case {case:?}: an update must keep the identity the create minted"
+        );
+
+        // A member the update carried is what the read reports; one it omitted keeps
+        // the value the create stored; the rule list is replaced wholesale.
+        let read = read_ruleset_ok(&router, case, &arn).await;
+        assert_eq!(
+            read["Name"].as_str(),
+            Some(update.name),
+            "case {case:?}: expected the name the update wrote, got {read}"
+        );
+        assert_eq!(
+            read["Description"].as_str(),
+            Some(update.description.unwrap_or(created_description)),
+            "case {case:?}: expected the description the update wrote, got {read}"
+        );
+        assert_eq!(
+            read["Rules"],
+            json!(sent),
+            "case {case:?}: expected exactly the {count} rules the update sent, got {read}"
+        );
+        assert_eq!(
+            read["LicenseAssetRulesetArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: the updated record must keep its ARN, got {read}"
+        );
+
+        // The create's own `ClientToken` still names this ruleset, so the update moved
+        // nothing about its identity: the repeat reports the same ARN and leaves the
+        // UPDATED record exactly as the update left it.
+        let repeat = create_ruleset_ok(&router, case, DEFAULT_REGION, &created).await;
+        assert_eq!(
+            repeat, arn,
+            "case {case:?}: the minting ClientToken must still name the updated ruleset"
+        );
+        assert_eq!(
+            read_ruleset_ok(&router, case, &arn).await,
+            read,
+            "case {case:?}: a repeat of the create must not revert the update"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_that_omits_the_name_is_refused() {
+    let router = ruleset_emulator();
+
+    // The ruleset every row updates, so a refusal below is about the request rather
+    // than about an ARN that resolves to nothing.
+    let created = create_body("a stored ruleset", "token-update-name", &rules(1), &[]);
+    let arn = create_ruleset_ok(&router, "a stored ruleset", DEFAULT_REGION, &created).await;
+    let stored = read_ruleset_ok(&router, "a stored ruleset", &arn).await;
+
+    // The rule generalises over everything else the request carries: whatever rules or
+    // description an update sends, the one that names no `Name` is refused as an absent
+    // parameter, and the stored ruleset is left exactly as it was.
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "nothing but the rules",
+            json!({
+                "LicenseAssetRulesetArn": arn,
+                "ClientToken": "no-name-1",
+                "Rules": rules(1),
+            }),
+        ),
+        (
+            "a description but no name",
+            json!({
+                "LicenseAssetRulesetArn": arn,
+                "ClientToken": "no-name-2",
+                "Description": "described but not named",
+                "Rules": rules(3),
+            }),
+        ),
+        (
+            "an empty rule list and no name",
+            json!({
+                "LicenseAssetRulesetArn": arn,
+                "ClientToken": "no-name-3",
+                "Rules": rules(0),
+            }),
+        ),
+    ];
+
+    for (case, body) in cases {
+        let (status, response) = call(&router, "UpdateLicenseAssetRuleset", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected an update without a Name to be refused with 400, got \
+             {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected the modelled refusal of a parameter value, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            "Required parameter name must not be null.",
+            "case {case:?}: expected the absent-parameter sentence, got {response}"
+        );
+        assert_eq!(
+            read_ruleset_ok(&router, case, &arn).await,
+            stored,
+            "case {case:?}: a refused update must change nothing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_ruleset_is_no_longer_reported_by_a_read() {
+    let router = ruleset_emulator();
+
+    // Two rulesets, so a delete is shown to remove ONE record rather than to empty the
+    // store, and each row deletes a different one of them.
+    let cases = [
+        ("the first ruleset", "token-delete-first"),
+        ("the second ruleset", "token-delete-second"),
+    ];
+    let mut stored: Vec<(&str, &str, String)> = Vec::new();
+    for (case, token) in cases {
+        let body = create_body(case, token, &rules(2), &[]);
+        let arn = create_ruleset_ok(&router, case, DEFAULT_REGION, &body).await;
+        stored.push((case, token, arn));
+    }
+
+    let mut deleted: Vec<String> = Vec::new();
+    for (case, token, arn) in &stored {
+        let (status, response) = call(
+            &router,
+            "DeleteLicenseAssetRuleset",
+            &json!({"LicenseAssetRulesetArn": arn}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DeleteLicenseAssetRuleset to answer 200, got {status} \
+             {response}"
+        );
+
+        // The record is gone, so the ARN resolves to nothing and the read is refused in
+        // the sentence an unresolvable ruleset ARN is always refused in.
+        let (status, response) = call(
+            &router,
+            "GetLicenseAssetRuleset",
+            &json!({"LicenseAssetRulesetArn": arn}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a read after the delete to be refused with 400, got {status} \
+             {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected the modelled validation refusal, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            UNRESOLVABLE_RULESET_ARN_MESSAGE,
+            "case {case:?}: expected the fixed unresolvable-ARN sentence, got {response}"
+        );
+
+        // A second delete of the same ARN has nothing to remove, so it is refused in
+        // the sentence this operation states for a ruleset ARN it will not act on.
+        let (status, response) = call(
+            &router,
+            "DeleteLicenseAssetRuleset",
+            &json!({"LicenseAssetRulesetArn": arn}),
+        )
+        .await;
+        assert_eq!(
+            (status, error_message(&response)),
+            (400, format!("Invalid license asset rule set ARN {arn}.")),
+            "case {case:?}: expected a repeated delete to be refused, got {status} {response}"
+        );
+
+        // The list no longer reports it either: one store, one record, one removal.
+        let walked = list_all_rulesets(&router, case, Some(MIN_PAGE_SIZE), &json!({})).await;
+        let listed = reported_arns(case, &walked);
+        assert!(
+            !listed.contains(arn),
+            "case {case:?}: the deleted ruleset must not be listed, got {listed:?}"
+        );
+        for (other_case, _, other) in &stored {
+            if other != arn && !deleted.contains(other) {
+                let read = read_ruleset_ok(&router, case, other).await;
+                assert_eq!(
+                    read["Name"].as_str(),
+                    Some(*other_case),
+                    "case {case:?}: deleting one ruleset must leave the others, got {read}"
+                );
+            }
+        }
+
+        // The `ClientToken` the deleted ruleset was minted under is free again, so a
+        // create carrying it mints a NEW ruleset rather than reporting the dead one.
+        let body = create_body("minted after the delete", token, &rules(1), &[]);
+        let reminted = create_ruleset_ok(&router, case, DEFAULT_REGION, &body).await;
+        assert_ne!(
+            &reminted, arn,
+            "case {case:?}: a create after the delete must mint a ruleset of its own"
+        );
+        let read = read_ruleset_ok(&router, case, &reminted).await;
+        assert_eq!(
+            read["Name"].as_str(),
+            Some("minted after the delete"),
+            "case {case:?}: the re-minted ruleset must carry what the second create sent, got \
+             {read}"
+        );
+        deleted.push(arn.clone());
+    }
 }
 
 /// The smallest and largest page this service builds, which every list operation of it
