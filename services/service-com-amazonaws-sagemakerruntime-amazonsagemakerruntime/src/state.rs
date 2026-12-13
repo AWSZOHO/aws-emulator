@@ -33,6 +33,11 @@
 /// written here.
 pub mod authorization;
 
+/// WHICH of an endpoint's deployed models serves one real-time invocation, and WHAT it
+/// answers — the step `InvokeEndpoint` and `InvokeEndpointWithResponseStream` share, so the
+/// two cannot disagree about which model a request routes to or what it computed.
+pub mod inference;
+
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
 

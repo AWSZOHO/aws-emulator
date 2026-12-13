@@ -475,3 +475,110 @@ async fn an_invocation_of_a_component_whose_copies_are_not_placed_is_told_to_ret
         String::from_utf8_lossy(&served.body)
     );
 }
+
+/// RULE: the STREAMING route resolves the inference component the request named exactly as the
+/// buffered route does — the invocation is served from the model that component deploys, a name
+/// the endpoint hosts no component of is refused, and a component whose copies are not placed yet
+/// is told to try again — with the error shapes THIS operation's model declares for those
+/// conditions: it models no `ModelNotReadyException`, so the retryable refusal is the modelled
+/// `ServiceUnavailable` (HTTP 503).
+#[tokio::test]
+async fn the_streamed_route_routes_to_the_component_the_request_named() {
+    let emulator = Emulator::new();
+    component_endpoint(&emulator, "streamed", &["AllTraffic"]).await;
+    given_model(&emulator, "streamed-model").await;
+    placed_component(
+        &emulator,
+        "streamed",
+        "streamed-component",
+        model_specification("streamed-model"),
+        None,
+    )
+    .await;
+    // Created and not waited for: the copies are placed a span after the create, so this one is
+    // still in its transient status.
+    create_component(
+        &emulator,
+        "streamed",
+        "placing-component",
+        model_specification("streamed-model"),
+        None,
+    )
+    .await;
+
+    // The rows differ along which condition the named component is in: hosted and serving, hosted
+    // and still being placed, and not hosted at all.
+    let rows: [(&str, &str, u16, &str, InvocationOutcome); 3] = [
+        (
+            "a placed component",
+            "streamed-component",
+            424,
+            "ModelError",
+            InvocationOutcome::NoInferenceContainer,
+        ),
+        (
+            "a component whose copies are not placed yet",
+            "placing-component",
+            503,
+            "ServiceUnavailable",
+            InvocationOutcome::InferenceComponentNotReady,
+        ),
+        (
+            "a component the endpoint does not host",
+            "no-such-component",
+            400,
+            "ValidationError",
+            InvocationOutcome::InferenceComponentNotFound,
+        ),
+    ];
+    for (case, named, status, error_code, outcome) in rows {
+        let call = crate::harness::post(
+            &emulator,
+            &crate::harness::response_stream("streamed"),
+            &[
+                content_type("application/json"),
+                (COMPONENT_HEADER, named),
+            ],
+            b"1,2,3",
+        )
+        .await;
+        assert_eq!(
+            (call.status, call.error_code().as_str()),
+            (status, error_code),
+            "case {case:?}: expected HTTP {status} {error_code}, got {} with {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+        assert!(
+            call.message().contains(named) || call.message().contains("streamed-model"),
+            "case {case:?}: the answer must name what stopped the invocation, got {:?}",
+            call.message()
+        );
+        assert_eq!(
+            emulator.last_logged().map(|entry| entry.outcome),
+            Some(outcome),
+            "case {case:?}: expected the {} outcome to be logged",
+            outcome.label()
+        );
+    }
+
+    // The placed component's row reached the model THAT component deploys — not the endpoint's
+    // own variant, which names no model at all on such an endpoint.
+    let call = crate::harness::post(
+        &emulator,
+        &crate::harness::response_stream("streamed"),
+        &[
+            content_type("application/json"),
+            (COMPONENT_HEADER, "streamed-component"),
+        ],
+        b"1,2,3",
+    )
+    .await;
+    assert_eq!(
+        call.message(),
+        "Model streamed-model carries no ModelDataUrl, so there are no model artifacts to \
+         compute an inference from.",
+        "case \"the component's own model\": got {:?}",
+        call.message()
+    );
+}

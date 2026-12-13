@@ -15,18 +15,25 @@
 //! * the endpoint is resolved in the control plane's store, and the same refusals
 //!   `InvokeEndpoint` gives apply here (unknown endpoint, no deployment behind it, a
 //!   `TargetVariant` the endpoint does not host, a `SessionId` naming no session);
-//! * an otherwise valid invocation is answered with the modelled `ModelError` (HTTP 424),
-//!   because no model inference container runs in this emulator — never with an
-//!   event-stream body carrying parts nothing computed — and is logged in this service's
-//!   own state.
+//! * an invocation the deployed model cannot answer — here a variant whose model names no
+//!   model artifact to compute from — is answered with the modelled `ModelError` (HTTP 424)
+//!   naming that condition, never with an event-stream body carrying parts nothing computed,
+//!   and is logged in this service's own state.
+//!
+//! What the stream carries when the deployed model DOES answer — a 200 whose
+//! `application/vnd.amazon.eventstream` body frames that answer, with the content type the
+//! model rendered it in and the variant that served it — needs the deployed artifact in
+//! Amazon S3 beside these two services, so it is asserted in the cross-service suite
+//! `core/router/tests/all/sagemaker_endpoint_streams_the_served_inference.rs`.
 
 use service_com_amazonaws_sagemakerruntime_amazonsagemakerruntime::state::InvocationOutcome;
 
 use crate::harness::{post, response_stream, Emulator, OutcomeCase, RequestCase, ACCOUNT};
 
-/// RULE: an invocation that resolves to a serving endpoint is answered with the modelled
-/// `ModelError` (HTTP 424) — the stream carries no `PayloadPart`, because nothing
-/// computed one — and the call is logged as having reached the inference step.
+/// RULE: an invocation that resolves to a serving endpoint whose deployed model has no
+/// artifact to compute from is answered with the modelled `ModelError` (HTTP 424) — the
+/// stream carries no `PayloadPart`, because nothing computed one — and the call is logged as
+/// having reached the inference step.
 #[tokio::test]
 async fn a_resolved_streamed_invocation_answers_the_modelled_model_error() {
     let emulator = Emulator::new();

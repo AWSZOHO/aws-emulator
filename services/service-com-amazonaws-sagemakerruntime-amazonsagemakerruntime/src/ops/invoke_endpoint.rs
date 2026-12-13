@@ -478,70 +478,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // attributed to the production variant the component is hosted on; the endpoint
         // configuration's own variant names no model on such an endpoint, so reading the
         // deployment off the variant would find nothing to serve.
-        let serving = match input.inference_component_name.as_deref() {
-            Some(component) => {
-                match crate::state::resolve_inference_component(
-                    &*self.engine,
-                    &input.endpoint_name,
-                    component,
-                    now,
-                ) {
-                    crate::state::ComponentLookup::NoControlPlane => {
-                        return Err(internal_failure(crate::state::NO_CONTROL_PLANE_STATE))
-                    }
-                    crate::state::ComponentLookup::NoHostingVariant => {
-                        return Err(internal_failure(crate::state::NO_HOSTING_VARIANT))
-                    }
-                    crate::state::ComponentLookup::NotHosted { hosted } => {
-                        return Err(refuse(
-                            crate::state::InvocationOutcome::InferenceComponentNotFound,
-                            crate::state::component_not_found(
-                                &input.endpoint_name,
-                                component,
-                                &hosted,
-                            ),
-                        ))
-                    }
-                    crate::state::ComponentLookup::Found(deployment) => {
-                        if deployment.settled {
-                            // The transition is a state change of the control plane's own
-                            // resource, so it leaves the same record there as the call that
-                            // created the component.
-                            sagemaker::state::record_state_change(Self::NAME, &deployment.arn, ctx);
-                        }
-                        // A component serves once its copies are placed: until then nothing of it
-                        // is loaded to hand the payload to, and waiting and trying again is what
-                        // helps — which is what the retryable modelled failure for a hosting
-                        // unit still being provisioned says.
-                        if deployment.status != sagemaker::state::STATUS_IN_SERVICE {
-                            record(crate::state::InvocationOutcome::InferenceComponentNotReady);
-                            return Err(InvokeEndpointErrorModeled::ModelNotReadyException(
-                                ModelNotReadyException {
-                                    message: Some(format!(
-                                        "Inference component {component} of endpoint {} is not \
-                                         ready: its status is {}. Wait and try your request \
-                                         again.",
-                                        input.endpoint_name, deployment.status
-                                    )),
-                                },
-                            )
-                            .into());
-                        }
-                        Some(deployment.variant)
-                    }
-                }
+        // Which deployed model a request routes to — the model the component it named
+        // deploys, or the one behind the variant it selected — is the question the STREAMING
+        // route asks too, so it is asked once (`crate::state::inference::route`) and each
+        // route maps the answer onto its own modelled errors.
+        let serving = match crate::state::inference::route(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::inference::Addressed {
+                endpoint_name: &input.endpoint_name,
+                inference_component_name: input.inference_component_name.as_deref(),
+                target_variant: input.target_variant.as_deref(),
+            },
+            now,
+        ) {
+            crate::state::inference::Routed::Variant(serving) => serving,
+            crate::state::inference::Routed::ComponentNotHosted(message) => {
+                return Err(refuse(
+                    crate::state::InvocationOutcome::InferenceComponentNotFound,
+                    message,
+                ))
             }
-            // Without `TargetVariant` the real service distributes the request across the
-            // endpoint's variants by their weights; the first variant the configuration listed is
-            // the one taken here, so one request routes to one deployed model deterministically.
-            None => {
-                let variants = crate::state::serving_variants(&*self.engine, &input.endpoint_name);
-                match input.target_variant.as_deref() {
-                    Some(target) => variants
-                        .into_iter()
-                        .find(|variant| variant.variant_name == target),
-                    None => variants.into_iter().next(),
-                }
+            // Waiting and trying again is what helps a component whose copies are not placed
+            // yet, which is what THIS operation's retryable modelled failure for a hosting
+            // unit still being provisioned says.
+            crate::state::inference::Routed::ComponentNotReady(message) => {
+                record(crate::state::InvocationOutcome::InferenceComponentNotReady);
+                return Err(InvokeEndpointErrorModeled::ModelNotReadyException(
+                    ModelNotReadyException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            crate::state::inference::Routed::Fault(reason) => {
+                return Err(internal_failure(reason))
             }
         };
 
@@ -559,68 +531,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // Everything the control plane owns resolved; what is left is the inference itself.
-        //
-        // An endpoint's work is to answer what the model behind the variant computes for the
-        // payload, so that is what happens here: the variant is resolved through the
-        // endpoint's own configuration, its model's `ModelDataUrl` is read out of this
-        // emulator's Amazon S3, and the prediction is COMPUTED from the parameters a training
-        // or AutoML run of this emulator fitted and wrote into that artifact
-        // (`sagemaker::state::model_serving`).
+        // Everything the control plane owns resolved; what is left is the inference itself —
+        // the step both real-time routes share (`crate::state::inference::serve`): the model
+        // deployed behind the variant is read out of this emulator's own Amazon S3, the
+        // prediction is COMPUTED from it, and what the deployment's `DataCaptureConfig` asks to
+        // be captured of the exchange is written as a by-product.
         //
         // Where there is nothing to compute from — a variant whose model names no artifact, an
-        // artifact that cannot be read, one no run of this emulator produced (a model that
-        // would need its container image run, which this emulator does not do), or a payload
-        // holding no record the model applies to — NOTHING computed a prediction, and the
-        // answer is the modelled error for an invocation the model did not serve, naming the
-        // condition that stopped it. Never a synthesised `Body`.
+        // artifact that cannot be read, one holding no model this emulator can apply, or a
+        // payload holding no record the model applies to — NOTHING computed a prediction, and
+        // the answer is the modelled error for an invocation the model did not serve, naming
+        // the condition that stopped it. Never a synthesised `Body`.
         let region = sagemaker::state::request_region(ctx);
-        let served = match serving.as_ref() {
-            Some(variant) => {
-                // A load or an inference that could not be PERFORMED at all is a fault of this
-                // process rather than an answer about the artifact, so it is answered as one.
-                let loaded = match sagemaker::state::load_served_artifact(ctx, &region, variant)
-                    .await
-                {
-                    Some(loaded) => loaded,
-                    None => {
-                        return Err(internal_failure(sagemaker::state::INTERNAL_FAILURE_REASON))
-                    }
-                };
-                match loaded {
-                    Ok(model) => {
-                        // Applying the model to the payload's records is CPU-bound work bounded
-                        // by the model's own ceilings, so it runs off this worker too.
-                        let answered = sagemaker::state::serve_inference_off_worker(
-                            &model,
-                            &input.body,
-                            input.content_type.as_deref(),
-                            input.accept.as_deref(),
-                        )
-                        .await;
-                        match answered {
-                            Some(answer) => {
-                                answer.map(|served| (variant.variant_name.clone(), served))
-                            }
-                            None => {
-                                return Err(internal_failure(
-                                    sagemaker::state::INTERNAL_FAILURE_REASON,
-                                ))
-                            }
-                        }
-                    }
-                    Err(refusal) => Err(refusal),
-                }
+        let served = crate::state::inference::serve(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.endpoint_name,
+            serving.as_ref(),
+            &crate::state::inference::Payload {
+                body: &input.body,
+                content_type: input.content_type.as_deref(),
+                accept: input.accept.as_deref(),
+                inference_id: input.inference_id.as_deref(),
+            },
+            now,
+        )
+        .await;
+        let answered = match served {
+            Ok(answered) => answered,
+            Err(crate::state::inference::NoInference::Fault(reason)) => {
+                return Err(internal_failure(reason))
             }
-            // The endpoint hosts no variant with a model behind it, so there is nothing
-            // deployed to route to at all.
-            None => Err(sagemaker::state::ServingRefusal::NoModelArtifact {
-                model_name: input.endpoint_name.clone(),
-            }),
-        };
-        let (variant_name, answer) = match served {
-            Ok(answer) => answer,
-            Err(refusal) => {
+            Err(crate::state::inference::NoInference::Refused(refusal)) => {
                 record(crate::state::InvocationOutcome::NoInferenceContainer);
                 // What the model reported for an invocation it did not answer, as the modelled
                 // failure carries it: where the CONTAINER itself refused the request — the
@@ -647,41 +590,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         record(crate::state::InvocationOutcome::Served);
-        // The deployment's `DataCaptureConfig` records what the endpoint was asked and what it
-        // answered into the caller's own bucket (`sagemaker::state::data_capture`). It is a
-        // BY-PRODUCT of serving and best effort: a destination that cannot be written leaves
-        // the invocation answered exactly as it is below, so nothing here is awaited for its
-        // outcome's sake and nothing it reports reaches the caller.
-        if let Some(settings) =
-            crate::state::endpoint_capture(&*self.engine, &input.endpoint_name, &variant_name)
-        {
-            sagemaker::state::capture_invocation(
-                ctx,
-                &region,
-                &settings,
-                &sagemaker::state::CapturedInvocation {
-                    endpoint_name: &input.endpoint_name,
-                    variant_name: &variant_name,
-                    inference_id: input.inference_id.as_deref(),
-                    input: sagemaker::state::CapturedPayload {
-                        data: &input.body,
-                        content_type: input.content_type.as_deref(),
-                    },
-                    output: sagemaker::state::CapturedPayload {
-                        data: &answer.body,
-                        content_type: Some(answer.content_type.as_str()),
-                    },
-                    at: now,
-                },
-            )
-            .await;
-        }
         Ok(InvokeEndpointOutput {
-            body: answer.body,
-            content_type: Some(answer.content_type),
+            body: answered.answer.body,
+            content_type: Some(answered.answer.content_type),
             // "Identifies the production variant that was invoked"
             // (`InvokeEndpointOutput$InvokedProductionVariant`): the one this call routed to.
-            invoked_production_variant: Some(variant_name),
+            invoked_production_variant: Some(answered.variant_name),
             // A model sets `CustomAttributes` and closes or opens a stateful session; the
             // model here is a set of fitted parameters rather than a container that could do
             // either, so none of the three is claimed.

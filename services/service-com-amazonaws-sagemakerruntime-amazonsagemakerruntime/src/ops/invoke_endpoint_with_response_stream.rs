@@ -18,7 +18,8 @@
 //!   inside that module's `EventStreamRoute` adapter, returned from
 //!   `Service::override_operation` — the documented seam for "serve a request the model's
 //!   routing key cannot name correctly". Reading the request, checking it against the
-//!   model and rendering a modelled error are that module's helpers, not local copies.
+//!   model, framing an event and rendering a modelled error are that module's helpers, not
+//!   local copies.
 //!
 //! It decides the CALLER's authorization first — the identity-based IAM policies in force
 //! on the principal the request signed as, for
@@ -28,23 +29,41 @@
 //! operations of this service
 //! share ([`crate::state::resolve_endpoint`]) and applies the same rules `InvokeEndpoint`
 //! does — the account must host the endpoint, a deployment must be behind it, a
-//! `TargetVariant` must name a variant it hosts, and a `SessionId` must name a stateful
-//! session, and only then is the payload examined against the maximum the model declares
+//! `TargetVariant` must name a variant it hosts, a `SessionId` must name a stateful
+//! session, and an `InferenceComponentName` must name a component the endpoint hosts — and
+//! only then is the payload examined against the maximum the model declares
 //! for it ([`crate::service::error_envelope`] states that order, and renders this route's
-//! refusals in the same envelope the other two answer in) — then answers the modelled 424
-//! `ModelError`, because a SageMaker model is
-//! customer-provided code in a container image and this emulator runs none. Every call is
-//! logged in [`crate::state`] beside the real-time invocations.
+//! refusals in the same envelope the other two answer in). Every call is logged in
+//! [`crate::state`] beside the real-time invocations.
 //!
-//! ## Why no event-stream body is framed
+//! ## What the stream carries
 //!
-//! A `ResponseStream` carries `PayloadPart` events, whose `Bytes` member is the model's
-//! own output. Nothing computed any output here, so there is no part to frame and no
-//! stream to break: framing an empty or invented `PayloadPart` would claim an inference
-//! that never ran, and the terminating `ModelStreamError` / `InternalStreamFailure` events
-//! would claim a stream that started. The modelled pre-stream error is the honest answer,
-//! and it is the same one `InvokeEndpoint` gives for the same reason. The two event shapes
-//! stay declared below, as the model declares them, for the day a container can run.
+//! The INFERENCE the model deployed behind the endpoint computed for the payload, framed as
+//! the `PayloadPart` events of a `ResponseStream`: the step that resolves which model serves
+//! the request and applies it to the payload is the one `InvokeEndpoint` takes, shared in
+//! [`crate::state::inference`], and this route differs from it only in HOW the answer is
+//! delivered — an `application/vnd.amazon.eventstream` body whose frames carry those bytes,
+//! rather than one buffered body. The output's header-bound members travel with it:
+//! `ContentType` (`X-Amzn-SageMaker-Content-Type`) is the content type the serving container
+//! rendered its answer in and `InvokedProductionVariant`
+//! (`x-Amzn-Invoked-Production-Variant`) names the variant the request routed to.
+//!
+//! No `initial-response` frame opens the body: every non-stream member of this operation's
+//! output is `@httpHeader`-bound (`smithy_query(query="operation",
+//! operation="InvokeEndpointWithResponseStream")`), so there is no output shape for a client
+//! to read out of a leading frame and the stream is the modelled events alone.
+//!
+//! ## What is answered when no inference was computed
+//!
+//! The modelled 424 `ModelError` — "Model (owned by the customer in the container) returned
+//! 4xx or 5xx error code" — for an invocation the model did not serve: a variant whose model
+//! names no artifact, an artifact that cannot be read or holds no model this emulator can
+//! apply, a payload holding no record the model applies to, or a payload offered under a
+//! media type the model's container does not accept, whose own status and sentence travel in
+//! `OriginalStatusCode` / `OriginalMessage`. Nothing computed an answer in those cases, so
+//! there is no `PayloadPart` to frame: framing an empty or invented one would claim an
+//! inference that never ran. The two in-band event shapes stay declared below, as the model
+//! declares them, for a failure that reaches a client once the stream has begun.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 
@@ -77,6 +96,16 @@ pub enum InvokeEndpointWithResponseStreamErrorModeled {
     ValidationError(ValidationError),
 }
 
+/// The `ResponseStream` union member one part of the model's answer travels as, which the
+/// frame carries in its `:event-type` header (`smithy_query(query="shape",
+/// shape="ResponseStream")`).
+const PAYLOAD_PART_EVENT: &str = "PayloadPart";
+
+/// This operation's name, as the authorization gate's action, the control plane's record of
+/// a state change this route settled, this service's own log and the response serializer all
+/// name it.
+const OPERATION: &str = "InvokeEndpointWithResponseStream";
+
 /// The request this operation reads, declared here because the generator emitted no types
 /// module entry for the declined operation. Deserialization and constraint validation then
 /// run through the framework's own codec, exactly as a generated operation's do.
@@ -96,10 +125,26 @@ pub struct InvokeEndpointWithResponseStreamInput {
     pub prefix_aware_id: Option<String>,
 }
 
+/// The `@httpHeader`-bound half of this operation's output, declared here for the same
+/// reason as the input: `Body` is the `@streaming` `ResponseStream` payload and is framed
+/// separately, and every other output member is bound to a response header, which the shared
+/// seam serializes from this shape through the service's own protocol — so each header's
+/// name and the rendering of its value are the model's.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.sagemakerruntime#InvokeEndpointWithResponseStreamOutput",
+    unsupported = ["Body"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct InvokeEndpointWithResponseStreamHeaders {
+    pub content_type: Option<String>,
+    pub invoked_production_variant: Option<String>,
+    pub custom_attributes: Option<String>,
+}
+
 /// The `ResponseStream` union's `ModelStreamError` event, declared here because the
-/// generator emitted no types-module entry for the declined operation. No frame carries
-/// one today: a stream that never starts has no event to carry it (see this module's
-/// doc), but the operation MODELS it, so it is one of the error variants below.
+/// generator emitted no types-module entry for the declined operation. It is also one of
+/// this operation's modelled ERRORS, which is the form an error raised BEFORE the stream
+/// starts is answered in.
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemakerruntime#ModelStreamError")]
 #[derive(Debug, Clone, Default)]
 pub struct ModelStreamError {
@@ -173,7 +218,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
     /// it against the model is the shared event-stream path
     /// (`service_common::event_stream::deserialize_request`), so a hand-authored operation
     /// reads a request exactly as a generated one does.
-    fn serve(&self, svc: &dyn Service, req: &RtRequest, ctx: &OperationContext<'_>) -> RtResponse {
+    async fn serve(
+        &self,
+        svc: &dyn Service,
+        req: &RtRequest,
+        ctx: &OperationContext<'_>,
+    ) -> RtResponse {
         let protocol = svc.definition().protocol();
 
         let input: InvokeEndpointWithResponseStreamInput =
@@ -198,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
         if let Some(denial) = crate::state::authorization::refusal(
             &*self.engine,
             ctx,
-            "InvokeEndpointWithResponseStream",
+            OPERATION,
             &input.endpoint_name,
         ) {
             return self.refusal(
@@ -239,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
                 at: now,
             };
             ::tracing::info!(
-                operation = "InvokeEndpointWithResponseStream",
+                operation = OPERATION,
                 endpoint = %invocation.endpoint_name,
                 target_variant = invocation.target_variant.as_deref().unwrap_or_default(),
                 request_bytes = invocation.request_bytes,
@@ -274,11 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
         if facts.settled {
             // The transition is a state change of the control plane's resource, so it
             // leaves the same record there as the call that created the endpoint.
-            sagemaker::state::record_state_change(
-                "InvokeEndpointWithResponseStream",
-                &facts.arn,
-                ctx,
-            );
+            sagemaker::state::record_state_change(OPERATION, &facts.arn, ctx);
         }
         // The same serving rule the other two operations apply, stated once in
         // `crate::state::NON_SERVING_ENDPOINT_STATUSES`. This operation models no
@@ -314,6 +360,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
             record(outcome);
             return self.validation(svc, message);
         }
+        // Which deployed model the request routes to — the model the inference component it
+        // named deploys, or the one behind the variant it selected — is the question
+        // `InvokeEndpoint` asks too, so it is asked once (`crate::state::inference::route`)
+        // and each route maps the answer onto its own modelled errors. It is asked HERE,
+        // with the rest of the request's addressing and before the payload is looked at.
+        let serving = match crate::state::inference::route(
+            &*self.engine,
+            ctx,
+            OPERATION,
+            &crate::state::inference::Addressed {
+                endpoint_name: &input.endpoint_name,
+                inference_component_name: input.inference_component_name.as_deref(),
+                target_variant: input.target_variant.as_deref(),
+            },
+            now,
+        ) {
+            crate::state::inference::Routed::Variant(serving) => serving,
+            crate::state::inference::Routed::ComponentNotHosted(message) => {
+                record(crate::state::InvocationOutcome::InferenceComponentNotFound);
+                return self.validation(svc, message);
+            }
+            // A component whose copies are not placed yet is a condition waiting and trying
+            // again helps, and this operation models no `ModelNotReadyException` (429) for it
+            // — its retryable modelled refusal is `ServiceUnavailable` (503), which is what
+            // such a request is answered with.
+            crate::state::inference::Routed::ComponentNotReady(message) => {
+                record(crate::state::InvocationOutcome::InferenceComponentNotReady);
+                return self.service_unavailable(svc, message);
+            }
+            crate::state::inference::Routed::Fault(reason) => {
+                return self.internal_failure(svc, reason.to_string())
+            }
+        };
 
         // The payload is examined HERE, after everything the request's addressing
         // resolved — the same order the other two routes answer in, stated once in
@@ -326,20 +405,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
             return self.validation(svc, message);
         }
 
-        // Everything the control plane owns resolved; what is left is the inference
-        // itself, and no container ran it — so there is no `PayloadPart` to frame and no
-        // stream to break. The answer is the modelled `ModelError` (424), the same one
-        // `InvokeEndpoint` gives for the same reason, rather than an event stream
-        // delivering bytes nothing produced.
-        record(crate::state::InvocationOutcome::NoInferenceContainer);
-        self.model_error(
-            svc,
-            format!(
-                "This emulator runs no model inference container, so endpoint {} returned no \
-                 inference for this request.",
-                input.endpoint_name
-            ),
+        // Everything the control plane owns resolved; what is left is the inference itself,
+        // which is the step `InvokeEndpoint` takes (`crate::state::inference::serve`): the
+        // model deployed behind the variant is read out of this emulator's own Amazon S3 and
+        // the answer is COMPUTED from it and the caller's own payload. What this route does
+        // differently is only how that answer is DELIVERED — as the `PayloadPart` events of
+        // the modelled `ResponseStream` below.
+        let region = sagemaker::state::request_region(ctx);
+        let served = crate::state::inference::serve(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.endpoint_name,
+            serving.as_ref(),
+            &crate::state::inference::Payload {
+                body: &input.body,
+                content_type: input.content_type.as_deref(),
+                accept: input.accept.as_deref(),
+                inference_id: input.inference_id.as_deref(),
+            },
+            now,
         )
+        .await;
+        let answered = match served {
+            Ok(answered) => answered,
+            Err(crate::state::inference::NoInference::Fault(reason)) => {
+                return self.internal_failure(svc, reason.to_string())
+            }
+            // NOTHING computed an answer, so there is no `PayloadPart` to frame: the answer
+            // is the modelled pre-stream `ModelError`, carrying what the model reported for
+            // the invocation it did not serve — and, where the CONTAINER itself refused the
+            // request, its own status and sentence unwrapped beside the service's wording of
+            // it (`sagemaker::state::model_failure`).
+            Err(crate::state::inference::NoInference::Refused(refusal)) => {
+                record(crate::state::InvocationOutcome::NoInferenceContainer);
+                let reported = sagemaker::state::model_failure(
+                    &refusal,
+                    &input.endpoint_name,
+                    &region,
+                    account,
+                );
+                return self.model_error(svc, reported);
+            }
+        };
+        record(crate::state::InvocationOutcome::Served);
+        self.response_stream(svc, &answered)
+    }
+
+    /// The served inference as this operation's output: HTTP 200 whose body is the
+    /// `application/vnd.amazon.eventstream` framing of the model's answer and whose
+    /// header-bound output members the shared seam serializes from the output shape.
+    ///
+    /// One `PayloadPart` frame carries the bytes the model answered, under the content type
+    /// it rendered them in — `PayloadPart$Bytes` is the event's `@eventPayload`, so those
+    /// bytes ARE the frame's payload rather than a member serialized into it.
+    fn response_stream(
+        &self,
+        svc: &dyn Service,
+        answered: &crate::state::inference::Answered,
+    ) -> RtResponse {
+        let protocol = svc.definition().protocol();
+        let framed = event_stream::frame_payload_event(
+            PAYLOAD_PART_EVENT,
+            &answered.answer.content_type,
+            answered.answer.body.clone(),
+        )
+        .and_then(|frames| {
+            event_stream::event_stream_response(
+                protocol,
+                OPERATION,
+                &InvokeEndpointWithResponseStreamHeaders {
+                    // "The MIME type of the inference returned from the model container"
+                    // (`ContentType`): the one the serving container rendered its answer in.
+                    content_type: Some(answered.answer.content_type.clone()),
+                    // "Identifies the production variant that was invoked"
+                    // (`InvokedProductionVariant`): the one this call routed to.
+                    invoked_production_variant: Some(answered.variant_name.clone()),
+                    // A model SETS `CustomAttributes` on the way back ("the model must set
+                    // the custom attribute to be included"); the model here is a deployed
+                    // artifact rather than a container that could set one, so none is
+                    // claimed.
+                    custom_attributes: None,
+                },
+                &InvokeEndpointWithResponseStreamHeaders::SCHEMA,
+                frames,
+            )
+        });
+        match framed {
+            Ok(response) => response,
+            // Unreachable for an answer this emulator computed, and a handler must not
+            // panic: a body that could not be framed is reported as the modelled stream
+            // failure rather than as a half-written stream.
+            Err(error) => self.render(
+                svc,
+                InvokeEndpointWithResponseStreamErrorModeled::InternalStreamFailure(
+                    InternalStreamFailure {
+                        message: Some(format!(
+                            "The response stream of endpoint {} could not be framed: {error}",
+                            answered.variant_name
+                        )),
+                    },
+                ),
+            ),
+        }
     }
 
     /// The modelled `ValidationError` (HTTP 400), in this service's envelope.
@@ -352,17 +520,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResponseStreamInv
         )
     }
 
-    /// The modelled `ModelError` (HTTP 424), for an invocation no container answered.
-    ///
-    /// Nothing ran, so there is no container status code, no container message and no
-    /// container log stream to report beside the service-level message.
-    fn model_error(&self, svc: &dyn Service, message: String) -> RtResponse {
+    /// The modelled `ServiceUnavailable` (HTTP 503) — "the service is unavailable. Try your
+    /// call again." — for a condition trying again helps.
+    fn service_unavailable(&self, svc: &dyn Service, message: String) -> RtResponse {
+        self.render(
+            svc,
+            InvokeEndpointWithResponseStreamErrorModeled::ServiceUnavailable(ServiceUnavailable {
+                message: Some(message),
+            }),
+        )
+    }
+
+    /// The modelled `ModelError` (HTTP 424), for an invocation the model did not serve,
+    /// carrying what it reported: the service's own sentence, and the CONTAINER's own status
+    /// and sentence unwrapped where a container answered at all.
+    fn model_error(
+        &self,
+        svc: &dyn Service,
+        reported: sagemaker::state::ModelFailure,
+    ) -> RtResponse {
         self.render(
             svc,
             InvokeEndpointWithResponseStreamErrorModeled::ModelError(ModelError {
-                message: Some(message),
-                original_status_code: None,
-                original_message: None,
+                message: Some(reported.message),
+                original_status_code: reported.original_status_code,
+                original_message: reported.original_message,
+                // No container log stream is opened for an endpoint here, so there is none to
+                // name.
                 log_stream_arn: None,
             }),
         )
@@ -413,6 +597,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> EventStreamOperat
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        ::std::boxed::Box::pin(async move { ResponseStreamInvocation::serve(self, svc, req, ctx) })
+        ::std::boxed::Box::pin(async move {
+            ResponseStreamInvocation::serve(self, svc, req, ctx).await
+        })
     }
 }
