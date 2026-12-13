@@ -28,7 +28,11 @@
 //!
 //! * A request the CA completes — the one that issues a certificate, and the `@idempotent`
 //!   repeat that is answered with the certificate the first one issued — is an issuance that
-//!   succeeded, so it contributes one `Success` observation and the `Time` it took.
+//!   succeeded, so it contributes one `Success` observation and the `Time` it took. The
+//!   series accounts for the issuances the CA SERVED, so it makes no difference who asked:
+//!   a request another certificate-management service made of the CA on a caller's behalf
+//!   (`crate::state::issue_through_certificate_authority`) is counted exactly as one made
+//!   through this service's own API.
 //! * A request the service REFUSES before the CA takes it on — an unusable argument, a
 //!   malformed certification request, a CA in the wrong state, a validity the CA's own
 //!   certificate does not cover — publishes nothing at all, so a CA whose issuance requests

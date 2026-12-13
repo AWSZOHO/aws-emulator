@@ -21,19 +21,28 @@
 //! certificate or replays one. The two tests under it carry the same rule over two further
 //! inputs: the KIND of certificate a request asks for (no template, an end-entity template,
 //! a CA certificate for a subordinate CA), and the reader that finds one CA's series by its
-//! dimension. Every row runs against a CA of its own on ONE emulator, so
+//! dimension. The last table carries it over the PATH the request reached the CA by: a
+//! certificate-management service asking the CA for a certificate on a caller's behalf, which
+//! the CA accounts for exactly as it accounts for a request made through its own API. Every
+//! row runs against a CA of its own on ONE emulator, so
 //! each row's own series is also the assertion that the dimension is honoured rather than
 //! aggregated away. The certificate each CA signs for its own activation is an issuance
 //! request too, and none of the expected counts holds it: a CA accounts for the issuances it
 //! serves once it holds the certificate they are signed under.
 
 use std::time::Instant;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_acmpca_acmprivateca::state::{
+    issue_through_certificate_authority, ManagedIssuance, ManagedIssuanceRefusal,
+    ManagedIssuanceRequest,
+};
 
 use crate::certificate_issuance_rules::root_ca_valid_for;
-use crate::private_ca_lifecycle::{blob, csr_pem, pem, string, Emulator, ACCOUNT, REGION};
+use crate::private_ca_lifecycle::{
+    blob, csr_pem, pem, root_ca_request, string, wait_for_the_clock, Emulator, ACCOUNT, REGION,
+};
 
 // The namespace, dimension and metric names the series are published under, spelled out
 // here rather than read from the crate, so a re-authored name fails this suite. They are
@@ -857,5 +866,329 @@ async fn one_cas_series_are_found_by_its_own_dimension() {
             "case {case:?}: {SUCCESS} for {arn} must sum to the {completed} issuances that CA \
              completed, got {counted} from {successes:?}"
         );
+    }
+}
+
+// The same rule over the OTHER way an issuance request reaches a CA: a certificate-management
+// service asking the CA for a certificate on a caller's behalf
+// (`state::issue_through_certificate_authority`, the one managed issuance ACM's private
+// requests and a device-enrolment registration authority both go through), driven here the
+// way that service's own handler drives it — with the shared engine the router hands every
+// service. The series account for the issuances the CA SERVED, so one of those counts exactly
+// as one asked for through this service's own API.
+
+/// A day, the unit the validity of a managed request is stated in below.
+const ONE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// One request a certificate-management service makes of a CA on a caller's behalf: the case
+/// it is named by, the validity it asks the CA to sign for, whether the certification request
+/// it presents is one the CA can read, and the refusal the CA answers with — `None` for a
+/// request the CA completes.
+struct ManagedCall {
+    case: &'static str,
+    validity: Duration,
+    readable_request: bool,
+    refused_with: Option<ManagedIssuanceRefusal>,
+}
+
+/// One row of the managed table: the window the CA's own certificate holds, how many issuance
+/// requests reach it through this service's own API, which requests reach it from a
+/// certificate-management service, and how many issuances that CA must account for in all.
+struct ManagedRow {
+    case: &'static str,
+    common_name: &'static str,
+    ca_validity: Value,
+    api_calls: usize,
+    managed: Vec<ManagedCall>,
+    completed: f64,
+}
+
+/// The managed table: a CA asked only by a certificate manager, a CA asked through both paths
+/// at once, and a CA whose managed requests it refuses — the rows differing in how many
+/// managed requests reach one CA, how long a certificate each asks for, which path asked, and
+/// whether the CA completes the request or refuses it before taking it on.
+fn managed_rows() -> Vec<ManagedRow> {
+    vec![
+        ManagedRow {
+            case: "two issuances asked for by a certificate manager alone",
+            common_name: "managed-only-root",
+            ca_validity: json!({"Type": "DAYS", "Value": 90}),
+            api_calls: 0,
+            managed: vec![
+                ManagedCall {
+                    case: "a month inside the CA's window",
+                    validity: 30 * ONE_DAY,
+                    readable_request: true,
+                    refused_with: None,
+                },
+                ManagedCall {
+                    case: "an hour inside it",
+                    validity: Duration::from_secs(60 * 60),
+                    readable_request: true,
+                    refused_with: None,
+                },
+            ],
+            completed: 2.0,
+        },
+        ManagedRow {
+            case: "one issuance through the API and one asked for by a certificate manager",
+            common_name: "both-paths-root",
+            ca_validity: json!({"Type": "YEARS", "Value": 10}),
+            api_calls: 1,
+            managed: vec![ManagedCall {
+                case: "a year inside the CA's window",
+                validity: 365 * ONE_DAY,
+                readable_request: true,
+                refused_with: None,
+            }],
+            completed: 2.0,
+        },
+        ManagedRow {
+            case: "one managed issuance served and two refused before the CA took them on",
+            common_name: "managed-refusal-root",
+            ca_validity: json!({"Type": "DAYS", "Value": 2}),
+            api_calls: 0,
+            managed: vec![
+                ManagedCall {
+                    case: "a day inside the CA's window",
+                    validity: ONE_DAY,
+                    readable_request: true,
+                    refused_with: None,
+                },
+                ManagedCall {
+                    case: "a week past the CA's own window",
+                    validity: 7 * ONE_DAY,
+                    readable_request: true,
+                    refused_with: Some(ManagedIssuanceRefusal::InvalidDuration),
+                },
+                ManagedCall {
+                    case: "a body that is not a certification request",
+                    validity: ONE_DAY,
+                    readable_request: false,
+                    refused_with: Some(ManagedIssuanceRefusal::RequestFailed),
+                },
+            ],
+            completed: 1.0,
+        },
+    ]
+}
+
+/// Ask the CA `ca_arn` for the certificate a certificate-management service wants on a
+/// caller's behalf, through the entry point that service's handler calls.
+fn managed_issuance(
+    emulator: &Emulator,
+    ca_arn: &str,
+    certification_request_pem: &str,
+    validity: Duration,
+) -> Result<ManagedIssuance, ManagedIssuanceRefusal> {
+    issue_through_certificate_authority(
+        emulator.engine(),
+        ca_arn,
+        &ManagedIssuanceRequest {
+            certification_request_pem,
+            validity,
+        },
+        SystemTime::now(),
+    )
+}
+
+/// RULE: a CA accounts for every issuance request it completes whoever asked it — so an
+/// issuance a certificate-management service asks the CA for on a caller's behalf contributes
+/// one `Success` count and one `Time` observation to that CA's series just as one asked for
+/// through this service's own API does, and a managed request the CA refuses before taking it
+/// on contributes nothing at all.
+#[tokio::test]
+async fn a_private_ca_counts_the_issuances_it_serves_a_certificate_manager() {
+    let emulator = Emulator::with_cloudwatch();
+    let opened = now_secs();
+    let csr = csr_pem("a-managed-leaf");
+    let unreadable = pem("CERTIFICATE REQUEST", "not a certification request");
+
+    // (the row, the CA it ran against, the certificates its managed requests were answered
+    // with)
+    let mut served: Vec<(ManagedRow, String, Vec<String>)> = Vec::new();
+    for row in managed_rows() {
+        let arn =
+            root_ca_valid_for(&emulator, row.case, row.common_name, row.ca_validity.clone()).await;
+        for index in 0..row.api_calls {
+            emulator
+                .ok(row.case, "IssueCertificate", &kind_request(&arn, index, None))
+                .await;
+        }
+        let mut issued = Vec::new();
+        for call in &row.managed {
+            let case = format!("{}: {}", row.case, call.case);
+            let presented = if call.readable_request {
+                csr.as_str()
+            } else {
+                unreadable.as_str()
+            };
+            let answered = managed_issuance(&emulator, &arn, presented, call.validity);
+            match (&call.refused_with, answered) {
+                (None, Ok(issuance)) => {
+                    let certificate_arn = issuance.certificate_arn;
+                    assert!(
+                        certificate_arn.starts_with(&format!("{arn}/certificate/")),
+                        "case {case:?}: expected a certificate of {arn:?}, got \
+                         {certificate_arn:?}"
+                    );
+                    issued.push(certificate_arn);
+                }
+                (Some(expected), Err(refusal)) => assert_eq!(
+                    &refusal, expected,
+                    "case {case:?}: expected the CA to refuse with {expected:?}, got {refusal:?}"
+                ),
+                (expected, answered) => panic!(
+                    "case {case:?}: expected the CA to answer {expected:?}, got {answered:?}"
+                ),
+            }
+        }
+        served.push((row, arn, issued));
+    }
+
+    // The certificate a managed issuance was answered with is a certificate of that CA, which
+    // is what makes the issuance the CA accounts for one it really served: it resolves through
+    // this service's own reader once the clock owes it.
+    wait_for_the_clock();
+    for (row, arn, issued) in &served {
+        for certificate_arn in issued {
+            let answered = emulator
+                .ok(
+                    row.case,
+                    "GetCertificate",
+                    &json!({
+                        "CertificateAuthorityArn": arn,
+                        "CertificateArn": certificate_arn,
+                    }),
+                )
+                .await;
+            let certificate = string(&answered, "Certificate", row.case);
+            assert!(
+                certificate.contains("BEGIN CERTIFICATE"),
+                "case {:?}: expected {certificate_arn} to resolve to a certificate, got \
+                 {certificate:?}",
+                row.case
+            );
+        }
+    }
+
+    let start = opened - WINDOW_SECS;
+    let end = now_secs() + WINDOW_SECS;
+
+    for (row, arn, _) in &served {
+        let case = row.case;
+        let expected = row.completed;
+
+        let successes = datapoints(
+            &emulator,
+            case,
+            SUCCESS,
+            arn,
+            start,
+            end,
+            &["Sum", "SampleCount"],
+        )
+        .await;
+        let counted = total(&successes, "Sum");
+        assert!(
+            (counted - expected).abs() < 0.5,
+            "case {case:?}: {SUCCESS} for {arn} must sum to the {expected} issuances the CA \
+             completed however they were asked for, got {counted} from {successes:?}"
+        );
+        let observations = total(&successes, "SampleCount");
+        assert!(
+            (observations - expected).abs() < 0.5,
+            "case {case:?}: {SUCCESS} must carry one observation per completed issuance \
+             ({expected}), got {observations} from {successes:?}"
+        );
+
+        let times = datapoints(
+            &emulator,
+            case,
+            TIME,
+            arn,
+            start,
+            end,
+            &["SampleCount", "Average"],
+        )
+        .await;
+        let timed = total(&times, "SampleCount");
+        assert!(
+            (timed - expected).abs() < 0.5,
+            "case {case:?}: {TIME} must carry one observation per completed issuance \
+             ({expected}), got {timed} from {times:?}"
+        );
+        let average = largest(&times, "Average");
+        assert!(
+            average > 0.0,
+            "case {case:?}: {TIME} must observe a positive latency, got {average} from {times:?}"
+        );
+
+        // Each datapoint carries the unit its metric is measured in, whichever path asked for
+        // the issuance it accounts for.
+        for (metric, points, unit) in [
+            (SUCCESS, &successes, "Count"),
+            (TIME, &times, "Milliseconds"),
+        ] {
+            for point in points {
+                assert_eq!(
+                    point.get("Unit").and_then(Value::as_str),
+                    Some(unit),
+                    "case {case:?}: {metric} must be reported in {unit}, got {point:?}"
+                );
+            }
+        }
+
+        // A managed request the CA refused is no failed issuance either: the refusal is made
+        // before the CA takes it on, so no `Failure` series names this CA.
+        let failures = filtered_series(&emulator, case, FAILURE, arn).await;
+        assert!(
+            failures.is_empty(),
+            "case {case:?}: a managed request refused before the CA takes it on must publish \
+             no {FAILURE} series for {arn}, got {failures:?}"
+        );
+    }
+
+    // A managed request against a CA that is not in service, and one against an ARN this
+    // emulator minted no CA for: neither is an issuance any CA took on, so neither CA has a
+    // series at all.
+    let pending = string(
+        &emulator
+            .ok(
+                "a CA still waiting for its own certificate",
+                "CreateCertificateAuthority",
+                &root_ca_request("managed-pending-root"),
+            )
+            .await,
+        "CertificateAuthorityArn",
+        "a CA still waiting for its own certificate",
+    );
+    let unknown = arn_of_no_ca("3f6c9d12-5b47-4e80-9a21-7c0d8e5f4b31");
+    for (case, ca_arn, expected) in [
+        (
+            "a CA still waiting for its own certificate",
+            &pending,
+            ManagedIssuanceRefusal::NotActive,
+        ),
+        (
+            "an ARN naming no CA at all",
+            &unknown,
+            ManagedIssuanceRefusal::NoSuchCertificateAuthority,
+        ),
+    ] {
+        let refusal = managed_issuance(&emulator, ca_arn, &csr, 30 * ONE_DAY)
+            .expect_err("the CA signs nothing for this request");
+        assert_eq!(
+            refusal, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {refusal:?}"
+        );
+        for metric in [SUCCESS, FAILURE, TIME] {
+            let listed = filtered_series(&emulator, case, metric, ca_arn).await;
+            assert!(
+                listed.is_empty(),
+                "case {case:?}: a managed request no CA took on must publish no {metric} \
+                 series for {ca_arn}, got {listed:?}"
+            );
+        }
     }
 }

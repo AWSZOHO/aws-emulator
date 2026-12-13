@@ -20,9 +20,13 @@
 //!   per-CA ceiling still has room, the certification request has to be one this service
 //!   can read, and the validity window may not outlive the CA's own certificate.
 //!
-//! What the HANDLER path does beside the issuance itself is not performed here: the
-//! `IssueCertificate` idempotency index belongs to that operation's token, and the CRL
-//! publication and the CloudWatch issuance series are reached through a request context
+//! What the HANDLER path does beside the issuance itself is performed here too, as far as it
+//! is the CA's own accounting rather than the operation's: an issuance this CA completes
+//! contributes its `Success` and `Time` observations to the CA's `AWS/ACMPrivateCA` series
+//! ([`publish_completed_issuance`]), because the series accounts for every issuance the CA
+//! serves and not only for the ones asked for through the API. The two things that do stay
+//! with the handler are the `IssueCertificate` idempotency index, which belongs to that
+//! operation's token, and the CRL publication, which is reached through a request context
 //! this path has none of. The certificate itself, which is what a relying party verifies,
 //! is identical — it is minted by the one [`CertificateAuthorityRecord::sign_issued_certificate`]
 //! both paths go through.
@@ -153,9 +157,40 @@ pub fn certificate_authority_facts<Eng: ::std::marker::Send + ::std::marker::Syn
 /// its start by the span this service backdates every issuance by
 /// ([`ISSUANCE_BACKDATED_BY`]) so the certificate is usable at once on a relying party
 /// whose clock lags.
+///
+/// An issuance this CA completes is also its own contribution to the CA's CloudWatch
+/// issuance series ([`publish_completed_issuance`]), published once the CA's own store
+/// guard is released, exactly as the `IssueCertificate` handler publishes the issuances it
+/// asks for. A request the CA refuses publishes nothing: the refusal is made before the CA
+/// takes the issuance on.
 pub fn issue_through_certificate_authority<
     Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
 >(
+    engine: &Eng,
+    certificate_authority_arn: &str,
+    request: &ManagedIssuanceRequest<'_>,
+    now: SystemTime,
+) -> Result<ManagedIssuance, ManagedIssuanceRefusal> {
+    // How long the issuance takes is what the CA's `Time` series observes — "the time between
+    // an issuance request and the completion or failure of issuance" — so it is measured over
+    // the work itself: from here, where the request has reached the CA, to the instant the
+    // issuance is complete. Deliberately from BEFORE the store is taken, so the wait for a CA
+    // busy with another issuance is part of the time the request took, as it is on the
+    // handler path, which starts measuring where the request arrives.
+    let requested_at = ::std::time::Instant::now();
+    let issuance = sign_managed_issuance(engine, certificate_authority_arn, request, now);
+    if issuance.is_ok() {
+        // The store guard the signing held is released above, so the two services' stores
+        // are never locked at once.
+        publish_completed_issuance(engine, certificate_authority_arn, requested_at.elapsed());
+    }
+    issuance
+}
+
+/// The issuance itself: everything [`issue_through_certificate_authority`] performs while it
+/// holds this service's store, so the guard is released with this call and what the CA
+/// accounts for afterwards is published with no store of this service locked.
+fn sign_managed_issuance<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     certificate_authority_arn: &str,
     request: &ManagedIssuanceRequest<'_>,

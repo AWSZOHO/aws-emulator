@@ -105,6 +105,14 @@ impl Emulator {
         &self.router
     }
 
+    /// The ONE engine every service mounted on this emulator is constructed from — what
+    /// ANOTHER service holds when it asks this service's CA for a certificate on a caller's
+    /// behalf (`state::issue_through_certificate_authority`), so a suite can drive that
+    /// cross-service entry point exactly as the asking service's handler drives it.
+    pub(crate) fn engine(&self) -> &engine::InMemoryEngine {
+        &self.engine
+    }
+
     /// This service's store inside the engine the router hands every handler — the same
     /// store the operations read and write, reached the way a handler reaches it.
     pub(crate) fn state(
