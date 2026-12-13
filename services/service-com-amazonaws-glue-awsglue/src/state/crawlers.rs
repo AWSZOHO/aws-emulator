@@ -5,6 +5,26 @@
 
 use super::*;
 
+/// The `Version` a crawler carries straight after `CreateCrawler`, from the schedule that
+/// create stated.
+///
+/// A crawler's `Version` counts the WRITES to its definition: it is
+/// [`FIRST_CRAWLER_VERSION`] for the crawler the create wrote, and one further for a create
+/// that also stated a SCHEDULE — putting a cron expression in force is a write of the
+/// crawler's schedule, the very write `UpdateCrawlerSchedule` makes and that advances the
+/// version there too ([`CrawlerEntry::apply_schedule`]), so a crawler created with a schedule
+/// has been written twice by the time the create returns. The schedule-STATE toggles advance
+/// nothing, for the reason [`CrawlerEntry::suspend_schedule`] gives: they take the schedule
+/// the crawler keeps carrying out of force and put it back, writing no member of the
+/// definition.
+pub fn created_crawler_version(schedule: Option<&str>) -> i64 {
+    if schedule.is_some() {
+        FIRST_CRAWLER_VERSION.saturating_add(1)
+    } else {
+        FIRST_CRAWLER_VERSION
+    }
+}
+
 /// The schedule state a write that STATES a crawler's schedule leaves it in: a cron
 /// expression the write puts on the crawler is in force the moment the write returns, and
 /// a crawler left with no expression has no schedule running for it at all.
@@ -211,10 +231,18 @@ pub struct CrawlerEntry {
     /// published onto ([`CrawlerStateChange::region`]).
     pub crawl_region: Option<String>,
     /// What the crawl in flight did, to be published when the clock settles it
-    /// ([`Self::settle_crawl_if_due`]). The work itself was done where the crawl was
-    /// STARTED, so this is what it answered — which is why the status, the error message
-    /// and the table counts a settled crawl reports are its own reading's.
+    /// ([`ComAmazonawsGlueAwsglueState::settle_due_crawls`]). The WALK itself was done where
+    /// the crawl was STARTED, so this is the record that walk opened — which is why the id,
+    /// the start instant and, once it has been written, the status and the table counts a
+    /// settled crawl reports are its own.
     pub pending_crawl: Option<CrawlRecord>,
+    /// What the walk of the crawl in flight FOUND, waiting to be written into the Data Catalog
+    /// when the clock brings that crawl to rest ([`CrawlOutput`]).
+    ///
+    /// `None` both for a crawler with no crawl in flight and for a crawl that has nothing to
+    /// write — one whose walk failed, and one that was asked to STOP before it came to rest,
+    /// whose output is dropped where it was held.
+    pub pending_output: Option<CrawlOutput>,
     /// The crawls of this crawler that have FINISHED, newest first and bounded by
     /// [`MAX_CRAWL_HISTORY`] (the oldest dropped first).
     ///
@@ -254,7 +282,7 @@ impl CrawlerEntry {
             schedule_state: stated_schedule_state(input.schedule.as_deref()),
             catalog_id: catalog_id.to_string(),
             state: CRAWLER_STATE_READY.to_string(),
-            version: FIRST_CRAWLER_VERSION,
+            version: created_crawler_version(input.schedule.as_deref()),
             creation_time: now,
             last_updated: now,
             tags: input.tags.clone().unwrap_or_default(),
@@ -264,6 +292,7 @@ impl CrawlerEntry {
             crawl_settles_at: None,
             crawl_region: None,
             pending_crawl: None,
+            pending_output: None,
             crawl_history: VecDeque::new(),
         }
     }
@@ -380,9 +409,10 @@ impl CrawlerEntry {
     /// The cron expression STAYS on the crawler: suspending a schedule is not removing it
     /// (that is what a schedule write stating no expression does), so the expression is
     /// there to be put back in force. The crawler's run `State` is untouched for the
-    /// reason the documentation gives, and `Version` with it: it counts the crawler's
-    /// DEFINITION, which this call writes no member of. `LastUpdated` moves, because the
-    /// crawler record did change.
+    /// reason the documentation gives, and `Version` with it: it counts the WRITES to the
+    /// crawler's definition, and this call writes no member of it — it takes out of force the
+    /// schedule the crawler keeps carrying. `LastUpdated` moves, because the crawler record
+    /// did change.
     pub fn suspend_schedule(&mut self, now: SystemTime) {
         self.schedule_state = SCHEDULE_STATE_NOT_SCHEDULED.to_string();
         self.last_updated = now;
@@ -401,10 +431,12 @@ impl CrawlerEntry {
     /// crawler is already running or the schedule state is already `SCHEDULED`".
     ///
     /// The cron expression is the one already on the crawler: this call carries none, so what
-    /// it resumes is the schedule a write stated. Nothing else moves, for the reason
-    /// [`Self::suspend_schedule`] gives for the opposite write: the crawler's run `State` is
-    /// not this call's to change and `Version` counts the crawler's DEFINITION, which this
-    /// call writes no member of, while `LastUpdated` moves because the record did change.
+    /// it resumes is the schedule a write stated. Nothing else moves: the crawler's run `State`
+    /// is not this call's to change, and `Version` counts the WRITES to the crawler's
+    /// definition, which this call makes none of — it puts back in force the schedule the
+    /// crawler already carries, where the suspend that took it out of force wrote that
+    /// definition ([`Self::suspend_schedule`]). `LastUpdated` moves, because the record did
+    /// change.
     pub fn resume_schedule(&mut self, now: SystemTime) {
         self.schedule_state = SCHEDULE_STATE_SCHEDULED.to_string();
         self.last_updated = now;
@@ -433,26 +465,38 @@ impl CrawlerEntry {
             .is_some_and(|behavior| behavior == RECRAWL_BEHAVIOR_CRAWL_EVENT_MODE)
     }
 
-    /// Record the crawl `record` as this crawler's crawl IN FLIGHT: the crawler leaves
-    /// [`CRAWLER_STATE_READY`] for [`CRAWLER_STATE_RUNNING`], and the clock owes it its way
-    /// back [`CRAWL_SETTLES_AFTER`] later.
+    /// Record the crawl `record` as this crawler's crawl IN FLIGHT, with `output` the discovery
+    /// its walk produced: the crawler leaves [`CRAWLER_STATE_READY`] for
+    /// [`CRAWLER_STATE_RUNNING`], and the clock owes it its way back [`CRAWL_SETTLES_AFTER`]
+    /// later.
     ///
-    /// The crawl's own work was already done by the caller that performed it, and `record`
-    /// is what it answered; nothing of it is published yet — a crawl in flight leaves the
-    /// PREVIOUS crawl's `LastCrawl` and table counts in place, which is what a read of a
-    /// running crawler reports.
+    /// The crawl's WALK was already performed by the caller that started it, and `output` is
+    /// what it found; nothing of it is published or written yet — a crawl in flight leaves the
+    /// PREVIOUS crawl's `LastCrawl` and table counts in place, and the catalog as it was, which
+    /// is what a read of a running crawler and of its target database reports. Both become
+    /// readable when the clock brings the crawl to rest
+    /// ([`ComAmazonawsGlueAwsglueState::settle_due_crawls`]).
+    ///
+    /// `output` is `None` for a crawl that has nothing to write: one whose walk failed.
     ///
     /// `region` is the Region the start was served in, which is the Region whose default event
     /// bus this crawl's state change is published onto when it comes to rest.
     ///
     /// The crawler's definition is untouched: a crawl writes no member of it, so `Version`
     /// does not move. `LastUpdated` does, because the crawler record did change.
-    pub fn start_crawl(&mut self, record: CrawlRecord, now: SystemTime, region: &str) {
+    pub fn start_crawl(
+        &mut self,
+        record: CrawlRecord,
+        output: Option<CrawlOutput>,
+        now: SystemTime,
+        region: &str,
+    ) {
         self.state = CRAWLER_STATE_RUNNING.to_string();
         self.crawl_started_at = Some(now);
         self.crawl_settles_at = Some(now.checked_add(CRAWL_SETTLES_AFTER).unwrap_or(now));
         self.crawl_region = Some(region.to_string());
         self.pending_crawl = Some(record);
+        self.pending_output = output;
         self.last_updated = now;
     }
 
@@ -468,11 +512,13 @@ impl CrawlerEntry {
     /// [`CRAWLER_STATE_READY`] [`CRAWL_SETTLES_AFTER`] from this call, so a caller that reads
     /// the crawler straight after the stop still observes the crawl coming to rest.
     ///
-    /// The crawl it stops ends CANCELLED — "`CANCELLED`" is the modelled `LastCrawlStatus`
-    /// of a crawl that neither succeeded nor failed — and keeps everything it had already
-    /// recorded, the tables it wrote included: a stop ends the crawl, it does not undo it.
-    /// Nothing is published here, for the reason [`Self::start_crawl`] gives: the crawl's
-    /// report reaches a reader when the clock settles it ([`Self::settle_crawl_if_due`]).
+    /// The crawl it stops is marked as cut short ([`CrawlRecord::stopped`]), which is what has
+    /// it reported as the run that was STOPPED, and the discovery it was holding is DROPPED: a
+    /// crawl writes what it found into the catalog at its end, so one stopped before it got
+    /// there writes nothing and leaves the catalog as it found it. The crawl's own `Status` is
+    /// untouched: the run ended at the caller's asking and not at an error. Nothing is
+    /// published here, for the reason [`Self::start_crawl`] gives: the crawl's report reaches a
+    /// reader when the clock settles it.
     ///
     /// The crawler's definition is untouched, so `Version` does not move; `LastUpdated` does,
     /// because the crawler record did change.
@@ -480,33 +526,65 @@ impl CrawlerEntry {
         self.state = CRAWLER_STATE_STOPPING.to_string();
         self.crawl_settles_at = Some(now.checked_add(CRAWL_SETTLES_AFTER).unwrap_or(now));
         if let Some(record) = self.pending_crawl.as_mut() {
-            record.status = LAST_CRAWL_STATUS_CANCELLED.to_string();
+            record.stopped = true;
         }
+        self.pending_output = None;
         self.last_updated = now;
     }
 
-    /// Move this crawler into the state the clock owed it at `now`, if it owed one.
+    /// The instant the clock OWED this crawler its way back to [`CRAWLER_STATE_READY`] at, when
+    /// that instant has arrived by `now`; `None` for a crawler owed nothing yet.
     ///
-    /// The crawl was due to finish at [`Self::crawl_settles_at`] whether or not anybody
-    /// called, and the instants recorded are that DUE instant, not the instant somebody read
-    /// it — so two reads of a settled crawl report the same crawl. Finishing it is what
-    /// publishes the crawl's `LastCrawl` and its table counts, and what puts the crawler back
-    /// in [`CRAWLER_STATE_READY`]: the state with no run in it.
+    /// The due instant and not `now`: a crawl was due to finish at [`Self::crawl_settles_at`]
+    /// whether or not anybody called, so everything the settle records is stamped with it and
+    /// two reads of a settled crawl report the same crawl.
+    pub fn crawl_due_at(&self, now: SystemTime) -> Option<SystemTime> {
+        self.crawl_settles_at.filter(|due| *due <= now)
+    }
+
+    /// Take the discovery the crawl in flight is holding, with the id of that crawl: what the
+    /// settle WRITES into the Data Catalog.
+    ///
+    /// `None` when there is nothing to write — no crawl in flight, a crawl whose walk failed,
+    /// or one that was asked to stop, whose output the stop already dropped
+    /// ([`Self::stop_crawl`]).
+    pub fn take_crawl_output(&mut self) -> Option<(String, CrawlOutput)> {
+        let output = self.pending_output.take()?;
+        let crawl_id = self.pending_crawl.as_ref()?.crawl_id.clone();
+        Some((crawl_id, output))
+    }
+
+    /// Bring this crawler's crawl to REST at the due instant `due`, with `written` what writing
+    /// its discovery into the catalog produced — `None` for a crawl that had nothing to write.
+    ///
+    /// The instants recorded are the DUE instant, not the instant somebody read it, so two
+    /// reads of a settled crawl report the same crawl. Finishing it is what publishes the
+    /// crawl's `LastCrawl` and its table counts, and what puts the crawler back in
+    /// [`CRAWLER_STATE_READY`]: the state with no run in it.
     ///
     /// Answers the state change the crawl that came to rest PUBLISHES, so the caller can queue
     /// it ([`ComAmazonawsGlueAwsglueState::settle_due_crawls`]): this is the one place a crawl
-    /// moves from in-flight to finished, which is what makes the event exactly once. A call
-    /// that settled nothing answers `None`.
-    pub fn settle_crawl_if_due(&mut self, now: SystemTime) -> Option<CrawlerStateChange> {
-        let due = self.crawl_settles_at?;
-        if due > now {
-            return None;
-        }
+    /// moves from in-flight to finished, which is what makes the event exactly once. A crawler
+    /// with no crawl in flight settles nothing and answers `None`.
+    pub fn settle_crawl(
+        &mut self,
+        due: SystemTime,
+        written: Option<Result<CrawlCounts, String>>,
+    ) -> Option<CrawlerStateChange> {
         self.crawl_settles_at = None;
         self.crawl_started_at = None;
         self.state = CRAWLER_STATE_READY.to_string();
         self.last_updated = due;
+        self.pending_output = None;
         let mut record = self.pending_crawl.take()?;
+        match written {
+            Some(Ok(counts)) => record.wrote(counts),
+            Some(Err(reason)) => record.could_not_write(reason),
+            // A crawl that had nothing to write keeps what it already recorded: the reason its
+            // walk failed, or — for one that was stopped — the status of a run that ended at
+            // the caller's asking.
+            None => {}
+        }
         record.finished_at = Some(due);
         let change = self.crawl_state_change(&record, due);
         // Newest first, bounded: the oldest crawl this crawler holds the record of is dropped
@@ -578,7 +656,7 @@ impl CrawlerEntry {
     /// * `AssetsCreated`, `AssetsUpdated` and `AssetsDeleted` count the catalog ASSETS that
     ///   same crawl wrote — the newer, wider counters the service reports beside the table
     ///   ones. A crawl of this service catalogues its targets as TABLES and writes no other
-    ///   kind of catalog object ([`Self::settle_crawl_if_due`] records exactly what the
+    ///   kind of catalog object ([`Self::settle_crawl`] records exactly what the
     ///   crawl wrote), so the assets one wrote are those tables; a crawler none of whose
     ///   crawls has finished wrote nothing, and reports zero.
     pub fn to_crawler_metrics(&self) -> CrawlerMetrics {
@@ -652,8 +730,11 @@ impl CrawlerEntry {
             last_updated: Some(to_date_time(self.last_updated)),
             // "Status and error information about the most recent crawl": absent until
             // a crawl has FINISHED and produced one — a crawl in flight has produced no
-            // status yet, so it leaves the previous crawl's report in place.
-            last_crawl: self.last_crawl().map(CrawlRecord::to_last_crawl_info),
+            // status yet, so it leaves the previous crawl's report in place. The crawler's own
+            // name is what that report's log stream is named after.
+            last_crawl: self
+                .last_crawl()
+                .map(|crawl| crawl.to_last_crawl_info(&self.name)),
             version: self.version,
             configuration: self.configuration.clone(),
             crawler_security_configuration: self.crawler_security_configuration.clone(),

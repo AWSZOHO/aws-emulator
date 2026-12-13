@@ -30,7 +30,7 @@
 //! # How a transition becomes an event
 //!
 //! Nothing here decides WHEN a crawl finishes: the stored due instant does, through
-//! [`CrawlerEntry::settle_crawl_if_due`]. That settle is the ONE place a crawl's record moves
+//! [`CrawlerEntry::settle_crawl`]. That settle is the ONE place a crawl's record moves
 //! from in-flight to finished, so it is also the one place the change is observed — whichever
 //! door materialised it, the clock pump or a reader — and a crawl therefore cannot be
 //! published twice or forgotten by a writer. The queue it feeds is bounded
@@ -129,6 +129,17 @@ pub fn crawl_event_state(status: &str) -> String {
     }
 }
 
+/// The `state` the crawl `record` coming to rest publishes: the state its status names
+/// ([`crawl_event_state`]), except for a crawl a caller STOPPED — a run cut short is the
+/// cancellation this event class words [`CRAWLER_EVENT_STATE_CANCELLED`], whatever the crawl's
+/// own status says about the error it did not hit.
+fn crawl_record_event_state(record: &CrawlRecord) -> String {
+    if record.stopped && record.status == LAST_CRAWL_STATUS_SUCCEEDED {
+        return CRAWLER_EVENT_STATE_CANCELLED.to_string();
+    }
+    crawl_event_state(&record.status)
+}
+
 /// The `detail` of a Glue crawler state change: WHICH crawler, in which account, the state the
 /// crawl came to rest in, the sentence the service has about it and the tables it wrote.
 ///
@@ -139,7 +150,7 @@ pub fn crawl_event_state(status: &str) -> String {
 /// the account of what became of it; one that failed carries the reason the crawl recorded,
 /// which is the same text `LastCrawl.ErrorMessage` answers with.
 fn crawler_state_change_detail(crawler_name: &str, record: &CrawlRecord) -> ::serde_json::Value {
-    let state = crawl_event_state(&record.status);
+    let state = crawl_record_event_state(record);
     let mut detail = ::serde_json::Map::new();
     detail.insert(
         "crawlerName".to_string(),
@@ -179,7 +190,7 @@ impl CrawlerEntry {
     /// this crawler names no Region to publish it through.
     ///
     /// Called by the settle that moved the record from in-flight to finished
-    /// ([`Self::settle_crawl_if_due`]), which is what makes the publication exactly once.
+    /// ([`Self::settle_crawl`]), which is what makes the publication exactly once.
     pub(super) fn crawl_state_change(
         &self,
         record: &CrawlRecord,

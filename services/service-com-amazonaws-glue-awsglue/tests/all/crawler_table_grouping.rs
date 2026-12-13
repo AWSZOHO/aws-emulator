@@ -321,6 +321,9 @@ async fn crawl_the_include_path(
     ok(router, "CreateCrawler", &body).await;
     ok(router, "StartCrawler", &json!({ "Name": crawler })).await;
     set_due_instant(engine, already_past());
+    // The finish the clock now owes the crawler is materialised by a read of it, which is
+    // where the crawl writes the tables it found: a crawl writes its discovery at its end.
+    ok(router, "GetCrawler", &json!({ "Name": crawler })).await;
 }
 
 /// The `(name, type)` pairs of a `Column` list, in the order it holds them.

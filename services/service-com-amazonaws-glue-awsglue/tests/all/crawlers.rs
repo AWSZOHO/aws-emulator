@@ -17,8 +17,7 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CreateCrawlerInput;
 use service_com_amazonaws_glue_awsglue::state::{
-    ComAmazonawsGlueAwsglueState, CrawlerEntry, CRAWLER_STATE_READY, FIRST_CRAWLER_VERSION,
-    MAX_CRAWLERS,
+    ComAmazonawsGlueAwsglueState, CrawlerEntry, CRAWLER_STATE_READY, MAX_CRAWLERS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -201,10 +200,14 @@ async fn created_crawlers_are_read_back_from_the_store() {
             Some(CRAWLER_STATE_READY),
             "case {case}: expected State {CRAWLER_STATE_READY}, got {crawler}"
         );
+        // The version the create left, pinned as the numbers the service reports: 1 for the
+        // crawler the create wrote, and 2 when the create also stated a SCHEDULE, which is a
+        // write of that crawler's schedule beside the create's own.
+        let created = if sent_schedule.is_some() { 2 } else { 1 };
         assert_eq!(
             crawler.get("Version").and_then(Value::as_i64),
-            Some(FIRST_CRAWLER_VERSION),
-            "case {case}: expected Version {FIRST_CRAWLER_VERSION}, got {crawler}"
+            Some(created),
+            "case {case}: expected Version {created}, got {crawler}"
         );
         assert_eq!(
             crawler.get("LastCrawl"),

@@ -26,7 +26,7 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     messages, ComAmazonawsGlueAwsglueState, CRAWLER_STATE_READY, CRAWLER_STATE_RUNNING,
-    CRAWLER_STATE_STOPPING, FIRST_CRAWLER_VERSION,
+    CRAWLER_STATE_STOPPING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -356,10 +356,13 @@ async fn an_update_naming_only_the_crawler_changes_nothing() {
 async fn each_write_advances_the_version_by_one() {
     let router = emulator();
     let before = create_crawler(&router, "versioned").await;
+    // The create of [`crawler_before_update`] states a SCHEDULE, so the version it left is 2:
+    // the crawler the create wrote, and the write of its schedule beside it.
+    let created = 2;
     assert_eq!(
         before.get("Version").and_then(Value::as_i64),
-        Some(FIRST_CRAWLER_VERSION),
-        "case fresh crawler: expected Version {FIRST_CRAWLER_VERSION}, got {before}"
+        Some(created),
+        "case fresh crawler: expected Version {created}, got {before}"
     );
 
     for round in 1..=4_i64 {
@@ -373,7 +376,7 @@ async fn each_write_advances_the_version_by_one() {
         ok(&router, "UpdateCrawler", &json!({ "Name": "versioned" })).await;
 
         let crawler = get_crawler(&router, "versioned").await;
-        let expected = FIRST_CRAWLER_VERSION + round;
+        let expected = created + round;
         assert_eq!(
             crawler.get("Version").and_then(Value::as_i64),
             Some(expected),

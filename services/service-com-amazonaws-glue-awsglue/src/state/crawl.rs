@@ -13,11 +13,12 @@
 //! lifecycle.
 //!
 //! The walk is performed where the crawl is STARTED, with no store guard held, and what it
-//! discovered is written to the catalog under the guard that records the crawl — so a crawl
-//! writes exactly the tables its own reading produced. The crawler's run state is what the
-//! CLOCK owes: it leaves [`CRAWLER_STATE_READY`] when the crawl starts and is owed its way
-//! back [`CRAWL_SETTLES_AFTER`] later, which is when the crawl's `LastCrawl` and its table
-//! counts become readable.
+//! discovered is written to the catalog when the crawl comes to REST — so a crawl writes
+//! exactly the tables its own reading produced, and a crawl that was stopped before it came to
+//! rest writes none of them. The crawler's run state is what the CLOCK owes: it leaves
+//! [`CRAWLER_STATE_READY`] when the crawl starts and is owed its way back
+//! [`CRAWL_SETTLES_AFTER`] later, which is when the crawl's output, its `LastCrawl` and its
+//! table counts become readable.
 
 use super::*;
 
@@ -75,6 +76,56 @@ pub const UPDATED_BY_CRAWLER_PARAMETER: &str = "UPDATED_BY_CRAWLER";
 /// [`DELETE_BEHAVIOR_DEPRECATE_IN_DATABASE`]: it holds the crawler's name, so a reader can
 /// tell which crawler deprecated the table.
 pub const DEPRECATED_BY_CRAWLER_PARAMETER: &str = "DEPRECATED_BY_CRAWLER";
+
+/// The table parameter a crawl stamps every table it wrote with, holding the id of the CRAWL
+/// that wrote it ([`CrawlRecord::crawl_id`]) — the run whose log a reader follows to see what
+/// that write was ([`CRAWL_LOG_GROUP`]). A later crawl of the same crawler rewrites it, so the
+/// property names the crawl the stored definition came from.
+pub const CRAWL_RUN_ID_PARAMETER: &str = "CRAWL_RUN_ID";
+
+/// The table parameter saying whether the columns of a DELIMITED dataset are in one order
+/// across its objects, which is what lets a reader read them positionally.
+///
+/// One schema is inferred for the whole dataset and every object of it is read with that one
+/// schema ([`super::crawl_source`]), so the columns of a dataset this crawl wrote a table for
+/// are ordered.
+pub const COLUMNS_ORDERED_PARAMETER: &str = "columnsOrdered";
+
+/// The table parameter saying whether the cells of a delimited dataset are QUOTED, which a
+/// reader needs in order to read a quoted cell as one field: what the classification found in
+/// the data it read ([`DatasetStorage::TextObjects`]).
+pub const COLUMNS_QUOTED_PARAMETER: &str = "areColumnsQuoted";
+
+/// The value a boolean table parameter carries when it holds, and the one it carries when it
+/// does not: a table property is text, so a boolean property is the word.
+pub const PARAMETER_TRUE: &str = "true";
+/// See [`PARAMETER_TRUE`].
+pub const PARAMETER_FALSE: &str = "false";
+
+/// `Table$Owner` of a table a crawl wrote: a crawl is carried out by the service on the
+/// crawler's behalf, so no principal of the caller's owns the table it wrote, and the owner
+/// Glue records for it is this one fixed name rather than a user of the account.
+pub const CRAWLED_TABLE_OWNER: &str = "owner";
+
+/// `StorageDescriptor$NumberOfBuckets` of a table a crawl wrote: a crawled dataset is not
+/// bucketed — no column groups its rows into buckets ([`CRAWLED_TABLE_BUCKET_COLUMNS`]) — and
+/// the figure a descriptor that declares no bucketing carries is this one, which is not the
+/// member's own `@default` of 0 (0 would say the data is bucketed into no bucket at all).
+pub const CRAWLED_TABLE_BUCKET_COUNT: i32 = -1;
+
+/// `StorageDescriptor$BucketColumns` of a table a crawl wrote: "a list of reducer grouping
+/// columns, clustering columns, and bucketing columns in the table" — a crawled dataset has
+/// none, which is the EMPTY list and not an absent member.
+pub const CRAWLED_TABLE_BUCKET_COLUMNS: [&str; 0] = [];
+
+/// The CloudWatch Logs group a crawl's log goes to: `LastCrawlInfo$LogGroup` and
+/// `CrawlerHistory$LogGroup`, "the log group for the last crawl".
+///
+/// ONE group for the whole crawler surface of an account, the way the job surface publishes
+/// one group per job command ([`super::jobs::SPARK_JOB_LOG_GROUP`]): a crawl's own place
+/// inside it is its stream, which is the crawler's name, and the messages of one crawl are
+/// told apart by the prefix its `MessagePrefix` states — the crawl's own id.
+pub const CRAWL_LOG_GROUP: &str = "/aws-glue/crawlers";
 
 /// The table parameter holding the format a crawl classified the dataset's data as — `csv`
 /// or `json` for the objects under an Amazon S3 prefix ([`super::crawl_source`]), and the
@@ -375,6 +426,9 @@ pub enum DatasetStorage {
         delimiter: Option<String>,
         /// How many leading lines of each object are a header rather than data.
         header_lines: usize,
+        /// Whether the cells of a delimited layout are QUOTED, which is what the table's
+        /// [`COLUMNS_QUOTED_PARAMETER`] reports to a reader of it.
+        columns_quoted: bool,
     },
     /// The ITEMS of another store's table, read through that store's own data plane
     /// ([`super::dynamodb_crawl_source`]). The data stays in that table, which is no file
@@ -419,6 +473,15 @@ pub struct DiscoveredTable {
     /// How many RECORDS the crawl counted behind this dataset: the objects of an Amazon S3
     /// prefix, or the items of a table.
     pub record_count: u64,
+    /// How many RECORDS the dataset holds, which is what the table's
+    /// [`RECORD_COUNT_PARAMETER`] reports.
+    ///
+    /// For a dataset of objects this is estimated from the lines of the sample the crawl
+    /// classified, carried over the whole dataset ([`super::crawl_source`]), the way a crawler
+    /// estimates the records behind a prefix it did not read in full; for data that sits in
+    /// another store's
+    /// table it is the items the crawl read, which are the records themselves.
+    pub rows: u64,
     /// How many bytes those records hold together.
     pub size_bytes: u64,
     /// Where the data sits, which is how the table describes it.
@@ -427,13 +490,29 @@ pub struct DiscoveredTable {
 
 impl DiscoveredTable {
     /// This dataset as the table definition the catalog stores, under the `name` the plan
-    /// resolved and stamped as written by `crawler`.
-    pub fn to_table_input(&self, name: String, crawler: &str) -> TableInput {
+    /// resolved, stamped as written by `crawler` in the crawl `crawl_id`, at the instant the
+    /// crawl wrote it.
+    ///
+    /// `Owner` is the one Glue records for a table no principal of the caller's created
+    /// ([`CRAWLED_TABLE_OWNER`]), and `LastAccessTime` is `now`: the crawl READ the data this
+    /// table describes, so the last access the catalog knows of is the crawl's own.
+    pub fn to_table_input(
+        &self,
+        name: String,
+        crawler: &str,
+        crawl_id: &str,
+        now: SystemTime,
+    ) -> TableInput {
+        let parameters = self.table_parameters(crawler, crawl_id);
         TableInput {
             name,
+            owner: Some(CRAWLED_TABLE_OWNER.to_string()),
             table_type: Some(CRAWLED_TABLE_TYPE.to_string()),
-            parameters: Some(self.table_parameters(crawler)),
-            storage_descriptor: Some(self.storage_descriptor(self.storage.location())),
+            last_access_time: Some(to_date_time(now)),
+            storage_descriptor: Some(
+                self.storage_descriptor(self.storage.location(), &parameters),
+            ),
+            parameters: Some(parameters),
             partition_keys: Some(self.partition_keys.clone()),
             ..TableInput::default()
         }
@@ -441,10 +520,18 @@ impl DiscoveredTable {
 
     /// One partition of this dataset as the input the catalog stores: the same layout as the
     /// table's, at the partition's own location.
-    pub fn to_partition_input(&self, partition: &DiscoveredPartition) -> PartitionInput {
+    pub fn to_partition_input(
+        &self,
+        partition: &DiscoveredPartition,
+        crawler: &str,
+        crawl_id: &str,
+    ) -> PartitionInput {
         PartitionInput {
             values: Some(partition.values.clone()),
-            storage_descriptor: Some(self.storage_descriptor(Some(partition.location.clone()))),
+            storage_descriptor: Some(self.storage_descriptor(
+                Some(partition.location.clone()),
+                &self.table_parameters(crawler, crawl_id),
+            )),
             ..PartitionInput::default()
         }
     }
@@ -455,7 +542,29 @@ impl DiscoveredTable {
     /// Data that sits in another store's TABLE is described by its columns and the resource
     /// that addresses that table: there is no file format to read it with and no serde to
     /// read it through, so neither is reported for it.
-    fn storage_descriptor(&self, location: Option<String>) -> StorageDescriptor {
+    ///
+    /// `parameters` are the properties the crawl recorded for the dataset
+    /// ([`Self::table_parameters`]): a crawl describes the storage of what it found with the
+    /// same properties it records on the record above it, so a reader that reads the layout off
+    /// the descriptor reads the same classification, delimiter and counts as one that reads it
+    /// off the table. The descriptor also states the BUCKETING of a crawled dataset, which is
+    /// none ([`CRAWLED_TABLE_BUCKET_COUNT`], [`CRAWLED_TABLE_BUCKET_COLUMNS`]).
+    fn storage_descriptor(
+        &self,
+        location: Option<String>,
+        parameters: &HashMap<String, String>,
+    ) -> StorageDescriptor {
+        let bucketing = StorageDescriptor {
+            number_of_buckets: CRAWLED_TABLE_BUCKET_COUNT,
+            bucket_columns: Some(
+                CRAWLED_TABLE_BUCKET_COLUMNS
+                    .iter()
+                    .map(|column| (*column).to_string())
+                    .collect(),
+            ),
+            parameters: Some(parameters.clone()),
+            ..StorageDescriptor::default()
+        };
         match &self.storage {
             DatasetStorage::TextObjects {
                 serialization_library,
@@ -479,25 +588,26 @@ impl DiscoveredTable {
                         parameters: Some(serde_parameters),
                         ..SerDeInfo::default()
                     }),
-                    ..StorageDescriptor::default()
+                    ..bucketing
                 }
             }
             DatasetStorage::StoreItems { .. } => StorageDescriptor {
                 columns: Some(self.columns.clone()),
                 location,
-                ..StorageDescriptor::default()
+                ..bucketing
             },
         }
     }
 
     /// The table properties a crawl records: what it classified the data as, how much of it
-    /// there is, how a reader has to read it, and which crawler wrote the table.
+    /// there is, how a reader has to read it, and which crawler wrote the table in which
+    /// crawl.
     ///
     /// Every value is computed from THIS crawl's own reading, so a property is there only
     /// when the crawl produced it: a dataset with no field delimiter and no header line
     /// records neither, and one whose data sits in another store's table records how many
-    /// RECORDS it holds where a dataset of objects records how many objects.
-    fn table_parameters(&self, crawler: &str) -> HashMap<String, String> {
+    /// OBJECTS hold it only where there are objects to count.
+    fn table_parameters(&self, crawler: &str, crawl_id: &str) -> HashMap<String, String> {
         let mut parameters: HashMap<String, String> = HashMap::new();
         parameters.insert(
             CLASSIFICATION_PARAMETER.to_string(),
@@ -507,6 +617,7 @@ impl DiscoveredTable {
             UPDATED_BY_CRAWLER_PARAMETER.to_string(),
             crawler.to_string(),
         );
+        parameters.insert(CRAWL_RUN_ID_PARAMETER.to_string(), crawl_id.to_string());
         parameters.insert(
             COMPRESSION_TYPE_PARAMETER.to_string(),
             UNCOMPRESSED.to_string(),
@@ -520,10 +631,21 @@ impl DiscoveredTable {
             SCHEMA_SERIALIZER_VERSION_PARAMETER.to_string(),
             CRAWLER_SCHEMA_VERSION.to_string(),
         );
+        // The records a reader of the table reads, and how many bytes one of them holds on
+        // average: the average is of the records the crawl counted, so a dataset of none
+        // records no average rather than a division by nothing.
+        parameters.insert(RECORD_COUNT_PARAMETER.to_string(), self.rows.to_string());
+        if let Some(average) = self.size_bytes.checked_div(self.rows) {
+            parameters.insert(
+                AVERAGE_RECORD_SIZE_PARAMETER.to_string(),
+                average.to_string(),
+            );
+        }
         match &self.storage {
             DatasetStorage::TextObjects {
                 delimiter,
                 header_lines,
+                columns_quoted,
                 ..
             } => {
                 parameters.insert(
@@ -536,6 +658,21 @@ impl DiscoveredTable {
                 );
                 if let Some(delimiter) = delimiter.as_ref() {
                     parameters.insert(DELIMITER_PARAMETER.to_string(), delimiter.clone());
+                    // The two properties the DELIMITED classification produces beside the
+                    // delimiter itself: a dataset whose rows are one JSON document each names
+                    // its own members, so neither is read off it.
+                    parameters.insert(
+                        COLUMNS_ORDERED_PARAMETER.to_string(),
+                        PARAMETER_TRUE.to_string(),
+                    );
+                    parameters.insert(
+                        COLUMNS_QUOTED_PARAMETER.to_string(),
+                        if *columns_quoted {
+                            PARAMETER_TRUE.to_string()
+                        } else {
+                            PARAMETER_FALSE.to_string()
+                        },
+                    );
                 }
                 if *header_lines > 0 {
                     parameters.insert(
@@ -549,18 +686,6 @@ impl DiscoveredTable {
                     TYPE_OF_DATA_PARAMETER.to_string(),
                     TYPE_OF_DATA_TABLE.to_string(),
                 );
-                parameters.insert(
-                    RECORD_COUNT_PARAMETER.to_string(),
-                    self.record_count.to_string(),
-                );
-                // The average is of the records the crawl counted, so a dataset of none
-                // records no average rather than a division by nothing.
-                if let Some(average) = self.size_bytes.checked_div(self.record_count) {
-                    parameters.insert(
-                        AVERAGE_RECORD_SIZE_PARAMETER.to_string(),
-                        average.to_string(),
-                    );
-                }
             }
         }
         parameters
@@ -570,10 +695,11 @@ impl DiscoveredTable {
 /// What ONE crawl did, recorded on the crawler: the status it reached, the reason it failed
 /// if it did, and the tables it wrote.
 ///
-/// Written by the start, which carried the crawl out, and PUBLISHED when the clock settles
-/// the crawler ([`CrawlerEntry::settle_crawl_if_due`]) — so the `LastCrawl` and the table
-/// counts a read reports are those of the crawl that has finished, and a crawl still in
-/// flight leaves the previous crawl's report in place.
+/// Opened by the start, which carried the WALK out, and COMPLETED when the clock settles the
+/// crawler ([`ComAmazonawsGlueAwsglueState::settle_due_crawls`]), which is where what the walk
+/// found is written into the catalog — so the `LastCrawl` and the table counts a read reports
+/// are those of the crawl that has finished, and a crawl still in flight leaves the previous
+/// crawl's report in place.
 #[derive(Debug, Clone)]
 pub struct CrawlRecord {
     /// "A UUID identifier for each crawl" (`CrawlerHistory$CrawlId`), minted when the crawl
@@ -582,6 +708,15 @@ pub struct CrawlRecord {
     pub crawl_id: String,
     /// One of the modelled `LastCrawlStatus` values.
     pub status: String,
+    /// Whether this crawl was asked to STOP before it came to rest ([`CrawlerEntry::stop_crawl`]).
+    ///
+    /// What it decides is the state the crawl is reported in as a RUN — the modelled
+    /// `CrawlerHistoryState` of a run cut short ([`CRAWLER_HISTORY_STATE_STOPPED`]) — and that
+    /// the discovery the walk produced is never written: a crawl writes its output at its end,
+    /// so one that was stopped before it got there leaves the catalog as it found it. The
+    /// crawl's own `Status` is untouched by it: the run ended at the caller's asking and not at
+    /// an error, which is the status a crawl that ends without one carries.
+    pub stopped: bool,
     /// Why the crawl failed, absent for one that did not.
     pub error_message: Option<String>,
     /// "The time at which the crawl started" (`LastCrawlInfo$StartTime`).
@@ -600,15 +735,31 @@ pub struct CrawlRecord {
     pub partitions_created: i32,
     /// How many partitions it removed. See [`Self::partitions_created`].
     pub partitions_deleted: i32,
+    /// The names of the catalog tables this crawl created, updated and removed, in the order
+    /// it wrote them: what its run summary REPORTS as the change it made
+    /// ([`CrawlRecord::to_crawler_history`]), beside the counts above.
+    pub tables_added: Vec<String>,
+    /// See [`Self::tables_added`].
+    pub tables_changed: Vec<String>,
+    /// See [`Self::tables_added`].
+    pub tables_removed: Vec<String>,
 }
 
 impl CrawlRecord {
-    /// A crawl that started at `started_at` and failed for `reason`, having written nothing.
-    pub fn failed(started_at: SystemTime, reason: String) -> Self {
+    /// A crawl that started at `started_at` and has not come to rest: the status a crawl that
+    /// runs to its end reaches, with nothing written yet.
+    ///
+    /// A crawl in flight publishes no status of its own — a listing reports it as the run that
+    /// is RUNNING ([`CrawlRecord::history_state`]) and `LastCrawl` reports the crawl BEFORE it
+    /// — so what this record holds becomes observable only once the clock completes it
+    /// ([`Self::wrote`], [`Self::could_not_write`]).
+    pub fn in_flight(started_at: SystemTime) -> Self {
         Self {
             crawl_id: new_crawl_id(),
-            status: LAST_CRAWL_STATUS_FAILED.to_string(),
-            error_message: Some(reason),
+            status: LAST_CRAWL_STATUS_SUCCEEDED.to_string(),
+            stopped: false,
+            // A crawl that ends without an error carries no error message at all.
+            error_message: None,
             started_at,
             finished_at: None,
             tables_created: 0,
@@ -616,25 +767,48 @@ impl CrawlRecord {
             tables_deleted: 0,
             partitions_created: 0,
             partitions_deleted: 0,
+            tables_added: Vec::new(),
+            tables_changed: Vec::new(),
+            tables_removed: Vec::new(),
         }
+    }
+
+    /// A crawl that started at `started_at` and failed for `reason`, having written nothing.
+    pub fn failed(started_at: SystemTime, reason: String) -> Self {
+        let mut record = Self::in_flight(started_at);
+        record.status = LAST_CRAWL_STATUS_FAILED.to_string();
+        record.error_message = Some(reason);
+        record
     }
 
     /// A crawl that started at `started_at` and wrote `counts` into the catalog.
     pub fn succeeded(started_at: SystemTime, counts: CrawlCounts) -> Self {
-        Self {
-            crawl_id: new_crawl_id(),
-            status: LAST_CRAWL_STATUS_SUCCEEDED.to_string(),
-            // A crawl that wrote what it found failed at nothing, so it carries no error
-            // message at all.
-            error_message: None,
-            started_at,
-            finished_at: None,
-            tables_created: counts.created,
-            tables_updated: counts.updated,
-            tables_deleted: counts.deleted,
-            partitions_created: counts.partitions_created,
-            partitions_deleted: counts.partitions_deleted,
-        }
+        let mut record = Self::in_flight(started_at);
+        record.wrote(counts);
+        record
+    }
+
+    /// Record on this crawl what writing its discovery into the catalog produced: the crawl
+    /// read its targets and wrote what it found, which is the status of a crawl that ran to
+    /// its end.
+    pub fn wrote(&mut self, counts: CrawlCounts) {
+        self.status = LAST_CRAWL_STATUS_SUCCEEDED.to_string();
+        self.error_message = None;
+        self.tables_created = counts.created;
+        self.tables_updated = counts.updated;
+        self.tables_deleted = counts.deleted;
+        self.partitions_created = counts.partitions_created;
+        self.partitions_deleted = counts.partitions_deleted;
+        self.tables_added = counts.added.clone();
+        self.tables_changed = counts.changed.clone();
+        self.tables_removed = counts.removed;
+    }
+
+    /// Record that this crawl's discovery could not be written into the catalog, for `reason`:
+    /// a crawl whose output has nowhere to go FAILED, and reports why.
+    pub fn could_not_write(&mut self, reason: String) {
+        self.status = LAST_CRAWL_STATUS_FAILED.to_string();
+        self.error_message = Some(reason);
     }
 
     /// How long this crawl took, or `None` while it has not finished.
@@ -645,27 +819,30 @@ impl CrawlRecord {
     }
 
     /// This crawl as the modelled `LastCrawlInfo`: "status and error information about the
-    /// most recent crawl".
+    /// most recent crawl", for the crawler named `crawler`.
     ///
-    /// `LogGroup`, `LogStream` and `MessagePrefix` are absent: they address the CloudWatch
-    /// Logs stream a crawl writes its log to, and nothing here writes one — so naming a
-    /// stream would name a record no log read can serve. A job run reports its own log group
-    /// the same way, and for the same reason.
-    pub fn to_last_crawl_info(&self) -> LastCrawlInfo {
+    /// Every crawl is bound to the CloudWatch Logs stream its log is written to, which is what
+    /// `LogGroup`, `LogStream` and `MessagePrefix` address: the crawler surface's one group
+    /// ([`CRAWL_LOG_GROUP`]), the crawler's own stream inside it, and this crawl's id as the
+    /// prefix its messages carry — so a client that follows a crawl into the logs is told
+    /// where, exactly as a job run reports the group its own log goes to
+    /// ([`super::jobs::job_run_log_group`]).
+    pub fn to_last_crawl_info(&self, crawler: &str) -> LastCrawlInfo {
         LastCrawlInfo {
             status: Some(self.status.clone()),
             error_message: self.error_message.clone(),
-            log_group: None,
-            log_stream: None,
-            message_prefix: None,
+            log_group: Some(CRAWL_LOG_GROUP.to_string()),
+            log_stream: Some(crawler.to_string()),
+            message_prefix: Some(self.crawl_id.clone()),
             start_time: Some(to_date_time(self.started_at)),
         }
     }
 }
 
-/// How many tables one crawl created, updated and deleted in the catalog: the figures a
-/// metrics read reports for the crawl that finished.
-#[derive(Debug, Clone, Copy, Default)]
+/// How many tables one crawl created, updated and deleted in the catalog, and which: the
+/// figures a metrics read reports for the crawl that finished, and the names its run summary
+/// states.
+#[derive(Debug, Clone, Default)]
 pub struct CrawlCounts {
     /// Tables the crawl wrote that the database did not hold.
     pub created: i32,
@@ -683,6 +860,32 @@ pub struct CrawlCounts {
     /// again is addressed by the same value list and left exactly as it was
     /// ([`write_partitions`]), so a crawl updates none.
     pub partitions_deleted: i32,
+    /// The NAMES of the tables counted in [`Self::created`], as the catalog stores them.
+    pub added: Vec<String>,
+    /// The names of the tables counted in [`Self::updated`]. See [`Self::added`].
+    pub changed: Vec<String>,
+    /// The names of the tables counted in [`Self::deleted`]. See [`Self::added`].
+    pub removed: Vec<String>,
+}
+
+/// What a crawl's WALK produced, held on the crawler until the clock brings the crawl to rest
+/// and the discovery is written into the Data Catalog ([`CrawlerEntry::pending_output`]).
+///
+/// A crawl writes its output at its END: the walk is performed where the crawl is STARTED,
+/// with no store guard held, and what it found waits here until the crawl comes to rest — so a
+/// crawl that is stopped before it gets there leaves the catalog as it found it, and a reader
+/// sees the crawl's tables exactly when it sees the crawl's `LastCrawl`.
+#[derive(Debug, Clone)]
+pub struct CrawlOutput {
+    /// What the crawl set out to do, read off the crawler when the crawl started.
+    pub plan: CrawlPlan,
+    /// The datasets the walk found behind the plan's targets.
+    pub discovered: Vec<DiscoveredTable>,
+    /// The key material the catalog write is to be encrypted under, produced where the crawl
+    /// was started — "the specified encryption is applied to every catalog write thereafter"
+    /// (`PutDataCatalogEncryptionSettings`) — because KMS is reached from a request's own
+    /// context and not from the clock.
+    pub encryption: Option<ObjectEncryption>,
 }
 
 impl ComAmazonawsGlueAwsglueState {
@@ -695,14 +898,45 @@ impl ComAmazonawsGlueAwsglueState {
     /// the crawler back in [`CRAWLER_STATE_READY`], carrying the finished crawl's
     /// `LastCrawl` and its table counts.
     ///
+    /// A crawl comes to rest by WRITING what its walk found into the Data Catalog
+    /// ([`Self::apply_crawl`]), which is what makes the tables a crawl wrote and the report of
+    /// that crawl readable at the same instant. A crawl that was asked to stop writes nothing:
+    /// its output is dropped where it was held, because a crawl cut short before its catalog
+    /// write never reaches one.
+    ///
     /// A crawl that comes to rest here is also the EVENT this service publishes for it
     /// ([`crawler_events`]): the settle is the one place a crawl's record moves from in-flight
     /// to finished, so queueing the change here is what makes it published exactly once —
     /// whichever door materialised the finish, the clock pump or a reader.
     pub fn settle_due_crawls(&mut self, now: SystemTime) {
+        // The crawlers the clock owes a finish, taken first so the catalog write below is made
+        // against the whole store rather than against one borrowed crawler.
+        let due: Vec<(String, SystemTime)> = self
+            .crawlers
+            .iter()
+            .filter_map(|(name, crawler)| crawler.crawl_due_at(now).map(|at| (name.clone(), at)))
+            .collect();
         let mut changes: Vec<CrawlerStateChange> = Vec::new();
-        for crawler in self.crawlers.values_mut() {
-            changes.extend(crawler.settle_crawl_if_due(now));
+        for (name, at) in due {
+            // What the crawl is to write, taken off the crawler with the id of the crawl that
+            // found it: a stopped crawl hands over nothing, which is what leaves the catalog as
+            // that crawl found it.
+            let output = self
+                .crawlers
+                .get_mut(&name)
+                .and_then(CrawlerEntry::take_crawl_output);
+            let written = output.map(|(crawl_id, output)| {
+                self.apply_crawl(
+                    &output.plan,
+                    &output.discovered,
+                    &crawl_id,
+                    at,
+                    output.encryption,
+                )
+            });
+            if let Some(crawler) = self.crawlers.get_mut(&name) {
+                changes.extend(crawler.settle_crawl(at, written));
+            }
         }
         for change in changes {
             self.queue_crawler_state_change(change);
@@ -728,13 +962,17 @@ impl ComAmazonawsGlueAwsglueState {
     /// it alone. A table no crawl of this crawler wrote is never touched by either: it is not
     /// this crawler's.
     ///
+    /// `crawl_id` is the id of the crawl whose discovery this is, which every table it writes
+    /// is stamped [`CRAWL_RUN_ID_PARAMETER`] with.
+    ///
     /// `encryption` is the key material this write is encrypted under, resolved from the
-    /// catalog's own settings by the caller before it took the store's guard, exactly as a
-    /// `CreateTable` resolves it (see [`catalog_encryption`]).
+    /// catalog's own settings where the crawl was started, exactly as a `CreateTable` resolves
+    /// it (see [`catalog_encryption`]).
     pub fn apply_crawl(
         &mut self,
         plan: &CrawlPlan,
         discovered: &[DiscoveredTable],
+        crawl_id: &str,
         now: SystemTime,
         encryption: Option<ObjectEncryption>,
     ) -> Result<CrawlCounts, String> {
@@ -755,7 +993,12 @@ impl ComAmazonawsGlueAwsglueState {
         // missing what the walk found.
         let mut past_a_ceiling = false;
         for dataset in discovered {
-            let definition = dataset.to_table_input(plan.table_name(&dataset.name), &plan.crawler_name);
+            let definition = dataset.to_table_input(
+                plan.table_name(&dataset.name),
+                &plan.crawler_name,
+                crawl_id,
+                now,
+            );
             let folded = fold_name(&definition.name);
             written.insert(folded.clone());
             // The store-wide ceilings are read BEFORE the database is borrowed, and a crawl
@@ -788,6 +1031,7 @@ impl ComAmazonawsGlueAwsglueState {
                     entry.encryption = encryption.clone();
                     database.tables.insert(folded.clone(), entry);
                     counts.created = counts.created.saturating_add(1);
+                    counts.added.push(folded.clone());
                 }
                 Some(existing) => {
                     if plan.update_behavior == UPDATE_BEHAVIOR_LOG {
@@ -808,16 +1052,20 @@ impl ComAmazonawsGlueAwsglueState {
                     existing.apply_input(&definition, now, archive);
                     existing.encryption = encryption.clone();
                     counts.updated = counts.updated.saturating_add(1);
+                    counts.changed.push(folded.clone());
                 }
             }
             if let Some(entry) = database.tables.get_mut(&folded) {
                 past_a_ceiling |= !write_partitions(
                     entry,
                     dataset,
-                    plan,
-                    now,
-                    store_has_partition_room,
-                    encryption.clone(),
+                    &CrawlWrite {
+                        plan,
+                        crawl_id,
+                        now,
+                        store_has_room: store_has_partition_room,
+                        encryption: encryption.clone(),
+                    },
                     &mut counts,
                 );
             }
@@ -851,6 +1099,7 @@ impl ComAmazonawsGlueAwsglueState {
                 DELETE_BEHAVIOR_DELETE_FROM_DATABASE => {
                     database.tables.remove(&folded);
                     counts.deleted = counts.deleted.saturating_add(1);
+                    counts.removed.push(folded.clone());
                 }
                 DELETE_BEHAVIOR_DEPRECATE_IN_DATABASE => {
                     if let Some(table) = database.tables.get_mut(&folded) {
@@ -887,6 +1136,28 @@ fn written_by_crawler(table: &TableEntry, crawler: &str) -> bool {
     })
 }
 
+/// What ONE catalog write of a crawl is made under: the plan the crawl follows, the id of the
+/// crawl making it, the instant it is written at, whether the store can take another partition
+/// and the key material the write is encrypted under.
+///
+/// Held together rather than passed apart because every one of them is the same for every
+/// record one crawl writes: the write of a dataset's partitions ([`write_partitions`]) needs
+/// them all and decides none of them.
+struct CrawlWrite<'plan> {
+    /// What the crawl set out to do, which decides what happens to a record it did not find.
+    plan: &'plan CrawlPlan,
+    /// The crawl making the write, which every record it writes is stamped with
+    /// ([`CRAWL_RUN_ID_PARAMETER`]).
+    crawl_id: &'plan str,
+    /// The instant the write is made at: the DUE instant the crawl came to rest at.
+    now: SystemTime,
+    /// Whether the store is below its own ceiling on the partitions it holds.
+    store_has_room: bool,
+    /// The key material the write is encrypted under, or `None` for a catalog whose settings
+    /// name no key.
+    encryption: Option<ObjectEncryption>,
+}
+
 /// Write the partitions one dataset was found with onto the stored `table`, answering whether
 /// every one of them could be stored.
 ///
@@ -910,12 +1181,10 @@ fn written_by_crawler(table: &TableEntry, crawler: &str) -> bool {
 fn write_partitions(
     table: &mut TableEntry,
     dataset: &DiscoveredTable,
-    plan: &CrawlPlan,
-    now: SystemTime,
-    store_has_room: bool,
-    encryption: Option<ObjectEncryption>,
+    write: &CrawlWrite<'_>,
     counts: &mut CrawlCounts,
 ) -> bool {
+    let plan = write.plan;
     let found: HashSet<Vec<String>> = dataset
         .partitions
         .iter()
@@ -942,10 +1211,10 @@ fn write_partitions(
             continue;
         }
         match table.create_partition(
-            &dataset.to_partition_input(partition),
-            now,
-            store_has_room,
-            encryption.clone(),
+            &dataset.to_partition_input(partition, &plan.crawler_name, write.crawl_id),
+            write.now,
+            write.store_has_room,
+            write.encryption.clone(),
         ) {
             Ok(_) => counts.partitions_created = counts.partitions_created.saturating_add(1),
             Err(PartitionCreateRefusal::LimitExceeded { .. }) => stored_every_one = false,

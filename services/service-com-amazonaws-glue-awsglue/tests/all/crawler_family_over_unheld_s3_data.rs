@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    crawl_target_unreadable, CRAWLER_HISTORY_STATE_FAILED, CRAWLER_STATE_READY,
+    crawl_target_unreadable, messages, CRAWLER_HISTORY_STATE_FAILED, CRAWLER_STATE_READY,
     CRAWLER_STATE_RUNNING, GLUE_SERVICE_PRINCIPAL, LAST_CRAWL_STATUS_FAILED,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -324,8 +324,8 @@ async fn the_run_surface_of_such_a_crawler_starts_and_comes_back_to_ready() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Crawler with name {name} has already started"),
-            "case {case:?}: expected the refusal to name the crawler, got {:?}",
+            messages::CRAWLER_ALREADY_RUNNING,
+            "case {case:?}: expected the refusal of a crawl in progress, got {:?}",
             error_message(&body)
         );
 

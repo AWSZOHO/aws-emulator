@@ -99,36 +99,52 @@ pub const CRAWLS_OPERATOR_EQ: &str = "EQ";
 /// See [`CRAWLS_OPERATOR_GT`].
 pub const CRAWLS_OPERATOR_NE: &str = "NE";
 
-/// The members of the `Summary` a finished crawl reports, which is "a run summary for the
-/// specific crawl in JSON. Contains the catalog tables and partitions that were added,
-/// updated, or deleted" (`CrawlerHistory$Summary`).
+/// The members of the change document a finished crawl reports as its `Summary`, which is "a
+/// run summary for the specific crawl in JSON. Contains the catalog tables and partitions that
+/// were added, updated, or deleted" (`CrawlerHistory$Summary`).
 ///
-/// Named here rather than written inline so the document one crawl reports and the one a
-/// reader of it expects come from one description.
-const SUMMARY_TABLES_CREATED: &str = "TablesCreated";
-/// See [`SUMMARY_TABLES_CREATED`].
-const SUMMARY_TABLES_UPDATED: &str = "TablesUpdated";
-/// See [`SUMMARY_TABLES_CREATED`].
-const SUMMARY_TABLES_DELETED: &str = "TablesDeleted";
-/// See [`SUMMARY_TABLES_CREATED`].
-const SUMMARY_PARTITIONS_CREATED: &str = "PartitionsCreated";
-/// See [`SUMMARY_TABLES_CREATED`].
-const SUMMARY_PARTITIONS_UPDATED: &str = "PartitionsUpdated";
-/// See [`SUMMARY_TABLES_CREATED`].
-const SUMMARY_PARTITIONS_DELETED: &str = "PartitionsDeleted";
+/// The document is keyed by the kind of catalog ENTITY the crawl changed, then by the CHANGE it
+/// made to it, and each change holds one JSON document of its own: the entities it names and
+/// how many of them there were. Named here rather than written inline so the document one crawl
+/// reports and the one a reader of it expects come from one description.
+const SUMMARY_ENTITY_TABLE: &str = "TABLE";
+/// See [`SUMMARY_ENTITY_TABLE`]: the entity kind of the slices of a table's data.
+const SUMMARY_ENTITY_PARTITION: &str = "PARTITION";
+/// See [`SUMMARY_ENTITY_TABLE`]: the change that put an entity in the catalog.
+const SUMMARY_ACTION_ADD: &str = "ADD";
+/// See [`SUMMARY_ENTITY_TABLE`]: the change that rewrote one the catalog already held.
+const SUMMARY_ACTION_UPDATE: &str = "UPDATE";
+/// See [`SUMMARY_ENTITY_TABLE`]: the change that took one out of the catalog.
+const SUMMARY_ACTION_REMOVE: &str = "REMOVE";
+/// See [`SUMMARY_ENTITY_TABLE`]: the member of one change holding what it names.
+const SUMMARY_DETAILS: &str = "Details";
+/// See [`SUMMARY_ENTITY_TABLE`]: the member of a change's details holding the entity names.
+const SUMMARY_NAMES: &str = "names";
+/// See [`SUMMARY_ENTITY_TABLE`]: the member of one change holding how many entities it changed.
+const SUMMARY_COUNT: &str = "Count";
+
+/// The longest `Summary` a crawl reports: `CrawlerHistory$Summary` is
+/// `@length(min: 1, max: 1024)`, so a crawl that changed more entities than their names fit in
+/// reports the change by its COUNT alone rather than a document the member would refuse.
+const MAX_SUMMARY_LENGTH: usize = 1024;
 
 impl CrawlRecord {
     /// This crawl's `CrawlerHistoryState`: the crawl still in flight is the one that is
-    /// RUNNING, and a crawl that has finished reports the state its `LastCrawlStatus`
-    /// names — so the two vocabularies this store publishes a crawl's outcome in cannot
-    /// disagree about one crawl.
+    /// RUNNING, the crawl a caller asked to STOP is the one that was cut short, and any
+    /// other crawl that has finished reports the state its `LastCrawlStatus` names — so the
+    /// two vocabularies this store publishes a crawl's outcome in cannot disagree about one
+    /// crawl.
     pub fn history_state(&self) -> &'static str {
         if self.finished_at.is_none() {
             return CRAWLER_HISTORY_STATE_RUNNING;
         }
         match self.status.as_str() {
+            // The crawl a caller asked to stop is the run that was cut short …
+            LAST_CRAWL_STATUS_SUCCEEDED if self.stopped => CRAWLER_HISTORY_STATE_STOPPED,
             LAST_CRAWL_STATUS_SUCCEEDED => CRAWLER_HISTORY_STATE_COMPLETED,
             LAST_CRAWL_STATUS_CANCELLED => CRAWLER_HISTORY_STATE_STOPPED,
+            // … while a crawl that FAILED reports the failure whether or not a stop was asked
+            // for: the error is what became of it.
             _ => CRAWLER_HISTORY_STATE_FAILED,
         }
     }
@@ -145,28 +161,30 @@ impl CrawlRecord {
     }
 
     /// This crawl as the modelled `CrawlerHistory`: "the information for a run of a
-    /// crawler".
+    /// crawler", for the crawler named `crawler`.
     ///
     /// Every member is this crawl's own: the id minted for it, the state it stands in, the
     /// instants it ran between — a crawl still in flight has not ended, so it reports no
     /// end instant — the summary of what it wrote and the reason it failed, if it did.
     ///
-    /// `LogGroup`, `LogStream` and `MessagePrefix` are absent for the reason
-    /// [`CrawlRecord::to_last_crawl_info`] gives: they address the CloudWatch Logs stream a
-    /// crawl writes its log to, and nothing here writes one.
-    pub fn to_crawler_history(&self) -> CrawlerHistory {
+    /// `LogGroup`, `LogStream` and `MessagePrefix` are the CloudWatch Logs binding every crawl
+    /// carries, the same one `LastCrawl` reports it with
+    /// ([`CrawlRecord::to_last_crawl_info`]): one report of a crawl cannot send a reader to a
+    /// different log than the other.
+    pub fn to_crawler_history(&self, crawler: &str) -> CrawlerHistory {
         CrawlerHistory {
             crawl_id: Some(self.crawl_id.clone()),
             state: Some(self.history_state().to_string()),
             start_time: Some(to_date_time(self.started_at)),
             end_time: self.finished_at.map(to_date_time),
             // What the crawl wrote is published when it comes to rest, exactly as its
-            // `LastCrawl` is: a crawl still in flight has produced no summary.
-            summary: self.finished_at.is_some().then(|| self.run_summary()),
+            // `LastCrawl` is: a crawl still in flight has produced no summary, and one that
+            // changed no catalog entity at all has no change to report.
+            summary: self.finished_at.and_then(|_| self.run_summary()),
             error_message: self.error_message.clone(),
-            log_group: None,
-            log_stream: None,
-            message_prefix: None,
+            log_group: Some(CRAWL_LOG_GROUP.to_string()),
+            log_stream: Some(crawler.to_string()),
+            message_prefix: Some(self.crawl_id.clone()),
             dpu_hour: self.dpu_hour(),
         }
     }
@@ -179,18 +197,83 @@ impl CrawlRecord {
     }
 
     /// "A run summary for the specific crawl in JSON. Contains the catalog tables and
-    /// partitions that were added, updated, or deleted" — the counts this crawl's own writes
-    /// produced, rendered as one JSON object.
-    fn run_summary(&self) -> String {
-        ::serde_json::json!({
-            SUMMARY_TABLES_CREATED: self.tables_created,
-            SUMMARY_TABLES_UPDATED: self.tables_updated,
-            SUMMARY_TABLES_DELETED: self.tables_deleted,
-            SUMMARY_PARTITIONS_CREATED: self.partitions_created,
-            SUMMARY_PARTITIONS_UPDATED: 0,
-            SUMMARY_PARTITIONS_DELETED: self.partitions_deleted,
-        })
-        .to_string()
+    /// partitions that were added, updated, or deleted" — the changes this crawl's own writes
+    /// made to the catalog, as the per-entity change document that member carries, or `None`
+    /// for a crawl that changed nothing: a crawl that wrote no table and no partition made no
+    /// change to summarise.
+    ///
+    /// The document is keyed by the kind of entity changed and then by the change made to it,
+    /// and each change states the entities it names and how many there were
+    /// ([`SUMMARY_ENTITY_TABLE`]). A partition is named by no name of its own — it is addressed
+    /// by the values that place it under its table — so a change to partitions states its
+    /// count alone, and a document whose names do not fit the member states every change by its
+    /// count ([`MAX_SUMMARY_LENGTH`]).
+    fn run_summary(&self) -> Option<String> {
+        // Named first; the counts-only document below is the same set of changes, so both are
+        // built from one description of what this crawl changed.
+        let summary = self.change_document(true)?;
+        if summary.len() <= MAX_SUMMARY_LENGTH {
+            return Some(summary);
+        }
+        // The names of what this crawl changed do not fit the member the summary is reported
+        // in, so every change is reported by its count alone — a document of the same shape,
+        // within the bound, which the counts cannot pass.
+        self.change_document(false)
+    }
+
+    /// The change document of what this crawl's writes changed, with the entities each change
+    /// made NAMED or counted alone, or `None` for a crawl that changed nothing. See
+    /// [`Self::run_summary`].
+    fn change_document(&self, named: bool) -> Option<String> {
+        let tables: Vec<(&str, &Vec<String>)> = vec![
+            (SUMMARY_ACTION_ADD, &self.tables_added),
+            (SUMMARY_ACTION_UPDATE, &self.tables_changed),
+            (SUMMARY_ACTION_REMOVE, &self.tables_removed),
+        ];
+        let mut changed = ::serde_json::Map::new();
+        for (action, names) in tables {
+            if names.is_empty() {
+                continue;
+            }
+            let count = i32::try_from(names.len()).unwrap_or(i32::MAX);
+            changed.insert(
+                action.to_string(),
+                if named {
+                    named_change(names)
+                } else {
+                    counted_change(count)
+                },
+            );
+        }
+        let mut document = ::serde_json::Map::new();
+        if !changed.is_empty() {
+            document.insert(
+                SUMMARY_ENTITY_TABLE.to_string(),
+                ::serde_json::Value::Object(changed),
+            );
+        }
+        let mut changed = ::serde_json::Map::new();
+        // A partition carries no name of its own, so a change to partitions states its count
+        // whether or not the entities of a change are named.
+        for (action, count) in [
+            (SUMMARY_ACTION_ADD, self.partitions_created),
+            (SUMMARY_ACTION_REMOVE, self.partitions_deleted),
+        ] {
+            if count <= 0 {
+                continue;
+            }
+            changed.insert(action.to_string(), counted_change(count));
+        }
+        if !changed.is_empty() {
+            document.insert(
+                SUMMARY_ENTITY_PARTITION.to_string(),
+                ::serde_json::Value::Object(changed),
+            );
+        }
+        if document.is_empty() {
+            return None;
+        }
+        Some(::serde_json::Value::Object(document).to_string())
     }
 
     /// The value this crawl carries for the field a filter keys on, or `None` when the crawl
@@ -319,6 +402,30 @@ impl CrawlsPredicate {
             _ => false,
         }
     }
+}
+
+/// ONE change of a crawl's run summary, naming the entities it changed: the names and how many
+/// there were, as the JSON document that change carries ([`SUMMARY_ENTITY_TABLE`]).
+///
+/// The document is carried as a STRING inside the summary, which is how the service nests it:
+/// the summary is itself one JSON document, so a change inside it is a document rendered as the
+/// text of its value.
+fn named_change(names: &[String]) -> ::serde_json::Value {
+    ::serde_json::Value::String(
+        ::serde_json::json!({
+            SUMMARY_DETAILS: { SUMMARY_NAMES: names },
+            SUMMARY_COUNT: names.len(),
+        })
+        .to_string(),
+    )
+}
+
+/// ONE change of a crawl's run summary that names nothing: how many entities it changed, for a
+/// kind of entity that carries no name of its own. See [`named_change`].
+fn counted_change(count: i32) -> ::serde_json::Value {
+    ::serde_json::Value::String(
+        ::serde_json::json!({ SUMMARY_COUNT: count }).to_string(),
+    )
 }
 
 /// Whether every one of `filters` admits `crawl`, which is what filtering "by the criteria

@@ -109,34 +109,32 @@ pub fn cannot_delete_running_crawler(name: &str) -> String {
 
 /// `StartCrawler` for a crawler whose crawl is already in progress: "if the crawler is
 /// already running, returns a `CrawlerRunningException`" (the operation's own
-/// documentation). NOT recorded: what is pinned is the behaviour — 400 with the
-/// operation's modelled `CrawlerRunningException` — and, like the crawler miss above, a
-/// sentence carrying only the requested `Name`. Worded for the START it refuses rather
-/// than reusing [`crawler_running`], which is the refusal a WRITE to the crawler's
-/// definition earns.
-pub fn crawler_already_started(name: &str) -> String {
-    format!("Crawler with name {name} has already started")
-}
+/// documentation).
+///
+/// RECORDED constant, and the whole message: the crawl surface states the run state it
+/// found and echoes back NOTHING of the request — not the crawler the request addressed,
+/// not the state it is in — so the sentence is fixed and carries no variable part. It is
+/// the START's own sentence and not [`crawler_running`]'s: each operation words the refusal
+/// a crawl in progress earns itself, which is why the DELETE's names the crawler
+/// ([`cannot_delete_running_crawler`]) where this one names nothing.
+pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
 
 /// `StopCrawler` for a crawler that has no crawl under way: "if the specified crawler is
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `CrawlerNotRunningException` — and, like the crawler-running refusal above, a sentence
-/// carrying only the requested `Name`, worded as this service words that family.
-pub fn crawler_not_running(name: &str) -> String {
-    format!("Crawler with name {name} is not running")
-}
+/// RECORDED constant, and the whole message, on the same grounds as
+/// [`CRAWLER_ALREADY_RUNNING`]: the stop states the run state it found and echoes back
+/// nothing of the request.
+pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
 /// finished ([`super::CRAWLER_STATE_STOPPING`]): the stop it asks for is already under way,
 /// which is the operation's own modelled `CrawlerStoppingException`.
 ///
-/// NOT recorded, on the same grounds as [`crawler_not_running`].
-pub fn crawler_stopping(name: &str) -> String {
-    format!("Crawler with name {name} is stopping")
-}
+/// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
+/// family — the run state it found, in fixed text that echoes nothing of the request.
+pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one
 /// carrying no cron expression to run ([`super::CrawlerEntry::has_schedule`]) — so there

@@ -6,9 +6,11 @@
 //! The rule under test: "if the specified crawler is running, stops the crawl" — a stop ends
 //! the crawl of the ONE crawler it names and nothing else, that crawler leaves `RUNNING` for
 //! `STOPPING` with the clock owing it its way back to `READY`, and the crawl it ended is
-//! reported — by every surface that reports a crawl — with the modelled `LastCrawlStatus`
-//! `CANCELLED` and the modelled `CrawlerHistoryState` `STOPPED`, keeping the catalog tables it
-//! had already written (sources: `StopCrawler`'s own documentation, `Crawler$State`,
+//! reported — by every surface that reports a crawl — as the run that was cut short: the
+//! modelled `CrawlerHistoryState` `STOPPED`, with the `LastCrawlStatus` of a crawl that hit no
+//! error of its own, and with none of what it found written into the catalog, because a crawl
+//! writes its discovery at its end and this one never reached one (sources: `StopCrawler`'s own
+//! documentation, `Crawler$State`,
 //! `LastCrawlInfo$Status`, `CrawlerHistory$State` and `CrawlerMetrics`). The crawler is then a
 //! crawler at rest like any other: it can crawl and be stopped again.
 //!
@@ -40,8 +42,9 @@ const READY: &str = "READY";
 const RUNNING: &str = "RUNNING";
 const STOPPING: &str = "STOPPING";
 
-/// The modelled `LastCrawlStatus` values a crawl comes to rest with here.
-const CANCELLED: &str = "CANCELLED";
+/// The modelled `LastCrawlStatus` a crawl comes to rest with here: the status of a crawl that
+/// hit no error of its own, which a crawl that was stopped carries too — what became of the
+/// RUN is what its `CrawlerHistoryState` says.
 const SUCCEEDED: &str = "SUCCEEDED";
 
 /// The modelled `CrawlerHistoryState` values a listed crawl stands in: a crawl in flight, one
@@ -206,15 +209,15 @@ async fn a_stop_ends_only_the_crawl_of_the_crawler_it_names() {
                 json!(READY),
                 "case {stopped:?}: {name} comes to rest READY, got {crawler}"
             );
-            let (status, history) = if name == stopped {
-                (CANCELLED, HISTORY_STOPPED)
+            let history = if name == stopped {
+                HISTORY_STOPPED
             } else {
-                (SUCCEEDED, HISTORY_COMPLETED)
+                HISTORY_COMPLETED
             };
             assert_eq!(
                 crawler["LastCrawl"]["Status"],
-                json!(status),
-                "case {stopped:?}: expected {name}'s crawl to be {status}, got {crawler}"
+                json!(SUCCEEDED),
+                "case {stopped:?}: expected {name}'s crawl to be {SUCCEEDED}, got {crawler}"
             );
             let listed = listed_crawl_states(&router, name).await;
             assert_eq!(
@@ -227,8 +230,8 @@ async fn a_stop_ends_only_the_crawl_of_the_crawler_it_names() {
 }
 
 /// Every reader of a stopped crawler reports the SAME record: the crawler stopping while the
-/// clock still owes it its finish, then at rest with the crawl it ended reported cancelled —
-/// and reading it, however often, moves nothing.
+/// clock still owes it its finish, then at rest with the crawl it ended reported as the run
+/// that was cut short — and reading it, however often, moves nothing.
 ///
 /// The rows differ along which reader is asked (`GetCrawler`, `GetCrawlers`,
 /// `BatchGetCrawlers`), and the listing and the metrics are read beside them, so no surface
@@ -285,8 +288,8 @@ async fn every_crawler_reader_reports_one_stopped_crawl() {
         );
         assert_eq!(
             crawler["LastCrawl"]["Status"],
-            json!(CANCELLED),
-            "case {reader:?}: the crawl that was stopped is reported {CANCELLED}, got {crawler}"
+            json!(SUCCEEDED),
+            "case {reader:?}: the crawl that was stopped hit no error, got {crawler}"
         );
     }
     let listed = listed_crawl_states(&router, name).await;
@@ -302,14 +305,14 @@ async fn every_crawler_reader_reports_one_stopped_crawl() {
         json!(false),
         "a crawler back at rest has no crawl to estimate, got {at_rest}"
     );
-    // A stop ENDS the crawl, it does not undo it: the table the crawl wrote is still in the
-    // catalog, and the metrics count exactly the tables that are there.
+    // A crawl writes what it found into the catalog at its END, so a crawl stopped before it
+    // came to rest wrote nothing — and the metrics count exactly the tables that are there.
     let tables = ok(&router, "GetTables", &json!({ "DatabaseName": DATABASE })).await;
     let written = table_names(&tables);
     assert_eq!(
         written,
-        vec![prefix_of(name)],
-        "the table the stopped crawl wrote survives the stop, got {written:?}"
+        Vec::<String>::new(),
+        "the stopped crawl wrote no table, got {written:?}"
     );
     assert_eq!(
         at_rest["TablesCreated"],
@@ -334,6 +337,9 @@ async fn a_stopped_crawler_crawls_and_stops_again() {
     // Whether each successive crawl of this one crawler is stopped.
     let cycles = [true, false, true, true];
     let mut expected: Vec<String> = Vec::new();
+    // Whether any crawl so far was left to run to its end, which is what puts the dataset's
+    // table in the catalog.
+    let mut ran_to_the_end = false;
     for (index, stop) in cycles.iter().enumerate() {
         ok(&router, "StartCrawler", &json!({ "Name": name })).await;
         if *stop {
@@ -349,7 +355,7 @@ async fn a_stopped_crawler_crawls_and_stops_again() {
             json!(READY),
             "cycle {index}: the crawler comes back to rest, got {crawler}"
         );
-        let status = if *stop { CANCELLED } else { SUCCEEDED };
+        let status = SUCCEEDED;
         assert_eq!(
             crawler["LastCrawl"]["Status"],
             json!(status),
@@ -366,14 +372,20 @@ async fn a_stopped_crawler_crawls_and_stops_again() {
             "cycle {index}: expected the crawls {expected:?}, got {listed:?}"
         );
 
-        // Neither a stop nor a restart writes a second table for the one dataset behind the
-        // crawler's target.
+        // A crawl that was STOPPED wrote nothing, and one that ran to the end writes the one
+        // table of the dataset behind the crawler's target however often it is crawled: so the
+        // catalog holds that table from the first crawl that was left to finish onwards.
+        ran_to_the_end |= !*stop;
         let tables = ok(&router, "GetTables", &json!({ "DatabaseName": DATABASE })).await;
         let written = table_names(&tables);
+        let expected_tables = if ran_to_the_end {
+            vec![prefix_of(name)]
+        } else {
+            Vec::new()
+        };
         assert_eq!(
-            written,
-            vec![prefix_of(name)],
-            "cycle {index}: the dataset is one table however often it is crawled, got {written:?}"
+            written, expected_tables,
+            "cycle {index}: expected the tables {expected_tables:?}, got {written:?}"
         );
     }
 }

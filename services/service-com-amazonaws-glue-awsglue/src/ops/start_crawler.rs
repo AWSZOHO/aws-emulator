@@ -3,13 +3,12 @@
 //! @op StartCrawler
 //!
 //! Starts a crawl of the crawler's data stores: the crawler leaves the state with no run in
-//! it, the data behind each of its targets is read — the objects under each Amazon S3 path,
-//! the items of each Amazon DynamoDB table — and the datasets found behind them are written
-//! into the crawler's target database as tables: their columns read off the data, their
-//! partition keys off the folder levels below each Amazon S3 target, and one partition per
-//! distinct value of those levels. The clock owes the crawler its way back to
-//! `READY` one span later, which is when the crawl's `LastCrawl` and its table counts become
-//! readable.
+//! it and the data behind each of its targets is read — the objects under each Amazon S3 path,
+//! the items of each Amazon DynamoDB table. The clock owes the crawler its way back to
+//! `READY` one span later, which is when the datasets the crawl found are written into the
+//! crawler's target database as tables — their columns read off the data, their partition keys
+//! off the folder levels below each Amazon S3 target, and one partition per distinct value of
+//! those levels — and when the crawl's `LastCrawl` and its table counts become readable.
 //!
 //! A crawler whose `RecrawlPolicy` asks for the event-mode behaviour is crawled FROM the
 //! object-change notifications waiting on the event queue its Amazon S3 target names: the crawl
@@ -177,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // crawl in progress is what blocks another of the SAME crawler, whatever any
             // other crawler is doing.
             if crawler.crawl_in_progress() {
-                return Err(already_running(&input.name));
+                return Err(already_running());
             }
             crate::state::CrawlPlan::of(crawler, &region)
         };
@@ -228,36 +227,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(&input.name));
         };
         if crawler.crawl_in_progress() {
-            return Err(already_running(&input.name));
+            return Err(already_running());
         }
 
-        // What the crawl did: the datasets it found are written into the crawler's target
-        // database, and a crawl that could not be carried out — or whose output has nowhere
-        // to go — records why instead.
-        let record = match (outcome, sealed) {
+        // What the crawl FOUND, held on the crawler until the clock brings the crawl to rest:
+        // a crawl writes its discovery into the catalog at its end ([`CrawlOutput`]), so what
+        // the walk answered is recorded here and written there. A crawl whose walk failed, or
+        // whose writes could not be encrypted at all, has nothing to write and records why.
+        let (record, output) = match (outcome, sealed) {
             (crate::state::CrawlOutcome::Failed(reason), _) => {
-                crate::state::CrawlRecord::failed(started_at, reason)
+                (crate::state::CrawlRecord::failed(started_at, reason), None)
             }
             (crate::state::CrawlOutcome::Discovered(_), Err(reason)) => {
-                crate::state::CrawlRecord::failed(started_at, reason)
+                (crate::state::CrawlRecord::failed(started_at, reason), None)
             }
-            (crate::state::CrawlOutcome::Discovered(discovered), Ok(encryption)) => {
-                match store.apply_crawl(&plan, &discovered, started_at, encryption) {
-                    Ok(counts) => crate::state::CrawlRecord::succeeded(started_at, counts),
-                    Err(reason) => crate::state::CrawlRecord::failed(started_at, reason),
-                }
-            }
+            (crate::state::CrawlOutcome::Discovered(discovered), Ok(encryption)) => (
+                crate::state::CrawlRecord::in_flight(started_at),
+                Some(crate::state::CrawlOutput {
+                    plan,
+                    discovered,
+                    encryption,
+                }),
+            ),
         };
         let status = record.status.clone();
-        let (created, updated, deleted) = (
-            record.tables_created,
-            record.tables_updated,
-            record.tables_deleted,
-        );
         // The crawler leaves the state with no run in it, and the clock owes it its way
-        // back; what the crawl did is published when that falls due.
+        // back; what the crawl found is written, and what it did published, when that falls
+        // due.
         if let Some(crawler) = store.crawlers.get_mut(&input.name) {
-            crawler.start_crawl(record, started_at, &region);
+            crawler.start_crawl(record, output, started_at, &region);
         }
         drop(store);
 
@@ -271,9 +269,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operation = "StartCrawler",
             crawler = %input.name,
             status = %status,
-            tables_created = created,
-            tables_updated = updated,
-            tables_deleted = deleted,
             "started a Glue crawl"
         );
 
@@ -300,10 +295,11 @@ fn not_found(name: &str) -> StartCrawlerError {
 /// crawler is already running."
 ///
 /// ONE constructor, so the refusal a crawl in progress earns is worded the same whether it
-/// is read before the data is walked or after it.
-fn already_running(name: &str) -> StartCrawlerError {
+/// is read before the data is walked or after it. The sentence names NOTHING of the request
+/// ([`crate::state::messages::CRAWLER_ALREADY_RUNNING`]), which is why it takes no argument.
+fn already_running() -> StartCrawlerError {
     StartCrawlerErrorModeled::CrawlerRunningException(CrawlerRunningException {
-        message: Some(crate::state::messages::crawler_already_started(name)),
+        message: Some(crate::state::messages::CRAWLER_ALREADY_RUNNING.to_string()),
     })
     .into()
 }

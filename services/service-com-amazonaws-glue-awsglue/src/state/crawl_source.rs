@@ -681,6 +681,7 @@ fn text_dataset(
     layout: &InferredSchema,
 ) -> DiscoveredTable {
     let (partition_keys, partitions) = partitioning(bucket, root, objects);
+    let size_bytes: u64 = objects.iter().map(|object| object.size).sum();
     DiscoveredTable {
         name,
         classification: layout.classification.clone(),
@@ -688,14 +689,34 @@ fn text_dataset(
         partition_keys,
         partitions,
         record_count: u64::try_from(objects.len()).unwrap_or(u64::MAX),
-        size_bytes: objects.iter().map(|object| object.size).sum(),
+        rows: estimated_rows(size_bytes, layout),
+        size_bytes,
         storage: DatasetStorage::TextObjects {
             location: s3_url(bucket, root),
             serialization_library: layout.serialization_library.clone(),
             delimiter: layout.delimiter.clone(),
             header_lines: layout.header_lines,
+            columns_quoted: layout.columns_quoted,
         },
     }
+}
+
+/// How many RECORDS sit behind a dataset of `size_bytes`, estimated from the sample the
+/// classification read ([`InferredSchema::sampled_rows`]): the lines that sample held, carried
+/// over the whole dataset by its size.
+///
+/// A crawler does not read every object behind a prefix before it writes a table
+/// ([`MAX_CRAWLED_SAMPLE_BYTES`] bounds what one object is sampled of), so the records it
+/// records are an estimate from what it did read — which is exact for a dataset whose data the
+/// sample covers. A sample that held no byte, or no line, is carried over as the lines it held.
+fn estimated_rows(size_bytes: u64, layout: &InferredSchema) -> u64 {
+    if layout.sampled_bytes == 0 || layout.sampled_rows == 0 {
+        return layout.sampled_rows;
+    }
+    size_bytes
+        .saturating_mul(layout.sampled_rows)
+        .checked_div(layout.sampled_bytes)
+        .unwrap_or(layout.sampled_rows)
 }
 
 /// One object a crawl listed: its key, its size, and the relative path that places it under
@@ -966,7 +987,8 @@ async fn read_sample(
     Ok(body.to_vec())
 }
 
-/// What a dataset's objects were classified as: the layout, and the columns it carries.
+/// What a dataset's objects were classified as: the layout, the columns it carries, and what
+/// the sample the classification read holds.
 #[derive(Debug, Clone)]
 struct InferredSchema {
     /// The value the table's [`CLASSIFICATION_PARAMETER`] carries.
@@ -977,6 +999,14 @@ struct InferredSchema {
     delimiter: Option<String>,
     /// How many leading lines of each object are a header.
     header_lines: usize,
+    /// Whether the cells of a delimited layout are quoted ([`cells_are_quoted`]).
+    columns_quoted: bool,
+    /// How many RECORDS the sample held — the lines it holds, which is what a reader reads one
+    /// record per — and how many BYTES those lines were read from: what the records behind the
+    /// whole dataset are estimated from ([`estimated_rows`]).
+    sampled_rows: u64,
+    /// See [`Self::sampled_rows`].
+    sampled_bytes: u64,
     /// The columns, in the order the data carries them.
     columns: Vec<Column>,
 }
@@ -996,6 +1026,11 @@ impl InferredSchema {
 /// that are neither JSON documents nor delimited text.
 fn infer_schema(bytes: &[u8]) -> Option<InferredSchema> {
     let text = ::std::str::from_utf8(bytes).ok()?;
+    // The lines the sample holds: what the records behind the dataset are estimated from, and
+    // the rows the classification itself reads.
+    let sampled_lines = u64::try_from(text.lines().filter(|line| !line.trim().is_empty()).count())
+        .unwrap_or(u64::MAX);
+    let sampled_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let first = lines.next()?;
     let second = lines.next();
@@ -1025,9 +1060,13 @@ fn infer_schema(bytes: &[u8]) -> Option<InferredSchema> {
             classification: CLASSIFICATION_JSON.to_string(),
             serialization_library: JSON_SERDE.to_string(),
             // A JSON document names its own members, so the layout has neither a field
-            // delimiter nor a header line.
+            // delimiter nor a header line, and no cell of it is quoted as a delimited one is.
             delimiter: None,
             header_lines: 0,
+            columns_quoted: false,
+            // Every line of the sample is one document, so every one of them is a record.
+            sampled_rows: sampled_lines,
+            sampled_bytes,
             columns,
         });
     }
@@ -1045,6 +1084,8 @@ fn infer_schema(bytes: &[u8]) -> Option<InferredSchema> {
     } else {
         Some(header_cells.as_slice())
     };
+    // That same row as it was WRITTEN, which is what the quoting is read off.
+    let typed_row = if header { second } else { Some(first) };
     let columns: Vec<Column> = header_cells
         .iter()
         .enumerate()
@@ -1072,6 +1113,18 @@ fn infer_schema(bytes: &[u8]) -> Option<InferredSchema> {
         serialization_library: LAZY_SIMPLE_SERDE.to_string(),
         delimiter: Some(char::from(delimiter).to_string()),
         header_lines: usize::from(header),
+        // Read off the row the column types were read from, which is the first row of DATA:
+        // the header is written the way a header is, not the way the data is.
+        columns_quoted: match typed_row {
+            Some(row) => cells_are_quoted(row, delimiter),
+            None => false,
+        },
+        // The lines of the sample, which is what the records behind the dataset are estimated
+        // from: a crawler reads the records of a prefix off the lines of the objects it
+        // sampled and the bytes those lines came from, so the count is of LINES and the
+        // header's own line is one of them.
+        sampled_rows: sampled_lines,
+        sampled_bytes,
         columns,
     })
 }
@@ -1091,10 +1144,28 @@ fn delimiter_of(row: &str) -> u8 {
 /// One delimited row's cells, read the way the serde reads them — quoted fields included,
 /// which is what the `csv` reader is for.
 fn delimited_cells(row: &str, delimiter: u8) -> Vec<String> {
+    read_cells(row, delimiter, true)
+}
+
+/// Whether the cells of a delimited row are QUOTED — each field written inside the quote
+/// character the layout uses — which is what a table a crawl wrote records in
+/// [`COLUMNS_QUOTED_PARAMETER`] for a reader that has to read through them.
+///
+/// Read off the row as it was written, by reading it BOTH ways: a row whose fields carry no
+/// quotes reads the same whether the reader honours quoting or not, and one whose fields are
+/// quoted does not.
+fn cells_are_quoted(row: &str, delimiter: u8) -> bool {
+    read_cells(row, delimiter, true) != read_cells(row, delimiter, false)
+}
+
+/// One delimited row's cells, with the reader honouring `quoting` or not. See
+/// [`delimited_cells`] and [`cells_are_quoted`].
+fn read_cells(row: &str, delimiter: u8, quoting: bool) -> Vec<String> {
     let mut reader = ::csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .has_headers(false)
         .flexible(true)
+        .quoting(quoting)
         .from_reader(row.as_bytes());
     reader
         .records()

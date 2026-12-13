@@ -153,7 +153,8 @@ fn epoch_seconds(at: SystemTime) -> f64 {
 
 /// Assert that `after` is `before` with its schedule suspended: the same cron expression
 /// with the state `NOT_SCHEDULED`, a `LastUpdated` within the window the suspend happened
-/// in, and every other member — `Version` and the run `State` included — untouched.
+/// in, and every other member — the definition `Version` and the run `State` included —
+/// untouched.
 fn assert_schedule_suspended(
     case: &str,
     before: &Value,
@@ -188,8 +189,9 @@ fn assert_schedule_suspended(
     );
 
     // Everything the call says nothing about is exactly what it was: the definition's
-    // `Version`, the crawler's run `State`, its `CreationTime` and every member the
-    // create wrote.
+    // `Version`, which counts the writes to that definition and which taking the crawler's
+    // own schedule out of force is none of, the crawler's run `State`, its `CreationTime` and
+    // every member the create wrote.
     let mut expected = before.clone();
     let members = expected.as_object_mut().expect("a Crawler is a structure");
     members.insert(

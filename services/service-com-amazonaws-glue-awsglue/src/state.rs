@@ -906,7 +906,7 @@ pub const NODE_TYPE_JOB: &str = "JOB";
 pub const NODE_TYPE_CRAWLER: &str = "CRAWLER";
 
 /// The `Version` a crawler carries straight after `CreateCrawler`: the first version of
-/// a crawler is 1, and an update moves it on. The model's `@default` of 0 on
+/// a crawler is 1, and a write to its definition moves it on. The model's `@default` of 0 on
 /// `Crawler$Version` is what an ABSENT long deserializes to, not the version of a stored
 /// crawler. (A table's first version is numbered differently — see
 /// [`FIRST_TABLE_VERSION_ID`] — because the catalog's table version history starts at

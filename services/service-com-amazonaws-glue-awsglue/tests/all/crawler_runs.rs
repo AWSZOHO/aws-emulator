@@ -45,11 +45,12 @@ use aws_sdk_dynamodb::types::{
 };
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    crawl_target_past_the_item_ceiling, crawl_target_unreadable, fold_name,
+    crawl_target_past_the_item_ceiling, crawl_target_unreadable, fold_name, messages,
     ComAmazonawsGlueAwsglueState, AVERAGE_RECORD_SIZE_PARAMETER, CLASSIFICATION_CSV,
     CLASSIFICATION_DYNAMODB, CLASSIFICATION_JSON, CRAWLER_HISTORY_STATE_COMPLETED,
     CRAWLER_HISTORY_STATE_FAILED, CRAWLER_HISTORY_STATE_RUNNING, CRAWLER_STATE_READY,
-    CRAWLER_STATE_RUNNING, CRAWL_WITHOUT_TARGET_DATABASE, DEPRECATED_BY_CRAWLER_PARAMETER,
+    CRAWLER_STATE_RUNNING, CRAWL_LOG_GROUP, CRAWL_WITHOUT_TARGET_DATABASE,
+    DEPRECATED_BY_CRAWLER_PARAMETER,
     LAST_CRAWL_STATUS_FAILED, LAST_CRAWL_STATUS_SUCCEEDED, MAX_CRAWLED_EXCLUSIONS,
     MAX_CRAWLED_ITEMS, MAX_CRAWL_HISTORY, RECORD_COUNT_PARAMETER, SAMPLED_CRAWLED_ITEMS,
     SIZE_KEY_PARAMETER, TYPE_OF_DATA_PARAMETER, TYPE_OF_DATA_TABLE, UPDATED_BY_CRAWLER_PARAMETER,
@@ -198,6 +199,10 @@ pub(crate) fn far_future() -> SystemTime {
 
 /// Start the crawl of `name` and make the finish the clock owes it due, so the next read
 /// reports the crawl that finished.
+///
+/// The finish is then MATERIALISED here, by a read of the crawler: a crawl writes what it found
+/// into the catalog when it comes to rest, so the read that brings it to rest is what puts the
+/// crawl's tables and its report in the store together.
 async fn crawl(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngine>, name: &str) {
     let body = ok(router, "StartCrawler", &json!({ "Name": name })).await;
     assert_eq!(
@@ -206,6 +211,7 @@ async fn crawl(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngine>
         "StartCrawler reports no member of its own, got {body}"
     );
     set_due_instant(engine, already_past());
+    crawler_of(router, name).await;
 }
 
 /// The `Crawler` structure `GetCrawler` reports for `name`.
@@ -662,8 +668,8 @@ async fn a_crawl_is_in_flight_until_the_clock_finishes_it() {
     );
     assert_eq!(
         error_message(&parsed),
-        "Crawler with name crawler has already started",
-        "case \"second start\": expected the refusal to name the crawler, got {parsed}"
+        messages::CRAWLER_ALREADY_RUNNING,
+        "case \"second start\": expected the refusal of a crawl in progress, got {parsed}"
     );
 
     // A write to the crawler's definition is refused for the same reason, and the delete too:
@@ -1224,12 +1230,43 @@ fn crawl_summary(crawl: &Value) -> Value {
         .unwrap_or_else(|error| panic!("a crawl's Summary is JSON, got {text:?} ({error})"))
 }
 
-/// One count of a crawl's run summary.
-fn summarised(summary: &Value, member: &str) -> i64 {
-    summary
-        .get(member)
-        .and_then(Value::as_i64)
-        .unwrap_or_else(|| panic!("a run summary states {member}, got {summary}"))
+/// One CHANGE of a crawl's run summary: the document the summary nests for one kind of catalog
+/// entity and one action — `{"Details":{"names":[…]},"Count":n}` — or `None` when the summary
+/// reports no such change.
+fn summary_change(summary: &Value, entity: &str, action: &str) -> Option<Value> {
+    let text = summary
+        .pointer(&format!("/{entity}/{action}"))?
+        .as_str()?
+        .to_string();
+    Some(
+        serde_json::from_str(&text).unwrap_or_else(|error| {
+            panic!("a change of a run summary is JSON, got {text:?} ({error})")
+        }),
+    )
+}
+
+/// The `Count` one change of a run summary states, or zero when it reports no such change.
+fn summary_count(summary: &Value, entity: &str, action: &str) -> i64 {
+    summary_change(summary, entity, action)
+        .and_then(|change| change.get("Count").and_then(Value::as_i64))
+        .unwrap_or(0)
+}
+
+/// The entity names one change of a run summary states, in the order it states them.
+fn summary_names(summary: &Value, entity: &str, action: &str) -> Vec<String> {
+    summary_change(summary, entity, action)
+        .and_then(|change| {
+            change
+                .pointer("/Details/names")
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(|name| name.as_str().map(str::to_string))
+                        .collect()
+                })
+        })
+        .unwrap_or_default()
 }
 
 /// The crawls of `crawler`, unfiltered and in one page large enough for the whole history.
@@ -1415,14 +1452,22 @@ async fn the_crawls_a_crawler_ran_are_reported_newest_first() {
             crawl.get("ErrorMessage").is_none(),
             "case {case:?}: a crawl that failed at nothing carries no error message, got {crawl}"
         );
-        // The CloudWatch Logs stream a crawl writes its log to: nothing here writes one, so
-        // naming one would name a record no log read can serve.
-        for absent in ["LogGroup", "LogStream", "MessagePrefix"] {
-            assert!(
-                crawl.get(absent).is_none(),
-                "case {case:?}: no log stream is written, so {absent} is absent, got {crawl}"
-            );
-        }
+        // The CloudWatch Logs stream a crawl's log is written to: the crawler surface's one
+        // group, the crawler's own stream inside it, and this crawl's id as the prefix its
+        // messages carry.
+        assert_eq!(
+            (
+                crawl_member(crawl, "LogGroup"),
+                crawl_member(crawl, "LogStream"),
+                crawl_member(crawl, "MessagePrefix"),
+            ),
+            (
+                Some(CRAWL_LOG_GROUP.to_string()),
+                Some("historied".to_string()),
+                Some(case.clone()),
+            ),
+            "case {case:?}: expected the crawl's log binding, got {crawl}"
+        );
     }
 
     // The summary is what THAT crawl's writes did: the first crawl of the data created the
@@ -1431,24 +1476,26 @@ async fn the_crawls_a_crawler_ran_are_reported_newest_first() {
     let oldest = crawl_summary(&listed[listed.len() - 1]);
     assert_eq!(
         (
-            summarised(&oldest, "TablesCreated"),
-            summarised(&oldest, "TablesUpdated"),
-            summarised(&oldest, "TablesDeleted"),
-            summarised(&oldest, "PartitionsCreated"),
+            summary_count(&oldest, "TABLE", "ADD"),
+            summary_names(&oldest, "TABLE", "ADD"),
+            summary_count(&oldest, "TABLE", "UPDATE"),
+            summary_count(&oldest, "TABLE", "REMOVE"),
+            summary_count(&oldest, "PARTITION", "ADD"),
         ),
-        (1, 0, 0, 1),
+        (1, vec!["data".to_string()], 0, 0, 1),
         "case \"the first crawl of the data\": expected the table and the partition it wrote, \
          got {oldest}"
     );
     let newest = crawl_summary(&listed[0]);
     assert_eq!(
         (
-            summarised(&newest, "TablesCreated"),
-            summarised(&newest, "TablesUpdated"),
-            summarised(&newest, "TablesDeleted"),
-            summarised(&newest, "PartitionsCreated"),
+            summary_count(&newest, "TABLE", "ADD"),
+            summary_count(&newest, "TABLE", "UPDATE"),
+            summary_names(&newest, "TABLE", "UPDATE"),
+            summary_count(&newest, "TABLE", "REMOVE"),
+            summary_count(&newest, "PARTITION", "ADD"),
         ),
-        (0, 1, 0, 0),
+        (0, 1, vec!["data".to_string()], 0, 0),
         "case \"a later crawl of the same data\": expected the table re-written and no new \
          partition, got {newest}"
     );
@@ -1583,7 +1630,7 @@ async fn a_crawl_is_reported_in_the_state_it_stands_in() {
         finished[0]
     );
     assert_eq!(
-        summarised(&crawl_summary(&finished[0]), "TablesCreated"),
+        summary_count(&crawl_summary(&finished[0]), "TABLE", "ADD"),
         1,
         "case \"finished\": the summary states the table the crawl wrote, got {}",
         finished[0]
@@ -1638,7 +1685,9 @@ fn seed_crawls(
     if let Some(start) = in_flight {
         let record = CrawlRecord::succeeded(start, CrawlCounts::default());
         let id = record.crawl_id.clone();
-        entry.start_crawl(record, start, REGION);
+        // Seeded with NO discovery to write: what this crawl's own settle would put in the
+        // catalog is not what the rows below are about.
+        entry.start_crawl(record, None, start, REGION);
         // The crawl in flight is newer than every crawl that has finished, which is the order
         // a listing serves them in.
         ids.insert(0, id);

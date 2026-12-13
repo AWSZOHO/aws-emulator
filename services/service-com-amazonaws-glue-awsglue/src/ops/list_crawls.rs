@@ -228,11 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The crawler's own order — the crawl in flight, then the finished ones newest first
         // — paired with each crawl's cursor once, so neither the page nor the token rebuilds
-        // a key per probe. Only the crawls every criterion admits are in the listing.
+        // a key per probe. Only the crawls every criterion admits are in the listing. The
+        // crawler's stored name is what each crawl's log stream is named after.
+        let crawler_name = crawler.name.clone();
         let listed: Vec<(String, CrawlerHistory)> = crawler
             .crawls()
             .filter(|crawl| crate::state::crawl_admitted(crawl, &filters))
-            .map(|crawl| (crawl.page_cursor(), crawl.to_crawler_history()))
+            .map(|crawl| (crawl.page_cursor(), crawl.to_crawler_history(&crawler_name)))
             .collect();
 
         // The token is the cursor of the last crawl of the previous page, so the page resumes

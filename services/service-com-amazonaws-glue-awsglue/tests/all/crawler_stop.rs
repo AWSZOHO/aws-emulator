@@ -5,10 +5,12 @@
 //!
 //! The rule under test: "if the specified crawler is running, stops the crawl" — so a crawler
 //! whose crawl is under way leaves `RUNNING` for `STOPPING` with an empty body, the clock owes
-//! it its way back to `READY` one span later, and the crawl it stopped is then reported with
-//! the modelled `LastCrawlStatus` `CANCELLED` (sources: `StopCrawler`'s own documentation,
-//! `Crawler$State` "indicates whether the crawler is running, or whether a run is pending",
-//! and `LastCrawlInfo$Status`). Every other case is one of the three classes the operation
+//! it its way back to `READY` one span later, and the crawl it stopped is then reported as the
+//! run that was cut short: the modelled `CrawlerHistoryState` `STOPPED`, with the
+//! `LastCrawlStatus` of a crawl that ended at no error of its own (sources: `StopCrawler`'s own
+//! documentation, `Crawler$State` "indicates whether the crawler is running, or whether a run
+//! is pending", and `LastCrawlInfo$Status`). Every other case is one of the three classes the
+//! operation
 //! models: a crawler with no crawl under way has none to stop
 //! (`CrawlerNotRunningException`), a crawl that was already asked to stop leaves nothing to
 //! ask for (`CrawlerStoppingException`), and a name no crawler in this account has is
@@ -20,6 +22,7 @@
 //! harness, and the objects the crawl reads are staged through Amazon S3's own `PutObject`.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_glue_awsglue::state::messages;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::crawler_runs::{
@@ -37,8 +40,10 @@ const READY: &str = "READY";
 const RUNNING: &str = "RUNNING";
 const STOPPING: &str = "STOPPING";
 
-/// The modelled `LastCrawlStatus` of a crawl that was stopped.
-const CANCELLED: &str = "CANCELLED";
+/// The modelled `LastCrawlStatus` of a crawl that ended at no error of its own, which is the
+/// status a crawl a caller stopped carries: the run was cut short, which is what its
+/// `CrawlerHistoryState` says, and nothing about it failed.
+const SUCCEEDED: &str = "SUCCEEDED";
 
 /// The `Crawler` structure `GetCrawler` reports for `name`.
 async fn reported(router: &MultiServiceRouter, name: &str) -> Value {
@@ -58,8 +63,8 @@ async fn given_crawler_over_staged_data(router: &MultiServiceRouter, name: &str)
 }
 
 /// A crawl under way is stopped: the crawler goes `RUNNING` -> `STOPPING` -> `READY`, the crawl
-/// it stopped is reported `CANCELLED`, and a second stop while it is stopping is the modelled
-/// `CrawlerStoppingException`.
+/// it stopped wrote none of what it found and is reported as the run that was cut short, and a
+/// second stop while it is stopping is the modelled `CrawlerStoppingException`.
 #[tokio::test]
 async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
     let (router, engine) = emulator_with_s3();
@@ -104,13 +109,14 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
     );
     assert_eq!(
         error_message(&body),
-        format!("Crawler with name {name} is stopping"),
-        "the refusal names the crawler asked for, got {:?}",
+        messages::CRAWLER_STOPPING,
+        "the refusal states the state the crawler is in, got {:?}",
         error_message(&body)
     );
 
     // The finish the clock owed falls due: the crawler is READY again and the crawl it was
-    // asked to stop is reported as the cancelled one.
+    // asked to stop is reported as a run that was cut short, carrying the status of a crawl
+    // that hit no error.
     set_due_instant(&engine, already_past());
     let settled = reported(&router, name).await;
     assert_eq!(
@@ -120,8 +126,22 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
     );
     assert_eq!(
         settled["LastCrawl"]["Status"],
-        json!(CANCELLED),
-        "the crawl that was stopped is reported CANCELLED, got {settled}"
+        json!(SUCCEEDED),
+        "the crawl that was stopped ended at no error of its own, got {settled}"
+    );
+
+    // A crawl stopped before it came to rest wrote nothing: a crawl writes what it found into
+    // the catalog at its end, and this one never reached one.
+    let tables = ok(
+        &router,
+        "GetTables",
+        &json!({ "DatabaseName": DATABASE }),
+    )
+    .await;
+    assert_eq!(
+        tables["TableList"],
+        json!([]),
+        "the stopped crawl wrote no table, got {tables}"
     );
 
     let (status, body) = call(&router, "StopCrawler", &json!({ "Name": name })).await;
@@ -137,7 +157,7 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
 }
 
 /// A crawler with no crawl under way, and a name no crawler has, each earn their own modelled
-/// class — and the sentence names the crawler the request asked for.
+/// class.
 ///
 /// The rows differ along why there is no crawl to stop: a crawler nothing ever started, one
 /// whose crawl has already finished, and three names no crawler in the account has.
@@ -175,8 +195,8 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Crawler with name {case} is not running"),
-            "case {case:?}: the refusal names the crawler asked for, got {:?}",
+            messages::CRAWLER_NOT_RUNNING,
+            "case {case:?}: the refusal states the state the crawler is in, got {:?}",
             error_message(&body)
         );
     }

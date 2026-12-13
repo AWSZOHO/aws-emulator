@@ -220,11 +220,13 @@ async fn given_crawler(
     .await;
 }
 
-/// Start the crawl of `name` and make the finish the clock owes it due, so the next read
-/// reports the crawl that finished.
+/// Start the crawl of `name`, make the finish the clock owes it due and materialise it with a
+/// read of the crawler, so the catalog holds what the crawl wrote: a crawl writes its discovery
+/// when it comes to rest.
 async fn crawl(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngine>, name: &str) {
     ok(router, "StartCrawler", &json!({ "Name": name })).await;
     set_due_instant(engine, already_past());
+    ok(router, "GetCrawler", &json!({ "Name": name })).await;
 }
 
 /// The names of the tables a database holds, in the order `GetTables` reports them.

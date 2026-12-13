@@ -117,7 +117,7 @@ fn last_updated(case: &str, crawler: &Value) -> f64 {
 
 /// Assert that `after` is `before` with its schedule back in force: the same cron expression
 /// with the state `SCHEDULED`, a `LastUpdated` inside the window the start happened in, and
-/// every other member — `Version` and the run `State` included — untouched.
+/// every other member — the definition `Version` and the run `State` included — untouched.
 fn assert_schedule_in_force(
     case: &str,
     before: &Value,
@@ -146,6 +146,9 @@ fn assert_schedule_in_force(
         "case {case}: expected a LastUpdated within [{floor}, {ceiling}], got {moved}"
     );
 
+    // Nothing the call says nothing about moves: the definition's `Version` counts the writes
+    // to that definition, and putting back in force the schedule the crawler already carries
+    // is none.
     let mut expected = before.clone();
     let members = expected.as_object_mut().expect("a Crawler is a structure");
     members.insert("Schedule".to_string(), after["Schedule"].clone());

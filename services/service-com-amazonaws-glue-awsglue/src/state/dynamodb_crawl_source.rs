@@ -211,6 +211,9 @@ pub(super) async fn walk_dynamodb_targets(
             partition_keys: Vec::new(),
             partitions: Vec::new(),
             record_count: u64::try_from(items.len()).unwrap_or(u64::MAX),
+            // The items the crawl read ARE the records behind the dataset: there is no file to
+            // read rows out of, so the two counts are one count.
+            rows: u64::try_from(items.len()).unwrap_or(u64::MAX),
             size_bytes,
             storage: DatasetStorage::StoreItems {
                 // WHERE the data sits is the table itself, as the store that owns it
