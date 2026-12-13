@@ -235,13 +235,20 @@ fn published(case: &str, reply: &Reply) -> Published {
 /// How the account's EC2 inventory describes an interface of the load balancer `arn` names:
 /// `ELB` and the `<family>/<name>/<id>` resource path of its own ARN, which is also how a
 /// client filters a describe for it.
-fn interface_description(arn: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite whose rule is about the LIFETIME of those same
+/// interfaces (`all/managed_interface_release.rs`) finds them the same way: one description
+/// form and one reader for the crate, so no suite can drift on how a load balancer's own
+/// interfaces are picked out of the account's inventory.
+pub(crate) fn interface_description(arn: &str) -> String {
     format!("ELB {}", load_balancer_dimension(arn))
 }
 
 /// An EC2 client over the in-process callback this emulator routes on: no socket is opened
 /// and the endpoint URL is only the address that transport routes by.
-fn ec2_client(router: &MultiServiceRouter) -> ::aws_sdk_ec2::Client {
+///
+/// `pub(crate)` for the reason [`interface_description`] is.
+pub(crate) fn ec2_client(router: &MultiServiceRouter) -> ::aws_sdk_ec2::Client {
     let callback = EmbeddedEmulator::from_router(router.clone());
     let config = ::aws_sdk_ec2::Config::builder()
         .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
@@ -261,7 +268,9 @@ fn ec2_client(router: &MultiServiceRouter) -> ::aws_sdk_ec2::Client {
 
 /// The node interfaces of the load balancer `arn` names, as EC2 reports them to a client
 /// filtering by their description.
-async fn node_interfaces(
+///
+/// `pub(crate)` for the reason [`interface_description`] is.
+pub(crate) async fn node_interfaces(
     ec2: &::aws_sdk_ec2::Client,
     case: &str,
     arn: &str,
