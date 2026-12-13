@@ -27,6 +27,10 @@ pub use templates::*;
 mod queue_environments;
 pub use queue_environments::*;
 
+/// The principals a queue holds a membership for, and the level each one holds.
+mod queue_members;
+pub use queue_members::*;
+
 /// The steps and tasks a job's template declared, and what a run does to them.
 mod steps;
 pub use steps::*;
@@ -1085,6 +1089,12 @@ pub struct Queue {
     /// (`/2023-10-12/farms/{farmId}/queues/{queueId}/environments/{queueEnvironmentId}`),
     /// so an environment is reachable only through its own queue.
     pub environments: HashMap<String, QueueEnvironment>,
+    /// Every principal this queue holds a membership for, keyed by `principalId`, exactly
+    /// as the model's paths nest the membership
+    /// (`/2023-10-12/farms/{farmId}/queues/{queueId}/members/{principalId}`), so a
+    /// membership is reachable only through its own queue and a queue holds at most one of
+    /// them per principal.
+    pub members: HashMap<String, QueueMembership>,
 }
 
 impl Queue {

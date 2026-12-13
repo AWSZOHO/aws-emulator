@@ -246,6 +246,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             fleet_associations: ::std::collections::HashMap::new(),
             limit_associations: ::std::collections::HashMap::new(),
             environments: ::std::collections::HashMap::new(),
+            // A queue starts with nobody associated with it: only
+            // `AssociateMemberToQueue` assigns a membership level to a principal.
+            members: ::std::collections::HashMap::new(),
         };
 
         let Some(farm) = store.farms.get_mut(&input.farm_id) else {

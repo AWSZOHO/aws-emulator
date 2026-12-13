@@ -157,16 +157,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A read: nothing here writes, so a later caller sees exactly what it would have
         // seen had this call never happened.
         let _ = ctx;
-        // `principalId` asks for the queues one Identity Center principal is a member of.
-        // Queue memberships are not persisted yet (AssociateMemberToQueue /
-        // ListQueueMembers are still scaffolded), so that filter cannot be answered from
-        // state — and answering it with the unfiltered list would be a wrong answer, not
-        // a missing one.
-        if input.principal_id.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "ListQueues with a principalId filter (queue memberships are not persisted yet)",
-            ));
-        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListQueuesErrorModeled::InternalServerErrorException(
@@ -185,9 +175,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `status` selects by an exact value of the member it names, so a queue is
-        // reported only when it matches the filter the request carries. Oldest first, with
-        // the id breaking a tie, so paging over the list is stable.
+        // `status` selects by an exact value of the member it names, and `principalId` asks
+        // for the queues that principal holds a membership on
+        // (`AssociateMemberToQueue` is what assigns one), so a queue is reported only when
+        // it matches every filter the request carries. Oldest first, with the id breaking a
+        // tie, so paging over the list is stable.
         let mut ordered: Vec<(::std::time::SystemTime, String)> = farm
             .queues
             .values()
@@ -196,6 +188,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .status
                     .as_deref()
                     .is_none_or(|wanted| queue.status == wanted)
+            })
+            .filter(|queue| {
+                input
+                    .principal_id
+                    .as_deref()
+                    .is_none_or(|principal_id| queue.members.contains_key(principal_id))
             })
             .map(|queue| (queue.created_at, queue.queue_id.clone()))
             .collect();
