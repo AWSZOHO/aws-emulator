@@ -3415,13 +3415,12 @@ pub struct DomainName {
     /// The resource's ARN, built once at create time from the request's region so it
     /// stays stable for the life of the resource.
     pub domain_name_arn: String,
-    /// The address this emulator serves this domain name at, settled by the create and
-    /// stable across every update: it is the endpoint a caller points their own DNS record
-    /// at and then DIALS, so changing a certificate or a routing mode cannot move it. It is
-    /// the `host:port` of the socket the create opened for the record
-    /// ([`domain_name_transport`]), and the NAME of a host this emulator answers the
-    /// account's domain names on ([`api_gateway_domain_host`]) where no socket could be
-    /// opened at all.
+    /// The DNS HOST NAME this record publishes for the endpoint that serves it, settled by the
+    /// create and stable across every update: it is the endpoint a caller points their own DNS
+    /// record at, so changing a certificate or a routing mode cannot move it. It is a portless
+    /// name in the zone this emulator announces its own names in ([`api_gateway_domain_host`]),
+    /// and the ADDRESS it stands for is the socket the create opened for the record
+    /// ([`domain_name_transport`]).
     pub api_gateway_domain_name: String,
     /// The Region the resource lives in, resolved from the request that CREATED it — the
     /// same Region its ARN and its regional host carry. Held because the hosted zone a
@@ -4178,20 +4177,32 @@ pub fn domain_name_arn(domain_name: &str, region: &str) -> String {
     format!("arn:aws:{ARN_SERVICE}:{region}::/domainnames/{domain_name}")
 }
 
-/// The NAME of a host this emulator answers a custom domain name on, for a record that has no
-/// socket of its OWN to publish (`DomainNameConfiguration$ApiGatewayDomainName`).
+/// The DNS HOST NAME a custom domain name publishes for the endpoint that serves it
+/// (`DomainNameConfiguration$ApiGatewayDomainName`).
 ///
-/// What a record publishes is the `host:port` of the socket opened for it
-/// ([`domain_name_transport`]), because the member is an address its reader dials and this
-/// emulator's sockets answer on ports the core assigns. Only an emulator whose engine vends no
-/// listener — or one whose runtime could bind none — has no such address, and then this is the
-/// value published instead: composed by the tree's one composer of that host
+/// The member is "the domain name associated with the regional endpoint for this custom domain
+/// name": a caller points its own `CNAME` or Route 53 ALIAS record AT it, and such a record's
+/// target carries neither a port nor an address literal — so what a record publishes is a NAME,
+/// composed by the tree's one composer of it
 /// ([`::service_common::regional_custom_domain_host`], shared with API Gateway's own
-/// `regionalDomainName`), the name of a host THIS emulator answers for the domain name on, read
-/// off the address the request that minted the record reached it at. Either way the value is
-/// assigned once and reported unchanged by every later read.
-pub fn api_gateway_domain_host(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    ::service_common::regional_custom_domain_host::served_endpoint_host(ctx)
+/// `regionalDomainName`): the record's own minted id behind `d-`, the `execute-api` label and the
+/// Region it was created in, written over the zone this emulator announces its own names in.
+///
+/// The ADDRESS that name stands for is the socket the create opened for the record
+/// ([`domain_name_transport`]), whose port a client of this machine reads from the control plane;
+/// the name itself is recorded as a plane this emulator answers at, which is where a resolver of
+/// this emulator reads what a record pointed at the value resolves to. The value is assigned once
+/// by the create and reported unchanged by every later read.
+pub fn api_gateway_domain_host(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    endpoint_id: &str,
+    region: &str,
+) -> String {
+    ::service_common::regional_custom_domain_host::minted_regional_endpoint_host(
+        endpoint_id,
+        region,
+        &::service_common::regional_custom_domain_host::announced_zone(ctx),
+    )
 }
 
 /// Resolve a request's whole `DomainNameConfigurations` list into the records to store.

@@ -33,19 +33,19 @@ pub fn authority_of(listener: &ResourceListener) -> String {
 #[derive(Default)]
 pub struct ListenerRegistry {
     listeners: BTreeMap<String, Arc<ResourceListener>>,
-    /// The HOST each of those records publishes, and the record that says this emulator answers
-    /// at it ([`ListenerRegistry::announces`]), keyed by the record's own key. The hold is SHARED
-    /// by every record that publishes the same host — which is every custom domain name of one
-    /// account, since the host they publish is the one this emulator answers them all on — so the
-    /// address is withdrawn when the LAST of them is forgotten and not when the first is. The
-    /// hold itself is never read: an entry is kept because dropping it withdraws that host,
-    /// exactly as dropping the listener beside it closes the port.
+    /// The ADDRESSES each of those records answers at — the NAME it publishes and the
+    /// `host:port` of the socket that name stands for — and the record that says this emulator
+    /// answers at each ([`ListenerRegistry::announces`]), keyed by the record's own key. A hold
+    /// is SHARED by every record that answers at the same address, so that address is withdrawn
+    /// when the LAST of them is forgotten and not when the first is. The hold itself is never
+    /// read: an entry is kept because dropping it withdraws that address, exactly as dropping the
+    /// listener beside it closes the port.
     announced: BTreeMap<
         String,
-        (
+        Vec<(
             String,
             Arc<::service_common::published_data_planes::AnnouncedPlane>,
-        ),
+        )>,
     >,
 }
 
@@ -59,10 +59,17 @@ impl std::fmt::Debug for ListenerRegistry {
             .iter()
             .map(|(key, listener)| (key, authority_of(listener)))
             .collect();
-        let announced: BTreeMap<&String, &String> = self
+        let announced: BTreeMap<&String, Vec<&String>> = self
             .announced
             .iter()
-            .map(|(key, (authority, _held))| (key, authority))
+            .map(|(key, held)| {
+                (
+                    key,
+                    held.iter()
+                        .map(|(authority, _held)| authority)
+                        .collect::<Vec<&String>>(),
+                )
+            })
             .collect();
         formatter
             .debug_struct("ListenerRegistry")
@@ -99,36 +106,46 @@ impl ListenerRegistry {
             .map(|(key, _listener)| key.as_str())
     }
 
-    /// Announce `published` — the HOST the record `key` publishes for a client to point its own
-    /// DNS record at — as a host this emulator ANSWERS at, so a caller that does what the
+    /// Announce `published` — the addresses the record `key` answers at: the HOST it publishes
+    /// for a client to point its own DNS record at, and the `host:port` of the socket that name
+    /// stands for — as addresses this emulator ANSWERS at, so a caller that does what the
     /// publishing member's own documentation says is answered the address this emulator serves
     /// that record at (`::service_common::published_data_planes`, which is where Route 53 reads
     /// whether an alias or a `CNAME` target names a plane of this emulator).
     ///
     /// `planes` is that register and `None` on an engine that vends none, and `signing_name` the
-    /// service answering there. The hold is kept beside the record, so it is released when that
-    /// record is forgotten ([`Self::forget`]) and the register holds at most one entry per record
-    /// of this account. Several records may publish the SAME host — it is the one this emulator
-    /// answers them all on — and they SHARE one hold, so the address keeps answering until the
-    /// last of them is forgotten.
+    /// service answering there. The holds are kept beside the record, so they are released when
+    /// that record is forgotten ([`Self::forget`]) and the register holds nothing for a record of
+    /// this account that is gone. Two records may answer at the SAME address — a host this
+    /// emulator answers every domain name of the account on is one — and they SHARE one hold, so
+    /// the address keeps answering until the last of them is forgotten.
     pub fn announces(
         &mut self,
         key: &str,
-        published: &str,
+        published: &[&str],
         planes: Option<&::service_common::published_data_planes::PublishedPlanes>,
         signing_name: &str,
     ) {
         let Some(planes) = planes else {
             return;
         };
-        let held = self
-            .announced
-            .values()
-            .find(|(authority, _held)| authority == published)
-            .map(|(_authority, held)| Arc::clone(held))
-            .unwrap_or_else(|| Arc::new(planes.announcing(published, signing_name)));
-        self.announced
-            .insert(key.to_string(), (published.to_string(), held));
+        let held: Vec<(
+            String,
+            Arc<::service_common::published_data_planes::AnnouncedPlane>,
+        )> = published
+            .iter()
+            .map(|address| {
+                let held = self
+                    .announced
+                    .values()
+                    .flatten()
+                    .find(|(announced, _held)| announced == address)
+                    .map(|(_announced, held)| Arc::clone(held))
+                    .unwrap_or_else(|| Arc::new(planes.announcing(address, signing_name)));
+                ((*address).to_string(), held)
+            })
+            .collect();
+        self.announced.insert(key.to_string(), held);
     }
 
     /// Close the record's socket — what the record being deleted does to its address. Dropping

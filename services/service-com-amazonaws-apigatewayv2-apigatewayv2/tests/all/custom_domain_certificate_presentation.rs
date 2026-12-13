@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a custom domain name PRESENTS on the address it publishes, end to end in one
-//! process: the TLS handshake on that address, the certificate the handshake presents, and
-//! what a rotation of that certificate changes.
+//! What a custom domain name PRESENTS on the address the name it publishes stands for, end to
+//! end in one process: the TLS handshake on that address, the certificate the handshake
+//! presents, and what a rotation of that certificate changes.
 //!
 //! The rule these cases assert, one level above the recorded case (one domain name, one
 //! imported certificate, one rotation):
 //!
-//! > The address a custom domain name publishes
-//! > (`DomainNameConfiguration$ApiGatewayDomainName`) is one a client DIALS, and the front
+//! > A custom domain name publishes the host NAME of the endpoint that serves it
+//! > (`DomainNameConfiguration$ApiGatewayDomainName`), the socket that name stands for is what a
+//! > client dials, and the front
 //! > door on it terminates TLS under the Certificate Manager certificate the record's
 //! > `DomainNameConfigurations` name — "an AWS-managed certificate that will be used by the
 //! > endpoint for this domain name. AWS Certificate Manager is the only supported source"
@@ -17,7 +18,7 @@
 //! > the first one, under a TLS version at or above the record's `SecurityPolicy`. The
 //! > certificate is read PER HANDSHAKE, so an `UpdateDomainName` that swaps the
 //! > `CertificateArn` swaps the leaf presented on the next handshake while the published
-//! > address stays the same.
+//! > name stays the same.
 //!
 //! Nothing here is staged in a store: every certificate is minted by `rcgen` (something
 //! other than the code under test), brought in through Certificate Manager's OWN
@@ -42,7 +43,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::api_lifecycle::{
-    call_in_region, publishes_a_dialable_endpoint_address, served_domain_name_authority,
+    call_in_region, publishes_an_endpoint_host_name, served_domain_name_authority,
 };
 use crate::domain_name_tls_preconditions::{emulator_with_certificates, Emulator, REGION};
 
@@ -197,15 +198,10 @@ async fn created_domain(
     );
     let published = published_address(&created);
     assert!(
-        publishes_a_dialable_endpoint_address(&published),
-        "case {case:?}: expected an address a client can dial, got {published:?}"
+        publishes_an_endpoint_host_name(&published),
+        "case {case:?}: expected the endpoint's own host name, got {published:?}"
     );
     let dialed = served_domain_name_authority(&emulator.engine, domain);
-    assert_eq!(
-        published, dialed,
-        "case {case:?}: expected the record to publish the address of its own socket, got \
-         {published:?}"
-    );
     (published, dialed)
 }
 

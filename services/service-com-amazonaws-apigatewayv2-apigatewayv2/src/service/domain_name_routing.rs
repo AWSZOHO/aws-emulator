@@ -346,7 +346,7 @@ mod tests {
             domain_name_arn: "arn:aws:apigateway:us-east-1::/domainnames/api.example.com"
                 .to_string(),
             domain_name_id: "dn0000000000".to_string(),
-            api_gateway_domain_name: "127.0.0.1:0".to_string(),
+            api_gateway_domain_name: "d-dn0000000000.execute-api.us-east-1.localhost".to_string(),
             region: "us-east-1".to_string(),
             domain_name: "api.example.com".to_string(),
             configurations: Vec::new(),

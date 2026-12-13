@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Invoking an api through a CUSTOM DOMAIN NAME and its api mappings, over a real connection
-//! to the address the domain name publishes.
+//! to the address the name the domain name publishes stands for.
 //!
 //! The rule these cases assert, one level above the recorded case (one domain name, one
 //! mapping, one stage, invoked at the domain's root):
 //!
-//! > A custom domain name publishes an address a client can DIAL
+//! > A custom domain name publishes the host NAME of the endpoint that serves it
 //! > (`DomainNameConfiguration$ApiGatewayDomainName`, "the domain name associated with the
-//! > regional endpoint for this custom domain name"), and a request made there is routed by
+//! > regional endpoint for this custom domain name"), and the socket that name stands for serves
+//! > the record: a request made there is routed by
 //! > the api mapping whose `ApiMappingKey` the request's path begins with — the LONGEST such
 //! > key, on a segment boundary, with the mapping carrying no key answering every path no
 //! > other mapping claims — to the `{ApiId, Stage}` that mapping binds, which then serves the
@@ -129,10 +130,11 @@ pub(crate) async fn control(
 
 /// Create the custom domain name and answer the ADDRESS this emulator serves it at.
 ///
-/// The record publishes that very address (`DomainNameConfiguration$ApiGatewayDomainName`) — the
-/// `host:port` of the socket the create opened for it — so what a client in this process dials is
-/// what the control plane answered, checked here against the store
-/// (`crate::api_lifecycle::served_domain_name_authority`).
+/// The record publishes the NAME that address stands for
+/// (`DomainNameConfiguration$ApiGatewayDomainName`), and the address itself is the `host:port` of
+/// the socket the create opened for it — read here from the store
+/// (`crate::api_lifecycle::served_domain_name_authority`), which is where a client of this
+/// machine reads the port the name carries none of.
 pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -183,18 +185,14 @@ pub(crate) async fn given_domain_name_in_mode(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The member is the address a caller points its own DNS record AT and then DIALS, so it is
-    // the address of the socket this emulator serves the record at.
+    // The member is the DNS host name a caller points its own DNS record AT, so it carries no
+    // port; the ADDRESS it stands for is the socket this emulator serves the record at, which is
+    // what a client in this process dials.
     assert!(
-        crate::api_lifecycle::publishes_a_dialable_endpoint_address(&published),
-        "case {case:?}: expected an address a client can dial, got {published:?}"
+        crate::api_lifecycle::publishes_an_endpoint_host_name(&published),
+        "case {case:?}: expected the endpoint's own host name, got {published:?}"
     );
-    let authority = crate::api_lifecycle::served_domain_name_authority(engine, domain);
-    assert_eq!(
-        published, authority,
-        "case {case:?}: expected the address of the record's own socket, got {published:?}"
-    );
-    authority
+    crate::api_lifecycle::served_domain_name_authority(engine, domain)
 }
 
 /// Map `api`'s `stage` onto `key` of the domain name, and answer the mapping's id.

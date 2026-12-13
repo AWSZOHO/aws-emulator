@@ -1,48 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The representation of an API Gateway v2 CUSTOM DOMAIN NAME, and the Route 53 ALIAS a
-//! caller writes from it.
+//! The Route 53 ALIAS a caller writes from an API Gateway v2 CUSTOM DOMAIN NAME's published
+//! pair.
 //!
-//! RULE: **the document `CreateDomainName` answers, and the one every later read of the same
-//! resource reports, names the resource with an API Gateway management ARN whose account-id
-//! section is EMPTY (`arn:aws:apigateway:{region}::/domainnames/{name}`, the Region and the
-//! name taken from the request), and carries for every `DomainNameConfigurations` entry the
-//! Route 53 hosted zone id AWS publishes for that KIND of endpoint — one per Region for a
-//! regional endpoint, the one CloudFront zone for an edge-optimized one — beside an
-//! `ApiGatewayDomainName` that is an address this emulator itself answers the record at; the create's `Tags` member is
-//! present exactly when the request attached tags, while every reader reports the resource's
-//! collection. So the alias record a caller writes from the published pair resolves to the
-//! address the custom domain name is served at.**
+//! RULE: **every `DomainNameConfigurations` entry a reader of a custom domain name reports
+//! carries the Route 53 hosted zone id AWS publishes for that KIND of endpoint beside an
+//! `ApiGatewayDomainName` that is the DNS host NAME of the endpoint this emulator answers the
+//! record at — so the alias record a caller writes from the published pair resolves to the
+//! ADDRESS that name stands for, and a pair whose zone holds another service's names is refused
+//! as a target outside the zone it was declared under.**
 //!
 //! `DomainNameConfiguration$HostedZoneId` is "the Amazon Route 53 Hosted Zone ID of the
 //! endpoint", `$ApiGatewayDomainName` is "a domain name for the API" — the value a caller
 //! points its own DNS record at — and `AliasTarget$HostedZoneId` fixes the CloudFront zone
-//! ("CloudFront distribution: Specify `Z2FDTNDATAQYW2`"). Two crates have to agree for the
-//! last clause to hold (API Gateway v2 publishes the pair and serves the address, Route 53
-//! resolves the alias written from it), so the suite lives here rather than in either of
-//! them.
+//! ("CloudFront distribution: Specify `Z2FDTNDATAQYW2`"). Two crates have to agree for the rule
+//! to hold (API Gateway v2 publishes the pair and serves the address, Route 53 resolves the
+//! alias written from it), so the suite lives here rather than in either of them.
 //!
-//! The rows span what the rule generalises over: the Region the create is signed for, the
-//! endpoint type of each entry (left to the default, named `REGIONAL`, `EDGE`), how many
-//! entries one domain name carries, how deep the domain name itself is, and whether the
-//! create attached tags. Every expected value is computed from the request and from the
-//! published catalogs below, never from the answer being checked.
+//! The rows span what the rule generalises over: the endpoint type of each entry (`REGIONAL`
+//! and the `EDGE` one whose zone is CloudFront's), how many entries one domain name carries,
+//! and how deep the domain name itself is.
 //!
-//! The cross-Region leg of the read below asserts only the half of the rule that is about the
-//! Region a resource was CREATED in: this emulator holds one account-wide collection of
-//! custom domain names rather than one per Region (they are keyed by name in
-//! `ComAmazonawsApigatewayv2Apigatewayv2State`), so which Regions a read is answered in at
-//! all is not what this suite is about. What it pins is that the ARN and the published pair a
-//! reader reports are the CREATING Region's and do not follow the Region the reader signed
-//! for, exactly as the owning crate's `domain_name_lifecycle.rs`
-//! (`a_custom_domain_name_is_named_by_an_account_less_api_gateway_arn`) already pins it.
-//!
-//! What the owning crate's own suites pin and this one does not restate: the per-Region
-//! catalog in full and the refusals around a configuration list
+//! What the OWNING crate's own suites pin and this one does not restate: the account-less ARN,
+//! the `tags` member, the per-Region hosted-zone catalog in full, the form of the published
+//! host and the refusals around a configuration list
 //! (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/custom_domain_hosted_zone.rs`,
-//! `.../tests/all/domain_name_lifecycle.rs`). What is added here is the ALIAS leg: the pair
-//! the representation publishes, written into a zone as Route 53 documents the association,
-//! resolves to the address this emulator serves that domain name on.
+//! `.../tests/all/domain_name_lifecycle.rs`,
+//! `.../tests/all/custom_domain_published_host_is_a_dns_name.rs`).
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -62,40 +46,16 @@ use crate::query_wire::{element, elements, form_encode, opt_element};
 const CREATED: u16 = 201;
 const OK: u16 = 200;
 
-/// The hosted zone id AWS publishes for a CloudFront distribution, which is what fronts an
-/// `EDGE` endpoint. SOURCE: `AliasTarget$HostedZoneId`, "CloudFront distribution: Specify
-/// Z2FDTNDATAQYW2".
-const CLOUDFRONT_ZONE: &str = "Z2FDTNDATAQYW2";
-
-/// The hosted zone id AWS publishes for API Gateway's REGIONAL endpoint, Region by Region.
-///
-/// SOURCE: the table `DomainNameConfiguration$HostedZoneId` points at (API Gateway's
-/// published Regions-and-endpoints list for a regional custom domain name). AWS ASSIGNS
-/// these ids and publishes no formula for them, so this suite carries the ids it publishes
-/// for the Regions the rows below are created in — `us-west-2` among them, beside two
-/// Regions no row of the recorded case names.
-const REGIONAL_ZONES: &[(&str, &str)] = &[
-    ("us-west-2", "Z2OJLYMUO9EFXC"),
-    ("eu-west-1", "ZLY8HYME6SFDD"),
-    ("ap-northeast-1", "Z1YSHQZHG15GKL"),
-];
-
 /// The `EndpointType` of an entry that is fronted by CloudFront, and the one every entry
 /// that names no type is left at (`DomainNameConfiguration$EndpointType` documents `REGIONAL`
 /// as the kind "for a regional API and its custom domain name").
 const EDGE: &str = "EDGE";
 const REGIONAL: &str = "REGIONAL";
 
-/// The account id every ARN this emulator mints carries (`engine::EMULATOR_ACCOUNT_ID`). An
-/// API Gateway management ARN carries NO account section at all, so this value appearing in
-/// one is the defect.
-const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
-
-/// The status and sentence the custom domain name's own front door turns away a request that
-/// no api mapping of the domain answers — which is every request here, because these rows map
-/// no api at all. It is what tells an address THIS emulator serves from one it does not.
+/// The status the custom domain name's own front door turns away a request that no api
+/// mapping of the domain answers — which is every request here, because these rows map no api
+/// at all. It is what tells an address THIS emulator serves from one it does not.
 const NO_MAPPING: u16 = 403;
-const NO_MAPPING_MESSAGE: &str = "Forbidden";
 
 /// The `ChangeInfo$Status` a Route 53 change batch reaches once every name server has it, and
 /// the response code of a DNS query the zone answers.
@@ -116,9 +76,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 /// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
 /// `host:port` this emulator SERVES a custom domain name at.
 ///
-/// What API Gateway PUBLISHES for the record is the `host:port` of the socket the create opened
-/// for it (`DomainNameConfiguration$ApiGatewayDomainName`), and the suite reads that socket out of
-/// the store to check the published value against it.
+/// What API Gateway PUBLISHES for the record is the host NAME of its endpoint
+/// (`DomainNameConfiguration$ApiGatewayDomainName`), and the ADDRESS that name stands for is the
+/// socket the create opened for it, which the suite reads out of the store.
 fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -134,7 +94,7 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// The `host:port` this emulator SERVES the custom domain name `domain` at, read out of the
 /// shared engine's own store, where the handle that keeps that socket open is held — which is the
-/// address the record PUBLISHES.
+/// address the name the record PUBLISHES stands for.
 fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
     let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
         .expect("the engine carries API Gateway v2's store");
@@ -242,14 +202,6 @@ fn alias_pairs(case: &str, document: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The ARN a custom domain name named `domain` and created in `region` must report: the API
-/// Gateway management form, whose account-id section is EMPTY. Written out from the request's
-/// own values rather than built through the emulator's ARN helper, which always writes an
-/// account in.
-fn expected_arn(region: &str, domain: &str) -> String {
-    format!("arn:aws:apigateway:{region}::/domainnames/{domain}")
-}
-
 /// One row of the table: the create to make, and what its representation must report.
 struct Row {
     case: &'static str,
@@ -308,20 +260,6 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The hosted zone id an entry of `endpoint_type` created in `region` must report: the
-/// published CloudFront zone for an edge-optimized endpoint, and the Region's own published
-/// zone for a regional one.
-fn expected_zone(region: &str, endpoint_type: &str) -> String {
-    if endpoint_type == EDGE {
-        return CLOUDFRONT_ZONE.to_string();
-    }
-    REGIONAL_ZONES
-        .iter()
-        .find(|(zone_region, _)| *zone_region == region)
-        .map(|(_, zone)| (*zone).to_string())
-        .unwrap_or_else(|| panic!("this suite carries no published zone id for {region:?}"))
-}
-
 /// Create the domain name one row describes and answer the created document.
 async fn create(router: &MultiServiceRouter, row: &Row) -> Value {
     let mut request = json!({
@@ -339,23 +277,6 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> Value {
         row.case
     );
     created
-}
-
-/// Read the domain name back through `GetDomainName`, signed for `region`.
-async fn read(router: &MultiServiceRouter, case: &str, region: &str, domain: &str) -> Value {
-    let (status, document) = apigatewayv2(
-        router,
-        region,
-        "GET",
-        &format!("/v2/domainnames/{domain}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, OK,
-        "case {case:?}: expected {OK} from GetDomainName, got {status} with {document}"
-    );
-    document
 }
 
 /// What a client that DIALS the address a record is served at is answered: the whole status
@@ -397,133 +318,6 @@ async fn exchange(case: &str, served: &str, host: &str) -> (u16, String) {
     (status, body.to_string())
 }
 
-/// Every row's created representation, and the one every read of it reports: the account-less
-/// ARN, the published zone of each entry, the one address the domain name is served on, and
-/// the tags member the create was asked for.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_created_custom_domain_representation_is_the_one_every_read_reports() {
-    let (router, engine) = build_router();
-
-    for row in rows() {
-        let case = row.case;
-        let created = create(&router, &row).await;
-
-        // 1. The resource's own name: the API Gateway management ARN, whose account-id
-        //    section is empty, for the Region the create was signed for and the name it
-        //    asked for.
-        let arn = member(case, &created, "domainNameArn");
-        let expected = expected_arn(row.region, row.domain);
-        assert_eq!(
-            arn, expected,
-            "case {case:?}: expected CreateDomainName to report {expected:?}, got {created}"
-        );
-        let sections: Vec<&str> = arn.splitn(6, ':').collect();
-        assert_eq!(
-            sections.len(),
-            6,
-            "case {case:?}: expected the six sections of an ARN, got {arn:?}"
-        );
-        assert_eq!(
-            sections[4], "",
-            "case {case:?}: an API Gateway management ARN carries no account-id section, got \
-             {:?} in {arn:?}",
-            sections[4]
-        );
-        assert!(
-            !arn.contains(ACCOUNT),
-            "case {case:?}: expected no account id in {arn:?}, which carries {ACCOUNT}"
-        );
-
-        // 2. The tags member: the create answers the collection it was ASKED to attach, and
-        //    no member at all for a request that attached none — the presence is what tells
-        //    a tagged resource from an untagged one.
-        assert_eq!(
-            created.get("tags"),
-            row.tags.as_ref(),
-            "case {case:?}: expected CreateDomainName to answer the tags it attached ({:?}), \
-             got {created}",
-            row.tags
-        );
-
-        // 3. Each entry's alias pair: the published zone of the KIND of endpoint it
-        //    describes, beside the one address this domain name is served on.
-        let pairs = alias_pairs(case, &created);
-        assert_eq!(
-            pairs.len(),
-            row.endpoint_types.len(),
-            "case {case:?}: expected {} configurations, got {created}",
-            row.endpoint_types.len()
-        );
-        let entries = configurations(case, &created);
-        for (index, endpoint_type) in row.endpoint_types.iter().enumerate() {
-            let entry = &entries[index];
-            assert_eq!(
-                member(case, entry, "endpointType"),
-                *endpoint_type,
-                "case {case:?}: expected configuration {index} to describe a \
-                 {endpoint_type} endpoint, got {entry}"
-            );
-            let zone = expected_zone(row.region, endpoint_type);
-            assert_eq!(
-                pairs[index].0, zone,
-                "case {case:?}: expected configuration {index} ({endpoint_type} in {}) to \
-                 report the published zone {zone:?}, got {entry}",
-                row.region
-            );
-            assert_eq!(
-                pairs[index].1, pairs[0].1,
-                "case {case:?}: every configuration of one domain name is served on its one \
-                 address, got {entry}"
-            );
-        }
-
-        // 4. The address is one THIS emulator answers for THIS domain name: a request made
-        //    there for the domain's own Host reaches the custom domain's front door, which
-        //    turns it away because no api mapping of the domain answers the path.
-        let published = pairs[0].1.clone();
-        let served = served_authority(&engine, row.domain);
-        let (status, body) = exchange(case, &served, row.domain).await;
-        assert_eq!(
-            status, NO_MAPPING,
-            "case {case:?}: expected the front door at {served} (published as {published}) to \
-             answer {NO_MAPPING} for a domain with no api mapping, got {status} with {body:?}"
-        );
-        let answered: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-        assert_eq!(
-            answered.get("message").and_then(Value::as_str),
-            Some(NO_MAPPING_MESSAGE),
-            "case {case:?}: expected the gateway's own refusal, got {body:?}"
-        );
-
-        // 5. And the read reports the same representation — the same ARN and the same pairs,
-        //    signed for the creating Region and for another one, because an ARN names the
-        //    Region its resource was created in. `tags` is the RESOURCE's collection on a
-        //    read, which is the empty map for a resource nothing tagged.
-        let collection = row.tags.clone().unwrap_or_else(|| json!({}));
-        for reader_region in [row.region, "us-east-2"] {
-            let document = read(&router, case, reader_region, row.domain).await;
-            assert_eq!(
-                member(case, &document, "domainNameArn"),
-                expected,
-                "case {case:?} (read in {reader_region:?}): expected the ARN the create \
-                 answered, got {document}"
-            );
-            assert_eq!(
-                alias_pairs(case, &document),
-                pairs,
-                "case {case:?} (read in {reader_region:?}): expected the pairs the create \
-                 answered, got {document}"
-            );
-            assert_eq!(
-                document.get("tags"),
-                Some(&collection),
-                "case {case:?} (read in {reader_region:?}): expected the resource's \
-                 collection ({collection}), got {document}"
-            );
-        }
-    }
-}
-
 /// The alias leg: the pair the representation publishes for the endpoint this emulator SERVES
 /// the domain name at, written into a zone as Route 53 documents the association, resolves to
 /// the address that endpoint answers at — and the pair of an EDGE-fronted entry, whose zone id
@@ -556,19 +350,19 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
             .position(|endpoint_type| *endpoint_type == REGIONAL)
             .unwrap_or_else(|| panic!("case {case:?}: every aliased row carries a regional entry"));
         let (hosted_zone_id, published) = pairs[regional].clone();
-        // The published value is the address a client DIALS as it stands: the `host:port` of the
-        // socket this emulator serves the record on.
+        // The published value is the host NAME of the endpoint serving the record — a `CNAME` or
+        // an ALIAS target carries neither a port nor an address literal — and the ADDRESS it
+        // stands for is the socket this emulator serves the record on.
+        assert!(
+            !published.contains(':') && published.parse::<std::net::IpAddr>().is_err(),
+            "case {case:?}: expected apiGatewayDomainName to be a portless host name, got \
+             {published:?}"
+        );
         let authority: std::net::SocketAddr = served_authority(&engine, row.domain)
             .parse()
             .unwrap_or_else(|error| {
                 panic!("case {case:?}: the served address is no address: {error}")
             });
-        assert_eq!(
-            published,
-            authority.to_string(),
-            "case {case:?}: expected apiGatewayDomainName to be the address this emulator serves \
-             the record at, got {published:?}"
-        );
 
         // The zone the caller owns, and the ALIAS record set that points the custom domain
         // name at what API Gateway published — exactly the record AWS documents for this

@@ -4,46 +4,43 @@
 //! Gateway's `DomainName$regionalDomainName` and API Gateway V2's
 //! `DomainNameConfiguration$ApiGatewayDomainName` — read once for both API Gateway surfaces.
 //!
-//! RULE: the member is an endpoint a client RESOLVES and then DIALS. "You set up this
-//! association by adding a DNS record that points the custom domain name to this regional
-//! domain name" (`DomainName$regionalDomainName`), and the client that follows that record
-//! opens a connection to whatever it resolved — so the value has to be an address that client
-//! reaches AS IT STANDS, on a plane this emulator really answers that custom domain name on.
+//! RULE: the member is a DNS HOST NAME, not a transport address. "You set up this association
+//! by adding a DNS record that points the custom domain name to this regional domain name"
+//! (`DomainName$regionalDomainName`), and the record a caller then writes is a `CNAME` or a
+//! Route 53 ALIAS, whose target may carry neither a port nor an address literal — so what both
+//! surfaces publish is a PORTLESS, MULTI-LABEL name whose parent zone a resolver can be asked
+//! for name servers and which those name servers answer: the endpoint's own minted id behind
+//! `d-`, the `execute-api` label and the Region the record was created in, written over the zone
+//! this emulator may announce a name of its own in ([`announced_zone`],
+//! [`minted_regional_endpoint_host`]).
 //!
-//! What satisfies that is the `host:port` of the SOCKET the owning service opened for the record
-//! through the core (`engine.listeners()`), which is what API Gateway V2 publishes
-//! (`service_com_amazonaws_apigatewayv2_apigatewayv2::ops::create_domain_name`): this emulator's
-//! sockets answer on ports the core assigns, so an address of one of them without its port names
-//! nothing a client can connect to, and the port travels in the value for exactly the reason
-//! every other published plane of this tree carries one
-//! ([`crate::data_plane_addressing::published_listener_authority`]).
+//! An `<address>:<port>` AUTHORITY is NOT a value of this member: it carries a port, its leading
+//! labels are numeric, and it lies in no zone at all, so there is no delegating zone to ask and
+//! no name server that can answer for it — a caller that does exactly what the member documents
+//! cannot even write the record. Neither is a host in the zone AWS publishes its OWN endpoints
+//! in: a name under that one resolves nowhere near this process or, worse, at genuine API Gateway
+//! infrastructure, so a client handed it leaves the emulated environment carrying the credentials
+//! it holds.
 //!
-//! This module composes what such a record publishes when there is NO socket of its own to name:
-//! the NAME of the host this emulator was reached at ([`served_endpoint_host`]), which is a value
-//! of the member's own shape for an emulator whose engine vends no listener, or whose runtime
-//! could bind none. Every custom domain name of the account is answered at that host as well — a
-//! request arriving with the name as its `Host` is resolved through that record's own mappings to
-//! the api and stage they name, whichever address it arrived at.
+//! What the published name STANDS FOR is this emulator's own: the zone it is written in is the
+//! one RFC 6761 reserves for the loopback interface the core binds its listeners on
+//! ([`crate::data_plane_addressing::LOOPBACK_ZONE`]) unless this emulator is served at a name of
+//! its own, so a resolver answers the name with that interface, and the owning service records
+//! the name as a plane it answers for ([`crate::published_data_planes`], which is where Route 53
+//! reads what an alias or a `CNAME` pointed at the value resolves to). The PORT the per-record
+//! socket landed on travels out of band — the control plane is where a client of this machine
+//! reads it, exactly as DNS carries an address and never a port.
 //!
-//! What is NOT published either way is a name of this emulator's own INVENTION: the
-//! `d-<id>.execute-api.<region>` labels AWS gives that endpoint, written over a zone this
-//! emulator announces in, is a name no resolver on the machine a client runs on answers, so a
-//! caller that does exactly what the member documents — point its DNS record at the value and
-//! dial it — can be given no address for it at all and reaches nothing. Neither is a host in
-//! the zone AWS publishes its OWN endpoints in: a name under that one resolves nowhere near
-//! this process or, worse, at genuine API Gateway infrastructure, so a client handed it leaves
-//! the emulated environment carrying the credentials it holds.
-//!
-//! One surface still publishes the invented name and is to be migrated onto a dialable address:
-//! `services/service-com-amazonaws-apigateway-backplanecontrolservice` composes its
-//! `DomainName$regionalDomainName` through [`minted_regional_endpoint_host`], which says what
-//! that costs. Nothing new composes a name — publish the socket's own address.
+//! Both API Gateway surfaces compose their value here, so the two cannot drift:
+//! `service_com_amazonaws_apigateway_backplanecontrolservice` for
+//! `DomainName$regionalDomainName` and `service_com_amazonaws_apigatewayv2_apigatewayv2` for
+//! `DomainNameConfiguration$ApiGatewayDomainName`.
 
 use crate::data_plane_addressing as addressing;
 
-/// The host a REGIONAL custom domain name publishes for the endpoint that serves it where it has
-/// no socket of its OWN to name, for the request that MINTS the record — which stores the value,
-/// so every later read of that record reports the same one.
+/// The host this emulator is reached at as a NAME, which is the ZONE a published endpoint name
+/// is written under ([`announced_zone`]) — for the request that MINTS the record, which stores
+/// the composed name, so every later read of that record reports the same one.
 ///
 /// The host this emulator is reached at, read through [`endpoint_host_reached_at`] from the
 /// address this request STATED and the address this emulator is SERVED at: the one host a client
@@ -104,39 +101,142 @@ fn answers_at_the_stated_address(reached: &str, served: Option<&str>) -> bool {
     })
 }
 
-/// The DNS ZONE this emulator may announce a name of its own in, for the request in `ctx` —
-/// which is [`endpoint_host_reached_at`] read as a zone to write labels UNDER.
+/// The DNS ZONE this emulator announces a name of its own in, for the request in `ctx` — which
+/// is [`endpoint_host_reached_at`] read as a zone to write labels UNDER.
 ///
-/// Kept for the API Gateway (REST) surface, which still publishes
-/// `DomainName$regionalDomainName` as a name of this emulator's own invention written over this
-/// zone ([`minted_regional_endpoint_host`]) rather than as a host this emulator answers on. That
-/// surface is to be MIGRATED onto [`served_endpoint_host`] with the records its own replay
-/// checks read: each of its records publishes a DISTINCT minted name today, which its suites
-/// pin. Nothing new writes a name under this zone — call [`served_endpoint_host`].
+/// The zone BOTH API Gateway surfaces write a regional endpoint's host name under
+/// ([`minted_regional_endpoint_host`]): a resolver answers a name in it with the interface the
+/// core binds its listeners on, which is the address the published name stands for.
 #[must_use]
 pub fn announced_zone(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
     served_endpoint_host(ctx)
 }
 
-/// The host the API Gateway (REST) surface still MINTS for a regional custom domain name: the
+/// The host a regional custom domain name publishes for the endpoint that serves it: the
 /// `d-<id>.execute-api.<region>` labels AWS gives that endpoint, written over `zone`
-/// ([`announced_zone`]), with `endpoint_id` the id that surface minted and stored.
+/// ([`announced_zone`]), with `endpoint_id` the id the owning service minted and stored for the
+/// record.
 ///
-/// NOT a host this emulator answers on, which is what [`served_endpoint_host`] reads and what
-/// the member has to carry: no resolver on the machine a client runs on answers a name of this
-/// emulator's own invention. Kept only for that surface until it is migrated; `endpoint_id`
-/// and `region` are folded to single DNS labels ([`addressing::dns_label`]) because they become
-/// ones.
+/// THE composer for both surfaces, so one record's `DomainName$regionalDomainName` and another's
+/// `DomainNameConfiguration$ApiGatewayDomainName` are values of one shape. The endpoint's own
+/// label and the Region are folded to single DNS labels ([`addressing::dns_label`]) because they
+/// become ones — the id WITH its prefix, so the label a resolver is asked for stays one it
+/// admits — and the name carries no port: the socket the record is served on is the ADDRESS this
+/// name stands for, and its port is read from the control plane.
 #[must_use]
 pub fn minted_regional_endpoint_host(endpoint_id: &str, region: &str, zone: &str) -> String {
-    let label = addressing::dns_label(endpoint_id);
+    let label = addressing::dns_label(&format!("{ENDPOINT_LABEL_PREFIX}{endpoint_id}"));
     let region = addressing::dns_label(region);
-    format!("d-{label}.execute-api.{region}.{zone}")
+    format!("{label}.{ENDPOINT_LABEL}.{region}.{zone}")
 }
+
+/// What API Gateway writes a regional endpoint's own id behind, in the first label of the host it
+/// publishes for it (`d-<id>.execute-api.<region>.amazonaws.com`).
+const ENDPOINT_LABEL_PREFIX: &str = "d-";
+
+/// The label API Gateway writes an endpoint host under, in front of the Region
+/// (`Api$ApiEndpoint`, `{api-id}.execute-api.{region}.amazonaws.com`).
+pub const ENDPOINT_LABEL: &str = "execute-api";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the host a regional custom domain name publishes is a PORTLESS, MULTI-LABEL DNS
+    /// name in the zone this emulator announces its own names in — never an authority with a
+    /// port, never an address literal, and never a host AWS publishes its own endpoints at — so
+    /// the zone holding it can be asked for its name servers and those name servers answer it.
+    ///
+    /// The rows span what the composition generalises over: the minted endpoint id (a plain one,
+    /// one carrying characters no DNS label holds, one longer than a label may be), the Region
+    /// (one carrying a digit, one spelled in capitals), and the zone the name is written under
+    /// (the loopback zone an emulator reached at an address announces in, and the name an
+    /// emulator served at one of its own announces in).
+    #[test]
+    fn a_published_endpoint_host_is_a_portless_name_in_the_announced_zone() {
+        // (case, the minted endpoint id, the Region, the announced zone, the name published)
+        let rows: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "a record of an emulator reached at an address",
+                "a1b2c3d4e5",
+                "us-west-2",
+                addressing::LOOPBACK_ZONE,
+                "d-a1b2c3d4e5.execute-api.us-west-2.localhost",
+            ),
+            (
+                "a Region whose name carries a digit, in capitals",
+                "0123456789",
+                "AP-SOUTHEAST-4",
+                addressing::LOOPBACK_ZONE,
+                "d-0123456789.execute-api.ap-southeast-4.localhost",
+            ),
+            (
+                "an id carrying characters no DNS label holds",
+                "id_with.separators:9999",
+                "eu-west-3",
+                addressing::LOOPBACK_ZONE,
+                "d-id-with-separators-9999.execute-api.eu-west-3.localhost",
+            ),
+            (
+                "an id longer than one label may be",
+                // 64 characters, one past the longest label RFC 1035 admits.
+                "0123456789012345678901234567890123456789012345678901234567890123",
+                "us-east-1",
+                addressing::LOOPBACK_ZONE,
+                "d-0123456789012345678901234567890123456789012345678901234567890\
+                 .execute-api.us-east-1.localhost",
+            ),
+            (
+                "a record of an emulator served at a name of its own",
+                "a1b2c3d4e5",
+                "us-east-1",
+                "emulator.example.test",
+                "d-a1b2c3d4e5.execute-api.us-east-1.emulator.example.test",
+            ),
+        ];
+        for (case, endpoint_id, region, zone, expected) in rows {
+            let published = minted_regional_endpoint_host(endpoint_id, region, zone);
+            assert_eq!(
+                published, *expected,
+                "case {case:?}: expected {expected:?}, got {published:?}"
+            );
+            assert!(
+                !published.contains(':'),
+                "case {case:?}: a published domain name carries no port, got {published:?}"
+            );
+            assert!(
+                published.parse::<::std::net::IpAddr>().is_err(),
+                "case {case:?}: a published domain name is no address literal, got {published:?}"
+            );
+            let labels: Vec<&str> = published.split('.').collect();
+            assert!(
+                labels.len() >= 4 && labels.iter().all(|label| !label.is_empty()),
+                "case {case:?}: expected a multi-label name whose parent zone can be asked for \
+                 its name servers, got {published:?}"
+            );
+            assert!(
+                labels
+                    .iter()
+                    .all(|label| label.len() <= addressing::MAX_DNS_LABEL_LENGTH),
+                "case {case:?}: expected every label to be one a resolver admits, got \
+                 {published:?}"
+            );
+            let parent = published
+                .split_once('.')
+                .map(|(_label, parent)| parent.to_string())
+                .unwrap_or_default();
+            assert_eq!(
+                parent,
+                format!("execute-api.{}.{zone}", addressing::dns_label(region)),
+                "case {case:?}: expected the zone the name is written under, got {parent:?}"
+            );
+            assert!(
+                !addressing::addresses_an_aws_endpoint(&published),
+                "case {case:?}: a published domain name is never a host AWS publishes its own \
+                 endpoints at, got {published:?}"
+            );
+        }
+    }
 
     /// RULE: the host a record with no socket of its own falls back to publishing is a host this
     /// emulator is reached at, as a name, with no port — a host this emulator itself answers on,

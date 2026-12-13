@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS a custom domain name PUBLISHES for the endpoint that serves it, and that it is an
-//! address this emulator really answers that domain name at.
+//! The HOST a custom domain name PUBLISHES for the endpoint that serves it, and the address of
+//! this emulator's own that host stands for.
 //!
 //! The rule these cases assert, one level above the recorded case (one domain name whose published
-//! value a client then dialled):
+//! value a client then pointed a DNS record at):
 //!
 //! > `DomainNameConfiguration$ApiGatewayDomainName` is the endpoint a caller points its own DNS
-//! > record at and then DIALS, so what every reader of the record publishes is an address that
-//! > caller reaches AS IT STANDS: the `host:port` of the core-owned socket this emulator opened for
-//! > that record, on the interface the core binds its listeners on and on the port it assigned.
-//! > Two records are two sockets, so each publishes its own address; the value is settled by the
-//! > create and reported unchanged by every later read; the address is recorded as one this
-//! > emulator answers at, which is where a resolver reads what an alias or a `CNAME` a caller
+//! > record at, and the `CNAME` or Route 53 ALIAS it writes carries neither a port nor an address
+//! > literal — so what every reader of the record publishes is a DNS HOST NAME: a portless,
+//! > multi-label name in the zone this emulator announces its own names in, whose parent zone can
+//! > be asked for name servers. Two records are two names, so each publishes its own; the value is
+//! > settled by the create and reported unchanged by every later read; the name is recorded as one
+//! > this emulator answers at, which is where a resolver reads what an alias or a `CNAME` a caller
 //! > pointed at the value resolves to, and that record is released when the domain name is
-//! > deleted. It is never a host AWS publishes its OWN endpoints at and never a name of this
-//! > emulator's own invention: a client can be given no address for either, so a caller that does
-//! > exactly what the member documents reaches nothing at all. A request arriving there with the
-//! > domain name as its `Host` is served by the `{ApiId, Stage}` the matching api mapping names.
+//! > deleted. It is never an `<address>:<port>` authority, never a host AWS publishes its OWN
+//! > endpoints at: a client can be given no address for the second, and the first lies in no zone
+//! > at all. The ADDRESS the name stands for is the socket this emulator opened for the record,
+//! > and a request arriving there with the domain name as its `Host` is served by the
+//! > `{ApiId, Stage}` the matching api mapping names.
 //!
 //! The rows span what the rule generalises over: the address the creating request reached this
 //! emulator at (a loopback address, the loopback name itself, an IPv6 loopback literal, a host
@@ -30,7 +31,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_lifecycle::{
-    as_str, call_at_host, emulator_with_engine, publishes_a_dialable_endpoint_address,
+    as_str, call_at_host, emulator_with_engine, publishes_an_endpoint_host_name,
     served_domain_name_authority,
 };
 use crate::domain_name_lifecycle::certificate_arn;
@@ -157,42 +158,42 @@ fn published_address(case: &str, body: &Value) -> String {
     first
 }
 
-/// Assert `published` is an address a client DIALS as it stands — a `host:port` on the interface
-/// the core binds its listeners on, no host of AWS's own and no name of this emulator's invention
-/// — and that it is the address of the socket this emulator serves the record at.
-fn assert_dialable_address(case: &str, published: &str, served_at: &str) {
+/// Assert `published` is the DNS host name of the endpoint that serves the record — portless,
+/// multi-label, no host of AWS's own and no address literal — and that the record really is
+/// served at an address of this emulator's own, which is what that name stands for.
+fn assert_endpoint_host_name(case: &str, published: &str, served_at: &str) {
     assert!(
         !published.is_empty(),
-        "case {case:?}: a record publishes an address for its endpoint, got nothing"
+        "case {case:?}: a record publishes the host name of its endpoint, got nothing"
     );
     assert!(
-        publishes_a_dialable_endpoint_address(published),
-        "case {case:?}: expected a host:port this emulator answers on, got {published:?}"
+        publishes_an_endpoint_host_name(published),
+        "case {case:?}: expected the endpoint's own host name, got {published:?}"
     );
-    assert_eq!(
-        published, served_at,
-        "case {case:?}: expected the address of the socket this emulator serves the record at, \
-         got {published:?}"
+    assert!(
+        served_at.parse::<::std::net::SocketAddr>().is_ok(),
+        "case {case:?}: expected the record to be served at an address a client can dial, got \
+         {served_at:?}"
     );
 }
 
-/// RULE: every reader of a custom domain name publishes the one address this emulator serves that
-/// record at, for the request that minted it.
+/// RULE: every reader of a custom domain name publishes the one host name of the endpoint this
+/// emulator serves that record at, for the request that minted it.
 #[tokio::test]
-async fn every_reader_publishes_the_address_this_emulator_serves_the_domain_name_at() {
+async fn every_reader_publishes_the_host_name_of_the_endpoint_serving_the_domain_name() {
     let (emulator, engine) = emulator_with_engine();
 
     for row in ROWS {
         let case = row.case;
         let created = created(&emulator, row).await;
         let published = published_address(case, &created);
-        assert_dialable_address(
+        assert_endpoint_host_name(
             case,
             &published,
             &served_domain_name_authority(&engine, row.domain),
         );
 
-        // And the address is RECORDED as one this emulator answers at, which is where a resolver
+        // And the NAME is RECORDED as one this emulator answers at, which is where a resolver
         // of this emulator reads what an alias or a `CNAME` a caller pointed at the published
         // value resolves to.
         let answering = ::service_common::published_data_planes::PublishedPlanes::of(&*engine)
@@ -201,7 +202,7 @@ async fn every_reader_publishes_the_address_this_emulator_serves_the_domain_name
         assert_eq!(
             answering.as_deref(),
             Some(SERVED_BY),
-            "case {case:?}: expected {published:?} to be recorded as an address this emulator \
+            "case {case:?}: expected {published:?} to be recorded as a host this emulator \
              answers at, got {answering:?}"
         );
 
@@ -235,19 +236,19 @@ async fn every_reader_publishes_the_address_this_emulator_serves_the_domain_name
             let reported = published_address(case, &read);
             assert_eq!(
                 reported, published,
-                "case {case:?}: expected {reader} to report the published address {published:?}, \
+                "case {case:?}: expected {reader} to report the published host {published:?}, \
                  got {reported:?}"
             );
         }
     }
 }
 
-/// Two custom domain names of one account are two sockets, so each publishes its OWN address and
-/// the two differ: a client holding one reaches the record it was handed it for. The record that
-/// says this emulator answers at each address is held per domain name, so deleting one leaves the
-/// other answering and nothing accumulates across create/delete cycles.
+/// Two custom domain names of one account are two endpoints, so each publishes its OWN host name
+/// and the two differ: a client holding one reaches the record it was handed it for. The record
+/// that says this emulator answers at each name is held per domain name, so deleting one leaves
+/// the other answering and nothing accumulates across create/delete cycles.
 #[tokio::test]
-async fn two_domain_names_of_one_account_publish_their_own_distinct_addresses() {
+async fn two_domain_names_of_one_account_publish_their_own_distinct_host_names() {
     let (emulator, engine) = emulator_with_engine();
     let domains = ["first.shared.example.com", "second.shared.example.com"];
     let mut published = Vec::new();
@@ -260,7 +261,7 @@ async fn two_domain_names_of_one_account_publish_their_own_distinct_addresses() 
         };
         let created = created(&emulator, &row).await;
         let address = published_address(row.case, &created);
-        assert_dialable_address(
+        assert_endpoint_host_name(
             row.case,
             &address,
             &served_domain_name_authority(&engine, domain),
@@ -269,11 +270,11 @@ async fn two_domain_names_of_one_account_publish_their_own_distinct_addresses() 
     }
     assert_ne!(
         published[0], published[1],
-        "case \"two records of one account\": expected each record to publish the address of its \
-         own socket, got {published:?}"
+        "case \"two records of one account\": expected each record to publish the host name of \
+         its own endpoint, got {published:?}"
     );
 
-    // The hold is per record: deleting one withdraws its own address and leaves the other's
+    // The hold is per record: deleting one withdraws its own name and leaves the other's
     // answering.
     for (case, index) in [
         ("the first of two records deleted", 0usize),
@@ -307,15 +308,15 @@ async fn two_domain_names_of_one_account_publish_their_own_distinct_addresses() 
     }
 }
 
-/// RULE (the other half): the published address SERVES the record — a request arriving there with
-/// the domain name as its `Host` is answered by the `{ApiId, Stage}` the matching api mapping
-/// names.
+/// RULE (the other half): the address the published name stands for SERVES the record — a request
+/// arriving there with the domain name as its `Host` is answered by the `{ApiId, Stage}` the
+/// matching api mapping names.
 ///
 /// The rows span the mapping that selects the api: the one carrying no key, which answers every
 /// path no other claims, and a keyed one, each over its own api — so the answer says which of
 /// them served the request.
 #[tokio::test]
-async fn the_published_address_serves_the_mapping_of_the_domain_name_in_its_host() {
+async fn the_served_address_serves_the_mapping_of_the_domain_name_in_its_host() {
     let (emulator, engine) = emulator_with_engine();
     let domain = "mapped.published.example.com";
     let region = "us-west-2";
@@ -339,7 +340,7 @@ async fn the_published_address_serves_the_mapping_of_the_domain_name_in_its_host
         created.0, created.1
     );
     let published = published_address("the mapped record", &created.1);
-    assert_dialable_address(
+    assert_endpoint_host_name(
         "the mapped record",
         &published,
         &served_domain_name_authority(&engine, domain),

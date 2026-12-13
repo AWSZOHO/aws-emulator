@@ -4,17 +4,18 @@
 //! account is reached at.
 //!
 //! `DomainNameConfiguration$ApiGatewayDomainName` is "the domain name associated with the
-//! regional endpoint for this custom domain name" — an address a CLIENT then dials, after
-//! pointing its own DNS record at it, not a label it reads. A name under API Gateway's own
-//! zone resolves to nothing on the machine this emulator runs on, so a domain name that
-//! published one published an address no client could reach, and everything a custom domain
-//! name exists for — a request addressed to the domain being served by the api and stage its
-//! `ApiMapping` names — was unobservable.
+//! regional endpoint for this custom domain name" — the value a CLIENT points its own DNS record
+//! at and then dials what that record resolved to. The published value is therefore a NAME
+//! ([`::service_common::regional_custom_domain_host`], the tree's one composer of it, shared with
+//! API Gateway's own `regionalDomainName`) and never a `host:port`: the record a caller writes is
+//! a `CNAME` or a Route 53 ALIAS, whose target carries neither a port nor an address literal.
 //!
-//! So each custom domain name gets a socket of the EMULATOR's own, opened through the core
-//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the
-//! port range and the connection caps), and the record publishes the `host:port` that socket
-//! answers on. A client dials exactly what it was told.
+//! That name has to STAND FOR something, so each custom domain name also gets a socket of the
+//! EMULATOR's own, opened through the core (`engine.listeners().tcp_plaintext(..)`, which owns
+//! the socket, the bind interface, the port range and the connection caps) on the interface the
+//! published name resolves to. The name is announced as one this emulator answers at, beside the
+//! socket's own `host:port` ([`super::listener_registry::ListenerRegistry::announces`]), and the
+//! PORT travels out of band: the control plane is where a client of this machine reads it.
 //!
 //! The socket is the ADDRESS, not the data plane: what a request it accepts is answered BY —
 //! the api and stage its api mapping names, that stage's routes, authorizers, throttles and
