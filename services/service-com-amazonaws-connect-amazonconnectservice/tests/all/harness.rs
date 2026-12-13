@@ -71,6 +71,13 @@ impl Connect {
     /// refusal is the point cannot disagree about how it is addressed or signed. The
     /// signature is never checked: the router has request authentication off.
     pub(crate) async fn s3_send(&self, method: &str, uri: &str, body: &[u8]) -> (u16, String) {
+        let (status, answered) = self.s3_fetch(method, uri, body).await;
+        (status, String::from_utf8_lossy(&answered).to_string())
+    }
+
+    /// The same call, answered as the RAW bytes the object store served — for a suite whose
+    /// object is binary, where reading the answer as text would rewrite it.
+    pub(crate) async fn s3_fetch(&self, method: &str, uri: &str, body: &[u8]) -> (u16, Vec<u8>) {
         let host = format!("s3.{}.amazonaws.com", self.region);
         let request = http::Request::builder()
             .method(method)
@@ -88,8 +95,7 @@ impl Connect {
             .expect("a well-formed test request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        let answered = String::from_utf8_lossy(&response.into_body()).to_string();
-        (status, answered)
+        (status, response.into_body().to_vec())
     }
 
     /// One path-style Amazon S3 request that must be served.
@@ -228,6 +234,22 @@ impl Connect {
         (member("Id"), member("Arn"))
     }
 
+    /// `CreatePrompt`: `PUT /prompts/{InstanceId}`.
+    pub(crate) async fn create_prompt(&self, instance_id: &str, body: Value) -> Answer {
+        self.send_answer("PUT", &format!("/prompts/{instance_id}"), Some(body))
+            .await
+    }
+
+    /// `GetPromptFile`: `GET /prompts/{InstanceId}/{PromptId}/file`.
+    pub(crate) async fn get_prompt_file(&self, instance_id: &str, prompt_id: &str) -> Answer {
+        self.send_answer(
+            "GET",
+            &format!("/prompts/{instance_id}/{prompt_id}/file"),
+            None,
+        )
+        .await
+    }
+
     /// `ListTagsForResource`: `GET /tags/{resourceArn}`.
     pub(crate) async fn list_tags_for_resource(&self, resource_arn: &str) -> Answer {
         self.send_answer("GET", &format!("/tags/{}", label(resource_arn)), None)
@@ -349,6 +371,83 @@ impl Connect {
             })
             .to_string()
     }
+}
+
+/// A RIFF/WAVE file of `data`: the `fmt ` chunk states `format_tag`, `channels`,
+/// `sample_rate` and `bits`, and the data chunk holds those bytes.
+///
+/// Laid out here, byte by byte, as the container lays a WAVE file out — so a suite that
+/// stages the audio object a prompt is created from states the source's own encoding rather
+/// than reading it off anything the emulator writes.
+pub(crate) fn wave_file(
+    format_tag: u16,
+    channels: u16,
+    sample_rate: u32,
+    bits: u16,
+    data: &[u8],
+) -> Vec<u8> {
+    let block_align = channels * (bits / 8);
+    let length = u32::try_from(data.len()).expect("a staged file fits a RIFF length");
+    let mut file = Vec::with_capacity(data.len() + 44);
+    file.extend_from_slice(b"RIFF");
+    file.extend_from_slice(&(36 + length).to_le_bytes());
+    file.extend_from_slice(b"WAVE");
+    file.extend_from_slice(b"fmt ");
+    file.extend_from_slice(&16u32.to_le_bytes());
+    file.extend_from_slice(&format_tag.to_le_bytes());
+    file.extend_from_slice(&channels.to_le_bytes());
+    file.extend_from_slice(&sample_rate.to_le_bytes());
+    file.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
+    file.extend_from_slice(&block_align.to_le_bytes());
+    file.extend_from_slice(&bits.to_le_bytes());
+    file.extend_from_slice(b"data");
+    file.extend_from_slice(&length.to_le_bytes());
+    file.extend_from_slice(data);
+    file
+}
+
+/// The body of the first chunk of the RIFF/WAVE file `bytes` whose identifier is `id`, or
+/// `None` when the bytes are no RIFF/WAVE file or carry no such chunk — the walk a client
+/// that was handed an audio file makes over it: an identifier, a length, that many bytes,
+/// padded to an even length.
+pub(crate) fn wave_chunk<'a>(bytes: &'a [u8], id: &[u8; 4]) -> Option<&'a [u8]> {
+    if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut offset = 12;
+    while let (Some(chunk_id), Some(length)) = (
+        bytes.get(offset..offset + 4),
+        bytes.get(offset + 4..offset + 8),
+    ) {
+        let length = u32::from_le_bytes(length.try_into().ok()?) as usize;
+        let start = offset + 8;
+        if chunk_id == id {
+            return bytes.get(start..(start + length).min(bytes.len()));
+        }
+        offset = start + length + length % 2;
+    }
+    None
+}
+
+/// The `fmt ` chunk of the RIFF/WAVE file `bytes`, as the six fields a reader unpacks from
+/// its first sixteen bytes: `(wFormatTag, nChannels, nSamplesPerSec, nAvgBytesPerSec,
+/// nBlockAlign, wBitsPerSample)`.
+pub(crate) fn wave_format(bytes: &[u8]) -> Option<(u16, u16, u32, u32, u16, u16)> {
+    let fmt = wave_chunk(bytes, b"fmt ")?;
+    let at_16 = |at: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(fmt.get(at..at + 2)?.try_into().ok()?))
+    };
+    let at_32 = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(fmt.get(at..at + 4)?.try_into().ok()?))
+    };
+    Some((
+        at_16(0)?,
+        at_16(2)?,
+        at_32(4)?,
+        at_32(8)?,
+        at_16(12)?,
+        at_16(14)?,
+    ))
 }
 
 /// The modelled `TagMap` maximum: `smithy_query(query="shape",shape="TagMap")` -> length

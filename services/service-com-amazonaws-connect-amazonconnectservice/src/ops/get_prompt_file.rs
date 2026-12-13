@@ -2,11 +2,12 @@
 
 //! @op GetPromptFile
 //!
-//! Announces the address one prompt's audio file is fetched from: a `GET` of that object in
-//! the account's own object store, pre-signed against the endpoint this emulator is reached
-//! on, beside the instant and Region the prompt was last modified at. A label the service
-//! could never have minted is a 400 refused before anything is resolved, and an instance or
-//! a prompt this account does not hold is this service's fixed 404.
+//! Announces the address one prompt's audio file is fetched from: a `GET` of the prompt file
+//! this service ingested the prompt from and stored in its own object storage, pre-signed
+//! against the endpoint this emulator is reached on, beside the instant and Region the
+//! prompt was last modified at. A label the service could never have minted is a 400 refused
+//! before anything is resolved, and an instance or a prompt this account does not hold is
+//! this service's fixed 404.
 //!
 //! ## Shape of an operation
 //!
@@ -168,9 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // What the announcement is built from is read out of the store and the guard is
-        // dropped again: the address is derived from the location the prompt was created
-        // from, so announcing it changes nothing a later caller sees.
-        let (s3_uri, last_modified_time, last_modified_region) = {
+        // dropped again: the address is derived from the record alone — the Region the prompt
+        // was last modified in and the identifiers it is held under — so announcing it
+        // changes nothing a later caller sees.
+        let (last_modified_time, last_modified_region) = {
             let store = state.lock();
             let instance = store
                 .instances
@@ -180,21 +182,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .prompts
                 .get(&input.prompt_id)
                 .ok_or_else(prompt_not_found)?;
-            (
-                prompt.s3_uri.clone(),
-                prompt.last_modified_time,
-                prompt.last_modified_region.clone(),
-            )
+            (prompt.last_modified_time, prompt.last_modified_region.clone())
         };
 
-        // A stored location always names an object — a create resolves it before it stores
-        // it — so a location that does not is this emulator's own inconsistency rather than
-        // anything the request did, and no address is announced for it.
-        let url = crate::state::prompt_file_url(ctx, &s3_uri).ok_or_else(|| {
-            GetPromptFileErrorModeled::InternalServiceException(InternalServiceException {
-                message: Some("the prompt's stored location names no object".to_string()),
-            })
-        })?;
+        // The address names the INGESTED prompt file — the audio this service converted the
+        // source object to and stored when the prompt was created
+        // (`crate::state::store_prompt_file`), in this service's own storage of the Region
+        // the prompt was last modified in — rather than the location the caller supplied, so
+        // what a fetch is served is the prompt in Amazon Connect's prompt audio format.
+        let url = crate::state::prompt_file_url(
+            ctx,
+            &crate::state::prompt_file_bucket(&last_modified_region),
+            &crate::state::prompt_file_key(&input.instance_id, &input.prompt_id),
+        );
 
         Ok(GetPromptFileOutput {
             prompt_presigned_url: Some(url),

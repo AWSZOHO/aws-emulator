@@ -516,6 +516,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio-codec-algorithms"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1254ebf6529f3763c491acfb5ab6e960809e3c75a38584cc664f8c5667fb7107"
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14668,6 +14674,7 @@ dependencies = [
 name = "service-com-amazonaws-connect-amazonconnectservice"
 version = "0.1.0"
 dependencies = [
+ "audio-codec-algorithms",
  "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
@@ -14677,11 +14684,13 @@ dependencies = [
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-lambda",
+ "aws-sdk-s3",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
  "hex",
+ "hound",
  "http",
  "percent-encoding",
  "serde_json",

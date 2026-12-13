@@ -95,10 +95,16 @@ pub use integration_target::{
 /// through `crate::state` like everything else here.
 mod prompts;
 pub use prompts::{
-    audio_file_refusal_message, prompt_arn, prompt_file_url, PromptRecord,
-    LIST_PROMPTS_DEFAULT_PAGE_SIZE, NO_SUCH_BUCKET_MESSAGE, NO_SUCH_KEY_MESSAGE,
-    PROMPTS_PER_INSTANCE_QUOTA, PROMPT_FILE_URL_VALIDITY,
+    audio_file_refusal_message, ingested_prompt_audio, prompt_arn, prompt_file_bucket,
+    prompt_file_key, prompt_file_url, store_prompt_file, withdraw_prompt_file, PromptRecord,
+    SourceAudio, LIST_PROMPTS_DEFAULT_PAGE_SIZE, MAX_PROMPT_SOURCE_BYTES, NO_SUCH_BUCKET_MESSAGE,
+    NO_SUCH_KEY_MESSAGE, PROMPTS_PER_INSTANCE_QUOTA, PROMPT_FILE_URL_VALIDITY,
 };
+
+/// The audio FORMAT a prompt is stored in, and the conversion of a source object into it:
+/// one concern of its own, so its own file, reached by [`prompts`] on the write path and
+/// public so a suite can read a served prompt file back in the terms it was written in.
+pub mod prompt_audio;
 
 /// The file scanning an instance holds its chat files to: which integration association scans
 /// an attached file and what the service that CONFIRMS an upload is handed for it. Its own

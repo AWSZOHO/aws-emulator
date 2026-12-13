@@ -20,12 +20,22 @@
 //!   nothing. What is this service's own is only the WORDS such a refusal carries
 //!   ([`audio_file_refusal_message`]).
 //!
+//! What the service then HOLDS, though, is not that object: the audio is INGESTED
+//! ([`ingested_prompt_audio`]) — read out of the caller's bucket once, converted to Amazon
+//! Connect's own prompt audio format ([`super::prompt_audio`]) and written into this
+//! service's own object storage ([`store_prompt_file`], [`prompt_file_bucket`],
+//! [`prompt_file_key`]) — so the address a later read announces ([`prompt_file_url`]) serves
+//! the prompt file this service stored rather than the caller's untouched source object. The
+//! source location is kept beside the record all the same, as what a later replacement of
+//! the file compares against.
+//!
 //! The record itself hangs off [`super::InstanceRecord::prompts`], beside the instance's
 //! other resources, so deleting the instance drops its prompts with it.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use ::service_common::s3_object_read::ObjectRead;
 use ::service_common::s3_uri::ObjectLocation;
 
 use super::{tags_out, to_date_time};
@@ -131,13 +141,15 @@ const OBJECT_STORE_SIGNING_NAME: &str = "s3";
 /// The default value is 300") — one service, one default, rather than a second number.
 pub const PROMPT_FILE_URL_VALIDITY: ::std::time::Duration = ::std::time::Duration::from_secs(300);
 
-/// The address the audio file at `s3_uri` is fetched from: a `GET` of that object in the
-/// account's own object store, pre-signed for [`PROMPT_FILE_URL_VALIDITY`] — an address "that
-/// can be given to an unauthorized user so they can access the prompt in S3"
-/// (`GetPromptFile$PromptPresignedUrl`).
+/// The address the PROMPT FILE stored at `bucket`/`key` is fetched from: a `GET` of that
+/// object in this service's own object storage, pre-signed for [`PROMPT_FILE_URL_VALIDITY`]
+/// — an address "that can be given to an unauthorized user so they can access the prompt in
+/// S3" (`GetPromptFile$PromptPresignedUrl`).
 ///
-/// `None` when the stored location names no object at all, which a stored prompt's cannot:
-/// a create resolves the location before it stores it.
+/// The object it names is the INGESTED file ([`store_prompt_file`] wrote it at the very
+/// bucket and key [`prompt_file_bucket`] and [`prompt_file_key`] name), never the source
+/// object the prompt was created from: the audio a caller fetches is the one Amazon Connect
+/// holds for the instance to play.
 ///
 /// Signed through the framework's URL signer, which is what makes the address both a
 /// pre-signed one and one this emulator ANSWERS: it signs for the emulator's current base
@@ -147,9 +159,9 @@ pub const PROMPT_FILE_URL_VALIDITY: ::std::time::Duration = ::std::time::Duratio
 #[must_use]
 pub fn prompt_file_url(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    s3_uri: &str,
-) -> Option<String> {
-    let (bucket, key) = ::service_common::s3_uri::url_object_address(s3_uri)?;
+    bucket: &str,
+    key: &str,
+) -> String {
     let path = format!("/{bucket}/{key}");
     let request = ::smithy_server_runtime::SignedUrlRequest::new(
         ::smithy_server_runtime::http::Method::GET,
@@ -157,7 +169,7 @@ pub fn prompt_file_url(
         &path,
     );
     match ctx.url_signer().sign(request, PROMPT_FILE_URL_VALIDITY) {
-        Ok(signed) => Some(signed.as_str().to_string()),
+        Ok(signed) => signed.as_str().to_string(),
         // Nothing about a stored bucket name, a stored key or this emulator's own endpoint
         // makes a `GET` unsignable, so this is unreachable in practice. The file IS at that
         // address either way, so the address is what is announced rather than none at all.
@@ -168,10 +180,233 @@ pub fn prompt_file_url(
                 %error,
                 "a prompt's download address could not be signed"
             );
-            Some(format!(
-                "{}{path}",
-                ctx.endpoint().as_str().trim_end_matches('/')
-            ))
+            format!("{}{path}", ctx.endpoint().as_str().trim_end_matches('/'))
+        }
+    }
+}
+
+/// The bucket this service holds a Region's prompt files in — its OWN storage, not the
+/// caller's: a prompt is ingested rather than linked, so the file an instance plays lives
+/// where this service put it. ONE home for the name, so the write and the announced address
+/// cannot drift apart.
+#[must_use]
+pub fn prompt_file_bucket(region: &str) -> String {
+    format!("amazon-connect-prompts-{region}")
+}
+
+/// The key one prompt's file is stored under in [`prompt_file_bucket`]: the account, the
+/// instance the prompt belongs to and the prompt's own identifier, so no two prompts of an
+/// account address the same object.
+#[must_use]
+pub fn prompt_file_key(instance_id: &str, prompt_id: &str) -> String {
+    format!(
+        "{account}/{instance_id}/prompts/{prompt_id}.wav",
+        account = ::engine::emulator_account_id(),
+    )
+}
+
+/// The most of a source object this service reads to ingest a prompt from it: the emulator's
+/// own bound on what it buffers, released by nothing — an object larger than this is not read
+/// into memory, so nothing is ingested from it.
+pub const MAX_PROMPT_SOURCE_BYTES: usize = 50 * 1024 * 1024;
+
+/// What reading the audio object a prompt is created from established.
+#[derive(Debug)]
+pub enum SourceAudio {
+    /// The object store served the object and it holds audio: these are the bytes of the
+    /// prompt file it is ingested as, ready to be stored ([`store_prompt_file`]).
+    Ingested(Vec<u8>),
+    /// The object store answered that it holds nothing at that address: this is the sentence
+    /// such a location is refused with ([`audio_file_refusal_message`]).
+    Absent(&'static str),
+    /// Nothing was ingested and nothing is refused for it: the store established nothing
+    /// about the location (no object store mounted beside this service to ask, a read it
+    /// would not permit, an object larger than is read), or it served bytes that hold no
+    /// audio this emulator can read. The prompt is still minted — the control plane is this
+    /// service's own — and nothing is served at its address.
+    Uningested,
+}
+
+/// Read the audio object at `bucket`/`key` of `region` and convert it to the prompt file
+/// Amazon Connect stores for it.
+///
+/// The ONE ingestion of a prompt's audio, so every operation of this plane that stores or
+/// replaces a prompt's file reads the source alike and refuses the same locations. The read
+/// itself is the tree's one reading of an object of the account's store
+/// (`service_common::s3_object_read::read_object`), and which PART of an address the store
+/// holds nothing of is settled by its one reading of that question
+/// (`service_common::s3_uri::object_location`) — asked only once the store has said it holds
+/// nothing there.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn ingested_prompt_audio(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket: &str,
+    key: &str,
+) -> SourceAudio {
+    let read = ::service_common::s3_object_read::read_object(
+        ctx.callback(),
+        region,
+        bucket,
+        key,
+        None,
+        MAX_PROMPT_SOURCE_BYTES,
+    )
+    .await;
+    match read {
+        ObjectRead::Served(bytes) => match super::prompt_audio::prompt_file(&bytes) {
+            Some(file) => SourceAudio::Ingested(file),
+            None => {
+                ::tracing::warn!(
+                    bucket = %bucket,
+                    key = %key,
+                    bytes = bytes.len(),
+                    "a prompt's source object holds no audio this emulator reads, so nothing \
+                     was ingested from it"
+                );
+                SourceAudio::Uningested
+            }
+        },
+        ObjectRead::Absent => {
+            let located =
+                ::service_common::s3_uri::object_location(ctx.callback(), region, bucket, key)
+                    .await;
+            match audio_file_refusal_message(located) {
+                Some(message) => SourceAudio::Absent(message),
+                None => SourceAudio::Uningested,
+            }
+        }
+        ObjectRead::Denied | ObjectRead::Unreadable | ObjectRead::Unanswered => {
+            SourceAudio::Uningested
+        }
+    }
+}
+
+/// Store `file` as the prompt file of the prompt `prompt_id` of the instance `instance_id`,
+/// at the bucket and key the announced address names ([`prompt_file_bucket`],
+/// [`prompt_file_key`]) — so a fetch of that address is served exactly these bytes.
+///
+/// Called from the mutating operations only: a read announces the address, it never writes
+/// what is served there. The bucket is this service's own rather than anything a caller
+/// created, so the write stands it up first.
+///
+/// Object storage answering nothing says nothing about this service's record — the control
+/// plane is real whether or not the emulator was assembled with Amazon S3 — so a failed write
+/// is logged and the operation still answers; it never turns a successful create into a
+/// refusal. Nothing is then served at the prompt's address, which is the object store's own
+/// answer about an object it does not hold rather than a success this service claimed.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn store_prompt_file(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    instance_id: &str,
+    prompt_id: &str,
+    file: Vec<u8>,
+) {
+    let bucket = prompt_file_bucket(region);
+    let key = prompt_file_key(instance_id, prompt_id);
+    // The one shared construction of the hop into the object store, so an object this
+    // service stores carries the properties it SET and no others.
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    create_prompt_file_bucket(&client, &bucket, region).await;
+    let bytes = file.len();
+    match client
+        .put_object()
+        .bucket(&bucket)
+        .key(&key)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(file))
+        .content_type(super::prompt_audio::PROMPT_FILE_MEDIA_TYPE)
+        .send()
+        .await
+    {
+        Ok(_) => ::tracing::info!(
+            bucket = %bucket,
+            key = %key,
+            bytes,
+            "the audio file this prompt's address serves was stored"
+        ),
+        Err(error) => ::tracing::warn!(
+            bucket = %bucket,
+            key = %key,
+            detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            "the audio file this prompt's address serves was not stored"
+        ),
+    }
+}
+
+/// Withdraw the prompt file of the prompt `prompt_id` of the instance `instance_id`: the
+/// object [`store_prompt_file`] wrote is removed, so nothing is served at the address that
+/// prompt's reads announced once the prompt itself is gone.
+///
+/// The mirror of the write, and called from the mutating operations only. An answer saying
+/// the bucket or the object is not there already means exactly that — nothing was ingested
+/// for this prompt — which is why it is not a warning.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn withdraw_prompt_file(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    instance_id: &str,
+    prompt_id: &str,
+) {
+    let bucket = prompt_file_bucket(region);
+    let key = prompt_file_key(instance_id, prompt_id);
+    if let Err(error) = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .delete_object()
+        .bucket(&bucket)
+        .key(&key)
+        .send()
+        .await
+    {
+        ::tracing::debug!(
+            bucket = %bucket,
+            key = %key,
+            detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            "no audio file was withdrawn for this prompt"
+        );
+    }
+}
+
+/// The status Amazon S3 answers a create of a bucket the one bucket namespace already holds
+/// with, which is this service's own bucket already being there.
+const BUCKET_EXISTS_STATUS: u16 = 409;
+
+/// The Region whose buckets carry no location constraint at all, as Amazon S3's
+/// `CreateBucketConfiguration` documents it.
+const UNCONSTRAINED_BUCKET_REGION: &str = "us-east-1";
+
+/// Stand up the Region's prompt-file bucket, so a write into it has a bucket to live in.
+///
+/// Idempotent in effect: a name the one bucket namespace already holds answers
+/// [`BUCKET_EXISTS_STATUS`], which is this bucket already being there, so every write calls
+/// it and none depends on another having gone first.
+async fn create_prompt_file_bucket(client: &::aws_sdk_s3::Client, bucket: &str, region: &str) {
+    let configuration = (region != UNCONSTRAINED_BUCKET_REGION).then(|| {
+        ::aws_sdk_s3::types::CreateBucketConfiguration::builder()
+            .location_constraint(::aws_sdk_s3::types::BucketLocationConstraint::from(region))
+            .build()
+    });
+    if let Err(error) = client
+        .create_bucket()
+        .bucket(bucket)
+        .set_create_bucket_configuration(configuration)
+        .send()
+        .await
+    {
+        use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
+
+        let status = error
+            .raw_response()
+            .map(|response| response.status().as_u16());
+        if status != Some(BUCKET_EXISTS_STATUS) {
+            ::tracing::warn!(
+                bucket = %bucket,
+                code = error.code().unwrap_or_default(),
+                detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the bucket this service holds its prompt files in was not created"
+            );
         }
     }
 }

@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 
-use super::harness::{connect_managed, Answer, Connect};
+use super::harness::{connect_managed, wave_chunk, wave_file, wave_format, Answer, Connect};
 
 /// The bucket this suite stages its audio files in.
 const BUCKET: &str = "connect-prompt-files";
@@ -46,10 +46,12 @@ const STAGED_KEYS: [&str; 3] = [
     "prompts/2026/en-US_v2.wav",
 ];
 
-/// The bytes a staged audio file holds. Nothing reads them — what the rule turns on is
-/// whether the store holds an object at the address — so a short, recognisable header is
-/// enough.
-const AUDIO_BYTES: &[u8] = b"RIFF$\x00\x00\x00WAVEfmt ";
+/// One sample of the audio a staged file holds: an 8-bit WAVE sample is unsigned, so this
+/// is one constant tone above the mid-point silence sits at.
+const AUDIO_SAMPLE: u8 = 0xC0;
+
+/// How many samples a staged audio file holds.
+const AUDIO_SAMPLES: usize = 64;
 
 /// An identifier of the form this service mints that names nothing.
 const ABSENT_ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -60,12 +62,6 @@ const ABSENT_ID: &str = "11111111-2222-3333-4444-555555555555";
 const INVALID_NEXT_TOKEN: &str = "Invalid NextToken. The value of NextToken in the request must be the value of the NextToken returned in the response from the previous request.";
 
 impl Connect {
-    /// `CreatePrompt`: `PUT /prompts/{InstanceId}`.
-    async fn create_prompt(&self, instance_id: &str, body: Value) -> Answer {
-        self.send_answer("PUT", &format!("/prompts/{instance_id}"), Some(body))
-            .await
-    }
-
     /// `DescribePrompt`: `GET /prompts/{InstanceId}/{PromptId}`.
     async fn describe_prompt(&self, instance_id: &str, prompt_id: &str) -> Answer {
         self.send_answer("GET", &format!("/prompts/{instance_id}/{prompt_id}"), None)
@@ -92,9 +88,12 @@ async fn staged() -> (Connect, String) {
     connect
         .s3_ok("the bucket", "PUT", &format!("/{BUCKET}"), &[])
         .await;
+    // A real audio file: 8 kHz mono 8-bit unsigned PCM, one sample repeated, which is what a
+    // prompt is created FROM.
+    let audio = wave_file(1, 1, 8_000, 8, &[AUDIO_SAMPLE; AUDIO_SAMPLES]);
     for key in STAGED_KEYS {
         connect
-            .s3_ok(key, "PUT", &format!("/{BUCKET}/{key}"), AUDIO_BYTES)
+            .s3_ok(key, "PUT", &format!("/{BUCKET}/{key}"), &audio)
             .await;
     }
     (connect, instance_id)
@@ -687,10 +686,13 @@ fn ids_in(answer: &Answer) -> Vec<String> {
 }
 
 /// RULE (the announced address): `GetPromptFile` announces the address the prompt's audio
-/// file is fetched from — the object the prompt was created from, in the account's own
-/// object store — so fetching that address serves exactly the bytes that object holds.
+/// file is fetched from — the file Amazon Connect INGESTED the prompt from, in its own
+/// object storage — so fetching that address serves the prompt in Connect's prompt audio
+/// format rather than the source object the prompt was created from. What that format is,
+/// over every source encoding, is `prompt_audio_ingestion`'s subject; this row is the one
+/// lifecycle step.
 #[tokio::test]
-async fn the_announced_address_serves_the_object_the_prompt_was_created_from() {
+async fn the_announced_address_serves_the_ingested_prompt_file() {
     let (connect, instance_id) = staged().await;
     let created = connect
         .create_prompt(
@@ -711,13 +713,7 @@ async fn the_announced_address_serves_the_object_the_prompt_was_created_from() {
         .expect("a create answers a PromptId")
         .to_string();
 
-    let announced = connect
-        .send_answer(
-            "GET",
-            &format!("/prompts/{instance_id}/{prompt_id}/file"),
-            None,
-        )
-        .await;
+    let announced = connect.get_prompt_file(&instance_id, &prompt_id).await;
     assert_eq!(
         announced.status, 200,
         "the announcement is served, got {} {}",
@@ -733,8 +729,12 @@ async fn the_announced_address_serves_the_object_the_prompt_was_created_from() {
         })
         .to_string();
     assert!(
-        url.contains(&format!("/{BUCKET}/nested/holiday/greeting.wav")),
-        "the address names the object the prompt was created from, got {url}"
+        url.contains(&format!("/prompts/{prompt_id}")),
+        "the address names the prompt's own stored file, got {url}"
+    );
+    assert!(
+        !url.contains("nested/holiday/greeting.wav"),
+        "the address does not re-announce the source object, got {url}"
     );
     assert!(
         url.contains("X-Amz-Signature="),
@@ -748,8 +748,8 @@ async fn the_announced_address_serves_the_object_the_prompt_was_created_from() {
     );
 
     // The address leads back to this emulator and the object store answers it with the
-    // bytes that object holds — so what was announced is fetchable rather than a URL
-    // nothing serves.
+    // ingested file — so what was announced is fetchable rather than a URL nothing serves,
+    // and what it serves is the prompt format rather than the source object's own encoding.
     let (status, bytes) = connect.fetch(&url).await;
     assert_eq!(
         status,
@@ -757,21 +757,22 @@ async fn the_announced_address_serves_the_object_the_prompt_was_created_from() {
         "the announced address is served, got {status} {}",
         String::from_utf8_lossy(&bytes)
     );
+    let format = wave_format(&bytes);
     assert_eq!(
-        bytes,
-        AUDIO_BYTES.to_vec(),
-        "the address serves the object's own bytes, got {} bytes",
-        bytes.len()
+        format,
+        Some((7, 1, 8_000, 8_000, 1, 8)),
+        "the address serves the prompt audio format, got {format:?}"
+    );
+    let data = wave_chunk(&bytes, b"data").map(<[u8]>::to_vec);
+    assert_eq!(
+        data.as_ref().map(Vec::len),
+        Some(AUDIO_SAMPLES),
+        "the served file holds one code per source sample, got {:?}",
+        data.as_ref().map(Vec::len)
     );
 
     // And the announcement's own refusals are this service's.
-    let absent = connect
-        .send_answer(
-            "GET",
-            &format!("/prompts/{instance_id}/{ABSENT_ID}/file"),
-            None,
-        )
-        .await;
+    let absent = connect.get_prompt_file(&instance_id, ABSENT_ID).await;
     assert_eq!(
         (
             absent.status,

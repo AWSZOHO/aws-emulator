@@ -3,7 +3,9 @@
 //! @op CreatePrompt
 //!
 //! Mints a prompt inside an existing instance, from the audio file the request's `S3Uri`
-//! names: a parameter the service cannot accept is a 400 refused before anything is
+//! names: that object is INGESTED — read once and converted to Amazon Connect's own 8 kHz
+//! mono mu-law prompt audio format, which is what the prompt's download address then serves.
+//! A parameter the service cannot accept is a 400 refused before anything is
 //! resolved, an unknown `InstanceId` is a 404, a location this account's Amazon S3 answers
 //! it holds nothing at is a 400 `InvalidRequestException` carrying the object store's own
 //! sentence for the part of the address it holds nothing of, a prompt `Name` already taken
@@ -209,15 +211,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A prompt IS the audio file the location names ("the URI for the S3 bucket where
-        // the prompt is stored"), so a location the object store answers it holds nothing at
-        // describes a prompt that cannot be created: it is refused in the words this service
-        // states for what the store answered, and nothing is persisted. The question itself
-        // is the tree's one HEAD-and-classify reading of an object address, so no two
-        // services ask it differently. An emulator with no object store beside this one to
-        // ask establishes nothing, so the location stands as given.
-        let located =
-            ::service_common::s3_uri::object_location(ctx.callback(), &region, &bucket, &key).await;
-        if let Some(message) = crate::state::audio_file_refusal_message(located) {
+        // the prompt is stored"), and Amazon Connect INGESTS that file rather than linking
+        // it: the object is read here, once, and converted to the prompt audio format an
+        // instance plays a prompt from. A location the object store answers it holds nothing
+        // at describes a prompt that cannot be created: it is refused in the words this
+        // service states for what the store answered, and nothing is persisted. The read and
+        // the conversion are the service's one ingestion of a prompt's audio
+        // (`crate::state::ingested_prompt_audio`), so no two operations of this plane do it
+        // differently, and no lock of this store is held across it. An emulator with no
+        // object store beside this one to ask establishes nothing, so the location stands as
+        // given and nothing is ingested for it.
+        let ingested =
+            crate::state::ingested_prompt_audio(ctx, &region, &bucket, &key).await;
+        if let crate::state::SourceAudio::Absent(message) = ingested {
             return Err(CreatePromptErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(message.to_string()),
@@ -232,53 +238,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
+        let (id, arn) = {
+            let mut store = state.lock();
 
-        // Minted before the instance is borrowed, so the borrow below is the only one.
-        // Identifiers need not be contiguous: a refused create simply leaves its id unused.
-        let id = store.mint_resource_id();
-        let instance = store
-            .instances
-            .get_mut(&input.instance_id)
-            .ok_or_else(instance_not_found)?;
+            // Minted before the instance is borrowed, so the borrow below is the only one.
+            // Identifiers need not be contiguous: a refused create simply leaves its id
+            // unused.
+            let id = store.mint_resource_id();
+            let instance = store
+                .instances
+                .get_mut(&input.instance_id)
+                .ok_or_else(instance_not_found)?;
 
-        // A prompt name is unique within its instance.
-        if instance.prompt_id_named(&input.name).is_some() {
-            return Err(CreatePromptErrorModeled::DuplicateResourceException(
-                DuplicateResourceException {
-                    message: Some(format!("A prompt with the name {} already exists", input.name)),
-                },
-            )
-            .into());
-        }
+            // A prompt name is unique within its instance.
+            if instance.prompt_id_named(&input.name).is_some() {
+                return Err(CreatePromptErrorModeled::DuplicateResourceException(
+                    DuplicateResourceException {
+                        message: Some(format!(
+                            "A prompt with the name {} already exists",
+                            input.name
+                        )),
+                    },
+                )
+                .into());
+            }
 
-        // The store is bounded: a prompt is kept for the life of the process, so a create
-        // that would grow this instance's prompt map past the quota is refused.
-        if instance.prompts.len() >= crate::state::PROMPTS_PER_INSTANCE_QUOTA {
-            return Err(CreatePromptErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of prompts ({}) for this instance has been \
-                         reached; delete a prompt before creating another",
-                        crate::state::PROMPTS_PER_INSTANCE_QUOTA
-                    )),
-                },
-            )
-            .into());
-        }
+            // The store is bounded: a prompt is kept for the life of the process, so a
+            // create that would grow this instance's prompt map past the quota is refused.
+            if instance.prompts.len() >= crate::state::PROMPTS_PER_INSTANCE_QUOTA {
+                return Err(CreatePromptErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "The maximum number of prompts ({}) for this instance has been \
+                             reached; delete a prompt before creating another",
+                            crate::state::PROMPTS_PER_INSTANCE_QUOTA
+                        )),
+                    },
+                )
+                .into());
+            }
 
-        let arn = crate::state::prompt_arn(&instance.arn, &id);
-        let record = crate::state::PromptRecord {
-            id: id.clone(),
-            arn: arn.clone(),
-            name: input.name,
-            description: input.description,
-            s3_uri: input.s3_uri,
-            tags: crate::state::tags_in(input.tags),
-            last_modified_time: now,
-            last_modified_region: region,
+            let arn = crate::state::prompt_arn(&instance.arn, &id);
+            let record = crate::state::PromptRecord {
+                id: id.clone(),
+                arn: arn.clone(),
+                name: input.name,
+                description: input.description,
+                s3_uri: input.s3_uri,
+                tags: crate::state::tags_in(input.tags),
+                last_modified_time: now,
+                last_modified_region: region.clone(),
+            };
+            instance.prompts.insert(id.clone(), record);
+            (id, arn)
         };
-        instance.prompts.insert(id.clone(), record);
+
+        // The ingested file is stored where this prompt's own address names it, with the
+        // guard dropped again: the prompt was minted above, so the file is written for the
+        // identifier it was minted under and a fetch of the announced address serves exactly
+        // these bytes.
+        if let crate::state::SourceAudio::Ingested(file) = ingested {
+            crate::state::store_prompt_file(ctx, &region, &input.instance_id, &id, file).await;
+        }
 
         Ok(CreatePromptOutput {
             prompt_id: Some(id),
