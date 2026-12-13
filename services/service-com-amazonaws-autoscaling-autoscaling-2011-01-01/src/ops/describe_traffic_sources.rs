@@ -183,6 +183,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group_name = input.auto_scaling_group_name;
         let selected_type = input.traffic_source_type;
 
+        // "The following lists the valid values: elb … elbv2 … vpc-lattice"
+        // (`DescribeTrafficSourcesRequest$TrafficSourceType`): a kind of traffic source
+        // outside that set is one the service does not support, refused on the REQUEST —
+        // before the group it names is resolved — rather than answered with the empty list a
+        // kind nothing is attached under would produce.
+        if let Some(unsupported) =
+            crate::state::unsupported_traffic_source(selected_type.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::unsupported_traffic_source_message(unsupported),
+            ));
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         state.materialize_due(&*self.engine, now);

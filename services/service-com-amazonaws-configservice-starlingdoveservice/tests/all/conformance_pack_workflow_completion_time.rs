@@ -125,6 +125,35 @@ async fn finished_after(case: &str, emulator: &Emulator, name: &str, after: f64)
     }
 }
 
+/// Look at the clock again until an instant stamped NOW would be past `instant`, and
+/// answer once it is.
+///
+/// A CONDITION, polled: what it waits for is the clock's own RESOLUTION. The instants a
+/// status detail reports are the clock's to the millisecond, so two calls made inside one
+/// of its ticks are stamped identically — and the assertion that reads the DIFFERENCE
+/// between a re-request and the finish instant before it then has no difference to read,
+/// however correct the handler is. So the call that produces the second instant is made
+/// once the clock can state one, polled under the same generous deadline every other
+/// condition in this suite is polled under rather than by waiting a span.
+async fn clock_past(case: &str, instant: f64) {
+    let give_up_at = Instant::now() + FINISH_DEADLINE;
+    // The resolution a reported instant carries.
+    let next_tick = instant + 0.001;
+    loop {
+        let now = ::std::time::SystemTime::now()
+            .duration_since(::std::time::UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64());
+        if now >= next_tick {
+            return;
+        }
+        assert!(
+            Instant::now() < give_up_at,
+            "case {case:?}: the clock never passed {instant}, last read {now}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
 #[tokio::test]
 async fn a_settled_workflow_reports_the_instant_it_finished_whatever_it_settled_to() {
     for (case, name, body, settles_at) in rows() {
@@ -230,7 +259,9 @@ async fn a_re_requested_workflow_keeps_the_instant_the_one_before_it_finished() 
         // The second call re-requests the workflow. Until it finishes, the instant the
         // pack reports is still the one the workflow before it finished at — which is
         // EARLIER than the instant this deployment was requested, the difference a client
-        // reads a workflow still in flight from.
+        // reads a workflow still in flight from. That difference is one the CLOCK has to be
+        // able to state, so the re-request is made once it has passed the finish instant.
+        clock_past(case, first_completed).await;
         emulator
             .ok("PutConformancePack", &pack_from_body(name, &second))
             .await;

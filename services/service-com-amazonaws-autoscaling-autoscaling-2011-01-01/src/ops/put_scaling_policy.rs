@@ -241,6 +241,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             auto_scaling_group_name: input.auto_scaling_group_name.clone(),
             policy_name: input.policy_name.clone(),
         };
+        // The policy is ADDRESSED by its name — it is the key of the resource this put mints,
+        // and the last segment of the ARN minted for it — so the name is held to the character
+        // class the service accepts a policy name in
+        // ([`policies::is_ascii_printable_policy_name`]) before anything is read or written: a
+        // name outside it is refused on the request, so no policy exists under a name a client
+        // cannot address.
+        if !policies::is_ascii_printable_policy_name(&key.policy_name) {
+            return Err(refuse(policies::POLICY_NAME_NOT_ASCII_PRINTABLE_MESSAGE));
+        }
         // "SimpleScaling (default)" (`PutScalingPolicyType$PolicyType`): a request that
         // names no type asks for the default one.
         let policy_type = input

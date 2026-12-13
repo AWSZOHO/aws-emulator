@@ -578,6 +578,29 @@ pub fn too_many_step_adjustments_message() -> String {
     format!("Your policies can have at most {MAX_STEP_ADJUSTMENTS} StepAdjustments.")
 }
 
+/// Whether `name` is a policy name the service will mint a policy under: every character of
+/// it is an ASCII PRINTABLE one.
+///
+/// The character class a `PolicyName` is held to is narrower than the one its shape declares
+/// (`XmlStringMaxLen255`, whose class admits every character XML itself can carry): the
+/// service states its own refusal of a name outside it
+/// ([`POLICY_NAME_NOT_ASCII_PRINTABLE_MESSAGE`]), which names ASCII printable characters —
+/// the range `#x20`-`#x7E`, the printable ASCII block. A name the modelled class itself
+/// rejects is refused at the boundary, so this reads only what that class admits.
+#[must_use]
+pub fn is_ascii_printable_policy_name(name: &str) -> bool {
+    name.chars().all(|character| matches!(character, ' '..='~'))
+}
+
+/// The sentence a put whose `PolicyName` carries anything else is refused with.
+///
+/// Wholly fixed text — it names the member and the class, and quotes nothing from the request
+/// — including the apostrophe AWS writes it with (U+2019 RIGHT SINGLE QUOTATION MARK) rather
+/// than an ASCII one.
+pub const POLICY_NAME_NOT_ASCII_PRINTABLE_MESSAGE: &str =
+    "The PolicyName may only contain ASCII printable characters. Please select a different \
+     name which doesn\u{2019}t contain special characters.";
+
 /// The sentence a put naming a `PolicyType` the service does not serve is refused with,
 /// in the same form as [`VALID_ADJUSTMENT_TYPES_MESSAGE`] — the service reports an
 /// enumerated member's valid values and quotes nothing from the request.

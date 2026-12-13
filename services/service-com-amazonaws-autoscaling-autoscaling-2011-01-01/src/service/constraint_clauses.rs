@@ -101,7 +101,9 @@ use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
-use service_common::unapplied_patterns::{stated_together, unapplied_violations};
+use service_common::unapplied_patterns::{
+    stated_together, unapplied_violations_under, NestedBodyShapes,
+};
 use service_common::validation::{
     element_member_path, refusing_violations_with_mapped_echoes, unanchored, SubmittedEcho,
 };
@@ -235,7 +237,24 @@ type Collect = fn(
 ///
 /// Held as a function pointer for the same reason [`Collect`] is: the body behind it is the
 /// same work for every operation.
-type CollectUnapplied = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+type CollectUnapplied =
+    fn(&dyn ServerHttpProtocol, &RtRequest, NestedBodyShapes) -> Vec<Violation>;
+
+/// The structures a request body of this model carries BELOW an input's own members, each
+/// named by the member path it sits at.
+///
+/// A member schema carries its member's name and type rather than its target shape's members,
+/// so the members INSIDE such a structure are out of reach of a walk over the input schema
+/// alone: they are reached by naming the shape itself
+/// ([`service_common::unapplied_patterns::unapplied_violations_under`]), and the expressions
+/// the model declares for them then reach a request exactly as a top-level member's do.
+///
+/// `Filter` is the one: the reads that narrow their results carry their criteria as a LIST of
+/// that structure (`smithy_query(query="shape",shape="Filter")` — `Name` targets `XmlString`
+/// and `Values` a list of it, both carrying the character class every string member of this
+/// model declares). Every other string member of this service's inputs sits at the top level
+/// of its body or in a collection of scalars on one, so nothing else is named here.
+const NESTED_BODY_SHAPES: NestedBodyShapes = &[("Filters", &crate::ops::types::Filter::SCHEMA)];
 
 /// What one operation this layer serves contributes to stating its own refusals: its
 /// modelled name, its input schema and the two walks bound to that schema.
@@ -257,7 +276,7 @@ impl ServedOperation {
             name: O::NAME,
             input_schema: O::INPUT_SCHEMA,
             collect: refusing_violations_with_mapped_echoes::<O>,
-            unapplied: unapplied_violations::<O>,
+            unapplied: unapplied_violations_under::<O>,
         }
     }
 }
@@ -269,10 +288,10 @@ impl ServedOperation {
 /// The violations and the lists come from one walk over one built input
 /// ([`refusing_violations_with_mapped_echoes`]), so the request's body is read once here
 /// however many clauses the refusal states — and the expressions that walk DECLARES and
-/// cannot APPLY are collected beside them ([`unapplied_violations`], whose own reading is
-/// skipped entirely for an operation declaring no such expression), so a member's modelled
-/// character class is a fact of the REQUEST here rather than something a handler meets as a
-/// state miss. The two sets are stated as ONE refusal
+/// cannot APPLY are collected beside them ([`unapplied_violations_under`], over the input's
+/// own members and the members of the structures a body nests ([`NESTED_BODY_SHAPES`])), so a
+/// member's modelled character class is a fact of the REQUEST here rather than something a
+/// handler meets as a state miss. The two sets are stated as ONE refusal
 /// ([`stated_together`], which places each clause where its member is declared), so a request
 /// breaking an expression this layer applies and a bound the walk applies is one counted
 /// refusal.
@@ -284,7 +303,7 @@ fn refusal(svc: &dyn Service, req: &RtRequest, served: &ServedOperation) -> Opti
         .override_protocol()
         .unwrap_or_else(|| svc.definition().protocol());
     let (refusing, lists) = (served.collect)(protocol, req);
-    let unapplied = (served.unapplied)(protocol, req);
+    let unapplied = (served.unapplied)(protocol, req, NESTED_BODY_SHAPES);
     if refusing.is_empty() && unapplied.is_empty() {
         return None;
     }

@@ -49,10 +49,12 @@
 //! The positions of an operation's input the validating walk reports a violation at and the
 //! input SCHEMA can name: a top-level member's own value, and the elements of a collection
 //! member, whose element shape's constraints that walk reads off the collection member
-//! itself. A member of a NESTED structure is not reached, because a member schema carries
-//! its member's name and type rather than its target shape's members, and a map KEY is not
-//! reached because the walk captures it as a path segment rather than as a leaf of its own —
-//! a gap of that walk rather than of the engine behind `@pattern`, and so not this module's.
+//! itself. A member of a NESTED structure is reached once the caller NAMES that structure's
+//! shape ([`NestedBodyShapes`], taken by [`unapplied_violations_under`]), because a member
+//! schema carries its member's name and type rather than its target shape's members. A map
+//! KEY is not reached, because the walk captures it as a path segment rather than as a leaf
+//! of its own — a gap of that walk rather than of the engine behind `@pattern`, and so not
+//! this module's.
 //!
 //! # What a caller does with them
 //!
@@ -179,12 +181,58 @@ impl Unapplied {
     /// reached INSIDE that member for [`Holds::EachElement`], whatever segments it spells an
     /// element or an entry with.
     fn covers(&self, leaf: &str) -> bool {
-        match self.holds {
-            Holds::TheValue => leaf == self.member,
-            Holds::EachElement => leaf
-                .strip_prefix(self.member.as_str())
-                .is_some_and(|inside| inside.starts_with('.')),
+        match (self.holds, past_the_member(leaf, &self.member)) {
+            (Holds::TheValue, Some(inside)) => inside.is_empty(),
+            (Holds::EachElement, Some(inside)) => inside.starts_with('.'),
+            _ => false,
         }
+    }
+}
+
+/// The segment the walk marks a step from a COLLECTION into one of its elements with
+/// (`aws_smithy_schema_server::constraints::path::element`).
+const COLLECTION_STEP: &str = "member";
+
+/// What of `leaf` is left past the member path `member`, or `None` when the leaf names
+/// another position.
+///
+/// A position BELOW the input's own members names the member it sits at and then its own
+/// member ([`positions_under`]), and whatever the shape holding it is — a structure on a
+/// member, or a structure held in a collection on it — is between the two on the walk's own
+/// path: so a COLLECTION step the walk took between two segments of this path is read over,
+/// which is what makes one declared position name every element's member rather than one
+/// element's.
+fn past_the_member<'l>(leaf: &'l str, member: &str) -> Option<&'l str> {
+    let mut segments = member.split('.');
+    let mut inside = past_the_segment(leaf, segments.next()?)?;
+    for segment in segments {
+        inside = past_the_steps_to(inside, segment)?;
+    }
+    Some(inside)
+}
+
+/// What of `leaf` is left past the whole segment `segment` it opens with, or `None` when it
+/// opens with another — a segment the path merely starts the TEXT of is not that segment.
+fn past_the_segment<'l>(leaf: &'l str, segment: &str) -> Option<&'l str> {
+    let rest = leaf.strip_prefix(segment)?;
+    (rest.is_empty() || rest.starts_with('.')).then_some(rest)
+}
+
+/// What is left of `inside` — the rest of a leaf past a member — past the segment `segment`
+/// of the shape held at that member, over however many collection steps the walk took to
+/// reach it.
+///
+/// A list element is `<position>.member` and a map entry `<key>.member`
+/// (`aws_smithy_schema_server::constraints::path`), so each step is a pair of segments closed
+/// by [`COLLECTION_STEP`]; `None` for a leaf that reaches no such segment at all.
+fn past_the_steps_to<'l>(inside: &'l str, segment: &str) -> Option<&'l str> {
+    let mut rest = inside.strip_prefix('.')?;
+    loop {
+        if let Some(past) = past_the_segment(rest, segment) {
+            return Some(past);
+        }
+        let (_element, after) = rest.split_once('.')?;
+        rest = past_the_segment(after, COLLECTION_STEP)?.strip_prefix('.')?;
     }
 }
 
@@ -810,7 +858,34 @@ pub fn unapplied_violations<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
-    let unapplied = unapplied_in(Op::INPUT_SCHEMA);
+    unapplied_violations_under::<Op>(protocol, req, &[])
+}
+
+/// [`unapplied_violations`], reaching the members of the structures a body carries BELOW the
+/// input's own members as well.
+///
+/// The positions an operation's input SCHEMA can name are the input's own members and the
+/// elements of a collection member (see the module header): a member schema carries its
+/// member's name and type rather than its target shape's members, so a structure a body
+/// nests — on a member, or as the element of a list on one — is named by the caller, which
+/// states the shapes themselves ([`NestedBodyShapes`]). Its members are then held to the
+/// expressions the model declares for them exactly as a top-level member's are, and the
+/// clause names the position the validating walk reports — the element's own, collection
+/// steps included — so one declared shape covers every element of a list that holds it.
+#[must_use]
+pub fn unapplied_violations_under<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    nested: NestedBodyShapes,
+) -> Vec<Violation> {
+    let mut unapplied = unapplied_in(Op::INPUT_SCHEMA);
+    for (at, shape) in nested {
+        unapplied.extend(positions_under(
+            Some(at),
+            shape,
+            Collected::WhatTheBoundaryCannotCompile,
+        ));
+    }
     if unapplied.is_empty() {
         return Vec::new();
     }
@@ -1482,7 +1557,9 @@ mod tests {
     }
 
     /// RULE: a position's expression is about the member's own value, or about every value
-    /// the walk reaches inside it, whatever segments that walk spells an element with.
+    /// the walk reaches inside it, whatever segments that walk spells an element with — and a
+    /// position NAMED below the input's own members is about that member of the structure
+    /// held there, however many collection steps the walk took to reach it.
     #[test]
     fn a_position_covers_the_leaves_its_expression_is_about() {
         let scalar = Unapplied {
@@ -1497,13 +1574,74 @@ mod tests {
             pattern: "^x$",
             sensitive: false,
         };
-        let rows: [(&str, &Unapplied, &str, bool); 6] = [
+        // A member of a structure a body nests, as `positions_under` names one.
+        let nested = Unapplied {
+            member: "filters.name".to_string(),
+            holds: Holds::TheValue,
+            pattern: "^x$",
+            sensitive: false,
+        };
+        let nested_elements = Unapplied {
+            member: "filters.values".to_string(),
+            holds: Holds::EachElement,
+            pattern: "^x$",
+            sensitive: false,
+        };
+        let rows: [(&str, &Unapplied, &str, bool); 14] = [
             ("the scalar member itself", &scalar, "name", true),
             ("another member", &scalar, "description", false),
             ("a member whose name starts alike", &scalar, "nameSuffix", false),
             ("an element of the collection", &elements, "tagKeys.1.member", true),
             ("an entry of the collection", &elements, "tagKeys.alpha.member", true),
             ("the collection member itself", &elements, "tagKeys", false),
+            (
+                "that member of an element of the list holding the structure",
+                &nested,
+                "filters.1.member.name",
+                true,
+            ),
+            (
+                "that member of a later element of the same list",
+                &nested,
+                "filters.7.member.name",
+                true,
+            ),
+            (
+                "that member of a structure held directly on the member",
+                &nested,
+                "filters.name",
+                true,
+            ),
+            (
+                "another member of the same structure",
+                &nested,
+                "filters.1.member.values",
+                false,
+            ),
+            (
+                "the member of a structure held on another member",
+                &nested,
+                "criteria.1.member.name",
+                false,
+            ),
+            (
+                "the structure's own position",
+                &nested,
+                "filters.1.member",
+                false,
+            ),
+            (
+                "an element of a collection that member holds",
+                &nested_elements,
+                "filters.1.member.values.2.member",
+                true,
+            ),
+            (
+                "that collection member itself",
+                &nested_elements,
+                "filters.1.member.values",
+                false,
+            ),
         ];
         for (case, position, leaf, expected) in rows {
             let actual = position.covers(leaf);

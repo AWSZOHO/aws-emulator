@@ -209,6 +209,54 @@ pub fn is_valid_metric_granularity(granularity: &str) -> bool {
     METRIC_GRANULARITIES.contains(&granularity)
 }
 
+/// The kinds of traffic source an Auto Scaling group may be associated with, which are also
+/// the only values an operation reading or writing an association may NAME.
+///
+/// Membership and order from the model's own documentation for
+/// `DescribeTrafficSourcesRequest$TrafficSourceType` and `TrafficSourceIdentifier$Type`,
+/// which list the same three values in the same order: "`elb` if the traffic source is a
+/// Classic Load Balancer", "`elbv2` if the traffic source is a Application Load Balancer,
+/// Gateway Load Balancer, or Network Load Balancer", "`vpc-lattice` if the traffic source is
+/// VPC Lattice". Spelled through the constants the attachment code reads a type by, so the
+/// value a request is accepted with and the type an association is held under cannot drift
+/// apart.
+pub const TRAFFIC_SOURCE_TYPES: &[&str] = &[
+    elb_classic_instances::TRAFFIC_SOURCE_TYPE_ELB,
+    elbv2_targets::TRAFFIC_SOURCE_TYPE_ELBV2,
+    elbv2_targets::TRAFFIC_SOURCE_TYPE_VPC_LATTICE,
+];
+
+/// The message the service refuses a request naming a traffic source of some other kind with:
+/// the kind the request asked for, then the set the service supports, in the order
+/// [`TRAFFIC_SOURCE_TYPES`] publishes them.
+///
+/// The rejected value is echoed from the request; everything else is fixed text, as the
+/// recorded refusal of a type outside the set states it. ONE sentence for every operation
+/// that reads or writes an association, so a type the service does not support is refused the
+/// same way wherever it is named.
+pub fn unsupported_traffic_source_message(requested: &str) -> String {
+    format!(
+        "Setting {requested} as traffic sources is currently not supported. Supported sources \
+         are [{}]. Provide a supported traffic source in your request and try again.",
+        TRAFFIC_SOURCE_TYPES.join(", ")
+    )
+}
+
+/// The FIRST traffic source kind of `requested` the service does not support, in request
+/// order — `None` when every one of them is in [`TRAFFIC_SOURCE_TYPES`].
+///
+/// A kind the request does not state at all is nothing to refuse: the type is "required if
+/// the identifier is the name of a Classic Load Balancer" (`TrafficSourceIdentifier$Type`),
+/// so an association named by an ARN may carry none.
+pub fn unsupported_traffic_source<'a, I>(requested: I) -> Option<&'a str>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    requested
+        .into_iter()
+        .find(|kind| !TRAFFIC_SOURCE_TYPES.contains(kind))
+}
+
 /// The units a `DesiredCapacityType` may name, from the model's own documentation
 /// for `CreateAutoScalingGroup$DesiredCapacityType`: "Valid values: units | vcpu |
 /// memory-mib".

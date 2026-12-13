@@ -163,6 +163,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let wanted = input.launch_configuration_names.unwrap_or_default();
+        // WHAT this read is paging over, and the cursor that pages it: the launch
+        // configurations the request selects, so the token a page hands back resumes THAT list
+        // and no other ([`crate::state::PageSelection`], [`crate::state::PageCursor`]). The
+        // key is taken off the store here and nothing of the guard outlives this statement:
+        // `PageTokenKey` is `Copy`.
+        let cursor = crate::state::PageCursor::new(
+            state.lock().page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME).values(
+                "LaunchConfigurationNames",
+                wanted.iter().map(String::as_str),
+            ),
+            input.max_records,
+        );
+        // The page this read resumes at, from the token a previous call issued: "The token for
+        // the next set of items to return. (You received this token from a previous call.)"
+        // (`LaunchConfigurationNamesType$NextToken`). A token THIS read issued for this
+        // selection resumes the page after the one it was handed back with, whatever page size
+        // the next call asks for — the size is not part of the selection a cursor is bound to
+        // ([`crate::state::PageCursor`]), so a walk started with this read's own default page
+        // advances on the tokens it is handed.
+        //
+        // A value this read never issued is a position in no sequence of its own, and what it
+        // earns is this read's own, as the recorded answers to such a value show: a request
+        // that states `MaxRecords` beside the token is resuming a page sequence, so the value
+        // is refused with the modelled `InvalidNextToken` in the past-tense sentence this
+        // service's reads state it with, quoting what the caller submitted; a request that
+        // states no page size states no sequence to resume, and is served this read's first
+        // page. Those two members are paired by every paginated read of this service; where
+        // this one serves the first page, the reads of a group's attachments refuse the pairing
+        // outright ([`crate::state::next_token_without_max_records_message`]), so the
+        // precedence is each read's.
+        let (offset, token) = match input.next_token.clone() {
+            None => (0, String::new()),
+            Some(token) => match cursor.offset_of(&token) {
+                Some(offset) => (offset, token),
+                None if input.max_records.is_none() => (0, String::new()),
+                None => {
+                    return Err(
+                        DescribeLaunchConfigurationsErrorModeled::InvalidNextToken(
+                            InvalidNextToken {
+                                message: Some(crate::state::invalid_next_token_message(&token)),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+        };
         // `MaxRecords` has a documented range; a page size outside it is refused,
         // not quietly reshaped.
         if let Some(max_records) = crate::state::max_records_out_of_range(input.max_records) {
@@ -181,40 +229,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialize_due(&*self.engine, ::std::time::SystemTime::now());
 
-        // This operation's `NextToken` is the launch configuration name the next
-        // page resumes AFTER: the store is name-ordered, so every value names a
-        // position in that order and none of them can be invalid. That is why this
-        // read answers a token it never issued with the first page rather than
-        // refusing it, while a describe whose token is an opaque cursor still
-        // answers `InvalidNextToken` for one it did not issue. The real service's
-        // token is opaque; a start-after key is this emulator's encoding of it,
-        // and it is unobservable while no launch configuration can exist.
-        let resume_after = input.next_token.unwrap_or_default();
-        let limit = crate::state::page_limit(input.max_records);
-        // The store is keyed by name, so the cursor IS the key order: `range` from
-        // just past the token positions the page without walking what it skips.
-        // One item past the page is read, so whether anything follows it is known
-        // without walking the rest of the collection either.
-        let mut launch_configurations: Vec<LaunchConfiguration> = state
+        // The store is keyed by name, so the selected list is already in the order this read
+        // reports it in.
+        let selected: Vec<LaunchConfiguration> = state
             .launch_configurations
-            .range::<str, _>((
-                ::std::ops::Bound::Excluded(resume_after.as_str()),
-                ::std::ops::Bound::Unbounded,
-            ))
-            .map(|(_, config)| config)
+            .values()
             .filter(|config| wanted.is_empty() || wanted.contains(&config.name))
-            .take(limit.saturating_add(1))
             .map(launch_configuration_view)
             .collect();
-        let more_follow = launch_configurations.len() > limit;
-        launch_configurations.truncate(limit);
-        let next_token = more_follow
-            .then(|| {
-                launch_configurations
-                    .last()
-                    .map(|config| config.launch_configuration_name.clone())
-            })
-            .flatten();
+        // A token this read issued always points inside the list it was issued for; one that
+        // points past the end was not issued for this list. Only a decoded token reaches a
+        // non-zero offset, so `token` is the one submitted.
+        if offset > 0 && offset >= selected.len() {
+            return Err(
+                DescribeLaunchConfigurationsErrorModeled::InvalidNextToken(InvalidNextToken {
+                    message: Some(crate::state::invalid_next_token_message(&token)),
+                })
+                .into(),
+            );
+        }
+        let (launch_configurations, next_token) = cursor.page(&selected, offset);
 
         Ok(DescribeLaunchConfigurationsOutput {
             launch_configurations,

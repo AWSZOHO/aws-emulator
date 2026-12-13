@@ -21,7 +21,7 @@ use std::time::SystemTime;
 
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 
-use crate::support::{new_engine, query, router_with, tag_values};
+use crate::support::{borrowed, new_engine, p, query, router_with, tag_value, tag_values, xml_unescape};
 
 /// Whether the response carries the `LaunchConfigurations` element at all — the
 /// member is `@required`, so it must be PRESENT and empty, never absent.
@@ -189,9 +189,8 @@ async fn every_launch_configuration_create_is_refused() {
 }
 
 /// `DescribeLaunchConfigurations` answers 200 with the required-but-empty
-/// `LaunchConfigurations` element for every request shape — including a
-/// `NextToken` the service never issued, which for this operation is the name the
-/// next page resumes after and so can never be invalid.
+/// `LaunchConfigurations` element for every request shape it can be asked for — and refuses a
+/// `NextToken` it did not itself issue, which is no position in its list at all.
 #[tokio::test]
 async fn describing_launch_configurations_always_answers_the_empty_element() {
     let engine = new_engine();
@@ -213,29 +212,12 @@ async fn describing_launch_configurations_always_answers_the_empty_element() {
         ("the documented default page", vec![("MaxRecords", "50")]),
         ("the documented maximum page", vec![("MaxRecords", "100")]),
         (
-            "a token that is not a number",
+            // A token names a position in a page SEQUENCE, which the page size the request
+            // states beside it is part of: with no page size there is no sequence to resume,
+            // so the read serves its first page (see
+            // `a_launch_configuration_page_token_this_read_did_not_issue_is_refused`).
+            "a token with no page size beside it",
             vec![("NextToken", "not-a-token")],
-        ),
-        (
-            "a token in the shape this service's offset tokens take",
-            vec![("NextToken", "next-9999")],
-        ),
-        ("a bare offset", vec![("NextToken", "9999")]),
-        ("a bare zero", vec![("NextToken", "0")]),
-        (
-            "a token that is a launch configuration name",
-            vec![("NextToken", "lc-1")],
-        ),
-        (
-            "a token another operation issued, with a page size",
-            vec![("NextToken", "next-20"), ("MaxRecords", "20")],
-        ),
-        (
-            "a token and a name filter together",
-            vec![
-                ("NextToken", "not-a-token"),
-                ("LaunchConfigurationNames.member.1", "lc-1"),
-            ],
         ),
     ];
 
@@ -284,14 +266,183 @@ async fn describing_launch_configurations_always_answers_the_empty_element() {
     }
 }
 
-/// One row of the paging table: the request's parameters, the names the page must
-/// carry in order, and the `NextToken` that must follow it (empty for the last
-/// page).
-struct PageCase {
-    case: &'static str,
-    params: Vec<(&'static str, &'static str)>,
-    expected: Vec<&'static str>,
-    next_token: &'static str,
+/// The whole sentence this read refuses a `NextToken` it did not issue with: the past-tense
+/// sentence quoting the token the caller sent, which is its only variable part. Written out
+/// here rather than taken from the implementation, so a wrong sentence there cannot make a row
+/// pass.
+fn invalid_next_token_message(token: &str) -> String {
+    format!("The token '{token}' was invalid")
+}
+
+/// RULE: "The token for the next set of items to return. (You received this token from a
+/// previous call.)" — a `NextToken` presented with the page SIZE the sequence it names was
+/// produced under is resolved, and one this read never issued names no position in that
+/// sequence and is refused HTTP 400 / `InvalidNextToken` quoting it; a token presented with no
+/// page size names no sequence to resume at all, and the read serves its first page.
+///
+/// The rows span the forms a token a caller could submit takes — free text, a bare offset, a
+/// value spelled like an item's own name, a token another read of this service issued, and
+/// text carrying characters the answer's envelope escapes — each presented both ways, and over
+/// two selections of this read.
+#[tokio::test]
+async fn a_launch_configuration_page_token_this_read_did_not_issue_is_refused() {
+    let engine = new_engine();
+    let router = router_with(engine.clone());
+    seed_launch_configurations(&engine, &["lc-a", "lc-b", "lc-c"]);
+
+    // A token another paginated read of this service DID issue, which is still not a position
+    // in this read's list.
+    let (status, body) = query(
+        &router,
+        "DescribeAutoScalingGroups",
+        &[("MaxRecords", "1")],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the read that issues the foreign token must answer 200, got {status}: {body}"
+    );
+    let foreign = tag_values(&body, "NextToken").first().cloned();
+
+    let mut tokens: Vec<String> = vec![
+        "not-a-real-token".to_string(),
+        "0".to_string(),
+        "1".to_string(),
+        "9999".to_string(),
+        "lc-a".to_string(),
+        "lc-b".to_string(),
+        "page 2 of 3".to_string(),
+        "<token & 'quoted'>".to_string(),
+    ];
+    tokens.extend(foreign);
+
+    for token in &tokens {
+        // Presented with a page size, the token is resolved — and refused, since this read
+        // issued none of these.
+        for selection in [
+            Vec::new(),
+            vec![("LaunchConfigurationNames.member.1", "lc-a")],
+        ] {
+            let case = format!("the token {token:?} beside a page size");
+            let mut params = vec![("NextToken", token.as_str()), ("MaxRecords", "2")];
+            params.extend(selection.iter().copied());
+            let (status, body) = query(&router, "DescribeLaunchConfigurations", &params).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status}: {body}"
+            );
+            let code = tag_value(&body, "Code");
+            let message = xml_unescape(&tag_value(&body, "Message"));
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("InvalidNextToken", invalid_next_token_message(token).as_str()),
+                "case {case:?}: expected the InvalidNextToken refusal quoting the token, got \
+                 {code:?} with {message:?}"
+            );
+        }
+
+        // Presented with no page size, the same token names no sequence to resume: the read
+        // serves its first page.
+        let case = format!("the token {token:?} with no page size");
+        let (status, body) = query(
+            &router,
+            "DescribeLaunchConfigurations",
+            &[("NextToken", token.as_str())],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the first page, got {status}: {body}"
+        );
+        assert_eq!(
+            tag_values(&body, "LaunchConfigurationName"),
+            vec![
+                "lc-a".to_string(),
+                "lc-b".to_string(),
+                "lc-c".to_string()
+            ],
+            "case {case:?}: expected the whole first page, got {body}"
+        );
+    }
+
+    // The control: the same read with no token at all is served, so no row above passed
+    // because the read refuses everything.
+    let (status, body) = query(&router, "DescribeLaunchConfigurations", &[]).await;
+    assert_eq!(
+        status, 200,
+        "the read with no token must be served, got {status}: {body}"
+    );
+}
+
+/// RULE: a token this read ISSUED resumes the page after the one it was handed back with,
+/// whatever page size the next call states — including none at all, which is the shape a
+/// client walking this read's own default page sends: the page size is not part of the
+/// selection a cursor is bound to, so a walk started without `MaxRecords` advances on the
+/// tokens it is handed instead of being served its first page again.
+///
+/// The rows differ in the page size the walk states — none (the read's own default) and a
+/// size of its own — and the collection is one item past that default, so the walk takes more
+/// than one page either way.
+#[tokio::test]
+async fn the_read_advances_on_every_token_it_issued() {
+    let engine = new_engine();
+    let router = router_with(engine.clone());
+    // One past the documented default page (`DEFAULT_MAX_RECORDS`), written zero-padded so
+    // the store's key order is the order the names read in.
+    let seeded: Vec<String> = (0..51).map(|index| format!("lc-{index:03}")).collect();
+    let names: Vec<&str> = seeded.iter().map(String::as_str).collect();
+    seed_launch_configurations(&engine, &names);
+
+    // (case, the page size every call of the walk states)
+    for (case, max_records) in [
+        ("the read's own default page", None),
+        ("a page size of the caller's own", Some("20")),
+    ] {
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            let mut params: Vec<(&str, &str)> = Vec::new();
+            if let Some(max_records) = max_records {
+                params.push(("MaxRecords", max_records));
+            }
+            if let Some(token) = token.as_deref() {
+                params.push(("NextToken", token));
+            }
+            let (status, body) = query(&router, "DescribeLaunchConfigurations", &params).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: page {} must be served, got {status}: {body}",
+                pages + 1
+            );
+            let page = tag_values(&body, "LaunchConfigurationName");
+            assert!(
+                !page.is_empty(),
+                "case {case:?}: page {} must carry items, got {body}",
+                pages + 1
+            );
+            seen.extend(page);
+            pages += 1;
+            token = tag_values(&body, "NextToken").first().cloned();
+            if token.is_none() {
+                break;
+            }
+            assert!(
+                pages <= seeded.len(),
+                "case {case:?}: the walk must advance on the tokens it is handed, got {pages} \
+                 pages over {} items",
+                seeded.len()
+            );
+        }
+        assert!(
+            pages > 1,
+            "case {case:?}: the collection must take more than one page, got {pages}"
+        );
+        assert_eq!(
+            seen, seeded,
+            "case {case:?}: the walk must visit every launch configuration once, in name order"
+        );
+    }
 }
 
 /// Seed the store this service reads with launch configurations under `names`.
@@ -335,146 +486,157 @@ fn seed_launch_configurations(engine: &Arc<engine::InMemoryEngine>, names: &[&st
     }
 }
 
-/// `DescribeLaunchConfigurations`'s `NextToken` is the name the next page resumes
-/// AFTER: a page is bounded by `MaxRecords`, the token it issues is the last name
-/// on that page, the next call resumes strictly after it, and a token that is not
-/// a stored name is a position in the same order rather than a refusal.
+/// `DescribeLaunchConfigurations` pages its collection with a CURSOR of its own: a page is
+/// bounded by `MaxRecords`, the token it hands back resumes the page after it, the last page
+/// carries none, and a token issued for one selection resumes no other — "(You received this
+/// token from a previous call.)" is the whole of what a caller is told about a token, so the
+/// only token a page can be reached with is the one the previous page issued.
 ///
 /// The store is seeded directly because no request can fill it (see
 /// `every_launch_configuration_create_is_refused`); what is under test here is
 /// the cursor, which the empty store cannot exercise.
 #[tokio::test]
-async fn the_name_cursor_pages_the_launch_configurations_it_is_given() {
+async fn the_page_cursor_pages_the_launch_configurations_it_is_given() {
     let engine = new_engine();
     let router = router_with(engine.clone());
     seed_launch_configurations(&engine, &["lc-a", "lc-b", "lc-c", "lc-d", "lc-e"]);
 
-    let cases = [
-        PageCase {
-            case: "the whole collection on one page",
-            params: vec![],
-            expected: vec!["lc-a", "lc-b", "lc-c", "lc-d", "lc-e"],
-            next_token: "",
-        },
-        PageCase {
-            case: "the first page of two names",
-            params: vec![("MaxRecords", "2")],
-            expected: vec!["lc-a", "lc-b"],
-            next_token: "lc-b",
-        },
-        PageCase {
-            case: "the page after the token the first one issued",
-            params: vec![("MaxRecords", "2"), ("NextToken", "lc-b")],
-            expected: vec!["lc-c", "lc-d"],
-            next_token: "lc-d",
-        },
-        PageCase {
-            case: "the last, short page carries no token",
-            params: vec![("MaxRecords", "2"), ("NextToken", "lc-d")],
-            expected: vec!["lc-e"],
-            next_token: "",
-        },
-        PageCase {
-            case: "one name per page",
-            params: vec![("MaxRecords", "1")],
-            expected: vec!["lc-a"],
-            next_token: "lc-a",
-        },
-        PageCase {
-            case: "a name filter is paged the same way",
-            params: vec![
-                ("LaunchConfigurationNames.member.1", "lc-c"),
-                ("LaunchConfigurationNames.member.2", "lc-e"),
-                ("MaxRecords", "1"),
-            ],
-            expected: vec!["lc-c"],
-            next_token: "lc-c",
-        },
-        PageCase {
-            case: "the filtered page resumes after its own token",
-            params: vec![
-                ("LaunchConfigurationNames.member.1", "lc-c"),
-                ("LaunchConfigurationNames.member.2", "lc-e"),
-                ("NextToken", "lc-c"),
-            ],
-            expected: vec!["lc-e"],
-            next_token: "",
-        },
-        PageCase {
-            case: "a token that is not a stored name positions in the same order",
-            params: vec![("MaxRecords", "2"), ("NextToken", "lc-bb")],
-            expected: vec!["lc-c", "lc-d"],
-            next_token: "lc-d",
-        },
-        PageCase {
-            case: "a token past every name is the empty page, not a refusal",
-            params: vec![("NextToken", "zzzz")],
-            expected: vec![],
-            next_token: "",
-        },
-        PageCase {
-            case: "a token before every name is the first page",
-            params: vec![("MaxRecords", "2"), ("NextToken", "aaaa")],
-            expected: vec!["lc-a", "lc-b"],
-            next_token: "lc-b",
-        },
-    ];
-
-    for case in &cases {
-        let (status, body) = query(&router, "DescribeLaunchConfigurations", &case.params).await;
+    /// One page of the read: the names it carried, and the token that follows it.
+    async fn page(
+        router: &smithy_server_runtime::MultiServiceRouter,
+        case: &str,
+        params: &[(&str, &str)],
+    ) -> (Vec<String>, Option<String>) {
+        let (status, body) = query(router, "DescribeLaunchConfigurations", params).await;
         assert_eq!(
             status, 200,
-            "case {:?}: expected 200, got {status}: {body}",
-            case.case
-        );
-        let reported = tag_values(&body, "LaunchConfigurationName");
-        assert_eq!(
-            reported,
-            case.expected
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<String>>(),
-            "case {:?}: expected {:?}, got {reported:?} in {body}",
-            case.case,
-            case.expected
-        );
-        let token = tag_values(&body, "NextToken").first().cloned().unwrap_or_default();
-        assert_eq!(
-            token, case.next_token,
-            "case {:?}: expected the NextToken {:?}, got {token:?} in {body}",
-            case.case, case.next_token
+            "case {case:?}: expected 200, got {status}: {body}"
         );
         assert!(
             carries_the_launch_configurations_element(&body),
-            "case {:?}: the required LaunchConfigurations element must be present, got {body}",
-            case.case
+            "case {case:?}: the required LaunchConfigurations element must be present, got {body}"
         );
+        (
+            tag_values(&body, "LaunchConfigurationName"),
+            tag_values(&body, "NextToken").first().cloned(),
+        )
     }
 
-    // Walking the tokens visits every seeded configuration exactly once, in name
-    // order — the invariant the cursor exists for.
-    let mut seen: Vec<String> = Vec::new();
-    let mut token: Option<String> = None;
-    for _ in 0..6 {
-        let mut params = vec![("MaxRecords", "2")];
-        if let Some(token) = token.as_deref() {
-            params.push(("NextToken", token));
-        }
-        let (status, body) = query(&router, "DescribeLaunchConfigurations", &params).await;
-        assert_eq!(status, 200, "walking the pages: got {status}: {body}");
-        seen.extend(tag_values(&body, "LaunchConfigurationName"));
-        match tag_values(&body, "NextToken").first().cloned() {
-            Some(next) => token = Some(next),
-            None => break,
+    /// `names` as the page's reported list.
+    fn listed(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    // The rows differ in the page SIZE and in the selection the page is cut from, which is
+    // what the cursor generalises over.
+    /// One row: the case, the page size, the names the request selects, and the pages it
+    /// walks.
+    type CursorRow = (
+        &'static str,
+        Option<&'static str>,
+        Vec<&'static str>,
+        Vec<Vec<&'static str>>,
+    );
+    let rows: [CursorRow; 4] = [
+        (
+            "the whole collection on one page",
+            None,
+            Vec::new(),
+            vec![vec!["lc-a", "lc-b", "lc-c", "lc-d", "lc-e"]],
+        ),
+        (
+            "two names per page",
+            Some("2"),
+            Vec::new(),
+            vec![vec!["lc-a", "lc-b"], vec!["lc-c", "lc-d"], vec!["lc-e"]],
+        ),
+        (
+            "one name per page",
+            Some("1"),
+            Vec::new(),
+            vec![
+                vec!["lc-a"],
+                vec!["lc-b"],
+                vec!["lc-c"],
+                vec!["lc-d"],
+                vec!["lc-e"],
+            ],
+        ),
+        (
+            "a name filter is paged the same way",
+            Some("1"),
+            vec!["lc-c", "lc-e"],
+            vec![vec!["lc-c"], vec!["lc-e"]],
+        ),
+    ];
+
+    for (case, max_records, selected, pages) in rows {
+        let mut token: Option<String> = None;
+        for (index, expected) in pages.iter().enumerate() {
+            let mut params: Vec<(&str, &str)> = Vec::new();
+            if let Some(max_records) = max_records {
+                params.push(("MaxRecords", max_records));
+            }
+            let filters: Vec<(String, String)> = selected
+                .iter()
+                .enumerate()
+                .map(|(position, name)| {
+                    p(
+                        &format!("LaunchConfigurationNames.member.{}", position + 1),
+                        *name,
+                    )
+                })
+                .collect();
+            params.extend(borrowed(&filters));
+            if let Some(token) = token.as_deref() {
+                params.push(("NextToken", token));
+            }
+            let at = format!("{case}, page {}", index + 1);
+            let (reported, next) = page(&router, &at, &params).await;
+            assert_eq!(
+                reported,
+                listed(expected),
+                "case {at:?}: expected {expected:?}, got {reported:?}"
+            );
+            let last = index + 1 == pages.len();
+            assert_eq!(
+                next.is_none(),
+                last,
+                "case {at:?}: expected a following token on every page but the last, got \
+                 {next:?}"
+            );
+            token = next;
         }
     }
+
+    // A token one selection issued resumes NO other selection of the same read: it names a
+    // position in the list it was issued for.
+    let (_, token) = page(
+        &router,
+        "the first page of the whole collection",
+        &[("MaxRecords", "2")],
+    )
+    .await;
+    let token = token.expect("a collection of five has a second page");
+    let (status, body) = query(
+        &router,
+        "DescribeLaunchConfigurations",
+        &[
+            ("MaxRecords", "2"),
+            ("NextToken", token.as_str()),
+            ("LaunchConfigurationNames.member.1", "lc-c"),
+        ],
+    )
+    .await;
     assert_eq!(
-        seen,
-        ["lc-a", "lc-b", "lc-c", "lc-d", "lc-e"]
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect::<Vec<String>>(),
-        "walking the pages must visit every configuration once, in name order, got {seen:?}"
+        status, 400,
+        "a token of the whole collection must not resume a filtered selection, got {status}: \
+         {body}"
+    );
+    assert_eq!(
+        tag_value(&body, "Code"),
+        "InvalidNextToken",
+        "expected the InvalidNextToken refusal, got {body}"
     );
 }
 

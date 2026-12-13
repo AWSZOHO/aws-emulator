@@ -194,6 +194,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::audit(ctx.parts(), Self::NAME, &name, "refused: not authorized");
             return Err(refusal);
         }
+        // "The following lists the valid values: elb … elbv2 … vpc-lattice"
+        // (`TrafficSourceIdentifier$Type`): an association of some other kind is one the
+        // service does not support, refused on the REQUEST — before the group it names is
+        // resolved — and nothing is attached.
+        if let Some(unsupported) = crate::state::unsupported_traffic_source(
+            requested
+                .iter()
+                .filter_map(|source| source.r#type.as_deref())
+                .filter(|kind| !kind.trim().is_empty()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::unsupported_traffic_source_message(unsupported),
+            ));
+        }
         // The member's own documented bound — "you can specify up to 10 traffic sources" —
         // which the model does not express as a length, so it is checked here rather than at
         // the boundary, and refused with the sentence this service words a request updating

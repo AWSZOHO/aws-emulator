@@ -130,6 +130,11 @@ const TARGET_TYPE_INSTANCE: &str = "instance";
 /// Application Load Balancer, Gateway Load Balancer, or Network Load Balancer target group".
 pub const TRAFFIC_SOURCE_TYPE_ELBV2: &str = "elbv2";
 
+/// The `TrafficSourceIdentifier$Type` of a traffic source whose `Identifier` is a VPC Lattice
+/// target group ARN — "`vpc-lattice` if `Identifier` is the ARN of a VPC Lattice target
+/// group".
+pub const TRAFFIC_SOURCE_TYPE_VPC_LATTICE: &str = "vpc-lattice";
+
 /// One registration an Auto Scaling group owes in one Elastic Load Balancing v2 target
 /// group.
 ///
