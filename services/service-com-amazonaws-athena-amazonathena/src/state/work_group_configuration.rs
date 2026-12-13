@@ -203,6 +203,99 @@ pub fn effective_work_group_configuration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{
+        default_work_group_record, resolved_engine_version, WorkGroupRecord,
+        WORK_GROUP_STATE_DISABLED, WORK_GROUP_STATE_ENABLED,
+    };
+    use std::time::SystemTime;
+
+    /// The status AWS reports for a workgroup whose upgrade agent nothing enabled, written out
+    /// here rather than read off the code under test, so a changed token fails here instead of
+    /// agreeing with itself.
+    const EXPECTED_UPGRADE_AGENT_STATUS: &str = "OFF";
+
+    /// RULE: the summary a listing reports for a workgroup carries the upgrade-agent structure
+    /// with the status that workgroup's agent has in effect — for EVERY workgroup the account
+    /// holds, whatever its state, description, configuration or age — rather than leaving the
+    /// member out.
+    ///
+    /// Asserted at the projection every workgroup listing goes through
+    /// ([`WorkGroupRecord::to_summary`]), over a table whose rows differ along what the rule
+    /// generalises over: whether a create registered the workgroup at all, whether it carries a
+    /// description, which engine version it runs, which state it is in, and when it was created.
+    #[test]
+    fn every_work_group_summary_carries_the_upgrade_agent_status_in_effect() {
+        let created = |state: &str, description: Option<&str>, selected: Option<&str>| {
+            WorkGroupRecord {
+                name: "wg".to_string(),
+                state: state.to_string(),
+                description: description.map(ToString::to_string),
+                configuration: WorkGroupConfiguration {
+                    engine_version: Some(resolved_engine_version(
+                        selected
+                            .map(|selected| crate::ops::types::EngineVersion {
+                                selected_engine_version: Some(selected.to_string()),
+                                ..crate::ops::types::EngineVersion::default()
+                            })
+                            .as_ref(),
+                    )),
+                    ..default_work_group_configuration()
+                },
+                created_at: SystemTime::UNIX_EPOCH,
+                tags: Vec::new(),
+            }
+        };
+
+        // (case, the record a listing projects)
+        let cases: Vec<(&str, WorkGroupRecord)> = vec![
+            (
+                "the account's default workgroup, which no create registered",
+                default_work_group_record(SystemTime::UNIX_EPOCH),
+            ),
+            (
+                "a workgroup a create registered from the name alone",
+                created(WORK_GROUP_STATE_ENABLED, None, None),
+            ),
+            (
+                "a workgroup with a description, on the Spark engine",
+                created(
+                    WORK_GROUP_STATE_ENABLED,
+                    Some("notebook sessions live here"),
+                    Some(crate::state::PYSPARK_ENGINE_VERSION),
+                ),
+            ),
+            (
+                "a workgroup a later update disabled",
+                created(WORK_GROUP_STATE_DISABLED, Some("retired"), None),
+            ),
+            (
+                "a workgroup registered at an instant later than the epoch",
+                WorkGroupRecord {
+                    created_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000),
+                    ..created(WORK_GROUP_STATE_ENABLED, None, None)
+                },
+            ),
+        ];
+
+        for (case, record) in cases {
+            let summary = record.to_summary();
+            let reported = summary
+                .upgrade_agent_configuration
+                .clone()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected an upgrade-agent structure, got {summary:?}"
+                    )
+                });
+            assert_eq!(
+                reported.status.as_deref(),
+                Some(EXPECTED_UPGRADE_AGENT_STATUS),
+                "case {case:?}: expected the status {EXPECTED_UPGRADE_AGENT_STATUS:?}, got \
+                 {reported:?}"
+            );
+        }
+    }
+
 
     /// RULE: a create stores each switch the request named with the value it named; the
     /// client-settings override a request did not name is stored ON whether or not the request

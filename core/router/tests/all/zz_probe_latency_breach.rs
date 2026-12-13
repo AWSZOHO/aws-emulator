@@ -15,9 +15,10 @@
 //! deployed trajectory in this directory — the declared alarm's configuration, the accumulating
 //! publishes, the flag that drives the workload and the alarm's verdict over the datapoints its
 //! series holds — and the fold a window is read by is spanned inside the service that owns it by
-//! `services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/tests/all/latency_breach_diagnose_reads.rs`
-//! and the window-statistics suites beside it. So what this file held was a second driving of
-//! rules two suites already assert.
+//! `services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/tests/all/latency_breach_diagnose_reads.rs`,
+//! `.../tests/all/metric_window_decomposition.rs`, which reads the decomposition identity itself
+//! over one, four and ten frames at three periods, and the window-statistics suites beside them.
+//! So what this file held was a second driving of rules those suites already assert.
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the
 //! x86-64 release refuses to link a binary whose code reaches further than the limit the merge
