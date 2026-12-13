@@ -21,10 +21,17 @@
 //! The rows differ along what those rules generalise over: the integration configuration
 //! (a `MOCK` that answers, one whose request template DERIVES the status from the request,
 //! one whose template cannot be evaluated, one that refuses an unmapped media type, and a
-//! type naming a backend that cannot be called), the media type the request declares and the
-//! one it accepts, the verb, the query string the request carries, whether the method
-//! declares a mapped response header, and the method's authorization — each documented
-//! `authorizationType` the data plane can decide on its own, plus the API-key gate.
+//! type naming a backend that cannot be called), the status the selected branch names, the
+//! media type the request accepts, the verb, the query string the request carries, whether
+//! the method declares a mapped response header, and the method's authorization — each
+//! documented `authorizationType` the data plane can decide on its own, plus the API-key
+//! gate.
+//!
+//! The one thing the two halves read DIFFERENTLY is which `requestTemplates` entry maps the
+//! integration request: a request that arrived selects the entry keying the media type it
+//! declares, and a simulated one is mapped under the `application/json` entry whatever it
+//! declares, so every row here declares the JSON media type and the difference is asserted by
+//! the `test_invoke_json_request_template` suite instead.
 //!
 //! A simulated request names its path and query string in `pathWithQueryString` ("the URI
 //! path, including query string, of the simulated invocation request") where a real one
@@ -271,15 +278,20 @@ async fn a_simulated_invocation_reports_what_the_deployed_stage_serves() {
             ],
         },
         Parity {
-            case: "a MOCK whose xml request template names 404",
+            // The media type a request DECLARES selects a request template at a deployed stage
+            // alone — a simulated call maps its integration request under the
+            // `application/json` entry whatever it declares — so a row whose two halves must
+            // answer the same thing declares the JSON one and names its branch in that entry.
+            // The difference is its own rule, asserted by the
+            // `test_invoke_json_request_template` suite.
+            case: "a MOCK whose json request template names 404",
             path_part: "pets-xml",
             query: "",
             verb: "GET",
             integration: json!({
                 "type": "MOCK",
                 "requestTemplates": {
-                    "application/json": "{\"statusCode\": 200}",
-                    "application/xml": "{\"statusCode\": 404}"
+                    "application/json": "{\"statusCode\": 404}"
                 }
             }),
             method_responses: vec![("200", json!({})), ("404", json!({}))],
@@ -295,7 +307,7 @@ async fn a_simulated_invocation_reports_what_the_deployed_stage_serves() {
                     }),
                 ),
             ],
-            headers: vec![("Content-Type", "application/xml")],
+            headers: vec![("Content-Type", "application/json")],
             status: 404,
             body: "{\"message\":\"no such pet\"}".to_string(),
             reported_headers: vec![("Content-Type", "application/json")],
@@ -393,7 +405,7 @@ async fn a_simulated_invocation_reports_what_the_deployed_stage_serves() {
             integration: json!({
                 "type": "MOCK",
                 "passthroughBehavior": "NEVER",
-                "requestTemplates": { "application/json": "{\"statusCode\": 200}" }
+                "requestTemplates": { "text/plain": "{\"statusCode\": 200}" }
             }),
             method_responses: vec![("200", json!({}))],
             integration_responses: vec![(

@@ -427,7 +427,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ("path".to_string(), request_path.to_string()),
             ]),
         };
-        let call = MethodRequest::simulated(
+        let call = MethodRequest::of_test_invocation(
             headers.value(CONTENT_TYPE).as_deref(),
             headers.value(ACCEPT).as_deref(),
             inputs,

@@ -537,7 +537,7 @@ fn mapped_payload<'i>(
                 .map_err(|reason| {
                     // AWS's own sentence reaches the caller's log; the detail is traced.
                     ::tracing::warn!(
-                        content_type = %call.media_type,
+                        content_type = %call.template_media_type(),
                         bytes = template.len(),
                         %reason,
                         "the integration request's mapping template is not one this emulator \
@@ -559,7 +559,7 @@ fn mapped_payload<'i>(
             reason: format!(
                 "no integration request template maps {}, and the integration's \
                  passthroughBehavior does not pass an unmapped body through",
-                call.media_type
+                call.template_media_type()
             ),
         }),
     }

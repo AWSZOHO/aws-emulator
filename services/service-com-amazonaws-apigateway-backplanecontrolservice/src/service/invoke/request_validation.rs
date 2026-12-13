@@ -166,14 +166,44 @@ pub struct PendingBodyCheck {
     pub(super) referenced: Vec<(String, String)>,
 }
 
+/// The key a method's `requestModels` map declares the model for EVERY content type that
+/// carries no entry of its own under.
+///
+/// A model keyed by a content type declares a schema for that content type alone; this key
+/// is the one entry that is not a content type at all, and it stands for the rest of them.
+/// It is the key API Gateway's request-validation walkthrough has a developer add a model
+/// under to validate a payload whatever media type it is sent as.
+pub const DEFAULT_REQUEST_MODEL_KEY: &str = "$default";
+
+/// The `Model` name the method declares for a payload sent as `media_type`, or `None` when
+/// it declares none that covers it.
+///
+/// The entry KEYING that content type is the one that applies, and the method's
+/// [`DEFAULT_REQUEST_MODEL_KEY`] entry applies to every content type no entry of its own
+/// keys — so a method carrying both validates the content type it names against the model it
+/// names for it and everything else against the default one. A method carrying neither
+/// declares no schema for the payload, which is what leaves it unvalidated.
+pub(super) fn declared_request_model<'m>(
+    method: &'m MethodEntry,
+    media_type: &str,
+) -> Option<&'m String> {
+    method
+        .request_models
+        .get(media_type)
+        .or_else(|| method.request_models.get(DEFAULT_REQUEST_MODEL_KEY))
+}
+
 /// The payload check the method's request validator declares for this call, or `None` when
 /// it declares none that can be applied.
 ///
 /// `Method$requestModels` is "a key-value map specifying data schemas … a key is a content
-/// type and the value is a `Model` name", so a content type the method maps no model to
-/// declares nothing to validate against. `None` is also the answer when the model names no
-/// record of the API or carries no schema: each is a configuration this emulator cannot
-/// validate against, and inventing a refusal for it would refuse requests AWS serves.
+/// type and the value is a `Model` name", resolved for this call by
+/// [`declared_request_model`]: the entry keying the content type the request declares, and
+/// failing that the one keying [`DEFAULT_REQUEST_MODEL_KEY`]. A content type the method maps
+/// no model to and no default model either declares nothing to validate against. `None` is
+/// also the answer when the model names no record of the API or carries no schema: each is a
+/// configuration this emulator cannot validate against, and inventing a refusal for it would
+/// refuse requests AWS serves.
 ///
 /// `pub` for the reason [`parameters_refusal`] gives: `TestInvokeMethod` applies the same
 /// validator to the request a caller simulates, through this function and
@@ -187,7 +217,7 @@ pub fn pending_body_check(
     if !validator.validate_request_body {
         return None;
     }
-    let model_name = method?.request_models.get(call.media_type())?;
+    let model_name = declared_request_model(method?, call.media_type())?;
     let schema = api.models.get(model_name)?.schema.as_deref()?.to_string();
     // A schema composed of references to OTHER models of the API resolves them: API
     // Gateway identifies a model's schema by [`model_schema_url`], so a sibling the schema
@@ -276,7 +306,7 @@ impl PendingBodyCheck {
         schemas
             .validate(&instance, compiled)
             .err()
-            .map(|failed| bad_request_body(validation_detail(&failed)))
+            .map(|failed| bad_request_body(validation_detail(&failed, &instance)))
     }
 
     /// The refusal a stored schema the validator cannot be built from earns, said once:
@@ -304,21 +334,14 @@ pub(super) fn unreadable_payload_detail() -> String {
 /// The validation's own finding about the payload, as one line, for
 /// `$context.error.validationErrorString`.
 ///
-/// It is the VALIDATOR's report — which member of the payload failed which keyword of the
-/// model's schema — flattened to one line and bracketed the way API Gateway brackets that
-/// member in a gateway response, so a developer reading the refusal can see which part of
-/// the payload the model rejected. Nothing of it is written here: the schema's own URL line
-/// is dropped (it names the model this emulator compiled, not the payload) and the rest is
-/// the validator's text.
-pub(super) fn validation_detail(failed: &::boon::ValidationError) -> String {
-    let reported = failed.to_string();
-    let findings = reported
-        .split_once('\n')
-        .map(|(_schema, findings)| findings)
-        .unwrap_or(reported.as_str());
-    let flattened: Vec<&str> = findings
-        .split_whitespace()
-        .filter(|word| *word != "-")
-        .collect();
-    format!("[{}]", flattened.join(" "))
+/// It is the VALIDATOR's report — which rule of the model's schema the payload broke and the
+/// values that rule was decided from — in the bracketed list a validator states its findings
+/// in ([`super::schema_findings::stated_findings`]), so a developer reading the refusal can
+/// see which part of the payload the model rejected. The schema document itself is not
+/// reported: the finding is about the payload.
+pub(super) fn validation_detail(
+    failed: &::boon::ValidationError,
+    instance: &::serde_json::Value,
+) -> String {
+    super::schema_findings::stated_findings(failed, instance)
 }

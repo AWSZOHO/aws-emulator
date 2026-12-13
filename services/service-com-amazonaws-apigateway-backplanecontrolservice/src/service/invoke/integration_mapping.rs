@@ -420,7 +420,7 @@ pub fn perform_integration(
                 // about the template could not be rendered is this emulator's diagnostic and
                 // is traced.
                 ::tracing::warn!(
-                    content_type = %call.media_type,
+                    content_type = %call.template_media_type(),
                     bytes = template.len(),
                     %reason,
                     "the integration request's mapping template is not one this emulator \
@@ -443,7 +443,7 @@ pub fn perform_integration(
                 reason: format!(
                     "no integration request template maps {}, and the integration's \
                      passthroughBehavior does not pass an unmapped body through",
-                    call.media_type
+                    call.template_media_type()
                 ),
             });
         }

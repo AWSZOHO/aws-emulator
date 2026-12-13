@@ -3460,96 +3460,6 @@ fn parameter_source(expression: &str) -> Option<(ParameterIn, &str)> {
     })
 }
 
-/// What an integration reads off the METHOD REQUEST it serves: the media type the request
-/// declares, which selects the integration REQUEST template, and the media type the caller
-/// accepts, which selects the integration RESPONSE template.
-///
-/// Both callers of [`perform_integration`] build one — the data plane off the wire
-/// ([`Self::of_request`]), `TestInvokeMethod` out of the members a caller simulates a
-/// request with ([`Self::simulated`]) — so an invocation that reached a socket and one that
-/// never did select the same templates from the same records.
-#[derive(Debug)]
-pub struct MethodRequest {
-    /// The media type the request declares, as a `requestTemplates` key is compared.
-    media_type: String,
-    /// The first media type of the request's `Accept`, or `None` when it accepts anything.
-    accepted: Option<String>,
-    /// What a MAPPING TEMPLATE this call selects is rendered against: the method request's
-    /// own payload, parameters and context, and the stage's variables
-    /// ([`mapping_template`]).
-    inputs: TemplateInputs,
-    /// What a PROXY integration's event carries about the call beyond what a template reads
-    /// off it ([`lambda_proxy::ProxyInputs`]).
-    proxy: lambda_proxy::ProxyInputs,
-    /// The X-Ray trace context this request propagates onto EVERY call this stage makes on
-    /// its behalf, and what the stage records about it ([`trace_context`]). Decided ONCE per
-    /// request, here, so an authorizer's function and the integration's belong to one trace.
-    trace: trace_context::Propagated,
-}
-
-impl MethodRequest {
-    /// What a MAPPING TEMPLATE of this call is rendered against, and what a gateway response
-    /// this call is refused through is rendered against too ([`refusal_rendering`]): one
-    /// reading of the call, so a template and a refusal name it the same way.
-    pub fn inputs(&self) -> &TemplateInputs {
-        &self.inputs
-    }
-
-    /// What a request off the wire declares and accepts, what its templates render
-    /// against, and what a proxy integration's event names it by.
-    ///
-    /// `carried` is this REQUEST's trace context: decided here on the first pass of the
-    /// resolution and reused on the second, because a request whose `CUSTOM` authorizer has to
-    /// be asked is planned twice and both passes belong to one trace ([`trace_context`]).
-    fn of_request(
-        req: &RtRequest,
-        inputs: TemplateInputs,
-        proxy: lambda_proxy::ProxyInputs,
-        carried: &mut Option<trace_context::Propagated>,
-    ) -> Self {
-        let trace = carried
-            .get_or_insert_with(|| trace_context::propagated(&proxy, SystemTime::now()))
-            .clone();
-        Self {
-            media_type: declared_media_type(req.headers().get("content-type")),
-            accepted: first_media_type(req.headers().get("accept")),
-            inputs,
-            trace,
-            proxy,
-        }
-    }
-
-    /// What a SIMULATED request declares and accepts, from the two header values a caller
-    /// supplied as members rather than on the wire, and what its templates render against.
-    pub fn simulated(
-        content_type: Option<&str>,
-        accept: Option<&str>,
-        inputs: TemplateInputs,
-        proxy: lambda_proxy::ProxyInputs,
-    ) -> Self {
-        Self {
-            media_type: declared_media_type(content_type),
-            accepted: first_media_type(accept),
-            inputs,
-            trace: trace_context::propagated(&proxy, SystemTime::now()),
-            proxy,
-        }
-    }
-
-    /// The media type this request declares; named in the sentence a refusal of an
-    /// unmapped content type carries.
-    pub fn media_type(&self) -> &str {
-        &self.media_type
-    }
-
-    /// The PAYLOAD this call carries, or `None` when it carries none a reader can see —
-    /// what the method's request validator validates against the model's schema
-    /// ([`PendingBodyCheck::refusal`]).
-    pub fn payload(&self) -> Option<&[u8]> {
-        self.inputs.payload.as_deref()
-    }
-}
-
 /// The response an integration this emulator CAN perform produces, every part of it
 /// computed from the API's own records.
 #[derive(Debug)]
@@ -3899,7 +3809,9 @@ enum RequestMapping<'i> {
     Unsupported,
 }
 
-/// The integration request template this call selects, by the content type it declares.
+/// The integration request template this call selects, by the media type its integration
+/// request is mapped under ([`MethodRequest::template_media_type`]) — the content type the
+/// call declares, and the JSON media type for a SIMULATED invocation.
 ///
 /// `requestTemplates` is "a key-value map ... the key is an `Accept`/`Content-Type` header
 /// value and the value is a mapping template", and `passthroughBehavior` decides a request
@@ -3929,7 +3841,7 @@ fn request_mapping<'i>(
             RequestMapping::PassedThrough
         };
     };
-    if let Some(template) = templates.get(&call.media_type) {
+    if let Some(template) = templates.get(call.template_media_type()) {
         return RequestMapping::Mapped(template);
     }
     // Templates exist but none keys this content type: `WHEN_NO_MATCH` is the only
@@ -4687,6 +4599,14 @@ use call_identity::CallIds;
 /// more, in a file of its own: the one concern that is about an address OUTLIVING the api it
 /// was published for rather than about serving one.
 mod endpoint_space;
+mod method_request;
+pub use method_request::*;
+
+/// The FINDINGS a payload earns against the model's schema, in a file of its own: the one
+/// concern that is about the WORDS a validator's report is stated in rather than about which
+/// request is admitted.
+mod schema_findings;
+
 /// The VALUES OF ONE CALL — the `$context` map a template, a log record and a proxy event of
 /// the call read, and the readings of who called and when — in a file of its own, re-exported
 /// so every reader of a call's values reaches them by the one path.

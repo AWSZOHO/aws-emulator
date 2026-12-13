@@ -778,13 +778,19 @@ pub(super) const INTERNAL_SERVER_ERROR_EXCEPTION: &str = "InternalServerErrorExc
 /// `messageString` form is "the quoted value of `$context.error.message`", quotes
 /// included, which is why that template produces a JSON object — beside the message
 /// itself, the gateway response type the refusal is answered through, and the validation
-/// detail, which is a PLAIN string and which only a refusal that VALIDATED the request
-/// has ([`GatewayRefusal::validation_detail`]).
+/// detail, which only a refusal that VALIDATED the request has
+/// ([`GatewayRefusal::validation_detail`]). The detail is the other `…String` form: a
+/// template writes the quotes around it itself (`"$context.error.validationErrorString"`),
+/// so what the reference stands for is the detail's own text as a JSON string carries it
+/// ([`escaped_detail`]) rather than text that would end the string it was written inside.
 pub(super) fn gateway_context(refusal: &GatewayRefusal) -> Vec<(String, String)> {
     // Longest path first: `context.error.message` is a PREFIX of
     // `context.error.messageString`, so substituting it first would leave `String` behind.
     [
-        ("context.error.validationErrorString", refusal.validation_detail.to_string()),
+        (
+            "context.error.validationErrorString",
+            escaped_detail(&refusal.validation_detail),
+        ),
         ("context.error.messageString", refusal.quoted_message()),
         ("context.error.responseType", refusal.response_type.to_string()),
         ("context.error.message", refusal.message_text().to_string()),
@@ -792,6 +798,20 @@ pub(super) fn gateway_context(refusal: &GatewayRefusal) -> Vec<(String, String)>
     .into_iter()
     .map(|(path, value)| (path.to_string(), value))
     .collect()
+}
+
+/// `detail` as a JSON string carries it, without the quotes around it: a validation finding
+/// names the properties, the expression or the value it is about the way a JSON Schema
+/// validator writes them, in double quotes, and the reference standing for it is written
+/// INSIDE a template's own quotes — so the text it stands for is escaped as the string it is
+/// substituted into escapes it, and a finding about a quoted name does not end that string
+/// early. A detail carrying nothing to escape is the detail itself.
+fn escaped_detail(detail: &str) -> String {
+    let quoted = ::serde_json::Value::String(detail.to_string()).to_string();
+    quoted
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .map_or_else(|| detail.to_string(), str::to_string)
 }
 
 /// The references a gateway response's template resolves off THE CALL that earned the

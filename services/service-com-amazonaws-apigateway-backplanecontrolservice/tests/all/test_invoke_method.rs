@@ -13,10 +13,12 @@
 //! channel instead, which the `test_invoke_method_no_integration` suite asserts.
 //!
 //! The rows differ along what that rule generalises over: the content type the simulated
-//! request declares (which selects the integration request template, and so the status),
-//! the media type it accepts (which selects the response template, and so the body), which
-//! member the header travels in, the integration type, the verb the method was put under,
-//! and which identifier of the three is unresolvable. The integration response that MAPS
+//! request declares (which selects NO request template: a simulated call maps its integration
+//! request under the `application/json` entry, which the
+//! `test_invoke_json_request_template` suite asserts over a table of its own), the media type
+//! it accepts (which selects the response template, and so the body), which member the header
+//! travels in, the integration type, the verb the method was put under, and which identifier
+//! of the three is unresolvable. The integration response that MAPS
 //! what the integration produced is its own table
 //! ([`a_patterned_integration_response_maps_the_result_a_mock_produced`]), over the results
 //! a `selectionPattern` does and does not cover.
@@ -500,10 +502,10 @@ async fn the_simulated_response_is_the_one_the_methods_own_records_render() {
     let (api, root) = create_api(&gateway, "test-invoke-mock").await;
     let resource = mock_method(&gateway, &api, &root, "pets").await;
 
-    // Rows differ along the simulated request: which content type it declares (and so
-    // which request template, and so which integration response), whether that type
-    // carries a parameter, which case the header name is spelled in, which member the
-    // header travels in, what it accepts, and whether it declares anything at all.
+    // Rows differ along the simulated request: which content type it declares (which selects
+    // no request template of its own, so every row is answered by the application/json one),
+    // whether that type carries a parameter, which case the header name is spelled in, which
+    // member the header travels in, what it accepts, and whether it declares anything at all.
     let cases: Vec<(&str, Value, i64, &str, Value)> = vec![
         (
             "the json content type selects the template naming 200",
@@ -513,11 +515,11 @@ async fn the_simulated_response_is_the_one_the_methods_own_records_render() {
             json!({ "Content-Type": "application/json", "X-Pets": "none" }),
         ),
         (
-            "the xml content type selects the template naming 404",
+            "the xml content type does not select the template naming 404",
             json!({ "headers": { "Content-Type": "application/xml" } }),
-            404,
-            "{\"message\":\"no such pet\"}",
-            json!({ "Content-Type": "application/json" }),
+            200,
+            "{\"pets\":[]}",
+            json!({ "Content-Type": "application/json", "X-Pets": "none" }),
         ),
         (
             "a charset parameter is dropped before the template is selected",
@@ -527,11 +529,11 @@ async fn the_simulated_response_is_the_one_the_methods_own_records_render() {
             json!({ "Content-Type": "application/json", "X-Pets": "none" }),
         ),
         (
-            "the header name is read case-insensitively",
-            json!({ "headers": { "content-type": "application/xml" } }),
-            404,
-            "{\"message\":\"no such pet\"}",
-            json!({ "Content-Type": "application/json" }),
+            "the accepted header's name is read case-insensitively",
+            json!({ "headers": { "accept": "text/plain" } }),
+            200,
+            "no pets",
+            json!({ "Content-Type": "application/json", "X-Pets": "none" }),
         ),
         (
             "a request declaring no content type is read as the json one",
@@ -552,18 +554,18 @@ async fn the_simulated_response_is_the_one_the_methods_own_records_render() {
             json!({ "Content-Type": "application/json", "X-Pets": "none" }),
         ),
         (
-            "a content type no template maps is passed through to the default response",
+            "a content type no template of its own maps is mapped by the json template",
             json!({ "headers": { "Content-Type": "text/csv" } }),
             200,
             "{\"pets\":[]}",
             json!({ "Content-Type": "application/json", "X-Pets": "none" }),
         ),
         (
-            "the content type travels in multiValueHeaders instead",
-            json!({ "multiValueHeaders": { "Content-Type": ["application/xml"] } }),
-            404,
-            "{\"message\":\"no such pet\"}",
-            json!({ "Content-Type": "application/json" }),
+            "the accepted media type travels in multiValueHeaders instead",
+            json!({ "multiValueHeaders": { "Accept": ["text/plain"] } }),
+            200,
+            "no pets",
+            json!({ "Content-Type": "application/json", "X-Pets": "none" }),
         ),
         (
             "a simulated body, path and stage variables do not change what a MOCK answers",
@@ -755,15 +757,17 @@ async fn an_integration_that_cannot_be_performed_is_reported_through_the_gateway
             response_type: API_CONFIGURATION_ERROR,
         },
         Unservable {
-            case: "a MOCK that passes no unmapped content type through",
+            case: "a MOCK that passes no media type its templates do not key through",
             path_part: "strict",
             integration: json!({
                 "type": "MOCK",
                 "passthroughBehavior": "NEVER",
-                "requestTemplates": { "application/json": "{\"statusCode\": 200}" }
+                "requestTemplates": { "text/plain": "{\"statusCode\": 200}" }
             }),
             integration_response: Some(json!({})),
-            request: json!({ "headers": { "Content-Type": "text/csv" } }),
+            // A simulated call is mapped under the `application/json` entry, which this
+            // integration keys no template for, so `NEVER` refuses it.
+            request: json!({ "headers": { "Content-Type": "text/plain" } }),
             status: 415,
             message: "Unsupported Media Type",
             response_type: "UNSUPPORTED_MEDIA_TYPE",

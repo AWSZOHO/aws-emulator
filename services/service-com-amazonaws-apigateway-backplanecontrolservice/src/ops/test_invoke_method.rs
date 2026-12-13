@@ -14,11 +14,19 @@
 //! no stage, so the `Method`, its integration and its method responses are read as they
 //! stand now, which is what lets a developer test a change before deploying it. The
 //! simulated `headers` and `multiValueHeaders` are what the integration reads — the
-//! `Content-Type` selects the integration request template, the `Accept` selects the
-//! response template — and performing the integration is
+//! `Content-Type` is the media type the request declares, which resolves the `Model` its body
+//! is validated against, and the `Accept` selects the response template — and performing the
+//! integration is
 //! [`crate::service::invoke::perform_integration`], the very function the `execute-api`
 //! data plane serves a real request through. One function, so a simulated call and a real
 //! one cannot answer one stored configuration differently.
+//!
+//! What a SIMULATED call does not select by its `Content-Type` is the integration REQUEST
+//! template: simulating an invocation applies the integration's `application/json`
+//! `requestTemplates` entry whatever media type the test request declares
+//! ([`crate::service::invoke::MethodRequest::template_media_type`]), so a developer testing
+//! one method is shown one mapping rather than one chosen by the header they happened to
+//! simulate.
 //!
 //! Neither the method's `authorizationType` nor its `apiKeyRequired` is applied: this
 //! operation is reached through the control plane by the API's own owner, its input carries
@@ -691,7 +699,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ]),
         };
-        let call = MethodRequest::simulated(
+        let call = MethodRequest::of_test_invocation(
             content_type.as_deref(),
             accepted.as_deref(),
             inputs,
@@ -944,22 +952,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )],
         );
         // The METHOD RESPONSE as the caller is answered it, body then headers — the last
-        // transformation point of the call, after which the log states how the execution
-        // ended and the status it completed with.
-        log.line(crate::service::invoke::stage_logs::traced_payload_line(
-            "Method response body after transformations",
-            &body,
-        ));
-        // The response headers as the line states a header map, through the one builder every
-        // header map of an execution log is stated by.
-        log.line(crate::service::invoke::stage_logs::traced_header_map_line(
-            crate::service::invoke::stage_logs::METHOD_RESPONSE_HEADERS_STEP,
-            &headers
-                .iter()
-                .map(|(name, values)| (name.clone(), values.join(", ")))
-                .collect::<Vec<(String, String)>>(),
-        ));
+        // transformation point of the call, stated only where the call CROSSED it: a call the
+        // api REFUSED reached no integration, so nothing was mapped into a method response
+        // and the log states what refused the call and then the status it completed with. A
+        // call that WAS performed states the two lines and how its execution ended.
         if let Some(completed) = completed {
+            log.line(crate::service::invoke::stage_logs::traced_payload_line(
+                "Method response body after transformations",
+                &body,
+            ));
+            // The response headers as the line states a header map, through the one builder
+            // every header map of an execution log is stated by.
+            log.line(crate::service::invoke::stage_logs::traced_header_map_line(
+                crate::service::invoke::stage_logs::METHOD_RESPONSE_HEADERS_STEP,
+                &headers
+                    .iter()
+                    .map(|(name, values)| (name.clone(), values.join(", ")))
+                    .collect::<Vec<(String, String)>>(),
+            ));
             log.line(completed);
         }
         log.line(format!("Method completed with status: {status}"));

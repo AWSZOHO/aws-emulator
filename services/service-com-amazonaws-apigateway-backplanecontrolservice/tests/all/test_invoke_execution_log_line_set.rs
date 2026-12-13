@@ -14,8 +14,9 @@
 //! > `{Name=value, Other=value}`, with the empty braces where the call carried none. The log
 //! > states no step naming the integration's type, and no value of a header a caller's
 //! > credential travels under. A call the method's own request validator REFUSED states that
-//! > validator's finding where the integration's steps would have been, and no completed
-//! > execution.
+//! > validator's finding where the integration's steps would have been, and then the status it
+//! > completed with: it crossed no transformation point after the finding, so the log states
+//! > neither a method response nor a completed execution.
 //!
 //! What the rows span: how many headers the simulated request carries (none, one, several, a
 //! repeated one carried in `multiValueHeaders`, and ones a credential travels under), the verb,
@@ -62,7 +63,8 @@ const WITHHELD: &str = "[TRUNCATED]";
 
 /// The steps a simulated invocation the method's REQUEST VALIDATOR refused states, in order:
 /// the validator's own finding stands where the integration's steps would have been, and the
-/// log reports no completed execution, because none was.
+/// log then states the status the method completed with — no method response was mapped and no
+/// execution was completed, so it states neither.
 const REFUSED_STEPS: &[&str] = &[
     "Starting execution for request: ",
     "HTTP Method: ",
@@ -71,8 +73,6 @@ const REFUSED_STEPS: &[&str] = &[
     "Method request headers: ",
     "Method request body before transformations: ",
     "", // the validator's finding, which the row itself states
-    "Method response body after transformations: ",
-    "Method response headers: ",
     "Method completed with status: ",
 ];
 
@@ -396,11 +396,21 @@ async fn a_simulated_invocation_the_validator_refuses_states_the_validators_find
             );
         }
         // A refused call completed no execution, so the log states none: the step a served
-        // invocation ends its account with is not there.
+        // invocation ends its account with is not there, and neither is the method response it
+        // never mapped.
         assert!(
             !log.contains("Successfully completed execution"),
             "case {case}: expected no completed execution in the log of a refused call, got \
              {log:?}"
         );
+        for step in [
+            "Method response body after transformations",
+            "Method response headers",
+        ] {
+            assert!(
+                !log.contains(step),
+                "case {case}: expected no {step:?} step in the log of a refused call, got {log:?}"
+            );
+        }
     }
 }
