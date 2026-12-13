@@ -1746,7 +1746,6 @@ fn resolve_element(
     // is refused for is stated outside the request envelope
     // ([`crate::state::refused_in_element`]).
     let satisfied = crate::state::write_condition_satisfied(
-        <TransactWriteItems<()> as smithy_server_runtime::Operation>::NAME,
         action.condition_expression(),
         None,
         None,

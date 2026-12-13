@@ -5,14 +5,13 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and both readers of that envelope decide WHEN there is no member at all on
-//! the same fact: the member is carried wherever the slot's key RETRIEVED an item — a get whose
-//! projection named no location of the item it FOUND carries it holding no pair — and only a key
-//! that retrieved no item is the object with no member there. One transaction
-//! answers every slot shape at once.
+//! the same fact: the member is carried wherever the slot's read came to a PAIR, so a get whose
+//! projection named no location of the item it FOUND is the object with no member there, exactly
+//! as a key that retrieved no item is. One transaction answers every slot shape at once.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
-//! `item_response_item_is_key_backed`); what is pinned HERE is the BODY a client parses —
+//! `item_response_item_is_pair_backed`); what is pinned HERE is the BODY a client parses —
 //! every slot of one answer, in request order, compared whole rather than member by member —
 //! over the slot shapes, their positions, and both readers.
 
@@ -86,10 +85,10 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot BOTH readers report for an item that was RETRIEVED and projected to no pair: the
-    // member present, holding the map the projection came to.
-    let unprojected_get = json!({"Item": {}});
-    let unprojected_statement = json!({"Item": {}});
+    // The slot BOTH readers report for a read that came to no pair: no member at all — an item
+    // that was retrieved and projected to no pair, and a key that holds no item, alike.
+    let unprojected_get = json!({});
+    let unprojected_statement = json!({});
     // The slot BOTH readers report for a key that holds no item: nothing was retrieved, so neither
     // carries the member.
     let no_item = json!({});

@@ -3,13 +3,12 @@
 //! How `DeleteItem` states a refusal about the legacy `Expected` map it guards the delete
 //! with, driven end to end.
 //!
-//! The rule under test: a refusal about one `Expected` entry is worded by the FAMILY the
-//! clause belongs to. Every clause about the COMPARISON an entry names — that it has operands
-//! at all, how many it takes and of which types — follows the MEMBER the request stated its
-//! condition through, so a write that carries the map states it inside the
-//! `<N> validation error(s) detected: ` envelope; a clause about the EXPECTATION the entry
-//! states (`Value` beside `Exists`) follows the OPERATION instead, and this delete — which
-//! carries the key its condition guards and no payload — states that one BARE.
+//! The rule under test: a refusal about one `Expected` entry is stated inside the
+//! `<N> validation error(s) detected: ` envelope on every write that carries the map as its
+//! own member — both families of clause, the COMPARISON an entry names (that it has operands
+//! at all, how many it takes and of which types) and the EXPECTATION it states (`Value`
+//! beside `Exists`) — because the envelope follows the MEMBER the request stated its
+//! condition through and not the payload the write carries beside it.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
@@ -18,8 +17,9 @@
 //! * every clause of each family, each keyed by its own attribute name, so a clause that
 //!   hard-codes one name or states the wrong form on one branch fails;
 //! * and the CONTROLS: the same operand list inside a READ's legacy filter is stated
-//!   WITHOUT the envelope (the member decides that family, not the operation), and an entry
-//!   this service can read states a condition that is evaluated rather than refused.
+//!   WITHOUT the envelope (the member decides it, and a read's filter is another member),
+//!   and an entry this service can read states a condition that is evaluated rather than
+//!   refused.
 //!
 //! Nothing here is written back: the addressed item is read after every row to show the
 //! refused delete removed nothing.
@@ -75,37 +75,32 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated in its own
-/// family's form — the expectation family bare, the comparison family inside the
-/// request-validation envelope.
+/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated inside the
+/// request-validation envelope, the expectation family and the comparison family alike.
 #[tokio::test]
-async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form() {
+async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope() {
     let router = seeded().await;
     let before = stored(&router).await;
 
-    // (case, the entry's attribute name, the entry, the clause it earns, whether this delete
-    // states that clause inside the envelope)
-    let rows: Vec<(&str, &str, Value, String, bool)> = vec![
+    // (case, the entry's attribute name, the entry, the clause it earns)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
             format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
-            false,
         ),
         (
             "a value beside an expectation of absence",
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
-            false,
         ),
         (
             "an entry stating neither member",
             "charlie",
             json!({}),
             format!("{INVALID}: Value must be provided when Exists is null for Attribute: charlie"),
-            false,
         ),
         (
             "an existence test beside a comparison",
@@ -115,7 +110,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: Exists and ComparisonOperator cannot be used together for \
                  Attribute: delta"
             ),
-            true,
         ),
         (
             "a value beside the operands of a comparison",
@@ -126,7 +120,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: Value and AttributeValueList cannot be used together for \
                  Attribute: echo"
             ),
-            true,
         ),
         (
             "a comparison with nothing to compare",
@@ -136,7 +129,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: Value or AttributeValueList must be used with ComparisonOperator: \
                  EQ for Attribute: foxtrot"
             ),
-            true,
         ),
         (
             "operands naming no comparison",
@@ -146,7 +138,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: AttributeValueList can only be used with a ComparisonOperator for \
                  Attribute: golf"
             ),
-            true,
         ),
         (
             "operands of two different types",
@@ -154,16 +145,11 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
             json!({"ComparisonOperator": "IN",
                    "AttributeValueList": [{"S": "beta"}, {"N": "3"}]}),
             format!("{INVALID}: AttributeValues inside AttributeValueList must be of same type"),
-            true,
         ),
     ];
 
-    for (case, attribute, entry, clause, enveloped) in rows {
-        let expected = if enveloped {
-            format!("{ENVELOPE}{clause}")
-        } else {
-            clause
-        };
+    for (case, attribute, entry, clause) in rows {
+        let expected = format!("{ENVELOPE}{clause}");
         let stated = crate::probe::refusal(
             &router,
             case,

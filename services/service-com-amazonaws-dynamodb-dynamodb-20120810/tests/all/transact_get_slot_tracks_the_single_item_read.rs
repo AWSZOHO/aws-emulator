@@ -6,14 +6,16 @@
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing else) is
-//! carried wherever the get's key RETRIEVED an item, holding the map that read projected — the map
-//! with nothing in it included — and is absent only where the key retrieved none:
+//! carried wherever the get came to a PAIR, holding the map that read projected, and is absent
+//! wherever it came to none:
 //! "If a requested item could not be retrieved, the corresponding ItemResponse object is Null, or
 //! if the requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`). So a slot answers exactly what `GetItem` reports in
-//! its own `Item` member for the same key and projection ("If there is no matching item,
-//! GetItem does not return any data and there will be no Item element in the response"), and that
-//! reader is the reference each slot is held to here.
+//! empty Map" (`TransactGetItems$Responses`) — both clauses being the slot with no member. So a
+//! slot answers the PAIRS `GetItem` reports in its own `Item` member for the same key and
+//! projection ("If there is no matching item, GetItem does not return any data and there will be
+//! no Item element in the response"), and that reader is the reference each slot is held to here —
+//! the one read the two differ on being an item whose projection came to nothing, which `GetItem`
+//! still reports a member for.
 //!
 //! The rows span what the rule generalises over: what the addressed key holds (an item, an item
 //! written and then deleted, a key never written), the FORM of the projection (none at all, a
@@ -286,10 +288,12 @@ async fn holds_an_item(router: &MultiServiceRouter, row: &Row) -> bool {
 }
 
 /// The `Item` member the SLOT carries for a single-item read that reported `reference`: the
-/// reference reader's own member, because a slot carries the member wherever its key retrieved an
-/// item and holds the map that read projected — the one with nothing in it included.
+/// reference reader's own member wherever that member holds a PAIR, and nothing at all wherever it
+/// came to none — the map with nothing in it is the one answer the two readers word differently.
 fn slot_member(reference: &Option<Value>) -> Option<Value> {
-    reference.clone()
+    reference
+        .clone()
+        .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
 }
 
 /// Assert the slot at `at` carries the member the rule calls for: present exactly where the read
@@ -326,7 +330,7 @@ async fn a_slot_reports_what_the_single_item_read_of_its_key_reports() {
         let reference = single_item_member(&router, &row).await;
         // The reference reader states what the read came to: a key that holds no item reports no
         // member at all, and a projection that named nothing of an item it found reports the map
-        // with nothing in it — which this envelope reports the same way.
+        // with nothing in it — which this envelope reports with no member at all.
         assert_eq!(
             reference.is_some(),
             held,

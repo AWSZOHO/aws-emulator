@@ -4,13 +4,14 @@
 //! to end over the wire.
 //!
 //! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to, and
-//! a PartiQL read transaction carries that member wherever its statement's key RESOLVED to an
-//! item (`smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else, so a present-and-empty map and an absent member are two different answers). So an item
-//! the projection named something of reports those pairs, an item whose projection named nothing
-//! of it reports the member PRESENT and empty, and only a key that held no item reports the slot
-//! with no member in it. A client asking "does this key hold an item" can therefore read the
-//! answer off a PROJECTING slot, which is what makes a read transaction an existence probe.
+//! a PartiQL read transaction carries that member wherever its statement came to a PAIR
+//! (`smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
+//! else, so the member's PRESENCE is the whole of what a slot says about what its read produced).
+//! So an item the projection named something of reports those pairs, while an item whose
+//! projection named nothing of it and a key that held no item both report the slot with no member
+//! in it. A client asking "does this key hold an item" therefore cannot read the answer off a
+//! slot whose projection may come to nothing — it has to ask for something the item carries, the
+//! whole item included, which is what makes a read transaction an existence probe.
 //! (`TransactGetItems` answers the same envelope on the same slot rule, so a transactional get is
 //! that same probe.)
 //!
@@ -142,10 +143,9 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
         .await;
         assert_eq!(
             answered,
-            json!([{"Item": carried}, {"Item": {}}, {}]),
-            "case {case:?}: expected the hit to carry its pairs, the item that projected \
-             nothing the present and empty member, and only the key that held nothing the slot \
-             with no member in it, got {answered}"
+            json!([{"Item": carried}, {}, {}]),
+            "case {case:?}: expected the hit to carry its pairs, and both the item that projected \
+             nothing and the key that held nothing the slot with no member in it, got {answered}"
         );
     }
 
@@ -162,12 +162,13 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
     .await;
     assert_eq!(
         answered,
-        json!([{}, {"Item": {}}, {"Item": {"attr": {"S": "v1"}}}]),
+        json!([{}, {}, {"Item": {"attr": {"S": "v1"}}}]),
         "the slots are answered in the order the statements were sent, got {answered}"
     );
 
-    // `SELECT *` over the same keys reports the whole item for the stored row: whichever read is
-    // asked, the sparse row and the key that holds nothing are told apart.
+    // `SELECT *` over the same keys reports the whole item for the stored row: THAT is the read
+    // an existence probe has to make, because it asks for pairs every stored item carries, so the
+    // sparse row and the key that holds nothing are told apart.
     let answered = responses(
         &router,
         vec![

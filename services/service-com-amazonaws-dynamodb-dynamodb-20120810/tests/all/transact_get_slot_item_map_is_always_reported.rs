@@ -3,17 +3,17 @@
 //! What a `TransactGetItems` slot hands a client that indexes `Responses` and then touches
 //! `Item`, driven end to end over the wire.
 //!
-//! RULE under test: an `ItemResponse` of a served `TransactGetItems` carries its one optional
-//! `Item` member (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing
-//! else) wherever that slot's key RETRIEVED an item, holding the map the get's projection came to
-//! — the map with nothing in it included, for a projection that named no location of the item it
-//! found — and is the object with no member at all only where the key retrieved no item ("If a
-//! requested item could not be retrieved, the corresponding
-//! ItemResponse object is Null, or if the requested item has no projected attributes, the
-//! corresponding ItemResponse object is an empty Map", `TransactGetItems$Responses`: the first
-//! half is the slot with no member, the second the member holding the empty map). So a client
-//! pairing `Responses` with its `TransactItems` reads a slot that retrieved an item from one that
-//! retrieved none.
+//! RULE under test: a served `TransactGetItems` reports one `ItemResponse` per get whatever that
+//! get came to, and that envelope carries its one optional `Item` member
+//! (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing else) wherever
+//! the get came to a PAIR, holding the map its projection came to — while a get that came to no
+//! pair is the object with no member at all, a key that retrieved no item and a projection that
+//! named no location of the item it found alike ("If a requested item could not be retrieved, the
+//! corresponding ItemResponse object is Null, or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`: both halves are the slot with no member). So a client pairing
+//! `Responses` with its `TransactItems` reads a slot that produced attributes from one that
+//! produced none.
 //!
 //! The rows span what the rule generalises over: what the addressed key holds (an item, an item
 //! written and then deleted, a key never written), the key SCHEMA it is addressed by (a partition
@@ -86,7 +86,7 @@ async fn seeded() -> MultiServiceRouter {
 
 /// One row: the table and key a get addresses, the projection it states (`None` for a get that
 /// states none), and the map its slot's `Item` member must hold — `None` where the slot must carry
-/// no member at all, which is a key that RETRIEVED no item.
+/// no member at all, which is a get that came to no PAIR.
 struct Row {
     case: &'static str,
     table: &'static str,
@@ -117,14 +117,14 @@ fn rows() -> Vec<Row> {
             table: SOLO,
             key: solo_key("present"),
             projection: Some("absent"),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a key holding an item, projected on a path into a map that holds nothing there",
             table: SOLO,
             key: solo_key("present"),
             projection: Some("doc.gap"),
-            reported: Some(json!({})),
+            reported: None,
         },
         Row {
             case: "a key that was never written",
@@ -202,7 +202,7 @@ fn assert_slot_reports(case: &str, responses: &Value, at: usize, expected: &Opti
     let Some(expected) = expected else {
         assert!(
             members.is_empty(),
-            "case {case:?}: slot {at} retrieved no item, so its ItemResponse \
+            "case {case:?}: slot {at} came to no pair, so its ItemResponse \
              carries no member, got {slot}"
         );
         return;

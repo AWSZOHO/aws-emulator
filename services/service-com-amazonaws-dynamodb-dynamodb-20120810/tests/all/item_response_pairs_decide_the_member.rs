@@ -5,13 +5,13 @@
 //!
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
-//! projected to — and the member is there wherever that slot's key RETRIEVED an item, the map with
-//! nothing in it included, and absent only for a key that retrieved none ("If a requested item
-//! could not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
-//! has no projected attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`). The two readers therefore AGREE on every outcome — the pairs, the
-//! row that matched and projected nothing, and the key that holds nothing — which is what this
-//! suite pins, so neither reader can drift onto a rule of its own.
+//! projected to — and the member is there wherever that slot's read came to a PAIR, and absent
+//! wherever it came to none ("If a requested item could not be retrieved, the corresponding
+//! ItemResponse object is Null, or if the requested item has no projected attributes, the
+//! corresponding ItemResponse object is an empty Map", `TransactGetItems$Responses`: both
+//! clauses are the object with no member in it). The two readers therefore AGREE on every
+//! outcome — the pairs, the row that matched and projected nothing, and the key that holds
+//! nothing — which is what this suite pins, so neither reader can drift onto a rule of its own.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
 //! over every reason a GET comes to no pair and every position such a get can take, and
@@ -97,8 +97,8 @@ async fn each_reader_reports_the_item_response_the_rule_calls_for() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{"Item": {}}]),
-            json!([{"Item": {}}]),
+            json!([{}]),
+            json!([{}]),
         ),
         (
             "a key the table holds no item for",

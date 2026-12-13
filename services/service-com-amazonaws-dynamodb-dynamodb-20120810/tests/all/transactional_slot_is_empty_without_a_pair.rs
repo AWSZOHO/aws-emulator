@@ -6,11 +6,11 @@
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
 //! projected to, and which reads leave it out is ONE rule for both readers of that envelope: it is
-//! left out only where the read RETRIEVED no item — a key that holds none, or a statement that
-//! matched no row — while an item that WAS retrieved and projected nothing of carries the member
-//! present and empty ("If a requested item could not be retrieved, the corresponding ItemResponse
-//! object is Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map", `TransactGetItems$Responses`).
+//! left out wherever the read came to no PAIR — a key that holds no item, a statement that matched
+//! no row, and an item that WAS retrieved whose projection named nothing of it alike ("If a
+//! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if the
+//! requested item has no projected attributes, the corresponding ItemResponse object is an empty
+//! Map", `TransactGetItems$Responses`: both clauses are the object with no member in it).
 //!
 //! The rows differ along what the rule generalises over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
@@ -64,23 +64,13 @@ struct Row {
     projection: &'static str,
     /// The aliases the projection is stated through, where it is stated through any.
     names: Option<Value>,
-    /// Whether the key this row addresses HOLDS an item, which is what decides the shape of its
-    /// slot: both readers of this envelope carry the member for a key that retrieved one and
-    /// leave it out for a key that retrieved none.
-    retrieved: bool,
 }
 
 impl Row {
-    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: the member present
-    /// and holding the map the projection came to — which is the empty one, since none of these
-    /// reads came to a pair — wherever the key retrieved an item, and no member at all where it
-    /// retrieved none.
+    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: no member at all,
+    /// because none of these reads came to a pair — whether its key held an item or not.
     fn envelope(&self) -> Value {
-        if self.retrieved {
-            json!({"Item": {}})
-        } else {
-            json!({})
-        }
+        json!({})
     }
 
     /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the same
@@ -98,56 +88,48 @@ fn rows() -> Vec<Row> {
             partition: "nothing",
             projection: "note",
             names: None,
-            retrieved: false,
         },
         Row {
             case: "a key that holds no item, projected on an attribute no item holds",
             partition: "nothing",
             projection: "absent",
             names: None,
-            retrieved: false,
         },
         Row {
             case: "an attribute the item does not hold",
             partition: "seed",
             projection: "absent",
             names: None,
-            retrieved: true,
         },
         Row {
             case: "that attribute behind an alias",
             partition: "seed",
             projection: "#a",
             names: Some(json!({"#a": "absent"})),
-            retrieved: true,
         },
         Row {
             case: "a path into a map that holds nothing there",
             partition: "seed",
             projection: "doc.gap",
             names: None,
-            retrieved: true,
         },
         Row {
             case: "a path past the end of a stored list",
             partition: "seed",
             projection: "parts[9]",
             names: None,
-            retrieved: true,
         },
         Row {
             case: "a path through a scalar, which holds no member",
             partition: "seed",
             projection: "note.gap",
             names: None,
-            retrieved: true,
         },
         Row {
             case: "several paths that all come to nothing",
             partition: "seed",
             projection: "absent, doc.gap, parts[9]",
             names: None,
-            retrieved: true,
         },
     ]
 }
@@ -203,15 +185,13 @@ async fn a_read_that_came_to_no_pair_reports_the_slot_its_outcome_calls_for() {
             row.case,
             row.envelope()
         );
-        // Whether the member is there is this reader's whole report of whether the read RETRIEVED
-        // an item, and what it holds is the map the projection came to — the empty one, none of
-        // these reads having come to a pair.
+        // Whether the member is there is this reader's whole report of whether the read came to a
+        // PAIR, so a read that came to none carries no member whatever its key held.
         assert_eq!(
             responses[0].get("Item").cloned(),
-            row.retrieved.then(|| json!({})),
-            "case {:?}: the Item member follows the key, which {} an item, got {responses}",
-            row.case,
-            if row.retrieved { "held" } else { "held no" }
+            None,
+            "case {:?}: a read that came to no pair carries no Item member, got {responses}",
+            row.case
         );
     }
 }
@@ -248,8 +228,8 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
 async fn the_partiql_read_transaction_reports_the_same_slot() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers the same reads the same way: the member present
-    // and empty where the statement RETRIEVED a row, and no member at all where it matched none.
+    // The other reader of this envelope answers the same reads the same way: no member at all
+    // wherever the statement came to no pair, whether it matched a row or none.
     for row in rows() {
         // The aliases a `Get` states are spelled into the statement, which names attributes
         // directly; the projection itself is the same one.

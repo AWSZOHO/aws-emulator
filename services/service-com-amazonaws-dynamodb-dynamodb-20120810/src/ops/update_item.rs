@@ -440,7 +440,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CONDITION's, so the caller is told about the member whose text decides whether
         // the write runs at all rather than about the change it was gating.
         crate::state::check_write_condition(
-            Self::NAME,
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),
@@ -535,7 +534,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The condition is read against the item as it stands BEFORE this write, which
         // is the only state it can speak about.
         let satisfied = crate::state::write_condition_satisfied(
-            Self::NAME,
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),

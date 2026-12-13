@@ -756,16 +756,25 @@ pub fn parse_trail_identifier(value: &str) -> Result<TrailIdentifier, Identifier
 /// `DescribeTrails` SELECTS the trails to report, so an entry that COULD name a trail
 /// and names none narrows the answer instead of failing the request; what it refuses is
 /// an entry it cannot read as a trail identifier at all. Which is why it reads an entry
-/// by a narrower rule than the operations that take ONE identifier: an entry written as
-/// an ARN is read as a trail ARN, exactly as they read it, while a bare name is held to
-/// the documented MINIMUM length and to nothing else.
+/// by a narrower rule than the operations that take ONE identifier: an entry that IS a
+/// CloudTrail resource ARN is read as a trail ARN, exactly as they read it, while
+/// anything else is read as a bare name and held to the documented MINIMUM length and to
+/// nothing else.
 ///
-/// That is what the recorded answers show: an entry shorter than the minimum is
-/// refused, while an entry past the documented MAXIMUM, and one the finer name rules
+/// Which values those two forms are is decided by whether the entry can be READ as a
+/// CloudTrail resource ARN at all ([`cloudtrail_arn_fields`]) — not by the `arn:` lead-in
+/// the operations that take ONE identifier branch on ([`parse_trail_identifier`]): a
+/// value that merely opens like an ARN and holds too few fields to be one (another
+/// service's ARN included) spells no CloudTrail resource, so this operation has nothing
+/// to read it as but a selector, and a selector that matches nothing narrows the answer.
+///
+/// That is what the recorded answers show: a CloudTrail ARN carrying no trail name at all
+/// is refused, and so is an entry shorter than the documented minimum, while an entry
+/// past the documented MAXIMUM, one that is no readable ARN, and one the finer name rules
 /// would reject (the edges, adjacent punctuation, the character set, IP-address form),
 /// are answered with a selection that omits them.
 pub fn trail_name_list_entry(value: &str) -> Result<TrailIdentifier, IdentifierRejection> {
-    if value.starts_with(::service_common::arn::ARN_PREFIX) {
+    if cloudtrail_arn_fields(value).is_some() {
         return parse_trail_arn(value);
     }
     let length = value.chars().count();

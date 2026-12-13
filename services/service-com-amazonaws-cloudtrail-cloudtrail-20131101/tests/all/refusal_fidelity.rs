@@ -27,9 +27,10 @@
 //! * an Insights-not-enabled refusal names the resource the call addressed plus the
 //!   documented tail;
 //! * `DescribeTrails` SELECTS: an entry that names no trail OF THE ACCOUNT narrows the
-//!   answer instead of failing the request — a name the finer name rules would reject
-//!   included — while an entry it cannot read at all (an ARN it cannot read, a name
-//!   shorter than the documented minimum) refuses the call;
+//!   answer instead of failing the request — a name the finer name rules would reject,
+//!   and a value that merely opens like an ARN without being a readable CloudTrail one,
+//!   included — while an entry it cannot read at all (a CloudTrail ARN carrying no trail
+//!   name, a name shorter than the documented minimum) refuses the call;
 //! * `PutEventConfiguration` judges the request's OWN parameters before it resolves
 //!   the resource they are for, so a call that states no configuration is refused on
 //!   the parameters whatever the registry holds, and a resource's absence is reported
@@ -787,10 +788,12 @@ async fn an_insights_not_enabled_refusal_names_the_resource_and_the_remedy() {
 }
 
 /// `DescribeTrails` SELECTS the trails to report: an entry that names no trail of the
-/// caller's account narrows the answer instead of failing the request, and so does a
-/// name the finer name rules would reject. An entry it cannot READ — an ARN it cannot
-/// read, or a name shorter than the documented minimum — refuses the whole call in the
-/// error its form belongs to. The rows differ in which kinds of entry the list mixes.
+/// caller's account narrows the answer instead of failing the request, and so do a name
+/// the finer name rules would reject and a value that opens like an ARN without being a
+/// readable CloudTrail resource ARN. An entry it cannot READ — a CloudTrail ARN it cannot
+/// read a trail out of, or a name shorter than the documented minimum — refuses the whole
+/// call in the error its form belongs to. The rows differ in which kinds of entry the
+/// list mixes.
 #[tokio::test]
 async fn describe_trails_omits_every_entry_that_names_no_trail() {
     let emulator = Emulator::new();
@@ -857,29 +860,25 @@ async fn describe_trails_omits_every_entry_that_names_no_trail() {
     }
 
     // An entry it cannot read refuses the call, in the error its own form belongs to:
-    // the ARN error for a value written as an ARN it cannot read, the trail-name error
-    // for a name shorter than the documented minimum — and it refuses the call whether
-    // it stands alone or beside entries that DO name a stored trail. The rows span the
-    // forms the rule generalises over: each ARN part, the resource types a CloudTrail
-    // ARN can name, and each length under the minimum.
+    // the ARN error for a value it reads AS a CloudTrail ARN and cannot read a trail out
+    // of, the trail-name error for a name shorter than the documented minimum — and it
+    // refuses the call whether it stands alone or beside entries that DO name a stored
+    // trail. The rows span the forms the rule generalises over: the resource types a
+    // CloudTrail ARN can name, and each length under the minimum.
     // (the entry, the error code it carries, the message)
     let min = TRAIL_NAME_MIN_LEN;
+    let colon_named = format!("arn:aws:cloudtrail:{HOME_REGION}:000000000000:trail:colon-named");
     let unreadable: Vec<(String, &str, String)> = vec![
-        (
-            "arn:aws:cloudtrail:bad".to_string(),
-            "CloudTrailARNInvalidException",
-            "The ARN arn:aws:cloudtrail:bad is invalid.".to_string(),
-        ),
-        (
-            "arn:aws:s3:::a-bucket".to_string(),
-            "CloudTrailARNInvalidException",
-            "The ARN arn:aws:s3:::a-bucket is invalid.".to_string(),
-        ),
         (
             // A trail ARN naming no trail at all: the recorded entry form.
             trail_arn(HOME_REGION, ""),
             "CloudTrailARNInvalidException",
             format!("The ARN {} is invalid.", trail_arn(HOME_REGION, "")),
+        ),
+        (
+            colon_named.clone(),
+            "CloudTrailARNInvalidException",
+            format!("The ARN {colon_named} is invalid."),
         ),
         (
             format!("arn:aws:cloudtrail:{HOME_REGION}:000000000000:eventdatastore/x"),
@@ -918,8 +917,12 @@ async fn describe_trails_omits_every_entry_that_names_no_trail() {
 
     // A name the FINER name rules would reject is not an entry the operation cannot
     // read: it names no trail of the account, so it narrows the selection like any
-    // other unmatched selector. The rows differ in which rule beyond the minimum length
-    // the name breaks — the documented maximum included.
+    // other unmatched selector. So is a value that merely OPENS like an ARN and is no
+    // readable CloudTrail resource ARN — too few fields to be an ARN at all, another
+    // service's ARN, a CloudTrail ARN leaving the Region or the account empty — which
+    // spells no CloudTrail resource and so can only be read as a selector. The rows
+    // differ in which rule beyond the minimum length the name breaks — the documented
+    // maximum included — and in which part of the ARN form is missing.
     for entry in [
         "my--namespace".to_string(),
         "192.168.5.4".to_string(),
@@ -927,6 +930,11 @@ async fn describe_trails_omits_every_entry_that_names_no_trail() {
         "-leading".to_string(),
         "trailing.".to_string(),
         "n".repeat(TRAIL_NAME_MAX_LEN + 1),
+        "arn:aws:cloudtrail:bad".to_string(),
+        "arn:aws:s3:::a-bucket".to_string(),
+        "arn:aws".to_string(),
+        "arn:aws:cloudtrail::000000000000:trail/described-one".to_string(),
+        format!("arn:aws:cloudtrail:{HOME_REGION}::trail/described-one"),
     ] {
         let list = vec!["described-one".to_string(), entry.clone()];
         let case = format!("DescribeTrails with {list:?}");

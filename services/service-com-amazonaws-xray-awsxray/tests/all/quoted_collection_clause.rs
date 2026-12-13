@@ -8,16 +8,21 @@
 //! COLLECTION the request submitted — a list as `[<element>, …]` and a map as
 //! `{<key>=<value>, …}` — beside the lowerCamel member path and the maximum the
 //! model declares. A collection has no scalar rendering, so those two forms are
-//! the whole of it: a list's elements and a map's entries alike are quoted in
-//! the order the request sent them.
+//! the whole of it. Which ORDER the entries are stated in differs by form: a
+//! LIST's elements are quoted in the order the request sent them, while a MAP is
+//! quoted in the order the hash table the validating layer holds it in is walked
+//! — ascending bucket over each key's own string hash, at the width the entry
+//! COUNT decides (`service_common::submitted_collections::hashed_entry_order`) —
+//! so a map's quoted order is a function of its KEYS and its size and not of the
+//! order the request wrote them in.
 //!
 //! The rows below differ along what that rule generalises over: the FORM of the
 //! collection (map, list), which operation and member carries it, how deep in
 //! the body the member sits, how many entries or elements it holds, how far past
 //! the bound it reaches, the text of the keys and values, and the ORDER they
 //! were written in — two rows carrying the SAME entries in two different
-//! document orders, so the quoted order is shown to come from the request rather
-//! than from a sort over the keys.
+//! document orders, so a map is shown to be quoted the same way in both while a
+//! list follows the document.
 //!
 //! The bodies are written as JSON TEXT rather than built as a document, because
 //! the order of a JSON object's members is exactly what these cases vary and a
@@ -64,13 +69,22 @@ fn submitted_object(entries: &[(&str, &str)]) -> String {
 }
 
 /// The map a request carried, as the clause about it quotes it: `{<key>=<value>,
-/// …}` over the entries in the order they were written.
-fn quoted_as_submitted(entries: &[(&str, &str)]) -> String {
-    let rendered: Vec<String> = entries
+/// …}` over the entries in the order the table holding them is walked, which is
+/// the tree's one derivation of that order
+/// (`service_common::submitted_collections::hashed_entry_order`) — pinned to a
+/// literal key order for one row below, so the derivation itself is asserted and
+/// not merely restated.
+fn quoted_as_stated(entries: &[(&str, &str)]) -> String {
+    let rendered: Vec<String> = stated_order(entries)
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
     format!("{{{}}}", rendered.join(", "))
+}
+
+/// The entries in the order a clause states them.
+fn stated_order<'e>(entries: &[(&'e str, &'e str)]) -> Vec<(&'e str, &'e str)> {
+    service_common::submitted_collections::hashed_entry_order(entries)
 }
 
 /// `n` attribute entries, each inside `AttributeKey` / `AttributeValue` @length
@@ -174,11 +188,7 @@ async fn a_map_over_its_length_maximum_is_refused_quoting_the_map() {
             (400, Some("ValidationException")),
             "case {case:?}: expected 400 ValidationException, got {refused:?}"
         );
-        let expected = too_long_clause(
-            &quoted_as_submitted(&written),
-            member_path,
-            MAX_ATTRIBUTES,
-        );
+        let expected = too_long_clause(&quoted_as_stated(&written), member_path, MAX_ATTRIBUTES);
         assert_eq!(
             said(&refused),
             expected,
@@ -187,12 +197,26 @@ async fn a_map_over_its_length_maximum_is_refused_quoting_the_map() {
         );
     }
 
-    // The two rows carrying the same entries in two document orders quote two
-    // different maps, so the order is the REQUEST's and not one over the keys.
-    assert_ne!(
-        quoted_as_submitted(&pairs(&six)),
-        quoted_as_submitted(&pairs(&six_reordered)),
-        "the two written orders must be quoted differently"
+    // The ANCHOR on the order a map is stated in, written out rather than derived:
+    // `key_<n>` keys differ in their last character alone, so each one's string hash
+    // differs by that digit, and the six of them land in a sixteen-bucket table in
+    // exactly this order.
+    let anchor: Vec<&str> = stated_order(&pairs(&six))
+        .iter()
+        .map(|(key, _)| *key)
+        .collect();
+    assert_eq!(
+        anchor,
+        vec!["key_3", "key_2", "key_1", "key_0", "key_5", "key_4"],
+        "case the stated order of six key_<n> entries: got {anchor:?}"
+    );
+
+    // The two rows carrying the same entries in two document orders quote ONE map,
+    // so the order is the table's and not the order the request wrote.
+    assert_eq!(
+        quoted_as_stated(&pairs(&six)),
+        quoted_as_stated(&pairs(&six_reordered)),
+        "the two written orders must be quoted alike"
     );
 }
 

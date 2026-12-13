@@ -378,7 +378,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every fact of the REQUEST the condition carries is settled before the table is
         // looked up ([`crate::state::check_write_condition`]).
         crate::state::check_write_condition(
-            Self::NAME,
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),
@@ -433,7 +432,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&key)
             .cloned();
         let satisfied = crate::state::write_condition_satisfied(
-            Self::NAME,
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),

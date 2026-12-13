@@ -465,7 +465,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // served however the store looks is refused as the malformed request it is
         // rather than reported as a missing table.
         crate::state::check_write_condition(
-            Self::NAME,
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),
@@ -544,7 +543,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&key)
             .cloned();
         let satisfied = crate::state::write_condition_satisfied(
-            Self::NAME,
             input.condition_expression.as_deref(),
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),

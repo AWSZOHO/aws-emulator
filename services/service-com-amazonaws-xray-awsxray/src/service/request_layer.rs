@@ -57,11 +57,11 @@
 //! paths and every requirement stay the framework's.
 //!
 //! A MAP is the one collection that walk cannot rebuild — it reaches the built
-//! input as an unordered map, so the order the request wrote its entries in is
-//! gone by then — and this layer has the REQUEST too, which still carries that
-//! order. So a clause about a map member is quoted from the body
-//! ([`quoting_submitted_maps`]), under the same bounds and in the order this
-//! service states one ([`in_this_services_entry_order`]).
+//! input as an unordered map, so the entries the request wrote are gone by then
+//! and the clause keeps a summary of their COUNT — and this layer has the REQUEST
+//! too, which still carries them. So a clause about a map member is quoted from
+//! the body ([`quoting_submitted_maps`]), under the same bounds and in the order
+//! this service states one ([`in_this_services_entry_order`]).
 //!
 //! A LIST whose elements are STRUCTURES is rebuilt from the built input like any
 //! other list, but the restoring walk above records only the request's
@@ -549,8 +549,8 @@ const TAG_MEMBERS: usize = 2;
 /// The shared restoring walk above quotes a LIST — its elements are recorded one
 /// step below the member, so the collection can be rebuilt from them — but a
 /// map's entries reach that walk as the built input's own unordered map, so the
-/// order a request wrote them in is not recoverable there and the clause keeps
-/// the `<n> entries` summary, which is not a value any caller sent. The ORDER is
+/// entries a request wrote are not recoverable there and the clause keeps
+/// the `<n> entries` summary, which is not a value any caller sent. They are
 /// still in the request, which this layer has, so the map is quoted from the body
 /// by `service_common`'s own restating pass
 /// ([`service_common::submitted_collections::quoting_submitted_maps`]) — the one
@@ -571,15 +571,19 @@ fn quoting_submitted_maps(violations: Vec<Violation>, req: &RtRequest) -> Vec<Vi
 }
 
 /// The entries of one map in the order THIS service states them in a clause: the
-/// order the request wrote them.
+/// order the hash table the validating layer in front of it holds that map in is
+/// walked ([`service_common::submitted_collections::in_hashed_entry_order`], the
+/// tree's one derivation of it) — ascending bucket over each key's own string
+/// hash, at the width the entry COUNT decides.
 ///
 /// Source: the refusals recorded for this service, which quote an attribute map
-/// in the order its entries were SENT. It is a fact about this service's own
-/// renderer, which is why it is stated here: a service states the order it
-/// quotes a map in ([`service_common::submitted_collections::MapEntryOrder`]),
-/// and everything else about the clause is shared.
+/// neither in the order its entries were sent nor sorted by key, but in exactly
+/// that table order. It is a fact about this service's own renderer, which is why
+/// it is stated here: a service states the order it quotes a map in
+/// ([`service_common::submitted_collections::MapEntryOrder`]), and everything
+/// else about the clause is shared.
 fn in_this_services_entry_order(entries: &[(String, String)]) -> Option<Vec<(&str, &str)>> {
-    service_common::submitted_collections::in_submitted_order(entries)
+    service_common::submitted_collections::in_hashed_entry_order(entries)
 }
 
 /// The refusal for the value the submitted body carries under `member`, when it

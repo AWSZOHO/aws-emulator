@@ -154,12 +154,7 @@ pub fn check_expected_condition_values(
 /// same two ways — the `ConditionExpression` language, or the legacy `Expected` map
 /// combined by `ConditionalOperator` — and they are incompatible with each other
 /// ("Use ConditionExpression instead"; a request may not use both).
-///
-/// `operation` is the operation being served, which decides only how a refusal about the
-/// EXPECTATION one `Expected` entry states is worded
-/// ([`envelopes_expectation_refusals`]).
 pub fn write_condition_satisfied(
-    operation: &str,
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
     conditional_operator: Option<&str>,
@@ -170,7 +165,6 @@ pub fn write_condition_satisfied(
     // check the handlers make before they look the table up, so one condition cannot be
     // judged by two different readings of its own members.
     check_write_condition(
-        operation,
         condition_expression,
         expected,
         conditional_operator,
@@ -181,7 +175,7 @@ pub fn write_condition_satisfied(
         (Some(expression), None) => {
             ParsedCondition::parse("ConditionExpression", expression, substitutions)?.evaluate(item)
         }
-        (None, Some(expected)) => expected_satisfied(operation, expected, conditional_operator, item),
+        (None, Some(expected)) => expected_satisfied(expected, conditional_operator, item),
         // A request stating its condition both ways was refused above, and one stating
         // it neither way asks for nothing to be checked.
         (Some(_), Some(_)) | (None, None) => Ok(true),
@@ -198,11 +192,7 @@ pub fn write_condition_satisfied(
 /// the store looks is refused as the malformed request it is, rather than reported as
 /// a missing table. [`write_condition_satisfied`] runs the same check, so the two
 /// readings of the same members cannot drift apart.
-///
-/// `operation` is the operation being served, for the reason
-/// [`write_condition_satisfied`] takes one.
 pub fn check_write_condition(
-    operation: &str,
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
     conditional_operator: Option<&str>,
@@ -236,7 +226,7 @@ pub fn check_write_condition(
             for (name, condition) in expected {
                 // Read against NO item: every refusal an entry earns is a fact of the
                 // entry, so the walk that evaluates one surfaces exactly those.
-                expected_entry_satisfied(operation, name, condition, None)?;
+                expected_entry_satisfied(name, condition, None)?;
             }
             Ok(())
         }
@@ -262,11 +252,7 @@ pub fn conditional_operator_any(conditional_operator: Option<&str>) -> Result<bo
 }
 
 /// Whether the legacy `Expected` map holds for the stored item.
-///
-/// `operation` is the operation being served, for the reason
-/// [`write_condition_satisfied`] takes one.
 pub(super) fn expected_satisfied(
-    operation: &str,
     expected: &HashMap<String, ExpectedAttributeValue>,
     conditional_operator: Option<&str>,
     item: Option<&Item>,
@@ -277,7 +263,7 @@ pub(super) fn expected_satisfied(
     let mut satisfied = !any;
     for (name, condition) in expected {
         let held = item.get(name);
-        let holds = expected_entry_satisfied(operation, name, condition, held)?;
+        let holds = expected_entry_satisfied(name, condition, held)?;
         if any {
             satisfied |= holds;
         } else {
@@ -287,49 +273,20 @@ pub(super) fn expected_satisfied(
     Ok(satisfied)
 }
 
-/// The operations whose refusal about the EXPECTATION one `Expected` entry states — the
-/// `Value`/`Exists` pair an entry expects an attribute to exist and to hold something
-/// through — carries the `<N> validation error(s) detected: ` envelope, sorted.
-///
-/// This ONE family of the legacy condition map is recorded both ways, so its envelope cannot
-/// be read off the member the condition arrived in the way every other refusal about that map
-/// is ([`envelopes_legacy_refusals`]): the writes that carry a PAYLOAD beside their condition
-/// state the clause inside the counting envelope, and the DELETE, which carries the key its
-/// condition guards and nothing else, states the clause bare. Nothing about the model
-/// distinguishes them — the same member, the same clause, a different envelope — so this table
-/// is the only place the difference is recorded, exactly as `crate::service` records the same
-/// kind of per-operation split for the members whose clause it words itself. An operation this
-/// table does not name states the clause bare, which is what a transactional element does with
-/// every refusal about its own members.
-///
-/// Every refusal about the COMPARISON an entry names keeps the member's own form on all three
-/// writes ([`envelopes_legacy_refusals`]).
-const ENVELOPED_EXPECTATION_OPERATIONS: [&str; 2] = ["PutItem", "UpdateItem"];
-
-/// Whether `operation` states such a refusal inside that envelope.
-fn envelopes_expectation_refusals(operation: &str) -> bool {
-    ENVELOPED_EXPECTATION_OPERATIONS
-        .binary_search(&operation)
-        .is_ok()
-}
-
 /// One entry of the legacy `Expected` map.
 ///
 /// "Value and Exists are incompatible with AttributeValueList and ComparisonOperator.
 /// Note that if you use both sets of parameters at once, DynamoDB will return a
 /// ValidationException"; with neither set, there is nothing to check.
 ///
-/// Every refusal about the COMPARISON an entry names — that it has operands at all, how
-/// many it takes and of which types — is stated inside the
-/// `<N> validation error(s) detected: ` envelope on every write that carries this map,
-/// because that envelope follows the MEMBER the request stated its condition through
-/// ([`envelopes_legacy_refusals`]). A refusal about the EXPECTATION the entry states —
-/// `Value` beside `Exists`, the two members an entry expects an attribute to exist and to
-/// hold something through — is the one family of this map whose envelope follows the
-/// OPERATION instead ([`envelopes_expectation_refusals`]). The sentences themselves are
-/// the same on every write.
+/// Every refusal about one entry of this map — the COMPARISON it names (that it has operands
+/// at all, how many it takes and of which types) and the EXPECTATION it states (`Value` beside
+/// `Exists`, the two members an entry expects an attribute to exist and to hold something
+/// through) alike — is stated inside the `<N> validation error(s) detected: ` envelope on every
+/// write that carries this map, because that envelope follows the MEMBER the request stated its
+/// condition through and not the operation that carried it
+/// ([`envelopes_legacy_refusals`]). The sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
-    operation: &str,
     name: &str,
     condition: &ExpectedAttributeValue,
     held: Option<&AttributeValue>,
@@ -391,13 +348,10 @@ pub(super) fn expected_entry_satisfied(
         check_legacy_operand_list(EXPECTED_MEMBER, operator, operands)?;
         return legacy_comparison_matches(EXPECTED_MEMBER, operator, held, operands);
     }
-    // What the entry EXPECTS, read off the two members an expectation is stated through.
-    // These are the refusals whose envelope follows the OPERATION rather than the member
-    // ([`envelopes_expectation_refusals`]); every other refusal about this map follows the
-    // member, as `shape_refusal` above states it.
-    let expectation_refusal = |clause: String| {
-        expression_refusal(envelopes_expectation_refusals(operation), clause)
-    };
+    // What the entry EXPECTS, read off the two members an expectation is stated through. These
+    // refusals follow the same member as every other refusal about this map, so they are stated
+    // in the same form ([`envelopes_legacy_refusals`]).
+    let expectation_refusal = shape_refusal;
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
         // — the attribute must be there AND match.

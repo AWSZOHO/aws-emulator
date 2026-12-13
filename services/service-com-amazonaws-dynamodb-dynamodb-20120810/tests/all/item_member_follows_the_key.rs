@@ -6,12 +6,13 @@
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
 //! projected to, and WHEN there is no member at all is ONE rule for both readers of that envelope:
-//! the member is carried wherever the slot's key RETRIEVED an item — the empty map included, for a
-//! projection that named no location of the item it found — and omitted only for a key that
-//! retrieved none. The single-item
-//! reader states what each read came TO in its own member ("If there is
-//! no matching item, GetItem does not return any data and there will be no Item element in the
-//! response"), so it is the reference the pairs in every slot are held to.
+//! the member is carried wherever the slot's read came to a PAIR, and omitted wherever it came to
+//! none — a projection that named no location of the item it found and a key that retrieved no
+//! item alike. The single-item reader states what each read came TO in its own member, which it
+//! carries for every item it FOUND ("If there is no matching item, GetItem does not return any
+//! data and there will be no Item element in the response"), so it is the reference the pairs in
+//! every slot are held to — and the one read that tells the two rules apart is an item whose
+//! projection came to nothing.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that
@@ -68,16 +69,19 @@ struct Row {
 
 impl Row {
     /// The `Item` member a slot of `TransactGetItems` must report for this row: the map the read
-    /// projected to wherever the key RETRIEVED an item — the empty map included — and nothing at
-    /// all for a key that retrieved none, which is the single-item reader's own member unchanged.
+    /// projected to wherever that read came to a PAIR, and nothing at all wherever it came to
+    /// none — which is the single-item reader's own member with the empty map taken out, the one
+    /// outcome the two readers answer differently.
     fn in_envelope(&self) -> Option<Value> {
-        self.reported.clone()
+        self.reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
     }
 
     /// The `Item` member a slot of the PartiQL READ TRANSACTION must report for this row: the same
     /// member, both readers of this envelope deciding it on the same fact.
     fn in_selected_envelope(&self) -> Option<Value> {
-        self.reported.clone()
+        self.in_envelope()
     }
 }
 
@@ -195,8 +199,8 @@ async fn every_slot_reports_the_member_its_own_read_decides() {
             "case {:?} (TransactGetItems): expected Item {in_envelope:?}, got {responses}",
             row.case,
         );
-        // The envelope carries that one member and nothing else wherever the key retrieved an
-        // item, and no member at all wherever it retrieved none.
+        // The envelope carries that one member and nothing else wherever the read came to a
+        // pair, and no member at all wherever it came to none.
         assert_eq!(
             responses[0].as_object().map(serde_json::Map::len),
             Some(usize::from(in_envelope.is_some())),
@@ -265,9 +269,9 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
 async fn the_partiql_read_transaction_reports_the_same_slot_rule() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on the same slot rule: a statement whose key
-    // RETRIEVED a row carries the member it projected to, the empty map included, and only a key
-    // that held no item carries no member at all.
+    // The other reader of this envelope answers on the same slot rule: a statement that selected
+    // a PAIR carries the member it projected to, and one that selected none — a row it matched
+    // whose projection named nothing of it, or a key that held no item — carries no member at all.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(

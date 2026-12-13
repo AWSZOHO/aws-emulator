@@ -9,13 +9,11 @@
 //! once, DynamoDB will return a ValidationException"), and an entry whose members cannot be
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
-//! attribute whose entry carried it — the one part taken from the request. WHERE that clause is
-//! stated follows the FAMILY it belongs to: a clause about the COMPARISON an entry names is
+//! attribute whose entry carried it — the one part taken from the request. That clause is
 //! stated inside the `<N> validation error(s) detected: ` envelope on every write that carries
-//! the map, because that envelope follows the MEMBER the condition arrived in, while a clause
-//! about the EXPECTATION the entry states (`Value` beside `Exists`) follows the OPERATION — the
-//! two writes that carry a PAYLOAD beside the condition state it inside the envelope and the
-//! DELETE states it bare.
+//! the map, because the envelope follows the MEMBER the condition arrived in — both families
+//! of clause alike, the COMPARISON an entry names and the EXPECTATION it states (`Value`
+//! beside `Exists`), and whether or not the write hands over a PAYLOAD beside its condition.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -113,25 +111,11 @@ impl Write {
         request["Expected"] = expected;
         request
     }
-
-    /// The whole message this write answers a clause of `family` with: inside the
-    /// request-validation envelope, except for the EXPECTATION family on the delete, which
-    /// states its clause bare.
-    fn message(self, family: Family, clause: &str) -> String {
-        let enveloped = match family {
-            Family::Comparison => true,
-            Family::Expectation => self != Self::Delete,
-        };
-        if enveloped {
-            format!("{ENVELOPE}{clause}")
-        } else {
-            clause.to_string()
-        }
-    }
 }
 
-/// Which part of an `Expected` entry a clause is about, which is what decides the form it is
-/// stated in.
+/// Which part of an `Expected` entry a clause is about, kept as a column of the table below so
+/// each row states which of the two families it exercises — both of which are stated in the one
+/// form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
     /// The members an expectation is stated through: `Value` beside `Exists`.
@@ -140,10 +124,10 @@ enum Family {
     Comparison,
 }
 
-/// RULE: every clause of the `Expected`-entry shape family is stated in the form its own
-/// family calls for — the comparison family inside the request-validation envelope on all
-/// three writes, the expectation family inside it on the two writes that carry a payload and
-/// bare on the delete — with the attribute the entry was keyed by as the one variable part.
+/// RULE: every clause of the `Expected`-entry shape family is stated inside the
+/// request-validation envelope on all three writes — the comparison family and the
+/// expectation family alike — with the attribute the entry was keyed by as the one variable
+/// part.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_same_way_on_every_write() {
     let router = seeded().await;
@@ -219,8 +203,8 @@ async fn an_expected_entrys_shape_clause_is_stated_the_same_way_on_every_write()
 
     for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
-            let case = format!("{case} on {}", write.operation());
-            let expected = write.message(family, &clause);
+            let case = format!("{case} ({family:?}) on {}", write.operation());
+            let expected = format!("{ENVELOPE}{clause}");
             let stated = crate::probe::refusal(
                 &router,
                 &case,

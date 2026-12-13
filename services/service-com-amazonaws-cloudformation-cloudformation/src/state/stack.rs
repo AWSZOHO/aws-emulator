@@ -2578,9 +2578,21 @@ impl StoredStack {
         // ...and so does the rollback the operation would have owed had it failed. A
         // rollback that is COMPLETING is one the owning services carried out, so nothing is
         // left unreverted either.
-        self.rollback_plan = None;
-        self.unreverted_rollback = None;
+        //
+        // An operation settling into a FAILED status is the other case, and it keeps both: a
+        // rollback that could not be carried through is what `ContinueUpdateRollback` resumes
+        // — "continues rolling back a stack from UPDATE_ROLLBACK_FAILED to
+        // UPDATE_ROLLBACK_COMPLETE state" — and the only record of what the failed update left
+        // in the owning services is the plan it is resumed FROM
+        // ([`Self::continue_update_rollback`] reads it): without it the resumption has nothing
+        // to put back and, worse, nothing to take away, so the resources only the failed
+        // update declared would be left on the stack for good. The same holds for a failure a
+        // caller asked to KEEP (`DisableRollback`), whose plan is what `RollbackStack` reads.
         let pending = self.pending.take().expect("checked just above");
+        if !pending.status.ends_with(FAILED_SUFFIX) {
+            self.rollback_plan = None;
+            self.unreverted_rollback = None;
+        }
         let completing_deletion = pending.status == status::DELETE_COMPLETE;
         let deployed = self.pending_deployment.take();
         // An UPDATE that is completing, and a ROLLBACK of one, go through the phase that
@@ -2859,6 +2871,13 @@ impl StoredStack {
         // ([`Self::hold_rollback_plan`]); whatever the operation before it held belongs to
         // nothing.
         self.rollback_plan = None;
+        // ...and so does the plan an earlier rollback was left UNREVERTED with: it is kept
+        // past a failed settle for the one call that resumes that rollback
+        // ([`Self::continue_update_rollback`], which does not open a transition), so a
+        // DIFFERENT operation starting on the stack is what retires it — nothing is resuming
+        // it any more, and a record left standing would be read as rollback work still in
+        // flight ([`super::stack_set_instance_outcomes`]).
+        self.unreverted_rollback = None;
         // ...and so does a failure held for an operation that is over: this one has not
         // failed ([`Self::hold_failed_deployment`]).
         self.held_failure = None;
@@ -4589,12 +4608,46 @@ impl StoredStack {
     /// specify only resources that are in the UPDATE_FAILED state because a rollback failed".
     /// Only the transitions that ENDED are applied, through the one writer of a resource's
     /// current status ([`Self::record_resource_statuses`]).
+    ///
+    /// A resource the rollback REMOVED is one the stack stops recording altogether: the
+    /// rollback puts back the configuration in force before the failed update, and a resource
+    /// only that update's template declared is not part of it — "CloudFormation is cleaning up
+    /// the resources after the rollback" is where it goes away, and a client reading the
+    /// rolled-back stack back sees the shape it had before the update. That is the same record
+    /// set a deployment whose own completion installs its resources leaves
+    /// ([`resource_records::installed_resources`], which keeps only what the deployment
+    /// recorded); a rollback reaching the owning services directly has no such installation to
+    /// go through, so the removal is applied here. The resource's own `DELETE_IN_PROGRESS` and
+    /// `DELETE_COMPLETE` events stay in the stack's stream, which is where that removal is
+    /// reported.
+    ///
+    /// Which record a disposal removes is decided by the PHYSICAL resource it names: a rollback
+    /// that took down the resource the record itself stands for leaves nothing of it, while one
+    /// that took down ANOTHER physical resource of the same logical id disposed of one half of a
+    /// REPLACEMENT — the stack still records that logical resource, under the identity the
+    /// rollback put back — so its record stays exactly where the statuses above left it.
     pub fn record_rollback_resource_statuses(
         &mut self,
         transitions: &[provisioning::ResourceTransition],
         at: SystemTime,
     ) {
         self.record_resource_statuses(transitions, at);
+        let removed: Vec<(&str, &str)> = transitions
+            .iter()
+            .filter(|transition| transition.status == resource_status::DELETE_COMPLETE)
+            .filter_map(|transition| {
+                transition
+                    .physical_resource_id
+                    .as_deref()
+                    .map(|physical| (transition.logical_id.as_str(), physical))
+            })
+            .collect();
+        self.resources.retain(|deployed| {
+            !removed.iter().any(|(logical_id, physical)| {
+                deployed.resource.logical_id == *logical_id
+                    && deployed.resource.physical_resource_id == *physical
+            })
+        });
     }
 
     /// Leave each of the stack's resource records in the status a deployment that FAILED

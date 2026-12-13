@@ -203,14 +203,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ARN's Region): "a list of trail names, trail ARNs, or both, of the
             // trails to describe". An entry that names no trail OF THE ACCOUNT
             // contributes nothing and refuses nothing — this operation SELECTS, so an
-            // unmatched selector narrows the answer rather than failing it. An entry it
-            // cannot read as a trail identifier at all is a different thing: not a
-            // selector the service could not match but a value it could not read, which
-            // is what the two errors this operation models are for
-            // (`CloudTrailARNInvalidException` for an ARN it cannot read,
-            // `InvalidTrailNameException` for a name it cannot), so the whole request is
-            // refused. Which values those are is this operation's own, narrower rule for
-            // an entry (`crate::state::trail_name_list_entry`). Reporting then runs over
+            // unmatched selector narrows the answer rather than failing it — a value that
+            // merely opens like an ARN without being a readable CloudTrail resource ARN
+            // included, since it spells no CloudTrail resource for the service to read.
+            // An entry it cannot read as a trail identifier at all is a different thing:
+            // not a selector the service could not match but a value it could not read,
+            // which is what the two errors this operation models are for
+            // (`CloudTrailARNInvalidException` for a CloudTrail ARN it cannot read a
+            // trail out of, `InvalidTrailNameException` for a name it cannot read), so
+            // the whole request is refused. Which values those are is this operation's
+            // own, narrower rule for an entry
+            // (`crate::state::trail_name_list_entry`). Reporting then runs over
             // the registry so the answer stays name-sorted and carries each trail once
             // however often the request names it.
             let mut wanted = ::std::collections::BTreeSet::new();
