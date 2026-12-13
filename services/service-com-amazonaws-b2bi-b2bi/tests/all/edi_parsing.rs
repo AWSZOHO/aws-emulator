@@ -142,12 +142,12 @@ fn message(body: &Value) -> String {
 }
 
 /// One row: the case, the object key, its content, and — for content that parses — a
-/// transaction-BODY value `TestParsing` must carry through and that
-/// `CreateStarterMappingTemplate` must carry NOWHERE (the body of a template is the
-/// requested transaction set's table, the bare placeholder at every position), and the
-/// ENVELOPE value `CreateStarterMappingTemplate` must fill its template's envelope with;
-/// `None` for the row as a whole when the content is not an interchange at all.
-type ReaderCase<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, &'a str)>);
+/// transaction-BODY value `TestParsing` must carry through, the ENVELOPE value
+/// `CreateStarterMappingTemplate` must fill its template's envelope with, and whether the
+/// REQUESTED transaction set's table (an 850 purchase order here) names the segment that body
+/// value sits in, in which case the template must carry that value behind its placeholder
+/// token; `None` for the row as a whole when the content is not an interchange at all.
+type ReaderCase<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, &'a str, bool)>);
 
 /// RULE: a file that is an X12 interchange is parsed by every operation that reads one,
 /// and its values reach each operation's own answer — `TestParsing` carries the
@@ -163,19 +163,21 @@ async fn one_reader_answers_for_every_operation_that_reads_an_edi_document() {
             "an X12 850 with the classic delimiters",
             "shared/850.edi",
             X12_850,
-            Some(("PO12345", "000000001")),
+            Some(("PO12345", "000000001", true)),
         ),
         (
             "an X12 810 at release 005010 with pipe delimiters and newline terminators",
             "shared/810-pipe.edi",
             X12_810_PIPE,
-            Some(("INV-9", "000000002")),
+            // The invoice's beginning segment belongs to no table an 850 request names, so
+            // no position of the template is derived from its value.
+            Some(("INV-9", "000000002", false)),
         ),
         (
             "two transaction sets in one functional group",
             "shared/850-two.edi",
             X12_850_TWO_TRANSACTIONS,
-            Some(("PO-ONE", "000000003")),
+            Some(("PO-ONE", "000000003", true)),
         ),
         ("content that is not EDI", "shared/not-edi.txt", NOT_EDI, None),
         (
@@ -202,7 +204,7 @@ async fn one_reader_answers_for_every_operation_that_reads_an_edi_document() {
             call(&router, "CreateStarterMappingTemplate", starter_template_request(key)).await;
 
         match parsed_values {
-            Some((value, control_number)) => {
+            Some((value, control_number, requested_table_names_it)) => {
                 assert_eq!(
                     parse_status, 200,
                     "case {case:?}: TestParsing must parse the file, got {parse_status} \
@@ -227,19 +229,17 @@ async fn one_reader_answers_for_every_operation_that_reads_an_edi_document() {
                     "case {case:?}: the template's envelope must carry the sample's \
                      {control_number:?}, got {mapping}"
                 );
-                // Its transaction-set values do NOT: the sample fills the template's
-                // envelope alone, and the body it offers is the requested transaction set's
-                // own table, the bare placeholder at every element position — which is what
-                // the caller replaces with its own expression.
-                assert!(
-                    !mapping.contains(value),
-                    "case {case:?}: the sample's body value {value:?} is the caller's own to \
-                     supply, so no part of the template carries it, got {mapping}"
-                );
-                assert!(
-                    !mapping.contains("PLACEHOLDER: "),
-                    "case {case:?}: a body element is the bare placeholder, never one \
-                     decorated with a sample value, got {mapping}"
+                // Its transaction-set values reach the template behind the placeholder
+                // token, at the element position the sample filled — but only where the
+                // REQUESTED transaction set's table names that segment at all.
+                let derived = format!("PLACEHOLDER: {value}");
+                assert_eq!(
+                    mapping.contains(&derived),
+                    requested_table_names_it,
+                    "case {case:?}: the requested table {} the segment {value:?} sits in, so \
+                     the template must {} {derived:?}, got {mapping}",
+                    if requested_table_names_it { "names" } else { "does not name" },
+                    if requested_table_names_it { "carry" } else { "not carry" }
                 );
             }
             None => {

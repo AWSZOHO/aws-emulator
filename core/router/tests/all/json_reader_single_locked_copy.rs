@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Retired suite, intentionally empty.
+//! Relocated suite, intentionally empty.
 //!
-//! The rule it stated — one locked copy of the JSON reader every service parses a caller's
-//! document with, at or past the release that fixes both advisories against its borrowed-window
-//! handover — is stated for the whole set of pinned components, this one among them, by
-//! `pinned_locked_component_releases`, which carries its crate and its floor as one row of its
-//! table. The shared lock reader stays in `workspace_lockfile_covers_every_manifest`.
+//! It read the committed `Cargo.lock` as TEXT, asserting that the JSON reader every service
+//! parses a caller's document with is locked as ONE copy, at or past the release that carries
+//! both fixes to its borrowed-window handover. The lock entry is the only place that floor can
+//! be stated: the one declaration of the crate is the root manifest's bare caret on major 1,
+//! which a fix may not edit.
 //!
-//! The file is left without items because this crate's one integration-test target links every
-//! service crate, and its compiled code has to stay inside the link budget: five suites stating
-//! this one rule a component at a time also re-tested the same shared readers with a synthetic
-//! table each.
+//! It started no router and called no service, so it needed none of the service crates this
+//! crate's one integration-test target links, whose compiled code has to stay inside the link
+//! budget. That crate is a row of the pinned-component table of
+//! `services/smithy-model-embed/tests/all/workspace_locked_component_pins.rs`, carrying the
+//! same floor, in a crate whose test target links that crate alone.

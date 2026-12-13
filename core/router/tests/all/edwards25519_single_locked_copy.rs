@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Retired suite, intentionally empty.
+//! Relocated suite, intentionally empty.
 //!
-//! The rule it stated — one locked copy of the Edwards25519 curve implementation and of the
-//! signature crate above it, each at or past the release this workspace pins, and every service
-//! manifest declaring the signature crate requiring that release — is stated for the whole set
-//! of pinned components, this one among them, by `pinned_locked_component_releases`, which
-//! carries its crates, its floors and the release it refuses as one row of its table. The
-//! shared lock and manifest readers stay in `workspace_lockfile_covers_every_manifest`, and
-//! that one suite drives them over synthetic locks and manifests, so they are still known to
-//! REPORT the states they are there to catch rather than only to pass on the tree as it stands.
+//! It read the committed `Cargo.lock` and the committed manifests as TEXT, asserting that
+//! the Ed25519 signature crate and the curve arithmetic under it are locked as ONE copy at
+//! or past the release this workspace pins — the curve release that fixes the incorrect
+//! scalar multiplication and the lowest signature release that resolves it — and that no
+//! service manifest states a requirement admitting an earlier one. It started no router and
+//! called no service, so it needed none of the service crates this crate's one
+//! integration-test target links, whose compiled code has to stay inside the link budget.
 //!
-//! The file is left without items because this crate's one integration-test target links every
-//! service crate, and its compiled code has to stay inside the link budget: five suites stating
-//! this one rule a component at a time also re-tested the same shared readers with a synthetic
-//! table each.
+//! Both crates, and those two releases, are rows of the pinned-component table of
+//! `services/smithy-model-embed/tests/all/workspace_locked_component_pins.rs`, in a crate
+//! whose test target links that crate alone; the suite there reads the same two committed
+//! files and reports the same states — a second locked copy, a copy outside the bound, and a
+//! service manifest requirement that would admit a release pinned away from.

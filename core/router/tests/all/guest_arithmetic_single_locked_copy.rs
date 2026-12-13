@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! No check of its own: the single-locked-copy rule for the Python guest's
-//! arbitrary-precision arithmetic is pinned by
-//! `python_guest_arithmetic_single_locked_copy` (one copy of each crate, below the release
-//! line this toolchain cannot build, and no manifest requirement admitting one of those
-//! releases) and by `python_guest_integer_arithmetic_single_locked_copy` (one copy at the
-//! release the substrate's exact pin names), both stated through the shared readers of
-//! `workspace_lockfile_covers_every_manifest`.
+//! Relocated suite, intentionally empty.
 //!
-//! This file is kept as that pointer rather than as a third reading of the same rule: those
-//! readers are the ONE reading of "how many copies, at which release" in this target, and a
-//! second copy of the rule beside them is free to drift from it — which is how a weaker
-//! guard, passing on a lock the build cannot compile, would get written. A row this
-//! workspace still needs belongs in one of the two suites above.
+//! It pointed at the two suites that pinned the single-locked-copy rule for the Python
+//! guest's arbitrary-precision arithmetic through the shared lock and manifest readers.
+//! Those readers and the rules they stated — every declared dependency carried by the
+//! committed lock, and ONE locked copy of each component the workspace pins deliberately, at
+//! or past the release its manifests require — are now read over the same two files in
+//! `services/smithy-model-embed/tests/all/workspace_locked_component_pins.rs`, in a crate
+//! whose test target links that crate alone rather than every service crate of the
+//! workspace, whose compiled code has to stay inside the link budget.

@@ -628,10 +628,18 @@ async fn a_generated_template_has_the_shape_of_the_parsed_document() {
 }
 
 /// One row of the sample table: the case, the sample's sender (ISA06), its interchange
-/// control number (ISA13), its body segments, and the distinctive values those segments hold
-/// — none of which reaches a template generated for it, because a template's body is the
-/// REQUESTED transaction set's own table rather than the sample's data.
-type SampleCase<'a> = (&'a str, &'a str, &'a str, Vec<&'a str>, Vec<&'a str>);
+/// control number (ISA13), its body segments, the (element position, sampled value) pairs a
+/// template derived from it carries the placeholder token with that value behind, and the
+/// values of the sample that reach no part of the template — a value past the ONE occurrence
+/// of the detail loop a template names.
+type SampleCase<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    Vec<&'a str>,
+    Vec<(&'a str, &'a str)>,
+    Vec<&'a str>,
+);
 
 /// Every element value the transaction's `segments` carry, keyed by the element position it
 /// sits at, in document order — the occurrences of a grouped segment included.
@@ -655,11 +663,12 @@ fn element_values(segments: &[Value]) -> Vec<(String, String)> {
     found
 }
 
-/// RULE: a starter mapping template generated for `outputSampleLocation` takes its X12
-/// ENVELOPE's element values from that sample — so a caller's mapping writes the envelope its
-/// own documents really have — while its transaction body stays the REQUESTED transaction
-/// set's own segment table, in the grouping the reader groups that table under, every element
-/// of it the bare placeholder token and no value of the sample's own body beside it.
+/// RULE: a starter mapping template generated for `outputSampleLocation` is DERIVED from that
+/// sample — its X12 ENVELOPE element values are the sample's own, so a caller's mapping writes
+/// the envelope its documents really have, and an element position of the REQUESTED
+/// transaction set's table that the sample filled carries the placeholder token with the
+/// sampled value behind it, while the table's other positions keep the bare token — and the
+/// template's keying and grouping stay the ones the reader groups that table under.
 ///
 /// The rows differ along the sample's envelope values, how many line items it holds and
 /// which business elements it fills.
@@ -673,7 +682,14 @@ async fn a_template_generated_for_a_sample_describes_that_sample() {
             "SENDER",
             "000000001",
             vec!["BEG*00*SA*PO123456**20240101", "PO1*1*10*EA*9.99**VP*WIDGET-A"],
-            vec!["PO123456", "WIDGET-A", "9.99"],
+            vec![
+                ("BEG_01", "00"),
+                ("BEG_03", "PO123456"),
+                ("BEG_05", "20240101"),
+                ("PO1_04", "9.99"),
+                ("PO1_07", "WIDGET-A"),
+            ],
+            vec![],
         ),
         (
             "another sender, another control number, two line items",
@@ -684,11 +700,18 @@ async fn a_template_generated_for_a_sample_describes_that_sample() {
                 "PO1*1*1*CA*1.50**VP*BOLT-M6*VN*SUP-77",
                 "PO1*2*2*CA*2.50**VP*NUT-M6*VN*SUP-78",
             ],
-            vec!["PO-RUSH-9", "BOLT-M6", "NUT-M6", "SUP-77", "SUP-78"],
+            vec![
+                ("BEG_03", "PO-RUSH-9"),
+                ("PO1_07", "BOLT-M6"),
+                ("PO1_09", "SUP-77"),
+            ],
+            // A template names ONE occurrence of the loop, so the second line item's values
+            // reach no part of it.
+            vec!["NUT-M6", "SUP-78"],
         ),
     ];
 
-    for (case, sender, control, body, sampled_values) in cases {
+    for (case, sender, control, body, derived_values, unreached) in cases {
         let key = format!("canonical/sample-{control}.edi");
         let sample = interchange("850", sender, control, &body);
         given_object(&router, &key, &sample).await;
@@ -709,53 +732,88 @@ async fn a_template_generated_for_a_sample_describes_that_sample() {
             "case {case:?}: ISA13 must carry the sample's control number, got {reported}"
         );
 
-        // …while the body is the one the SAME request with no sample is answered with, every
-        // element of it the bare placeholder.
+        // …while the body offers the element positions the SAME request with no sample
+        // offers, each one the placeholder token, with the sample's value behind it where the
+        // sample filled that position.
         let plain_text = template_text(&router, case, "JSONATA", "VERSION_4010", None).await;
         let plain: Value = serde_json::from_str(&plain_text).unwrap_or_else(|failure| {
             panic!("case {case:?}: a JSONATA template is a JSON document: {failure}")
         });
         let transaction = &reported["functional_groups"][0]["transactions"][0];
-        assert_eq!(
-            transaction["segments"],
-            plain["interchanges"][0]["functional_groups"][0]["transactions"][0]["segments"],
-            "case {case:?}: a sample fills the envelope alone, so the body stays the \
-             requested table's, got {transaction}"
-        );
         let segments = transaction["segments"]
             .as_array()
             .cloned()
             .unwrap_or_else(|| panic!("case {case:?}: expected the transaction's segments"));
         let elements = element_values(&segments);
+        let plain_segments = plain["interchanges"][0]["functional_groups"][0]["transactions"][0]
+            ["segments"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the plain transaction's segments"));
+        let positions = |elements: &[(String, String)]| -> Vec<String> {
+            elements.iter().map(|(member, _)| member.clone()).collect()
+        };
+        assert_eq!(
+            positions(&elements),
+            positions(&element_values(&plain_segments)),
+            "case {case:?}: a sample derives the body's values, so its element positions and \
+             their grouping stay the requested table's, got {segments:?}"
+        );
         assert!(
             !elements.is_empty(),
             "case {case:?}: the transaction must carry a body, got {segments:?}"
         );
+        let derived_token = format!("{PLACEHOLDER}: ");
         for (position, value) in &elements {
-            assert_eq!(
-                value.as_str(),
-                PLACEHOLDER,
-                "case {case:?}: {position} must be the bare placeholder, got {value:?} in \
+            assert!(
+                value == PLACEHOLDER || value.starts_with(&derived_token),
+                "case {case:?}: {position} must carry the placeholder token, got {value:?} in \
                  {segments:?}"
             );
         }
+        for (position, value) in &derived_values {
+            let expected = format!("{derived_token}{value}");
+            let actual = elements
+                .iter()
+                .find(|(member, _)| member == position)
+                .map(|(_, carried)| carried.clone());
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: the sample fills {position}, so the template must carry \
+                 {expected:?} there, got {actual:?} in {segments:?}"
+            );
+        }
         // The positions the standard defines for the transaction set are all offered — the
-        // ones the sample fills and the ones it leaves empty or holds no segment for alike.
+        // ones the sample fills and the ones it leaves empty or holds no segment for alike,
+        // the latter bare.
         for position in ["BEG_01", "BEG_03", "BEG_04", "BEG_12", "CUR_01", "PO1_07"] {
             assert!(
                 elements.iter().any(|(member, _)| member == position),
                 "case {case:?}: the body must ask for {position}, got {segments:?}"
             );
         }
+        for position in ["BEG_04", "BEG_12", "CUR_01", "CTT_07"] {
+            let actual = elements
+                .iter()
+                .find(|(member, _)| member == position)
+                .map(|(_, carried)| carried.clone());
+            assert_eq!(
+                actual.as_deref(),
+                Some(PLACEHOLDER),
+                "case {case:?}: the sample fills {position} with nothing, so it must be the \
+                 bare placeholder, got {actual:?} in {segments:?}"
+            );
+        }
 
-        // No value the sample holds in a body segment reaches the template: the body is what
-        // the caller's own payload supplies.
+        // A value of the sample no position of the template is derived from reaches no part
+        // of it.
         let rendered = template.to_string();
-        for sampled in sampled_values {
+        for value in unreached {
             assert!(
-                !rendered.contains(sampled),
-                "case {case:?}: the sample's body value {sampled:?} reaches no part of the \
-                 template, got {rendered}"
+                !rendered.contains(value),
+                "case {case:?}: the sample's {value:?} belongs to no position this template \
+                 is derived from, so no part of it carries that value, got {rendered}"
             );
         }
         // The table's detail loop is grouped the way the reader groups it, and names its

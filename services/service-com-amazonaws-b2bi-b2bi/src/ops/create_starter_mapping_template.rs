@@ -16,13 +16,16 @@
 //! * WITHOUT `outputSampleLocation` the template comes from `templateDetails`: the X12
 //!   envelope the requested transaction set and version determine, with the
 //!   [`PLACEHOLDER`] value wherever the caller must supply an expression.
-//! * WITH `outputSampleLocation` the sample fills the X12 ENVELOPE only — "if you provide
-//!   a sample EDI file with the same structure as the EDI files that you wish to generate,
-//!   then the service can generate a mapping template": each envelope element carries the
-//!   value the sample holds at that element position ([`fill_from_sample`]), while the
-//!   transaction's BODY stays the requested transaction set's own segment table, every
-//!   element of it the bare [`PLACEHOLDER`] the caller must replace. The object is read
-//!   through the emulator's own Amazon S3 service and parsed as an X12 interchange
+//! * WITH `outputSampleLocation` the template is DERIVED FROM THE SAMPLE at both levels —
+//!   "if you provide a sample EDI file with the same structure as the EDI files that you
+//!   wish to generate, then the service can generate a mapping template": each envelope
+//!   element carries the value the sample holds at that element position, and an element
+//!   position INSIDE the transaction that the sample filled carries the [`PLACEHOLDER`]
+//!   token with that sampled value behind it ([`sampled_placeholder`]), so a caller
+//!   recovers which value of its own specimen belongs at the position it must still map.
+//!   An element position the requested transaction set defines that the sample did not fill
+//!   keeps the bare token ([`fill_from_sample`]). The object is read through the emulator's
+//!   own Amazon S3 service and parsed as an X12 interchange
 //!   ([`super::test_parsing::parse_x12`]). Only a sample that genuinely does not resolve is
 //!   the modelled `ResourceNotFoundException`.
 //!
@@ -56,14 +59,14 @@
 //! that table repeats sits in ONE entry of `segments`, keyed `<SEGMENT>-<position>_loop`
 //! and holding one occurrence, the segments that follow it inside that occurrence's own
 //! `segments` list, and the transaction set's summary segments beside the loop
-//! ([`transaction_body`]), the same grouping the reader reads a SAMPLE's own body under. A
-//! template generated FOR A SAMPLE is keyed the same way and carries the same body: an
-//! envelope element carries the value the sample holds at that position, while the
-//! transaction's `segments` stay the requested transaction set's table — every element of it
-//! the bare [`PLACEHOLDER`] token, so a caller greps for and substitutes the same token on
-//! both paths and is offered every element position the transaction set defines rather than
-//! only the ones one sample happened to fill. The envelope TRAILERS the reader read reach no
-//! template: a template's element keys are what name a segment.
+//! ([`transaction_body`]), the same grouping the reader reads a SAMPLE's own body under —
+//! which is what lets a template generated FOR A SAMPLE be derived from it segment for
+//! segment: the template is keyed the same way and offers the same element positions of the
+//! requested transaction set's table, with an envelope element carrying the sample's value
+//! at that position and a body element the [`PLACEHOLDER`] token the caller greps for,
+//! carrying the sampled value behind it where the sample filled the position and bare where
+//! it did not. The envelope TRAILERS the reader read reach no template: a template's element
+//! keys are what name a segment.
 //!
 //! ## Shape of an operation
 //!
@@ -250,8 +253,8 @@ const X12_RESPONSIBLE_AGENCY_CODE: &str = "X";
 use super::test_parsing::{
     detail_loop_key, detail_loop_segment, isa_element_names, FUNCTIONAL_GROUPS_KEY,
     FUNCTIONAL_GROUP_ITEM, GS_ELEMENTS, INTERCHANGES_KEY, INTERCHANGE_ITEM, ISA11_PRE_4020,
-    SEGMENTS_KEY, SEGMENT_ITEM, ST_ELEMENTS, SUMMARY_SEGMENTS, TRANSACTIONS_KEY,
-    TRANSACTION_ITEM,
+    LOOP_KEY_SUFFIX, SEGMENTS_KEY, SEGMENT_ID_KEY, SEGMENT_ITEM, ST_ELEMENTS, SUMMARY_SEGMENTS,
+    TRANSACTIONS_KEY, TRANSACTION_ITEM,
 };
 
 /// The value a starter template carries wherever the caller must supply the content:
@@ -1404,19 +1407,21 @@ fn first_repetition<'a>(members: &'a [(String, Parsed)], key: &str) -> Option<&'
     })
 }
 
-/// Fills the ENVELOPE of a generated starter template from the sample the request named: at
-/// each level of `levels` the value the sample carries for the element a key names replaces
-/// the one the request determined, or the placeholder, and the level below is read from the
-/// sample's first repetition of it.
+/// Derives a generated starter template from the sample the request named: at each level of
+/// `levels` the value the sample carries for the element a key names replaces the one the
+/// request determined, or the placeholder, and the level below is read from the sample's
+/// first repetition of it.
 ///
 /// The levels are the envelope's ([`ENVELOPE_LEVELS`]), one envelope segment's elements at
-/// each, and the path ends at the transaction: the transaction's own `segments` — the body of
-/// the requested transaction set's X12 table — are left exactly as [`transaction_body`] wrote
-/// them, every element of them the bare [`PLACEHOLDER`]. The envelope of the document a
-/// mapping produces is the one the sample was sent in, while the body is what the caller's
-/// own payload must still supply, which is why only the envelope is filled. No envelope
-/// TRAILER of the reader's own parsed document reaches a template, and an envelope element
-/// the sample left empty stays the value the request determined.
+/// each, and the path ends at the transaction, where the transaction's own `segments` — the
+/// body of the requested transaction set's X12 table — are derived from the body the sample
+/// holds inside its own transaction ([`fill_body_from_sample`]). An ENVELOPE element carries
+/// the sampled value alone, because the envelope of the document a mapping produces is the
+/// one the sample was sent in; a BODY element is a field the caller must still supply an
+/// expression for, so it keeps the [`PLACEHOLDER`] token and carries the sampled value behind
+/// it ([`sampled_placeholder`]). No envelope TRAILER of the reader's own parsed document
+/// reaches a template, and an element the sample left empty stays the value the request
+/// determined — the bare token, for a body element.
 fn fill_from_sample(document: &mut Node, sample: Option<&Parsed>, levels: &[&str]) {
     let Node::Map(members) = document else {
         return;
@@ -1436,8 +1441,11 @@ fn fill_from_sample(document: &mut Node, sample: Option<&Parsed>, levels: &[&str
     }
 
     let Some((level, deeper)) = levels.split_first() else {
-        // The end of the envelope path: this is the transaction, and its own `segments` stay
-        // the requested transaction set's table.
+        // The end of the envelope path: this is the transaction, so the requested transaction
+        // set's table — its own `segments` — is derived from the sample's own body.
+        if let Some(sampled) = sampled {
+            fill_body_from_sample(members, sampled);
+        }
         return;
     };
     let nested = sampled.and_then(|sampled| first_repetition(sampled, level));
@@ -1448,6 +1456,165 @@ fn fill_from_sample(document: &mut Node, sample: Option<&Parsed>, levels: &[&str
         if let Node::List { items, .. } = child {
             for item in items.iter_mut() {
                 fill_from_sample(item, nested, deeper);
+            }
+        }
+    }
+}
+
+/// The value a template derived from a sample carries at an element position INSIDE the
+/// transaction that the sample filled: the [`PLACEHOLDER`] token, a colon and a space, then
+/// the value the sample holds at that position.
+///
+/// A body element is a field the caller must still supply an expression for, so the token it
+/// is recognised by is kept whether or not a sample was named; the sampled value is carried
+/// behind that token so a caller can recover which value of its own specimen belongs at the
+/// position, or show it beside the field it must map. A position the sample did not fill has
+/// no value to carry and stays the bare token.
+fn sampled_placeholder(value: &str) -> String {
+    format!("{PLACEHOLDER}: {value}")
+}
+
+/// The `segments` list of one level of a generated template — a transaction, or one
+/// occurrence of its detail loop.
+fn template_segments(members: &mut [(String, Node)]) -> Option<&mut Vec<Node>> {
+    members.iter_mut().find_map(|(key, child)| match child {
+        Node::List { items, .. } if key == SEGMENTS_KEY => Some(items),
+        _ => None,
+    })
+}
+
+/// The `segments` list the parsed sample carries at the same level.
+fn sampled_segments(members: &[(String, Parsed)]) -> Option<&[Parsed]> {
+    members.iter().find_map(|(key, child)| match child {
+        Parsed::List { items, .. } if key == SEGMENTS_KEY => Some(items.as_slice()),
+        _ => None,
+    })
+}
+
+/// The X12 segment id a template's body entry carries the elements of: the segment part of
+/// its element keys (`BEG_01` → `BEG`), which is what names the segment in a template.
+fn template_segment_id(members: &[(String, Node)]) -> Option<&str> {
+    members.iter().find_map(|(key, child)| match child {
+        Node::Text(_) => key.split('_').next(),
+        _ => None,
+    })
+}
+
+/// The X12 segment id a parsed sample's body entry carries, which the reader states with its
+/// own marker.
+fn sampled_segment_id(members: &[(String, Parsed)]) -> Option<&str> {
+    members.iter().find_map(|(key, child)| match child {
+        Parsed::Text(value) if key == SEGMENT_ID_KEY => Some(value.as_str()),
+        _ => None,
+    })
+}
+
+/// The member a body entry carries a DETAIL LOOP under, when that is what the entry is: a
+/// loop sits alone in its entry of `segments`, keyed by its opening segment and the loop's
+/// position ([`detail_loop_key`]).
+fn loop_member(members: &[(String, Node)]) -> Option<&str> {
+    members
+        .iter()
+        .find(|(key, _)| key.ends_with(LOOP_KEY_SUFFIX))
+        .map(|(key, _)| key.as_str())
+}
+
+/// The occurrences the parsed sample holds for the detail loop keyed `member`, if it holds
+/// that loop at all — a sample of another transaction set groups its body under another
+/// loop, or under none.
+fn sampled_occurrences<'a>(segments: &'a [Parsed], member: &str) -> Option<&'a [Parsed]> {
+    segments.iter().find_map(|segment| match segment {
+        Parsed::Map(members) => members.iter().find_map(|(key, child)| match child {
+            Parsed::List { items, .. } if key == member => Some(items.as_slice()),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// Carries the sample's value into every element of ONE body segment the sample filled,
+/// behind the placeholder token ([`sampled_placeholder`]).
+///
+/// An element the sample left empty, one past the positions it fills and one it holds a
+/// COMPOSITE at — a value the reader reports as its components rather than as one text, so
+/// the sample holds no single value at that position — keep the bare token.
+fn fill_segment_elements(members: &mut [(String, Node)], sampled: &[(String, Parsed)]) {
+    for (key, child) in members.iter_mut() {
+        if let Node::Text(value) = child {
+            if let Some(carried) = sampled_element(sampled, key) {
+                *value = sampled_placeholder(carried);
+            }
+        }
+    }
+}
+
+/// Derives the transaction's BODY from the sample, `template` and `sampled` being the same
+/// level of the two bodies: each segment of the requested transaction set's table is read
+/// against the segment of the same X12 id the sample holds at that level, and every element
+/// position that segment filled carries the sampled value behind the placeholder token.
+///
+/// A position the sample left empty, a segment it does not hold and a sample whose
+/// transaction set names neither keep the bare token, so the template still offers every
+/// element position the REQUESTED transaction set defines rather than only the ones one
+/// sample happened to fill.
+///
+/// The detail loop is walked the same way, occurrence against occurrence, so a position
+/// inside the table's repeating segment is derived like one beside it; a template names ONE
+/// occurrence of the loop, so the sample's first is the one it is derived from, and a sample
+/// that repeats a segment beside the loop is read for its first occurrence of it for the
+/// same reason. Both bodies are grouped by the same walk ([`transaction_body`] and
+/// `super::test_parsing::transaction_body_member`), which is what makes the two levels line
+/// up.
+///
+/// A segment OUTSIDE the loop is paired by its X12 id alone, which is an identity because a
+/// transaction set's table ([`BODY_SEGMENTS`]) names each id once outside its detail loop;
+/// a table that ever named one twice would derive both positions from the sample's first
+/// segment of that id, so a second position of an id belongs inside the loop's occurrence,
+/// where the walk pairs by occurrence.
+fn fill_body_from_sample(template: &mut [(String, Node)], sampled: &[(String, Parsed)]) {
+    let Some(sampled_items) = sampled_segments(sampled) else {
+        return;
+    };
+    let Some(items) = template_segments(template) else {
+        return;
+    };
+    for item in items.iter_mut() {
+        let Node::Map(entry) = item else {
+            continue;
+        };
+        match loop_member(entry).map(str::to_string) {
+            Some(member) => {
+                let Some(occurrences) = sampled_occurrences(sampled_items, &member) else {
+                    continue;
+                };
+                let Some(Node::List { items: described, .. }) = entry
+                    .iter_mut()
+                    .find(|(key, _)| *key == member)
+                    .map(|(_, child)| child)
+                else {
+                    continue;
+                };
+                for (index, occurrence) in described.iter_mut().enumerate() {
+                    let (Node::Map(occurrence), Some(Parsed::Map(filled))) =
+                        (occurrence, occurrences.get(index))
+                    else {
+                        continue;
+                    };
+                    fill_segment_elements(occurrence, filled);
+                    fill_body_from_sample(occurrence, filled);
+                }
+            }
+            None => {
+                let Some(id) = template_segment_id(entry).map(str::to_string) else {
+                    continue;
+                };
+                let Some(Parsed::Map(filled)) = sampled_items.iter().find(|segment| match segment {
+                    Parsed::Map(members) => sampled_segment_id(members) == Some(id.as_str()),
+                    _ => false,
+                }) else {
+                    continue;
+                };
+                fill_segment_elements(entry, filled);
             }
         }
     }
@@ -1641,14 +1808,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &version_release_industry_code,
         );
 
-        // `outputSampleLocation` fills that document's ENVELOPE from the sample: "if you
-        // provide a sample EDI file with the same structure as the EDI files that you wish to
-        // generate, then the service can generate a mapping template". The sample is read
-        // through the emulator's own S3 service, parsed as an X12 interchange, and read for
-        // the value it holds at each envelope element position ([`fill_from_sample`]); the
-        // transaction body stays the requested transaction set's own table, every element of
-        // it the bare placeholder. `ResourceNotFoundException` is kept for a sample that
-        // genuinely cannot be read.
+        // `outputSampleLocation` derives that document from the sample: "if you provide a
+        // sample EDI file with the same structure as the EDI files that you wish to generate,
+        // then the service can generate a mapping template". The sample is read through the
+        // emulator's own S3 service, parsed as an X12 interchange, and read for the value it
+        // holds at each element position ([`fill_from_sample`]): an envelope element carries
+        // that value, a body element the placeholder token with that value behind it, and a
+        // position the sample did not fill the bare token. `ResourceNotFoundException` is
+        // kept for a sample that genuinely cannot be read.
         if let Some(sample) = input.output_sample_location.as_ref() {
             let region = crate::state::request_region(ctx.parts());
             let text = crate::state::read_edi_object(ctx, &region, sample, "outputSampleLocation")
