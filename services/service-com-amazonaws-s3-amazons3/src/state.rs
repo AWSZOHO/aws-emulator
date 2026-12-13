@@ -1818,6 +1818,24 @@ pub const INVALID_BUCKET_ACL_WITH_OBJECT_OWNERSHIP_CODE: &str =
 pub const INVALID_BUCKET_ACL_WITH_OBJECT_OWNERSHIP_MESSAGE: &str =
     "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting";
 
+/// The code S3 answers a request that would bring a bucket INTO BEING carrying a public
+/// access control list while the `BlockPublicAcls` setting in force on it prevents one:
+/// `InvalidBucketAclWithBlockPublicAccessError`, HTTP 400
+/// ([`INVALID_ARGUMENT_STATUS`], recorded behaviour of such a create).
+///
+/// A create answers for the ACL the BUCKET could not be created with, which is a request
+/// S3 cannot serve whatever the caller is allowed to do, so it is a client-class refusal of
+/// its own rather than the `AccessDenied` the ACL and policy WRITES into an existing bucket
+/// earn ([`block_public_acls_denial`]): a caller branching on the code can tell the
+/// guardrail apart from a missing permission.
+pub const INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_CODE: &str =
+    "InvalidBucketAclWithBlockPublicAccessError";
+/// See [`INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_CODE`] — the message S3 answers it
+/// with, which is FIXED text in full: it names neither the bucket, nor the caller, nor the
+/// setting, so nothing in it comes from the request or from state.
+pub const INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_MESSAGE: &str =
+    "Bucket cannot have public ACLs set with BlockPublicAccess enabled";
+
 /// Whether one ACL grant gives its permission to a PREDEFINED GROUP that stands for people
 /// outside the bucket owner's account — `AllUsers` (anyone) or `AuthenticatedUsers` (any
 /// AWS account).

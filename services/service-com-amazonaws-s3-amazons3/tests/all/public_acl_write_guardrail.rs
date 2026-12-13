@@ -4,20 +4,23 @@
 //! access control list.
 //!
 //! RULE: with the `BlockPublicAcls` setting in force, a request that includes a PUBLIC ACL is
-//! refused HTTP 403 `AccessDenied` ("With BlockPublicAcls on, PUT Object calls fail if the
-//! request includes a public ACL" — Amazon S3 User Guide, *Blocking public access to your
-//! Amazon S3 storage*). An ACL is public when it grants to one of the predefined groups that
-//! stand for people outside the bucket owner's account (`AllUsers`, `AuthenticatedUsers` — "The
-//! Meaning of 'Public'"), and the ACL the request DESCRIBES is what is judged, whichever form
-//! it arrives in. The setting in force is the union of the bucket's own configuration and its
-//! account's, and a bucket being CREATED carries the all-on posture every new bucket starts
-//! with, so a create naming a public ACL is refused too.
+//! refused ("With BlockPublicAcls on, PUT Object calls fail if the request includes a public
+//! ACL" — Amazon S3 User Guide, *Blocking public access to your Amazon S3 storage*). An ACL is
+//! public when it grants to one of the predefined groups that stand for people outside the
+//! bucket owner's account (`AllUsers`, `AuthenticatedUsers` — "The Meaning of 'Public'"), and
+//! the ACL the request DESCRIBES is what is judged, whichever form it arrives in. The setting in
+//! force is the union of the bucket's own configuration and its account's, and a bucket being
+//! CREATED carries the all-on posture every new bucket starts with, so a create naming a public
+//! ACL is refused too.
 //!
-//! The DECISION is one rule for every write that can carry the member; the SENTENCE is the
-//! refused operation's own, so each row asserts the message that operation answers: the writes
-//! into an existing bucket the IAM-shaped sentence naming the caller, the action and the
-//! resource, a multipart initiation the guardrail's own clause, and a create the sentence that
-//! names the ACL the bucket could not be created with.
+//! The DECISION is one rule for every write that can carry the member; the REFUSAL is the
+//! refused operation's own, so each row asserts the status, code and message that operation
+//! answers: a write into an EXISTING bucket the `AccessDenied` (403) the guardrail denies an
+//! ACL-bearing write with — the IAM-shaped sentence naming the caller, the action and the
+//! resource for the ACL and object writes, the guardrail's own clause for a multipart
+//! initiation — and a CREATE, which cannot bring the bucket into being with the ACL it was asked
+//! for whatever the caller may do, the client-class `InvalidBucketAclWithBlockPublicAccessError`
+//! (400) and its fixed sentence.
 //!
 //! The guardrail is one rule for every write that can carry the member, so the rows below span
 //! what it generalises over:
@@ -39,13 +42,15 @@
 //! bucket-lifecycle suite in this crate owns), so what is pinned is the wire behaviour.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    block_public_acls_denial, bucket_arn, caller_principal_arn, object_arn, ACCESS_DENIED_CODE,
+    block_public_acls_denial, caller_principal_arn, object_arn, ACCESS_DENIED_CODE,
     ALL_USERS_GROUP_URI, AUTHENTICATED_USERS_GROUP_URI,
-    BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE, LOG_DELIVERY_GROUP_URI,
+    BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE,
+    INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_CODE,
+    INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_MESSAGE, LOG_DELIVERY_GROUP_URI,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::bucket_lifecycle::{create_bucket, router, send, send_bytes, Answer};
+use super::bucket_lifecycle::{create_bucket, head_bucket, router, send, send_bytes, Answer};
 use super::bucket_ownership_controls::put_ownership_controls;
 use super::bucket_public_access_block::put_public_access_block;
 
@@ -237,30 +242,58 @@ async fn copy_object_with(
 /// `PUT /<bucket>` — `CreateBucket` naming the ownership setting that enables ACLs beside
 /// `acl`'s headers, so what the guardrail judges is the ACL and not the ownership setting.
 async fn create_bucket_with(router: &MultiServiceRouter, bucket: &str, acl: &Acl) -> Answer {
-    let mut headers: Vec<(&str, &str)> = vec![("x-amz-object-ownership", "ObjectWriter")];
+    create_bucket_naming(router, bucket, "ObjectWriter", acl).await
+}
+
+/// The same create naming `ownership` explicitly — every `ObjectOwnership` value under which
+/// ACLs affect permissions is one this guardrail decides the create under.
+async fn create_bucket_naming(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    ownership: &str,
+    acl: &Acl,
+) -> Answer {
+    let mut headers: Vec<(&str, &str)> = vec![("x-amz-object-ownership", ownership)];
     headers.extend(headers_of(acl));
     send(router, "PUT", &format!("/{bucket}"), &headers, "").await
 }
 
-/// The sentence a WRITE into an existing bucket is refused with: the IAM-shaped one naming the
-/// caller this emulator's credential speaks for, the action the write is authorized under and
-/// the object it addressed — read from the crate so the test and the handler cannot drift.
-fn write_denial(bucket: &str, key: &str) -> String {
-    block_public_acls_denial(
-        &caller_principal_arn(),
-        "s3:PutObject",
-        &object_arn(bucket, key),
-    )
+/// What ONE operation answers an ACL this guardrail prevents with: its HTTP status, its error
+/// code and its message. S3 words this refusal per operation, so each is pinned on its own.
+struct Refusal {
+    operation: &'static str,
+    status: u16,
+    code: String,
+    message: String,
 }
 
-/// The same sentence for a CREATE, which names the ACL action the create needs for the ACL it
-/// carries and the bucket it addressed.
-fn create_denial(bucket: &str) -> String {
-    block_public_acls_denial(
-        &caller_principal_arn(),
-        "s3:PutBucketAcl",
-        &bucket_arn(bucket),
-    )
+/// The refusal a WRITE into an existing bucket earns: `AccessDenied` under the IAM-shaped
+/// sentence naming the caller this emulator's credential speaks for, the action the write is
+/// authorized under and the object it addressed — read from the crate so the test and the
+/// handler cannot drift.
+fn write_denial(operation: &'static str, bucket: &str, key: &str) -> Refusal {
+    Refusal {
+        operation,
+        status: 403,
+        code: ACCESS_DENIED_CODE.to_string(),
+        message: block_public_acls_denial(
+            &caller_principal_arn(),
+            "s3:PutObject",
+            &object_arn(bucket, key),
+        ),
+    }
+}
+
+/// The refusal a CREATE earns: the client-class code of its own, under the FIXED sentence that
+/// names nothing of the request — the bucket cannot come into being with the ACL it was asked
+/// for, which no permission would change.
+fn create_denial() -> Refusal {
+    Refusal {
+        operation: "CreateBucket",
+        status: 400,
+        code: INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_CODE.to_string(),
+        message: INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_MESSAGE.to_string(),
+    }
 }
 
 #[tokio::test]
@@ -289,37 +322,45 @@ async fn every_write_naming_a_public_acl_is_refused_while_the_setting_is_in_forc
 
     for (index, acl) in public_acls().into_iter().enumerate() {
         let created = format!("public-acl-create-{index}");
-        // (the operation, the message it words the refusal in, its answer). One row per
-        // operation this crate's one gate serves.
-        let answers: Vec<(&str, String, Answer)> = vec![
+        // (the refusal the operation words, its answer). One row per operation this crate's
+        // one gate serves.
+        let answers: Vec<(Refusal, Answer)> = vec![
             (
-                "PutObject",
-                write_denial(bucket, KEY),
+                write_denial("PutObject", bucket, KEY),
                 put_object_with(&router, bucket, &acl).await,
             ),
             (
-                "CreateMultipartUpload",
-                BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE.to_string(),
+                Refusal {
+                    operation: "CreateMultipartUpload",
+                    status: 403,
+                    code: ACCESS_DENIED_CODE.to_string(),
+                    message: BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE.to_string(),
+                },
                 create_multipart_upload_with(&router, bucket, &acl).await,
             ),
             (
-                "CopyObject",
-                write_denial(bucket, &format!("copied-{KEY}")),
+                write_denial("CopyObject", bucket, &format!("copied-{KEY}")),
                 copy_object_with(&router, bucket, &copy_source, &acl).await,
             ),
             (
-                "CreateBucket",
-                create_denial(&created),
+                create_denial(),
                 create_bucket_with(&router, &created, &acl).await,
             ),
         ];
-        for (operation, message, answer) in answers {
+        for (expected, answer) in answers {
             assert_eq!(
                 (answer.status, answer.error_code(), answer.error_message()),
-                (403, ACCESS_DENIED_CODE.to_string(), message.clone()),
-                "case ({operation}, {:?}): expected HTTP 403 {ACCESS_DENIED_CODE} {message:?}, \
-                 got {} with body {:?}",
+                (
+                    expected.status,
+                    expected.code.clone(),
+                    expected.message.clone()
+                ),
+                "case ({}, {:?}): expected HTTP {} {} {:?}, got {} with body {:?}",
+                expected.operation,
                 acl.case,
+                expected.status,
+                expected.code,
+                expected.message,
                 answer.status,
                 String::from_utf8_lossy(&answer.body)
             );
@@ -442,3 +483,84 @@ async fn the_same_public_acl_is_served_once_the_setting_is_off() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_create_naming_a_public_acl_is_refused_under_the_creates_own_code() {
+    let router = router();
+
+    // Every `ObjectOwnership` value under which ACLs affect permissions — the ones a create may
+    // name beside an ACL at all (`BucketOwnerEnforced` disables ACLs, so a create naming both
+    // answers for the ACL it does not take, which is `object_ownership_canned_acl_gate`'s rule).
+    // The create carries the all-on Block Public Access posture every new bucket is minted with,
+    // so under each of them a public ACL is refused, in every form the ACL can arrive in.
+    for ownership in ["ObjectWriter", "BucketOwnerPreferred"] {
+        let prefix = ownership.to_lowercase();
+        for (index, acl) in public_acls().into_iter().enumerate() {
+            let bucket = format!("create-public-acl-{prefix}-{index}");
+            let refused = create_bucket_naming(&router, &bucket, ownership, &acl).await;
+            let expected = create_denial();
+            assert_eq!(
+                (refused.status, refused.error_code(), refused.error_message()),
+                (
+                    expected.status,
+                    expected.code.clone(),
+                    expected.message.clone()
+                ),
+                "case ({ownership}, {:?}): expected HTTP {} {} {:?}, got {} with body {:?}",
+                acl.case,
+                expected.status,
+                expected.code,
+                expected.message,
+                refused.status,
+                String::from_utf8_lossy(&refused.body)
+            );
+            // The refusal is judged before the bucket is recorded, so the name is still free.
+            let head = head_bucket(&router, &bucket).await;
+            assert_eq!(
+                head.status, 404,
+                "case ({ownership}, {:?}): a refused create must leave no bucket behind, got {}",
+                acl.case, head.status
+            );
+        }
+
+        // The control: the same create with an ACL that reaches nobody public is served, and the
+        // bucket it brought into being reports the Object Ownership setting it named — so what
+        // the rows above refuse is the ACL, not the create or the setting.
+        let bucket = format!("create-private-acl-{prefix}");
+        let created = create_bucket_naming(
+            &router,
+            &bucket,
+            ownership,
+            &Acl {
+                case: "the private canned ACL",
+                headers: vec![("x-amz-acl", "private".to_string())],
+                on_a_bucket: true,
+            },
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {ownership}: a create naming an owner-only ACL must be served, got {} with \
+             body {:?}",
+            created.status,
+            String::from_utf8_lossy(&created.body)
+        );
+        let read = send(
+            &router,
+            "GET",
+            &format!("/{bucket}?ownershipControls"),
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(
+            read.elements("ObjectOwnership"),
+            vec![ownership.to_string()],
+            "case {ownership}: the created bucket must report the setting the create named, got \
+             {} with body {:?}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+    }
+}
+

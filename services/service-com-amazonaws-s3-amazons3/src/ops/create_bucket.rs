@@ -637,15 +637,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // recorded create is refused BY: it carries no account-level configuration at all),
         // joined with whatever the owning ACCOUNT carries — S3 Control's `PutPublicAccessBlock`
         // writes that one and [`crate::state::settings_in_force`] joins the two levels, so a
-        // create is refused under either. The refusal is the `AccessDenied` the guardrail
-        // answers every ACL it prevents with, through the one gate every ACL-bearing write of
-        // this service shares ([`crate::service::object_write::public_acl_refusal`]) and under
-        // the sentence that guardrail is worded in
-        // ([`crate::state::block_public_acls_denial`]): the caller, the ACL action this create
-        // needs for the ACL it names ([`authorized_actions`]), the bucket it addressed, and the
-        // setting that prevented the call. Judged BEFORE the bucket is recorded, so a refused
-        // create leaves nothing behind.
-        if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+        // create is refused under either. The DECISION is the one every ACL-bearing write of
+        // this service shares ([`crate::service::object_write::public_acl_prevented`]), so a
+        // create admits and refuses exactly the ACLs a write does.
+        //
+        // The REFUSAL is this operation's own: a create cannot bring a bucket into being with
+        // the ACL it was asked for whatever the caller is allowed to do, so S3 answers it with
+        // the client-class `InvalidBucketAclWithBlockPublicAccessError` and its fixed sentence
+        // ([`crate::state::INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_CODE`]) rather than with
+        // the `AccessDenied` the ACL and policy WRITES into an EXISTING bucket earn — those name
+        // the caller, the action and the resource, which would send an operator to fix IAM
+        // permissions for a request no permission admits. Judged BEFORE the bucket is recorded,
+        // so a refused create leaves nothing behind.
+        if crate::service::object_write::public_acl_prevented(
             crate::state::settings_in_force(
                 Some(crate::state::BucketPublicAccessBlock::all_enabled()),
                 crate::state::account_public_access_block_in(
@@ -658,15 +662,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and the explicit grant headers alike), so the grants are what this gate judges.
             None,
             grants.as_deref(),
-            || {
-                crate::state::block_public_acls_denial(
-                    &caller.arn,
-                    PUT_BUCKET_ACL_ACTION,
-                    &resource,
-                )
-            },
         ) {
-            return Err(refusal);
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_CODE,
+                crate::state::INVALID_ARGUMENT_STATUS,
+                crate::state::INVALID_BUCKET_ACL_WITH_BLOCK_PUBLIC_ACCESS_MESSAGE,
+            ));
         }
 
         let mut store = state.lock();

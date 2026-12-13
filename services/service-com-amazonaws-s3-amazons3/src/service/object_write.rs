@@ -780,9 +780,11 @@ pub fn disabled_acl_refusal<E>(
 /// `message` is the SENTENCE the calling operation is refused with, built only when the
 /// guardrail refuses: S3 words this refusal per operation — the writes into an existing bucket
 /// carry the IAM-shaped sentence naming the caller, the action and the resource
-/// ([`state::block_public_acls_denial`]), a multipart initiation the guardrail's own clause, and
-/// a create the sentence that names the ACL it could not be created with — so the WORDING stays
-/// with the operation while the DECISION lives here.
+/// ([`state::block_public_acls_denial`]) and a multipart initiation the guardrail's own clause —
+/// so the WORDING stays with the operation while the DECISION lives here. An operation S3
+/// refuses under a code of its OWN rather than this `AccessDenied` asks
+/// [`public_acl_prevented`], the decision without the envelope, and words the whole refusal
+/// itself (`CreateBucket`, which answers for the ACL the bucket could not be created with).
 ///
 /// The ACL the request DESCRIBES decides it, whichever of the member's two forms it was spelled
 /// in — a canned value, expanded through the same table a write stores its grants from
@@ -801,7 +803,7 @@ pub fn public_acl_refusal<E>(
     grants: Option<&[state::AclGrant]>,
     message: impl FnOnce() -> String,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
-    if !in_force.block_public_acls || !describes_a_public_acl(canned, grants) {
+    if !public_acl_prevented(in_force, canned, grants) {
         return None;
     }
     Some(crate::scaffolded::Scaffolded::unmodeled(
@@ -809,6 +811,24 @@ pub fn public_acl_refusal<E>(
         state::ACCESS_DENIED_STATUS,
         message(),
     ))
+}
+
+/// Whether the Block Public Access setting `in_force` PREVENTS the access control list the
+/// request describes — the guardrail's DECISION with no refusal envelope around it, for the
+/// operation that words its own refusal rather than the shared `AccessDenied`
+/// ([`public_acl_refusal`], which is this same predicate under that envelope).
+///
+/// `in_force` is the setting in force where the ACL would take effect ([`state::settings_in_force`]
+/// joins the bucket's own configuration with its account's), and the ACL is judged in whichever
+/// form it arrived ([`describes_a_public_acl`]) — so every operation that can carry the member
+/// admits and refuses exactly the same ACLs however it words the refusal.
+#[must_use]
+pub fn public_acl_prevented(
+    in_force: state::BucketPublicAccessBlock,
+    canned: Option<&str>,
+    grants: Option<&[state::AclGrant]>,
+) -> bool {
+    in_force.block_public_acls && describes_a_public_acl(canned, grants)
 }
 
 /// Whether the ACL a request describes — a canned value, the explicit grants, or neither —

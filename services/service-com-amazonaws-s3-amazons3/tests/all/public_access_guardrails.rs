@@ -441,15 +441,16 @@ async fn a_create_naming_both_an_acl_and_the_enforced_setting_is_refused() {
     // And a create that names a PUBLIC ACL beside a setting under which ACLs affect
     // permissions is refused too, by the other guardrail: every new bucket comes into being
     // with Block Public Access fully on, and with `BlockPublicAcls` in force a request that
-    // includes a public ACL is denied — so the ACL has to be put once that switch is off
-    // rather than at the create.
+    // includes a public ACL is denied — under the create's OWN client-class code, because the
+    // bucket cannot come into being with that ACL whatever the caller may do. So the ACL has
+    // to be put once that switch is off rather than at the create.
     let refused =
         create_bucket_with(&router, "ownership-acl-ok", Some("ObjectWriter"), Some("public-read"))
             .await;
     assert_eq!(
         (refused.status, refused.error_code()),
-        (403, "AccessDenied".to_string()),
-        "a create naming a public ACL must be denied by Block Public Access, got {} {:?} \
+        (400, "InvalidBucketAclWithBlockPublicAccessError".to_string()),
+        "a create naming a public ACL must be refused by Block Public Access, got {} {:?} \
          with body {:?}",
         refused.status,
         refused.error_code(),

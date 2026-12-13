@@ -203,12 +203,12 @@ async fn the_canned_acl_a_create_names_is_the_buckets_first_acl() {
         let bucket = format!("canned-acl-create-{index}");
         let created = create_bucket_with_acl(&router, &bucket, canned).await;
         if names_a_public_group(&expected) {
-            // A create naming a public ACL is denied by the guardrail every new bucket starts
-            // with, and leaves no bucket behind.
+            // A create naming a public ACL is refused by the guardrail every new bucket starts
+            // with, under the create's own client-class code, and leaves no bucket behind.
             assert_eq!(
                 (created.status, created.error_code()),
-                (403, "AccessDenied".to_string()),
-                "case {canned:?}: a create naming a public ACL must be denied, got {} with \
+                (400, "InvalidBucketAclWithBlockPublicAccessError".to_string()),
+                "case {canned:?}: a create naming a public ACL must be refused, got {} with \
                  body {:?}",
                 created.status,
                 String::from_utf8_lossy(&created.body)
