@@ -461,7 +461,8 @@ async fn a_delete_of_a_locale_the_store_does_not_hold_is_refused_and_removes_not
 
     // One row per triple the store holds no locale under, each with the sentence this
     // service states for the first identifier in the request path that failed to
-    // resolve.
+    // resolve: the bot and version the locale hangs off are a parent the request named,
+    // while the locale itself is the resource the request addresses.
     let misses: Vec<(&str, String, String)> = vec![
         (
             "a bot the store does not hold",
@@ -474,12 +475,12 @@ async fn a_delete_of_a_locale_the_store_does_not_hold_is_refused_and_removes_not
         (
             "a locale never created on a bot that exists",
             locale_uri(&bot_id, "DRAFT", "nl_NL"),
-            state::request_path_resource_missing(state::EXPORTED_BOT_LOCALE_LABEL, &[("id", "nl_NL")]),
+            state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a locale id no supported locale carries",
             locale_uri(&bot_id, "DRAFT", "xx_XX"),
-            state::request_path_resource_missing(state::EXPORTED_BOT_LOCALE_LABEL, &[("id", "xx_XX")]),
+            state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
         ),
     ];
 

@@ -9,7 +9,10 @@
 //! `PreconditionFailedException` (HTTP 412) — this operation declares no
 //! `ResourceNotFoundException`
 //! (`smithy_query(query="operation",operation="DeleteBotLocale")`) — and the identifiers
-//! are resolved outside in, so the message names the first one that failed to resolve.
+//! are resolved outside in, so the message names the first one that failed to resolve: the
+//! bot and version the locale hangs off are a PARENT the request named, while the locale
+//! itself is the resource the request addresses, which a miss reports with the service's
+//! fixed not-found sentence.
 //!
 //! ## Shape of an operation
 //!
@@ -193,10 +196,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(removed) =
             store.remove_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
         else {
-            return Err(missing(crate::state::request_path_resource_missing(
-                crate::state::EXPORTED_BOT_LOCALE_LABEL,
-                &[("id", &input.locale_id)],
-            )));
+            // The locale is the resource this request ADDRESSES, not a parent of it, so a
+            // triple the store holds no locale under is the service's plain not-found
+            // condition, stated with the one fixed sentence it states for that — the same
+            // sentence `DescribeBotLocale` and `UpdateBotLocale` state for the same locale.
+            return Err(missing(
+                crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            ));
         };
 
         // The record is gone, so a later `DescribeBotLocale` cannot find it and nothing

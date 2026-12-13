@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBotLocales
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBotLocales`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBotLocales::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the locales of one bot version out of [`crate::state`]: the records
+//! `CreateBotLocale` stored and `DescribeBotLocale` reads back, filtered, ordered and
+//! paged.
+//!
+//! The listing is SCOPED to the bot and bot version the URI names, so a locale of any
+//! other bot or version is not in it, and it is built from the stored records alone — a
+//! bot version nothing was added to lists nothing. Each entry reports the status a
+//! per-locale read reports, including a transition the clock has already made due.
+//!
+//! The order the response is in is the one the request asked for, with the `localeId` as
+//! the tiebreak, so it is TOTAL: that is what makes the opaque `nextToken` resume the
+//! remainder at the same place however the stored records happen to be held. Every page
+//! is bounded by the modelled `maxResults` maximum even for a request that asks for no
+//! page size.
+//!
+//! Reads only: a listing writes nothing beyond materialising a status the clock already
+//! owed.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +176,196 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBotLocales` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBotLocalesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBotLocales"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListBotLocalesErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // The sort and filter members carry modelled enums, which the wire renders as
+        // plain strings: refuse a value outside the enum rather than silently ignoring it,
+        // the same way `ListIntents` does.
+        let mut descending = false;
+        if let Some(sort_by) = &input.sort_by {
+            if !crate::state::BOT_LOCALE_SORT_ATTRIBUTES.contains(&sort_by.attribute.as_str()) {
+                return Err(invalid(format!(
+                    "sortBy.attribute must be one of [{}]; received {}",
+                    crate::state::BOT_LOCALE_SORT_ATTRIBUTES.join(", "),
+                    sort_by.attribute
+                )));
+            }
+            if !crate::state::SORT_ORDERS.contains(&sort_by.order.as_str()) {
+                return Err(invalid(format!(
+                    "sortBy.order must be one of [{}]; received {}",
+                    crate::state::SORT_ORDERS.join(", "),
+                    sort_by.order
+                )));
+            }
+            descending = sort_by.order == "Descending";
+        }
+        let filters = input.filters.unwrap_or_default();
+        for filter in &filters {
+            if !crate::state::BOT_LOCALE_FILTER_NAMES.contains(&filter.name.as_str()) {
+                return Err(invalid(format!(
+                    "filters.name must be one of [{}]; received {}",
+                    crate::state::BOT_LOCALE_FILTER_NAMES.join(", "),
+                    filter.name
+                )));
+            }
+            if !crate::state::BOT_LOCALE_FILTER_OPERATORS.contains(&filter.operator.as_str()) {
+                return Err(invalid(format!(
+                    "filters.operator must be one of [{}]; received {}",
+                    crate::state::BOT_LOCALE_FILTER_OPERATORS.join(", "),
+                    filter.operator
+                )));
+            }
+        }
+
+        // `maxResults` carries the modelled range 1..1000. A value outside it is refused,
+        // not reinterpreted; a request that asks for no page size is served the modelled
+        // maximum, which keeps every response bounded.
+        let page_size = match input.max_results {
+            Some(max_results) => {
+                let requested = usize::try_from(max_results)
+                    .ok()
+                    .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size));
+                let Some(page_size) = requested else {
+                    return Err(invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    )));
+                };
+                page_size
+            }
+            None => crate::state::MAX_LIST_PAGE,
+        };
+
+        let mut store = state.lock();
+
+        // The listing is scoped to the one bot version the URI names, so a locale of any
+        // other bot or version is not in it. This operation models no error for a bot or
+        // version the store does not hold
+        // (`smithy_query(query="operation",operation="ListBotLocales")` declares no
+        // not-found error), so such a request is answered with the locales that version
+        // has: none.
+        let mut page: Vec<BotLocaleSummary> = store
+            .settled_bot_locales_in_version(&input.bot_id, &input.bot_version)
+            .filter(|locale| {
+                filters
+                    .iter()
+                    // "BotLocaleName" is the only modelled filter name, and the name of a
+                    // locale is what the record carries for it.
+                    .all(|filter| matches_filter(&locale.locale_name, filter))
+            })
+            .map(crate::state::BotLocale::summary)
+            .collect();
+
+        // Ordered by the locale name — the only attribute this listing sorts by — with the
+        // `localeId` as the tiebreak: that keeps the order total, which is what makes
+        // `nextToken` paging stable across calls.
+        page.sort_by(|left, right| {
+            (entry_name(left), entry_id(left)).cmp(&(entry_name(right), entry_id(right)))
+        });
+        if descending {
+            page.reverse();
+        }
+
+        // The cursor `nextToken` carries is the sort key of the first entry of the page it
+        // opens, so the remainder is resolved against the same total order: a locale
+        // deleted between pages does not strand the listing, which resumes at the first
+        // entry at or after the cursor.
+        if let Some(token) = input.next_token.as_deref() {
+            let Some(cursor) = parse_cursor(token) else {
+                return Err(invalid(
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                ));
+            };
+            let resume_at = page
+                .iter()
+                .position(|entry| at_or_after(entry, &cursor, descending))
+                .unwrap_or(page.len());
+            page.drain(..resume_at);
+        }
+
+        // Whatever is left over is handed back as an opaque token, so the page itself is
+        // always within `page_size`.
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder.first().map(render_cursor)
+        } else {
+            None
+        };
+
+        Ok(ListBotLocalesOutput {
+            bot_id: Some(input.bot_id),
+            bot_version: Some(input.bot_version),
+            bot_locale_summaries: Some(page),
+            next_token,
+        })
     }
+}
+
+/// An entry's `localeName`, the first half of the order this listing returns. Every
+/// summary this handler builds carries one, since every stored locale carries the name
+/// the supported-locales table gives its id.
+fn entry_name(entry: &BotLocaleSummary) -> &str {
+    entry.locale_name.as_deref().unwrap_or_default()
+}
+
+/// An entry's `localeId`, the tiebreak that makes that order total.
+fn entry_id(entry: &BotLocaleSummary) -> &str {
+    entry.locale_id.as_deref().unwrap_or_default()
+}
+
+/// The opaque `nextToken` that resumes a listing at `entry`.
+///
+/// The cursor inside it is the entry's sort key; a `localeId` cannot contain `/`, so the
+/// pair is unambiguous, and [`crate::state::encode_page_token`] renders it opaque.
+fn render_cursor(entry: &BotLocaleSummary) -> String {
+    crate::state::encode_page_token(&format!("{}/{}", entry_name(entry), entry_id(entry)))
+}
+
+/// The sort key a `nextToken` carries, or `None` when it is not a token this operation
+/// issued.
+fn parse_cursor(token: &str) -> Option<(String, String)> {
+    let cursor = crate::state::decode_page_token(token)?;
+    let (name, id) = cursor.rsplit_once('/')?;
+    (!id.is_empty()).then(|| (name.to_string(), id.to_string()))
+}
+
+/// Does this entry sort at or after `cursor` in the order being returned?
+fn at_or_after(entry: &BotLocaleSummary, cursor: &(String, String), descending: bool) -> bool {
+    let key = (entry_name(entry), entry_id(entry));
+    let cursor = (cursor.0.as_str(), cursor.1.as_str());
+    if descending {
+        key <= cursor
+    } else {
+        key >= cursor
+    }
+}
+
+/// Does the locale's name satisfy `filter`?
+///
+/// `EQ` is equality and `CO` containment
+/// (`smithy_query(query="shape",shape="BotLocaleFilterOperator")`, which models no negated
+/// operator).
+fn matches_filter(locale_name: &str, filter: &BotLocaleFilter) -> bool {
+    match filter.operator.as_str() {
+        "EQ" => filter.values.iter().any(|value| locale_name == value),
+        // "CO" — the only other modelled operator.
+        _ => filter
+            .values
+            .iter()
+            .any(|value| locale_name.contains(value.as_str())),
+    }
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListBotLocalesError {
+    ListBotLocalesErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

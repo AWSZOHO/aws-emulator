@@ -7,7 +7,8 @@
 //! handlers build is read back from a record stored here, and the ids they hand out are
 //! minted here and kept.
 //!
-//! The locale slice (`CreateBotLocale`, `DescribeBotLocale`, `DeleteBotLocale`) is served
+//! The locale slice (`CreateBotLocale`, `DescribeBotLocale`, `ListBotLocales`,
+//! `DeleteBotLocale`) is served
 //! the same way out of `bot_locales`, keyed by the bot, bot version and locale the request
 //! names. A locale is the container every intent, slot type and slot of it is defined in,
 //! so deleting one takes those records with it ([`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::remove_bot_locale`]).
@@ -97,7 +98,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::ops::types::{
-    AudioFillerSettings, BotAliasHistoryEvent, BotAliasLocaleSettings, BotAliasSummary, BotMember,
+    AudioFillerSettings, BotAliasHistoryEvent, BotAliasLocaleSettings, BotAliasSummary,
+    BotLocaleSummary, BotMember,
     BotSummary,
     BotVersionLocaleDetails, ConversationLogSettings, SentimentAnalysisSettings,
     BotVersionSummary, CompositeSlotTypeSetting, DataPrivacy,
@@ -173,7 +175,7 @@ pub const SUPPORTED_LOCALES: [(&str, &str); 27] = [
     ("de_AT", "German (Austria)"),
     ("de_DE", "German (Germany)"),
     ("en_AU", "English (Australia)"),
-    ("en_GB", "English (UK)"),
+    ("en_GB", "English (GB)"),
     ("en_IN", "English (India)"),
     ("en_NZ", "English (New Zealand)"),
     ("en_US", "English (US)"),
@@ -364,6 +366,21 @@ pub const INTENT_FILTER_NAMES: [&str; 1] = ["IntentName"];
 /// (`smithy_query(query="shape",shape="IntentFilterOperator")`), which — like
 /// [`SLOT_TYPE_FILTER_OPERATORS`] — carries no `NE`.
 pub const INTENT_FILTER_OPERATORS: [&str; 2] = ["CO", "EQ"];
+
+/// Every member of the modelled `BotLocaleSortAttribute` enum
+/// (`smithy_query(query="shape",shape="BotLocaleSortAttribute")`), which names only the
+/// locale's name.
+pub const BOT_LOCALE_SORT_ATTRIBUTES: [&str; 1] = ["BotLocaleName"];
+
+/// Every member of the modelled `BotLocaleFilterName` enum
+/// (`smithy_query(query="shape",shape="BotLocaleFilterName")`), which names only the
+/// locale's name.
+pub const BOT_LOCALE_FILTER_NAMES: [&str; 1] = ["BotLocaleName"];
+
+/// Every member of the modelled `BotLocaleFilterOperator` enum
+/// (`smithy_query(query="shape",shape="BotLocaleFilterOperator")`), which — like
+/// [`INTENT_FILTER_OPERATORS`] — carries no `NE`.
+pub const BOT_LOCALE_FILTER_OPERATORS: [&str; 2] = ["CO", "EQ"];
 
 /// Every member of the modelled `SlotSortAttribute` enum
 /// (`smithy_query(query="shape",shape="SlotSortAttribute")`).
@@ -1143,6 +1160,23 @@ impl BotLocale {
         self.schedule_status(terminal, BUILD_SETTLES_AFTER);
     }
 
+    /// This locale as a `ListBotLocales` summary entry
+    /// (`smithy_query(query="shape",shape="BotLocaleSummary")`): the stored identity,
+    /// description and status, and the timestamps the stored record carries — a locale no
+    /// build was submitted for reports no build timestamp.
+    pub fn summary(&self) -> BotLocaleSummary {
+        BotLocaleSummary {
+            locale_id: Some(self.locale_id.clone()),
+            locale_name: Some(self.locale_name.clone()),
+            description: self.description.clone(),
+            bot_locale_status: Some(self.bot_locale_status.clone()),
+            last_updated_date_time: Some(to_date_time(self.last_updated_date_time)),
+            last_build_submitted_date_time: self
+                .last_build_submitted_date_time
+                .map(to_date_time),
+        }
+    }
+
     /// The stored failure reasons as the wire shape renders them: absent rather than an
     /// empty list, since a locale that did not fail a build has none to report.
     pub fn wire_failure_reasons(&self) -> Option<Vec<String>> {
@@ -1886,6 +1920,22 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .get_mut(&bot_locale_key(bot_id, bot_version, locale_id))?;
         locale.settle();
         Some(locale)
+    }
+
+    /// Every locale defined on one bot version, with each one's due status transition
+    /// applied first — so a listing reports the status a per-locale read reports.
+    pub fn settled_bot_locales_in_version<'a>(
+        &'a mut self,
+        bot_id: &'a str,
+        bot_version: &'a str,
+    ) -> impl Iterator<Item = &'a BotLocale> + 'a {
+        self.bot_locales
+            .iter_mut()
+            .filter(move |((bot, version, _), _)| bot == bot_id && version == bot_version)
+            .map(|(_, locale)| {
+                locale.settle();
+                &*locale
+            })
     }
 
     /// Every intent defined in one locale of one bot version.
