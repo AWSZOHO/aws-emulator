@@ -861,13 +861,33 @@ impl ComAmazonawsS3Amazons3State {
     /// How many bytes the caller-stored half of this store retains, which is what
     /// [`MAX_RETAINED_BYTES_TOTAL`] bounds: everything the store retains, less the published
     /// catalog's own ([`Self::published_allowance`]).
+    ///
+    /// Everything it holds is walked into ONE tally ([`Self::retained_tally`]), so bytes two
+    /// objects, two parts or two buckets SHARE are counted once — which is what this process
+    /// really holds of them.
     pub(super) fn caller_retained_bytes(&self) -> usize {
         let (bytes, _) = self.published_allowance();
-        self.buckets
-            .values()
-            .map(Bucket::retained_bytes)
-            .sum::<usize>()
+        self.retained_tally(Superseded::Nothing)
+            .bytes()
             .saturating_sub(bytes)
+    }
+
+    /// Everything this store holds, walked into one [`RetainedMemory`] tally with what
+    /// `superseded` names left out — the value the write this tally is being taken for
+    /// replaces.
+    ///
+    /// The ONE walk every byte budget of this store is measured by, so an arrival several
+    /// objects and parts window is counted once however many of them do: a server-side copy
+    /// shares the bytes it copies ([`StoredBytes`]), so the sum of what each value holds alone
+    /// would state a shared arrival's bytes once per sharer and refuse a copy that costs this
+    /// process nothing. A WRITE is measured by counting the incoming value into the tally this
+    /// returns, which adds only the arrivals the store does not already hold.
+    pub(super) fn retained_tally(&self, superseded: Superseded<'_>) -> RetainedMemory {
+        let mut tally = RetainedMemory::default();
+        for (name, held) in &self.buckets {
+            held.retain_into(&mut tally, superseded.in_bucket(name));
+        }
+        tally
     }
 
     /// What the whole-store budgets subtract for the published catalog, as
@@ -881,13 +901,13 @@ impl ComAmazonawsS3Amazons3State {
     /// that deletes a published object pushes it BELOW, so the subtraction shrinks with it
     /// and no room is handed out for bytes the store no longer holds.
     pub(super) fn published_allowance(&self) -> (usize, usize) {
-        let (mut bytes, mut versions) = (0usize, 0usize);
+        let (mut tally, mut versions) = (RetainedMemory::default(), 0usize);
         for bucket in self.buckets.values().filter(|held| held.aws_published) {
-            bytes += bucket.retained_bytes();
+            bucket.retain_into(&mut tally, SupersededHere::Nothing);
             versions += bucket.stored_versions();
         }
         (
-            bytes.min(self.published_retained_bytes),
+            tally.bytes().min(self.published_retained_bytes),
             versions.min(self.published_versions),
         )
     }
@@ -993,12 +1013,11 @@ impl ComAmazonawsS3Amazons3State {
         let keeps = held_bucket.keeps_superseded(key);
         let held = held_bucket.object(key).is_some();
 
-        // What the whole store would hold after this write: every other bucket's bytes,
-        // plus what this bucket would hold with the object at `key` written. The counts
-        // work the same way — a key the bucket already holds adds no entry, unless the
-        // version there is kept rather than replaced. Measured over the CALLER-stored half
-        // of the store ([`Self::caller_retained_bytes`]), which is what these budgets
-        // bound; a write into a bucket AWS publishes counts here like any other.
+        // How many versions the whole store would hold after this write: a key the bucket
+        // already holds adds no entry, unless the version there is kept rather than replaced.
+        // Measured over the CALLER-stored half of the store
+        // ([`Self::caller_stored_versions`]), which is what these budgets bound; a write into a
+        // bucket AWS publishes counts here like any other.
         let held_versions: usize = self.caller_stored_versions();
         if (keeps || !held) && held_versions >= MAX_STORED_VERSIONS_TOTAL {
             return Some(ObjectWrite::TotalVersionCountReached);
@@ -1015,24 +1034,23 @@ impl ComAmazonawsS3Amazons3State {
                 mint_version_id(bucket, key, self.minted_versions)
             }),
         };
-        let incoming = object.retained_bytes() + minted.as_ref().map_or(0, String::len);
+        let incoming_version = minted.as_ref().map_or(0, String::len);
         // The same allowance the five other whole-store checks subtract
         // ([`Self::published_allowance`]), so this path hands out no room for published
         // bytes the store no longer holds either.
         let (published_bytes, _) = self.published_allowance();
-        let would_hold: usize = self
-            .buckets
-            .iter()
-            .map(|(name, held)| {
-                if name == bucket {
-                    held.retained_bytes_after_write(key, keeps)
-                } else {
-                    held.retained_bytes()
-                }
-            })
-            .sum::<usize>()
-            .saturating_sub(published_bytes)
-            + incoming;
+        // What the whole store WOULD hold with this object recorded: everything it holds now
+        // less the version this write replaces in place, then the incoming object counted into
+        // the same tally — so bytes it SHARES with something already stored (a server-side
+        // copy's, which is every byte of one) add nothing to the figure
+        // ([`Self::retained_tally`]).
+        let mut tally = self.retained_tally(match keeps {
+            true => Superseded::Nothing,
+            false => Superseded::CurrentVersion { bucket, key },
+        });
+        object.retain_into(&mut tally);
+        tally.add(incoming_version);
+        let would_hold = tally.bytes().saturating_sub(published_bytes);
         if would_hold > MAX_RETAINED_BYTES_TOTAL {
             return Some(ObjectWrite::TotalByteBudgetReached { would_hold });
         }
@@ -1440,12 +1458,12 @@ impl ComAmazonawsS3Amazons3State {
         part: UploadedPart,
     ) -> Option<PartUpload> {
         let held_bucket = self.buckets.get(bucket)?;
-        let Some(upload) = held_bucket
+        if held_bucket
             .multipart_upload(upload_id)
-            .filter(|upload| upload.key == key)
-        else {
+            .is_none_or(|upload| upload.key != key)
+        {
             return Some(PartUpload::NoSuchUpload);
-        };
+        }
 
         // What ONE part may BE, as it reports its size: a part's bytes are digested by the
         // write that records it and again by the completion that assembles them, so the size a
@@ -1457,23 +1475,27 @@ impl ComAmazonawsS3Amazons3State {
             });
         }
 
-        // What this write releases: the part the number already held, whose bytes go away
-        // as it is overwritten — so the budgets are over what the store WOULD hold, not
-        // over everything ever uploaded.
-        let released = upload
-            .part(part.part_number)
-            .map_or(0, UploadedPart::retained_bytes);
-        let incoming = part.retained_bytes();
-
+        // What the whole store WOULD hold with this part recorded: everything it holds now
+        // less the part this write overwrites, then the incoming part counted into the same
+        // tally — so bytes it SHARES with what the store already holds add nothing to the
+        // figure. That is what makes a part a SERVER-SIDE COPY recorded free: such a copy
+        // "copies data from an existing object" and shares that object's bytes
+        // ([`StoredBytes`]), so however many parts of one upload copy them, this process holds
+        // them once and every one of those copies is served.
+        //
         // The whole-store budget measures the caller-stored half of the store
         // ([`Self::caller_retained_bytes`]); a part uploaded into a bucket AWS publishes
         // counts against it like any other. There is no per-bucket budget beside it: S3
         // bounds what one bucket holds not at all, and "Part size: 5 MiB to 5 GiB" is the
         // only rule it publishes about the size of one part.
-        let would_hold: usize = self
-            .caller_retained_bytes()
-            .saturating_sub(released)
-            + incoming;
+        let (published_bytes, _) = self.published_allowance();
+        let mut tally = self.retained_tally(Superseded::Part {
+            bucket,
+            upload_id,
+            part_number: part.part_number,
+        });
+        part.retain_into(&mut tally);
+        let would_hold = tally.bytes().saturating_sub(published_bytes);
         if would_hold > MAX_RETAINED_BYTES_TOTAL {
             return Some(PartUpload::TotalByteBudgetReached { would_hold });
         }
@@ -2298,12 +2320,13 @@ impl ComAmazonawsS3Amazons3State {
         // amount the whole-store budgets subtract, so the catalog takes no room from a
         // caller's own objects while anything a caller writes into a published bucket
         // still counts. See [`Self::published_retained_bytes`].
-        self.published_retained_bytes = self
-            .buckets
-            .values()
-            .filter(|bucket| bucket.aws_published)
-            .map(Bucket::retained_bytes)
-            .sum();
+        self.published_retained_bytes = {
+            let mut tally = RetainedMemory::default();
+            for bucket in self.buckets.values().filter(|held| held.aws_published) {
+                bucket.retain_into(&mut tally, SupersededHere::Nothing);
+            }
+            tally.bytes()
+        };
         self.published_versions = self
             .buckets
             .values()

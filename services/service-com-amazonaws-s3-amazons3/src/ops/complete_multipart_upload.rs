@@ -808,9 +808,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             .iter()
             .map(|named| named.part_number.unwrap_or_default())
             .collect();
-        let (body, etag, checksum, parts) = crate::service::digest_work::off_the_worker(|| {
+        let assembled_body = crate::service::digest_work::off_the_worker(|| {
             let assembled: Vec<&crate::state::StoredBytes> = parts_bodies.iter().collect();
-            let body = crate::state::StoredBytes::concat(assembled.iter().copied());
+            // The chain refuses a total past the size one stored object may be — the ceiling
+            // this completion judged its parts' total against just above, enforced again where
+            // the value is built — so a `None` here is the same refusal.
+            let body = crate::state::StoredBytes::concat(assembled.iter().copied())?;
             let etag = crate::state::stored_object_etag(
                 &match into_a_directory_bucket {
                     true => crate::state::directory_multipart_object_etag(&assembled),
@@ -835,8 +838,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                     }),
                 })
                 .collect();
-            (body, etag, checksum, parts)
+            Some((body, etag, checksum, parts))
         });
+        let Some((body, etag, checksum, parts)) = assembled_body else {
+            return Err(crate::service::object_write::store_full());
+        };
         let reported = crate::state::reported_checksums(checksum.as_ref());
         // WHICH KIND of checksum this request declared, judged against the kind the object
         // carries before any digest is compared: a completion's `Checksum*` member states the

@@ -124,17 +124,34 @@ impl MultipartUpload {
     /// service-wide byte budgets count for an upload, measured the way
     /// [`Object::retained_bytes`] measures a stored object's: the parts, plus the
     /// caller-supplied strings held beside them.
+    ///
+    /// What THIS upload holds alone; a whole store is walked into one tally instead
+    /// ([`Self::retain_into`]), because bytes its parts share with each other or with a stored
+    /// object are held once.
     pub fn retained_bytes(&self) -> usize {
-        self.parts
-            .values()
-            .map(UploadedPart::retained_bytes)
-            .sum::<usize>()
-            + self
-                .object_lock
+        let mut tally = RetainedMemory::default();
+        self.retain_into(&mut tally, None);
+        tally.bytes()
+    }
+
+    /// Count this upload's memory into `tally`, leaving the part numbered `overwritten` out of
+    /// it — the part a write the tally is being taken for replaces, which stops being held as
+    /// that write is recorded ("if you upload a new part using the same part number … the
+    /// previously uploaded part is overwritten", `UploadPart`'s own documentation).
+    pub(super) fn retain_into(&self, tally: &mut RetainedMemory, overwritten: Option<i32>) {
+        for (number, part) in &self.parts {
+            if Some(*number) == overwritten {
+                continue;
+            }
+            part.retain_into(tally);
+        }
+        tally.add(
+            self.object_lock
                 .retention
                 .as_ref()
                 .map_or(0, ObjectRetention::retained_bytes)
-            + self.version_id.as_ref().map_or(0, String::len)
+                + self.version_id.as_ref().map_or(0, String::len),
+        );
     }
 }
 
@@ -192,13 +209,27 @@ impl UploadedPart {
     /// The data counts what it holds of this process's memory rather than the part's SIZE
     /// ([`StoredBytes::retained_memory_bytes`]), for the reason a stored object's does: a part
     /// a server-side copy recorded shares the bytes it copied, and shared bytes are held once.
+    ///
+    /// What THIS part holds alone; a whole store is walked into one tally instead
+    /// ([`Self::retain_into`]).
     pub fn retained_bytes(&self) -> usize {
-        self.body.retained_memory_bytes()
-            + self.etag.len()
-            + self
-                .checksum
-                .as_ref()
-                .map_or(0, ObjectChecksum::retained_bytes)
+        let mut tally = RetainedMemory::default();
+        self.retain_into(&mut tally);
+        tally.bytes()
+    }
+
+    /// Count this part's memory into `tally`: its data, where an arrival the tally already met
+    /// counts for nothing — which is every arrival of a part a server-side copy recorded from
+    /// bytes the store already holds — and the strings kept beside it.
+    pub(super) fn retain_into(&self, tally: &mut RetainedMemory) {
+        tally.add_body(&self.body);
+        tally.add(
+            self.etag.len()
+                + self
+                    .checksum
+                    .as_ref()
+                    .map_or(0, ObjectChecksum::retained_bytes),
+        );
     }
 }
 
@@ -1417,13 +1448,97 @@ pub fn multipart_checksum<B: ByteChunks + ?Sized, A: ByteChunks + ?Sized>(
         // The digest of the WHOLE assembled object, over the object's own bytes: a
         // FULL_OBJECT checksum "is always a full object checksum" of what was stored, and
         // the assembly is what was stored.
-        full_object_checksum(algorithm, assembled)?
+        //
+        // Composed from the PARTS' digests wherever the algorithm's digests combine, which is
+        // every algorithm this type is settled for ([`combined_full_object_checksum`]): the
+        // number is the one a pass over the assembled bytes produces, and that such a
+        // composition exists is why S3 publishes a full object checksum for the CRC algorithms
+        // alone.
+        ::aws_smithy_types::base64::encode(
+            combined_full_object_checksum(algorithm, parts)
+                .or_else(|| checksum_digest(algorithm, assembled))?,
+        )
     };
     Some(ObjectChecksum {
         algorithm: algorithm.to_string(),
         value,
         checksum_type: checksum_type.to_string(),
     })
+}
+
+/// The digest of the object `parts` assemble, under `algorithm`, COMBINED from the parts' own
+/// digests rather than computed over the assembled bytes again — or `None` for an algorithm
+/// whose digests do not combine.
+///
+/// A CRC of a concatenation is a function of the two CRCs and the length of the second, which
+/// is why S3 publishes a full object checksum for the CRC algorithms alone
+/// ([`FULL_OBJECT_CAPABLE_CHECKSUM_ALGORITHMS`]): "part-level checksums are combined to create
+/// an object-level checksum for multipart objects"
+/// (`CompleteMultipartUploadRequest$ChecksumType`). So the value over the whole object is the
+/// parts' digests combined in part order, which is the same number a pass over every byte
+/// yields — composed out of values the parts already hold ([`checksum_digest`] keeps each one)
+/// instead of walking bytes again. That is what the bytes of an object assembled out of
+/// SERVER-SIDE COPIES need: such an object reports many times what really arrived, because the
+/// copies share it, so a pass over its length is work no request ever carried.
+///
+/// The combination itself is the CRC crate's own, the same one that computed the digests being
+/// combined, so nothing about either is written here.
+fn combined_full_object_checksum<B: ByteChunks + ?Sized>(
+    algorithm: &str,
+    parts: &[&B],
+) -> Option<Vec<u8>> {
+    let crc = crc_algorithm(algorithm)?;
+    let mut combined: Option<(u64, usize)> = None;
+    for part in parts {
+        let digest = checksum_digest(algorithm, *part)?;
+        let value = crc_value(&digest)?;
+        let width = digest.len();
+        combined = Some(match combined {
+            None => (value, width),
+            Some((held, _)) => (
+                ::crc_fast::checksum_combine(crc, held, value, part.byte_len() as u64),
+                width,
+            ),
+        });
+    }
+    match combined {
+        // An assembly of no parts at all is the empty object, whose digest is the digest of no
+        // bytes rather than any combination.
+        None => checksum_digest(algorithm, &[][..]),
+        Some((value, width)) => Some(crc_digest_bytes(value, width)),
+    }
+}
+
+/// The CRC `algorithm` names, as the crate that computes this service's CRCs names it — or
+/// `None` for a `ChecksumAlgorithm` value that is no CRC, whose digests do not combine.
+///
+/// The three the model publishes that are CRCs ([`FULL_OBJECT_CAPABLE_CHECKSUM_ALGORITHMS`]),
+/// each against the published CRC it IS: `CRC32` is the ISO-HDLC (IEEE 802.3) CRC-32, `CRC32C`
+/// the Castagnoli (iSCSI) one, and `CRC64NVME` the NVM Express one.
+fn crc_algorithm(algorithm: &str) -> Option<::crc_fast::CrcAlgorithm> {
+    match algorithm {
+        "CRC32" => Some(::crc_fast::CrcAlgorithm::Crc32IsoHdlc),
+        "CRC32C" => Some(::crc_fast::CrcAlgorithm::Crc32Iscsi),
+        "CRC64NVME" => Some(::crc_fast::CrcAlgorithm::Crc64Nvme),
+        _ => None,
+    }
+}
+
+/// The integer a CRC digest's bytes carry, or `None` for a digest wider than a CRC this
+/// service computes: [`checksum_digest`] renders one big-endian, four bytes wide for a 32-bit
+/// CRC and eight for a 64-bit one.
+fn crc_value(digest: &[u8]) -> Option<u64> {
+    (digest.len() <= 8).then(|| {
+        digest
+            .iter()
+            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte))
+    })
+}
+
+/// `value` as a digest of `width` bytes, big-endian — the rendering [`crc_value`] reads.
+fn crc_digest_bytes(value: u64, width: usize) -> Vec<u8> {
+    let width = width.min(8);
+    value.to_be_bytes()[8 - width..].to_vec()
 }
 
 /// The checksum one stored object was written with: which algorithm computed it, the value
@@ -2438,3 +2553,73 @@ const VERSION_ID_LEAD_CHARS: [char; 20] = [
     'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y',
     'Z',
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a FULL_OBJECT multipart checksum composed from the parts' digests is the digest
+    /// of the object those parts assemble — the same value a pass over every one of its bytes
+    /// computes.
+    ///
+    /// The rows differ along what the rule generalises over: which CRC algorithm the upload
+    /// was created with (the three the model publishes that carry a full object checksum,
+    /// [`FULL_OBJECT_CAPABLE_CHECKSUM_ALGORITHMS`], plus an upload that named no algorithm at
+    /// all, which takes [`DEFAULT_CHECKSUM_ALGORITHM`]), and how the object is cut into parts:
+    /// one part, equal parts, parts of differing sizes, a shorter last part, and parts that
+    /// hold the very same bytes, which is what a server-side copy records.
+    #[test]
+    fn a_composed_full_object_checksum_is_the_digest_of_the_assembled_object() {
+        let bytes: Vec<u8> = (0..4_096u32).map(|index| (index % 251) as u8).collect();
+        for algorithm in [None, Some("CRC32"), Some("CRC32C"), Some("CRC64NVME")] {
+            for (case, cuts) in [
+                ("one part holding everything", vec![4_096]),
+                ("four equal parts", vec![1_024, 1_024, 1_024, 1_024]),
+                ("parts of differing sizes", vec![1, 511, 2_048, 1_536]),
+                ("a shorter last part", vec![2_000, 2_000, 96]),
+                ("the same bytes in every part", vec![1_024, 1_024, 1_024, 1_024]),
+            ] {
+                // The last row takes each part from the SAME offset, so every part is the
+                // same bytes — the shape repeated server-side copies of one object produce.
+                let repeating = case == "the same bytes in every part";
+                let mut offset = 0usize;
+                let mut parts: Vec<Vec<u8>> = Vec::new();
+                for cut in &cuts {
+                    let first = if repeating { 0 } else { offset };
+                    parts.push(bytes[first..first + cut].to_vec());
+                    offset += cut;
+                }
+                let assembled: Vec<u8> = parts.iter().flatten().copied().collect();
+                let borrowed: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+                let composed = multipart_checksum(
+                    algorithm,
+                    Some(CHECKSUM_TYPE_FULL_OBJECT),
+                    &borrowed,
+                    &assembled,
+                )
+                .unwrap_or_else(|| {
+                    panic!("case {algorithm:?}/{case:?}: a full object checksum must be settled")
+                });
+                let walked = full_object_checksum(
+                    algorithm.unwrap_or(DEFAULT_CHECKSUM_ALGORITHM),
+                    &assembled,
+                )
+                .unwrap_or_else(|| {
+                    panic!("case {algorithm:?}/{case:?}: the whole object must be digestible")
+                });
+                assert_eq!(
+                    composed.value, walked,
+                    "case {algorithm:?}/{case:?}: expected the digest of the {} assembled \
+                     bytes ({walked}), got {}",
+                    assembled.len(),
+                    composed.value
+                );
+                assert_eq!(
+                    composed.checksum_type, CHECKSUM_TYPE_FULL_OBJECT,
+                    "case {algorithm:?}/{case:?}: expected a full object checksum, got {}",
+                    composed.checksum_type
+                );
+            }
+        }
+    }
+}

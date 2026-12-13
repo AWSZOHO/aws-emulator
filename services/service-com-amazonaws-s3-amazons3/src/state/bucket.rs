@@ -2747,39 +2747,129 @@ impl Bucket {
         self.versions.values().map(Vec::len).sum()
     }
 
-    /// How many bytes this bucket's objects retain — payloads AND every string kept
-    /// beside them, over every version it stores, so no part of a stored object escapes
-    /// the store's byte budget.
+    /// Count everything this bucket holds into `tally`: the payloads AND every string kept
+    /// beside them, over every version it stores, and the parts of the multipart uploads it
+    /// has in progress too — a part held against an upload occupies this process's memory
+    /// exactly as a stored object's payload does, and is released only when a completion or an
+    /// abort takes the upload away, so the two share one budget rather than each having its
+    /// own.
     ///
-    /// The parts of the multipart uploads it has in progress are counted too: a part held
-    /// against an upload occupies this process's memory exactly as a stored object's
-    /// payload does, and is released only when a completion or an abort takes the upload
-    /// away — so the two share one budget rather than each having its own.
-    pub(super) fn retained_bytes(&self) -> usize {
-        self.versions
-            .values()
-            .flatten()
-            .map(StoredVersion::retained_bytes)
-            .sum::<usize>()
-            + self
-                .multipart_uploads
-                .values()
-                .map(MultipartUpload::retained_bytes)
-                .sum::<usize>()
+    /// What `superseded` names is left out: the value a write the tally is being taken for
+    /// replaces, which stops being held as that write is recorded. It arrives already narrowed
+    /// to THIS bucket ([`Superseded::in_bucket`]), so a value naming another bucket cannot
+    /// reach this walk at all.
+    ///
+    /// Arrivals the tally already met count for nothing, so bytes this bucket's objects and
+    /// parts share — with each other, or with another bucket walked into the same tally —
+    /// are counted once ([`RetainedMemory`]).
+    pub(super) fn retain_into(&self, tally: &mut RetainedMemory, superseded: SupersededHere<'_>) {
+        for (key, chain) in &self.versions {
+            for (position, version) in chain.iter().enumerate() {
+                // Entry 0 is the key's CURRENT version ([`Self::current_version`]), which is
+                // the one an object write replaces in place.
+                let replaced = matches!(
+                    superseded,
+                    SupersededHere::CurrentVersion { key: named } if named == key.as_str()
+                );
+                if position == 0 && replaced {
+                    continue;
+                }
+                version.retain_into(tally);
+            }
+        }
+        for (upload_id, upload) in &self.multipart_uploads {
+            let overwritten = match superseded {
+                SupersededHere::Part {
+                    upload_id: named,
+                    part_number,
+                } if named == upload_id.as_str() => Some(part_number),
+                _ => None,
+            };
+            upload.retain_into(tally, overwritten);
+        }
     }
+}
 
-    /// How many bytes this bucket would still retain with a write at `key` applied, not
-    /// counting the incoming object itself.
+/// What the write a byte budget is being measured for TAKES AWAY from the bucket it is made
+/// in, so the budget is over what the store WOULD hold rather than over what it holds now.
+///
+/// Left OUT of the walk rather than subtracted from its result, because what a replaced value
+/// really releases is a question about the whole store and not about that value: a part a
+/// server-side copy recorded shares the bytes it copied, so overwriting it frees nothing while
+/// another part or object still names them ([`RetainedMemory`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Superseded<'a> {
+    /// Nothing at all: the write only adds to what the store holds.
+    Nothing,
+    /// The CURRENT version of `key` in the bucket named `bucket`, which an object write that
+    /// does not keep what it supersedes replaces in place.
+    CurrentVersion {
+        /// The bucket the write is made in.
+        bucket: &'a str,
+        /// The key it is made at.
+        key: &'a str,
+    },
+    /// The part numbered `part_number` of the upload `upload_id` in the bucket named `bucket`,
+    /// which a part write of that number overwrites.
+    Part {
+        /// The bucket the upload is in progress in.
+        bucket: &'a str,
+        /// The upload the part is recorded against.
+        upload_id: &'a str,
+        /// The number the write records, whose part it replaces.
+        part_number: i32,
+    },
+}
+
+impl<'a> Superseded<'a> {
+    /// What this supersedes in the bucket named `bucket` — nothing, when it names another
+    /// bucket.
     ///
-    /// Everything it holds now, less the key's current version when that version is
-    /// replaced in place — which is every write except one that keeps what it supersedes.
-    pub(super) fn retained_bytes_after_write(&self, key: &str, retaining_current: bool) -> usize {
-        let released = if retaining_current {
-            0
-        } else {
-            self.current_version(key)
-                .map_or(0, StoredVersion::retained_bytes)
-        };
-        self.retained_bytes().saturating_sub(released)
+    /// A type of its own rather than the same one narrowed in place, because a bucket's walk
+    /// cannot tell which bucket it is: handing it a value that still names one would let it
+    /// exclude a version or a part of ANOTHER bucket and under-count the budget. Narrowing
+    /// here is the only way to obtain what that walk takes, so the mistake cannot be made.
+    pub(super) fn in_bucket(self, bucket: &str) -> SupersededHere<'a> {
+        match self {
+            Self::Nothing => SupersededHere::Nothing,
+            Self::CurrentVersion {
+                bucket: named,
+                key,
+            } => match named == bucket {
+                true => SupersededHere::CurrentVersion { key },
+                false => SupersededHere::Nothing,
+            },
+            Self::Part {
+                bucket: named,
+                upload_id,
+                part_number,
+            } => match named == bucket {
+                true => SupersededHere::Part {
+                    upload_id,
+                    part_number,
+                },
+                false => SupersededHere::Nothing,
+            },
+        }
     }
+}
+
+/// [`Superseded`] narrowed to ONE bucket: what a write supersedes in the bucket whose own walk
+/// is being taken ([`Bucket::retain_into`]), with the bucket name spent in the narrowing.
+#[derive(Debug, Clone, Copy)]
+pub enum SupersededHere<'a> {
+    /// Nothing this bucket holds: the write is made in another bucket, or replaces nothing.
+    Nothing,
+    /// The CURRENT version of `key`.
+    CurrentVersion {
+        /// The key the write is made at.
+        key: &'a str,
+    },
+    /// The part numbered `part_number` of the upload `upload_id`.
+    Part {
+        /// The upload the part is recorded against.
+        upload_id: &'a str,
+        /// The number the write records, whose part it replaces.
+        part_number: i32,
+    },
 }

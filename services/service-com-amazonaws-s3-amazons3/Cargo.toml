@@ -50,6 +50,11 @@ aws-smithy-checksums = "0.65"
 # The three `XXHASH` checksum algorithms the model's `ChecksumAlgorithm` also names, which
 # no other crate in this workspace implements (`state::checksum_digest`).
 xxhash-rust = { version = "0.8", features = ["xxh64", "xxh3"] }
+# Combines the CRC digests of a multipart upload's parts into the digest of the object they
+# assemble, which is what a FULL_OBJECT checksum of such an object is
+# (`state::multipart_checksum`) — the same crate `aws-smithy-checksums` above computes those
+# CRCs with, so the combination is over the very values it produced.
+crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 # Renders an instant as the calendar date S3's `<ArgumentValue>` reports a refused
 # timestamp as (`state::refused_timestamp_text`), weekday and month names included.
 chrono = { version = "0.4", default-features = false, features = ["std"] }

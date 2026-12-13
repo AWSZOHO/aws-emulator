@@ -21,6 +21,32 @@
 //! object's size, its chunks are what a digest is computed over ([`ByteChunks`]), a span of it
 //! is what a ranged read answers with, and [`StoredBytes::to_vec`] materialises the one
 //! response body that carries it.
+//!
+//! And because one arrival is held once however many values window it, what a SET of values
+//! holds is not the sum of what each holds: [`RetainedMemory`] is the tally the store's own
+//! byte budget is measured in, where an arrival counts the first time it is met and never
+//! again.
+//!
+//! ## What bounds a pass over one value
+//!
+//! Sharing makes the LENGTH a value reports and the MEMORY it holds two different figures, so
+//! the second being bounded does not bound the first. The length is what every whole-sequence
+//! pass costs — the digest of an object or a part, a checksum, a byte-for-byte comparison — so
+//! the length carries a ceiling of its own, the size one stored object or one uploaded part may
+//! be ([`super::MAX_STORED_BODY_BYTES`]), which every write judges BEFORE it digests anything
+//! (`ComAmazonawsS3Amazons3State::record_object`,
+//! `ComAmazonawsS3Amazons3State::upload_part`, and the completion and the append that build a
+//! longer value). So one pass is bounded by that figure, and it is taken off the worker the
+//! runtime serves other requests on (`crate::service::digest_work`).
+//!
+//! The values that come near that ceiling are not walked at all: the entity tag and the
+//! checksum of an object assembled from parts are composed from the PARTS' own digests
+//! (`super::multipart_object_etag`, `super::multipart_checksum`), each of them a value one
+//! request presented or read, and each digested once however many copies share it.
+//!
+//! The WINDOW LIST is bounded here, where it is built: a chain of chains costs an entry per
+//! window, so [`MAX_WINDOWS_PER_VALUE`] refuses one longer than the memory the whole store may
+//! hold before it is allocated rather than after.
 
 use std::sync::{Arc, OnceLock};
 
@@ -34,6 +60,65 @@ use super::{ByteSpan, Digest, Md5, MAX_RETAINED_BYTES_TOTAL};
 /// size, and so does this — in as many ranged reads as the client asks for, each of them one
 /// buffer inside this bound ([`StoredBytes::read_whole`]).
 pub const MAX_CONTIGUOUS_BODY_BYTES: usize = MAX_RETAINED_BYTES_TOTAL;
+
+/// The most WINDOWS one value may hold.
+///
+/// A window list is this process's memory like the bytes it windows, and the store's budget
+/// counts it as such ([`RetainedMemory`]) — so a chain of chains, which costs an entry per
+/// window however few bytes they share, is bounded by the same figure the whole store's memory
+/// is ([`MAX_RETAINED_BYTES_TOTAL`]). Enforced where the list is BUILT
+/// ([`StoredBytes::concat`], the only construction that lengthens one), so a chain past it is
+/// refused before it is allocated rather than allocated and then refused by the write.
+pub const MAX_WINDOWS_PER_VALUE: usize =
+    MAX_RETAINED_BYTES_TOTAL / std::mem::size_of::<Segment>();
+
+/// What this PROCESS's memory really holds across a SET of stored values: each arrival
+/// counted once, however many objects and parts window it.
+///
+/// A server-side copy shares the bytes it copies, so one arrival is held once however many
+/// values name it — and what a single value reports of its own memory
+/// ([`StoredBytes::retained_memory_bytes`]) is therefore what that value holds ALONE, not what
+/// it adds to a store already holding the same arrival. Summing those figures would state a
+/// shared arrival's bytes once per sharer, which is the figure a multipart upload assembled
+/// out of repeated copies of one object grows by while this process holds not a byte more. So
+/// the store's byte budget ([`MAX_RETAINED_BYTES_TOTAL`]) is measured by walking every value
+/// it holds into ONE of these, where an arrival counts the first time it is met and never
+/// again.
+///
+/// The same walk is what measures a WRITE: the value being recorded is counted into the tally
+/// after the store's own values, so a write whose bytes the store already holds adds nothing
+/// to the figure the budget is judged against and is served.
+#[derive(Debug, Default)]
+pub struct RetainedMemory {
+    /// The arrivals already counted, by the identity of the allocation each is held in.
+    ///
+    /// Addresses rather than bytes: a walk is over values the store holds, so every arrival it
+    /// meets stays alive for the whole of it and two live arrivals cannot share an address.
+    counted: std::collections::HashSet<usize>,
+    /// What everything counted so far comes to.
+    bytes: usize,
+}
+
+impl RetainedMemory {
+    /// Count `bytes` of memory held BESIDE any body: the strings a stored object, an upload
+    /// and a part keep, each of them its own allocation and each held once.
+    pub fn add(&mut self, bytes: usize) {
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    /// Count what `body` holds and this tally has not counted yet — nothing at all for a body
+    /// whose every arrival another value already brought in, which is what a server-side copy
+    /// records.
+    pub fn add_body(&mut self, body: &StoredBytes) {
+        body.retain_into(self);
+    }
+
+    /// What everything counted so far comes to, which is the figure a byte budget is judged
+    /// against.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
 
 /// The bytes one stored object or one uploaded part holds.
 ///
@@ -182,15 +267,26 @@ impl StoredBytes {
         self.slice(span.first(), span.len())
     }
 
-    /// The concatenation of `parts`, in the order given, sharing every part's bytes.
+    /// The concatenation of `parts`, in the order given, sharing every part's bytes — or
+    /// `None` when they come to more windows than one value may hold
+    /// ([`MAX_WINDOWS_PER_VALUE`]).
     ///
     /// What a multipart completion stores: "Amazon S3 concatenates all the parts in ascending
     /// order by part number to create a new object" (`CompleteMultipartUpload`'s own
     /// documentation), and the object's bytes are the parts' own.
-    pub fn concat<'a>(parts: impl IntoIterator<Item = &'a Self>) -> Self {
+    ///
+    /// The one construction that LENGTHENS a window list, so it is where that list's ceiling is
+    /// enforced: a chain past it is refused rather than built, because the list is memory and a
+    /// write that refused it afterwards would already have allocated it. The caller answers the
+    /// refusal the store answers for a write it cannot hold
+    /// (`crate::service::object_write::store_full`).
+    pub fn concat<'a>(parts: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
         let mut segments: Vec<Segment> = Vec::new();
         for part in parts {
             for segment in part.segments.iter() {
+                if segments.len() >= MAX_WINDOWS_PER_VALUE {
+                    return None;
+                }
                 segments.push(Segment {
                     held: Arc::clone(&segment.held),
                     start: segment.start,
@@ -198,7 +294,7 @@ impl StoredBytes {
                 });
             }
         }
-        Self::of_segments(segments)
+        Some(Self::of_segments(segments))
     }
 
     /// How many bytes of THIS PROCESS's memory this value holds, which is what the store's
@@ -207,31 +303,39 @@ impl StoredBytes {
     /// Not [`Self::len`]: that is the object's SIZE, and the size of a server-side copy is no
     /// new memory at all. What is held is each distinct arrival the segments window, counted
     /// once however many of them window it and whole, because an arrival is freed only when no
-    /// value windows any of it. Two values that share an arrival each report it, which can only
-    /// over-state what the store holds — never under-state it, so no body escapes the budget.
+    /// value windows any of it.
+    ///
+    /// What this value holds ALONE, so nothing here knows what another value already holds of
+    /// the same arrivals: a SET of values is measured by walking all of them into one tally
+    /// ([`RetainedMemory`]) rather than by summing this, which would state a shared arrival's
+    /// bytes once per sharer.
+    pub fn retained_memory_bytes(&self) -> usize {
+        let mut tally = RetainedMemory::default();
+        self.retain_into(&mut tally);
+        tally.bytes()
+    }
+
+    /// Count this value's memory into `tally`, where an arrival the tally already met counts
+    /// for nothing — which is what makes a server-side copy free, however large the value it
+    /// copied reports itself to be.
     ///
     /// The WINDOW LIST is counted too, from the second window on, because a value that windows
     /// one arrival whole is that arrival and nothing beside it. That is what keeps a body from
     /// escaping the ceiling by holding its size in structure instead of in bytes: chaining
     /// copies of copies costs an entry per window, so the budget bounds how finely a caller may
     /// cut up the bytes it shares exactly as it bounds the bytes themselves.
-    pub fn retained_memory_bytes(&self) -> usize {
-        // The overwhelmingly common body is one arrival, held whole.
-        if let [only] = &self.segments[..] {
-            return only.held.len();
-        }
-        let mut held: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        let mut bytes = self
-            .segments
-            .len()
-            .saturating_sub(1)
-            .saturating_mul(std::mem::size_of::<Segment>());
+    pub fn retain_into(&self, tally: &mut RetainedMemory) {
+        tally.add(
+            self.segments
+                .len()
+                .saturating_sub(1)
+                .saturating_mul(std::mem::size_of::<Segment>()),
+        );
         for segment in self.segments.iter() {
-            if held.insert(Arc::as_ptr(&segment.held) as usize) {
-                bytes += segment.held.len();
+            if tally.counted.insert(Arc::as_ptr(&segment.held) as usize) {
+                tally.add(segment.held.len());
             }
         }
-        bytes
     }
 
     /// The MD5 digest of these bytes, computed once per value and shared by its copies.
@@ -246,8 +350,15 @@ impl StoredBytes {
     }
 
     /// The value `segments` concatenate to, with its length summed and no digest computed yet.
+    ///
+    /// The sum SATURATES rather than wrapping, so a length past what a `usize` holds reports
+    /// the largest one instead of a small number — which the ceiling the only growing
+    /// construction enforces then refuses ([`Self::concat`]).
     fn of_segments(segments: Vec<Segment>) -> Self {
-        let len = segments.iter().map(|segment| segment.len).sum();
+        let len = segments
+            .iter()
+            .map(|segment| segment.len)
+            .fold(0usize, usize::saturating_add);
         Self {
             segments: Arc::from(segments),
             len,
@@ -442,6 +553,11 @@ impl ByteChunks for StoredBytes {
 mod tests {
     use super::*;
 
+    /// A chain of `parts`, which is inside the reported-length ceiling for every case here.
+    fn chained<const N: usize>(parts: [&StoredBytes; N]) -> StoredBytes {
+        StoredBytes::concat(parts).expect("a chain of a handful of bytes is inside the ceiling")
+    }
+
     /// A sequence built one way holds the same bytes whichever way it is read.
     #[test]
     fn a_value_reads_back_the_bytes_it_was_built_from() {
@@ -450,7 +566,7 @@ mod tests {
             ("no bytes at all", StoredBytes::empty(), &b""[..]),
             (
                 "three parts chained",
-                StoredBytes::concat([
+                chained([
                     &StoredBytes::from(b"ab".to_vec()),
                     &StoredBytes::from(b"cd".to_vec()),
                     &StoredBytes::from(b"ef".to_vec()),
@@ -459,7 +575,7 @@ mod tests {
             ),
             (
                 "a span of a chain",
-                StoredBytes::concat([
+                chained([
                     &StoredBytes::from(b"ab".to_vec()),
                     &StoredBytes::from(b"cd".to_vec()),
                     &StoredBytes::from(b"ef".to_vec()),
@@ -511,21 +627,21 @@ mod tests {
             ("the arrival itself", arrival.clone(), 1024, 1024, 1),
             (
                 "four copies chained",
-                StoredBytes::concat([&arrival, &arrival, &arrival, &arrival]),
+                chained([&arrival, &arrival, &arrival, &arrival]),
                 4096,
                 1024,
                 4,
             ),
             (
                 "a span of a chain of copies",
-                StoredBytes::concat([&arrival, &arrival]).slice(512, 1024),
+                chained([&arrival, &arrival]).slice(512, 1024),
                 1024,
                 1024,
                 2,
             ),
             (
                 "a chain of two arrivals",
-                StoredBytes::concat([&arrival, &StoredBytes::from(vec![9u8; 16])]),
+                chained([&arrival, &StoredBytes::from(vec![9u8; 16])]),
                 1040,
                 1040,
                 2,
@@ -551,10 +667,68 @@ mod tests {
         }
     }
 
+    /// RULE: a SET of values holds each arrival once however many of them window it, so what
+    /// a tally over all of them comes to is the bytes that really arrived — never the sum of
+    /// the sizes they report.
+    ///
+    /// The rows differ along what the rule generalises over: how many values share one
+    /// arrival, whether each windows it whole or in part, and how many distinct arrivals are
+    /// in play.
+    #[test]
+    fn a_tally_counts_each_arrival_once_however_many_values_share_it() {
+        let arrival = StoredBytes::from(vec![7u8; 4096]);
+        let second = StoredBytes::from(vec![9u8; 512]);
+        for (case, values, arrived, windows) in [
+            ("one value alone", vec![arrival.clone()], 4096, 1),
+            (
+                "two hundred whole copies of one arrival",
+                (0..200).map(|_| arrival.clone()).collect::<Vec<_>>(),
+                4096,
+                200,
+            ),
+            (
+                "fifty ranged copies of one arrival",
+                (0..50)
+                    .map(|index| arrival.slice(index * 8, 1024))
+                    .collect::<Vec<_>>(),
+                4096,
+                50,
+            ),
+            (
+                "a chain of copies beside the copies it chains",
+                vec![
+                    chained([&arrival, &arrival, &arrival]),
+                    arrival.clone(),
+                    second.clone(),
+                ],
+                4096 + 512,
+                5,
+            ),
+        ] {
+            let mut tally = RetainedMemory::default();
+            let mut reported = 0usize;
+            for value in &values {
+                tally.add_body(value);
+                reported += value.len();
+            }
+            let held = tally.bytes();
+            assert!(
+                held >= arrived,
+                "case {case:?}: the tally is at least the {arrived} bytes that arrived, got \
+                 {held}"
+            );
+            assert!(
+                held <= arrived + windows * 64,
+                "case {case:?}: the tally is those {arrived} bytes and the windows over them, \
+                 never the {reported} bytes the values report between them, got {held}"
+            );
+        }
+    }
+
     /// Equality is over the bytes, not over how they are segmented.
     #[test]
     fn equality_is_over_the_bytes() {
-        let chained = StoredBytes::concat([
+        let chained = chained([
             &StoredBytes::from(b"abc".to_vec()),
             &StoredBytes::from(b"def".to_vec()),
         ]);

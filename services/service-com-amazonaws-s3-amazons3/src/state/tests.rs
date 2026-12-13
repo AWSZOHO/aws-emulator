@@ -18,6 +18,15 @@ fn tables_store() -> ::service_com_amazonaws_s3tables_s3tablebuckets::state::Com
 /// none is the same at every instant — so nothing here turns on how fast the host runs.
 const AT: SystemTime = SystemTime::UNIX_EPOCH;
 
+/// What ONE bucket holds of this process's memory, as the store's own byte budget counts it
+/// ([`Bucket::retain_into`]): the only reader that asks the question per bucket, because the
+/// budget itself is over the whole store — bytes two buckets share are held once.
+fn bucket_retained_bytes(bucket: &Bucket) -> usize {
+    let mut tally = RetainedMemory::default();
+    bucket.retain_into(&mut tally, SupersededHere::Nothing);
+    tally.bytes()
+}
+
 /// An object of `size` bytes, with everything else at its empty value.
 fn object(size: usize) -> Object {
     let body = vec![b'x'; size];
@@ -311,12 +320,12 @@ fn a_caller_write_into_a_published_bucket_counts_against_the_whole_store_budgets
         Some(ObjectDeletion::Removed),
         "the published key was there to delete"
     );
-    let total: usize = store.buckets.values().map(Bucket::retained_bytes).sum();
+    let total: usize = store.buckets.values().map(bucket_retained_bytes).sum();
     let still_published: usize = store
         .buckets
         .values()
         .filter(|held| held.aws_published)
-        .map(Bucket::retained_bytes)
+        .map(bucket_retained_bytes)
         .sum();
     assert!(
         store.caller_retained_bytes() >= total - still_published,
@@ -941,10 +950,7 @@ fn a_removal_reports_what_it_released_and_frees_the_byte_budget() {
     // is what it WOULD hold, so after the delete the bucket retains only what is left.
     let held = object(4).retained_bytes();
     assert_eq!(
-        store
-            .bucket("one")
-            .expect("bucket one exists")
-            .retained_bytes(),
+        bucket_retained_bytes(store.bucket("one").expect("bucket one exists")),
         held,
         "the removed object's bytes are released, leaving only what \"kept\" retains"
     );
@@ -961,16 +967,9 @@ fn a_removal_reports_what_it_released_and_frees_the_byte_budget() {
         );
     }
     assert!(
-        store
-            .bucket("one")
-            .expect("bucket one exists")
-            .retained_bytes()
-            > 2 * large,
+        bucket_retained_bytes(store.bucket("one").expect("bucket one exists")) > 2 * large,
         "both large writes must be retained, got {}",
-        store
-            .bucket("one")
-            .expect("bucket one exists")
-            .retained_bytes()
+        bucket_retained_bytes(store.bucket("one").expect("bucket one exists"))
     );
     assert_eq!(
         store.remove_object("one", "large"),
@@ -1027,7 +1026,7 @@ fn a_versioned_write_keeps_what_it_supersedes_and_counts_it_against_the_budgets(
         bucket.object_versions("key").len()
     );
     assert_eq!(
-        bucket.retained_bytes(),
+        bucket_retained_bytes(bucket),
         object(4).retained_bytes(),
         "the replaced version's bytes are released"
     );
@@ -1066,9 +1065,9 @@ fn a_versioned_write_keeps_what_it_supersedes_and_counts_it_against_the_budgets(
         "every minted id differs, got {ids:?}"
     );
     assert!(
-        bucket.retained_bytes() > object(4).retained_bytes() * 2,
+        bucket_retained_bytes(bucket) > object(4).retained_bytes() * 2,
         "every stored version is counted, got {} retained bytes",
-        bucket.retained_bytes()
+        bucket_retained_bytes(bucket)
     );
 
     // Each stored version is reachable by its id, and the null version by `null`.
@@ -1143,7 +1142,7 @@ fn a_versioned_write_keeps_what_it_supersedes_and_counts_it_against_the_budgets(
         bucket.object("key").is_some(),
         "removing the marker makes the version it hid current again"
     );
-    let held_before = bucket.retained_bytes();
+    let held_before = bucket_retained_bytes(bucket);
     assert_eq!(
         store.remove_object_version("one", "key", &displaced),
         Some(true),
@@ -1161,9 +1160,9 @@ fn a_versioned_write_keeps_what_it_supersedes_and_counts_it_against_the_budgets(
     );
     let bucket = store.bucket("one").expect("bucket one exists");
     assert!(
-        bucket.retained_bytes() < held_before,
+        bucket_retained_bytes(bucket) < held_before,
         "removing a version releases its bytes, still holding {} of {held_before}",
-        bucket.retained_bytes()
+        bucket_retained_bytes(bucket)
     );
     assert_eq!(
         bucket.object_versions("key").len(),

@@ -1104,13 +1104,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                     )
                     .into());
                 }
+                // What the append would make the object, against what this emulator holds as
+                // ONE body it can digest and serve whole
+                // ([`crate::state::MAX_CONTIGUOUS_BODY_BYTES`]) — asked HERE, before the bytes
+                // are chained, because the entity tag and the checksum below walk every one of
+                // them and an append is the one write whose bytes are not the bytes that
+                // arrived: it extends a value that may REPORT far more than it holds, because
+                // the copies that assembled it share them ([`crate::state::StoredBytes`]). So
+                // the work one append asks for is bounded by the figure that bounds every other
+                // write's — what the whole store's memory may hold — rather than by the size an
+                // object may report. This emulator's own ceiling, so it is worded where every
+                // write of this service words a request it cannot handle
+                // ([`crate::service::object_write::store_full`]), never as a quota the API
+                // announces; a reader of such an object is bounded by the same figure
+                // ([`crate::service::object_write::body_too_large_to_serve`]).
+                if !crate::service::object_write::serves_body_of(
+                    held.len().saturating_add(input.body.len()),
+                ) {
+                    return Err(crate::service::object_write::store_full());
+                }
                 // The appended object's bytes are what is already stored followed by what
                 // this write carried, chained rather than copied
                 // ([`crate::state::StoredBytes::concat`]): an append holds what was there once.
-                crate::state::StoredBytes::concat([
+                // A chain of more windows than one value may hold is refused there, with the
+                // same wording.
+                let Some(appended) = crate::state::StoredBytes::concat([
                     &held,
                     &crate::state::StoredBytes::from(::std::mem::take(&mut input.body)),
-                ])
+                ]) else {
+                    return Err(crate::service::object_write::store_full());
+                };
+                appended
             }
         };
 
@@ -1200,25 +1224,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // object sealed with a KMS key or with the caller's own, whose tag is not that digest
         // ([`crate::state::stored_object_etag`] carries the rule and the encryption this write
         // settled on decides it).
-        let etag =
-            crate::state::stored_object_etag(&crate::state::object_etag(&body), &encryption);
-        // The checksum this write stores with the object: the algorithm the request named,
-        // computed over the bytes it carried. "When you perform a request with a
-        // checksum-based data integrity check, Amazon S3 … calculates the checksum"
-        // (`PutObjectRequest$ChecksumAlgorithm`), and a single write's checksum is over the
-        // whole object, so its type is `FULL_OBJECT`: there are no parts to compose one
-        // from. A request that names NO algorithm still stores one — "if it was uploaded
-        // without a checksum … Amazon S3 added the default checksum, CRC64NVME, to the
-        // uploaded object" (`PutObjectOutput$ChecksumCRC64NVME`) — so every later read of
-        // such an object reports that default rather than nothing
-        // ([`crate::state::stored_object_checksum`] holds the rule for every whole-object
-        // write of this service).
         //
-        // The VALUE is always the one computed here over the stored bytes, never the one the
-        // request carried: the two are equal by the time this runs (the verification above
-        // refused the write otherwise), so the reported checksum describes the bytes rather
-        // than echoing a header.
-        let checksum = crate::state::stored_object_checksum(algorithm.as_deref(), &body);
+        // The tag and the checksum below both walk every byte this write stores, so they are
+        // taken OFF the thread the runtime is serving other requests on
+        // ([`crate::service::digest_work::off_the_worker`]), the way every other long digest of
+        // this service is taken: on the request's own worker a timeout, a cancellation and a
+        // shutdown would have nowhere to land while the pass ran. The store's guard is KEPT
+        // across it, because the offset an append was judged against, the bytes it extends and
+        // the object it writes have to be one indivisible step — two appends racing at the same
+        // offset must not both find it current — and what the pass covers is bounded before it
+        // starts: the bytes a one-shot write stores are the bytes that arrived, and an append's
+        // are bounded by what this emulator holds as one body (judged above).
+        let (etag, checksum) = crate::service::digest_work::off_the_worker(|| {
+            let etag =
+                crate::state::stored_object_etag(&crate::state::object_etag(&body), &encryption);
+            // The checksum this write stores with the object: the algorithm the request named,
+            // computed over the bytes it carried. "When you perform a request with a
+            // checksum-based data integrity check, Amazon S3 … calculates the checksum"
+            // (`PutObjectRequest$ChecksumAlgorithm`), and a single write's checksum is over the
+            // whole object, so its type is `FULL_OBJECT`: there are no parts to compose one
+            // from. A request that names NO algorithm still stores one — "if it was uploaded
+            // without a checksum … Amazon S3 added the default checksum, CRC64NVME, to the
+            // uploaded object" (`PutObjectOutput$ChecksumCRC64NVME`) — so every later read of
+            // such an object reports that default rather than nothing
+            // ([`crate::state::stored_object_checksum`] holds the rule for every whole-object
+            // write of this service).
+            //
+            // The VALUE is always the one computed here over the stored bytes, never the one the
+            // request carried: the two are equal by the time this runs (the verification above
+            // refused the write otherwise), so the reported checksum describes the bytes rather
+            // than echoing a header.
+            let checksum = crate::state::stored_object_checksum(algorithm.as_deref(), &body);
+            (etag, checksum)
+        });
+
         let reported = crate::state::reported_checksums(checksum.as_ref());
         // What the key holds after this write, for the one member that reports it: "the size
         // of the object in bytes. This will only be present if you append to an object"

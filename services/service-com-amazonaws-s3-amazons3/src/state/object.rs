@@ -1501,9 +1501,27 @@ impl Object {
     /// The payload counts the memory it keeps alive ([`StoredBytes::retained_memory_bytes`]),
     /// which is not the object's SIZE: a server-side copy shares the bytes it copied, and the
     /// ceilings bound what this process holds rather than what the objects report.
+    ///
+    /// What THIS object holds alone. A whole store is measured by walking its objects into one
+    /// tally instead ([`Self::retain_into`]), because bytes several of them share are held
+    /// once.
     pub fn retained_bytes(&self) -> usize {
-        self.body.retained_memory_bytes()
-            + self.etag.len()
+        let mut tally = RetainedMemory::default();
+        self.retain_into(&mut tally);
+        tally.bytes()
+    }
+
+    /// Count this object's memory into `tally`: its payload, where an arrival the tally
+    /// already met counts for nothing, and every string kept beside it.
+    pub(super) fn retain_into(&self, tally: &mut RetainedMemory) {
+        tally.add_body(&self.body);
+        tally.add(self.retained_bytes_beside_the_body());
+    }
+
+    /// Everything [`Self::retained_bytes`] counts EXCEPT the payload: the strings kept beside
+    /// it, each of them this object's own allocation.
+    fn retained_bytes_beside_the_body(&self) -> usize {
+        self.etag.len()
             + self.storage_class.len()
             + self.version_id.as_ref().map_or(0, String::len)
             + self.metadata_bytes()

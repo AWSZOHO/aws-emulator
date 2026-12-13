@@ -123,7 +123,8 @@ pub(crate) fn assembled_source(len: usize) -> Object {
     if remainder > 0 {
         parts.push(&last);
     }
-    let body = StoredBytes::concat(parts.iter().copied());
+    let body = StoredBytes::concat(parts.iter().copied())
+        .unwrap_or_else(|| panic!("a fixture of {len} bytes is inside what one object may be"));
     assert_eq!(
         body.len(),
         len,

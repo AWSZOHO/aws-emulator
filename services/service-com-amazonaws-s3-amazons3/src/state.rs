@@ -238,15 +238,20 @@ pub const MAX_RETAINED_BYTES_TOTAL: usize = 1024 * 1024 * 1024;
 /// is the size of one request's digest. The size an object reports is also what a read of the
 /// whole of it would have to carry.
 ///
-/// One smallest part past the largest source one server-side copy may read
-/// ([`MAX_COPY_SOURCE_BYTES`] + [`MIN_MULTIPART_PART_BYTES`]), so an object assembled just past
-/// that copy ceiling is still one this emulator holds and can be copied out of a part at a
-/// time, and far below the 5 TiB AWS publishes as the largest object
-/// S3 holds: this is this emulator's own ceiling, like the two above it, and a write past it is
-/// refused with the code S3 answers a request it cannot handle with
-/// ([`SERVICE_UNAVAILABLE_CODE`]) rather than with a quota the API announces.
+/// The largest object a multipart upload of SMALLEST parts assembles, as the published
+/// multipart limits set it: "Maximum number of parts per upload: 10,000"
+/// ([`MAX_PART_NUMBER`]) at "Part size: 5 MiB to 5 GiB"
+/// ([`MIN_MULTIPART_PART_BYTES`], Amazon S3 User Guide, *Amazon S3 multipart upload limits*).
+/// Assembling an object out of repeated server-side part copies is the documented way to grow
+/// one past what a single request can carry, so the ceiling has to admit what that way of
+/// building reaches — a multi-gibibyte object built from parts of the smallest size, which is
+/// the shape a client that moves or assembles large objects server-side produces. It is far
+/// below the 5 TiB AWS publishes as the largest object S3 holds: this is this emulator's own
+/// ceiling, like the two above it, and a write past it is refused with the code S3 answers a
+/// request it cannot handle with ([`SERVICE_UNAVAILABLE_CODE`]) rather than with a quota the
+/// API announces.
 pub const MAX_STORED_BODY_BYTES: usize =
-    MAX_COPY_SOURCE_BYTES as usize + MIN_MULTIPART_PART_BYTES;
+    MAX_PART_NUMBER as usize * MIN_MULTIPART_PART_BYTES;
 
 /// How many sessions `CreateSession` keeps vended at once.
 ///
@@ -4447,12 +4452,14 @@ impl StoredVersion {
         }
     }
 
-    /// How many bytes this version retains, which the per-bucket and service-wide budgets
-    /// count. A marker retains only the id it is addressed by.
-    fn retained_bytes(&self) -> usize {
+    /// Count this version's memory into `tally`, which the per-bucket and service-wide
+    /// budgets are measured in. A marker retains only the id it is addressed by.
+    fn retain_into(&self, tally: &mut RetainedMemory) {
         match self {
-            Self::Object(object) => object.retained_bytes(),
-            Self::DeleteMarker(marker) => marker.version_id.as_ref().map_or(0, String::len),
+            Self::Object(object) => object.retain_into(tally),
+            Self::DeleteMarker(marker) => {
+                tally.add(marker.version_id.as_ref().map_or(0, String::len));
+            }
         }
     }
 }
