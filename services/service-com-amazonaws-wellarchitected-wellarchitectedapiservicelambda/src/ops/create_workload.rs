@@ -523,9 +523,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The profiles the created workload is reviewed against: `ProfileArns` is
         // `@length(max: 1)` here, so the boundary validator has already held the list at
         // [`crate::state::MAX_PROFILES_PER_WORKLOAD`], and each ARN has to name a stored
-        // profile — resolved before the workload is minted, so the store never holds an
-        // association no profile backs. The version each association is pinned at is the
-        // one the profile is at now, as `AssociateProfiles` pins it.
+        // profile — resolved before the workload is minted, so a create never mints an
+        // association no profile resolves. The version each association is pinned at is
+        // the one the profile is at now, as `AssociateProfiles` pins it.
         let mut profiles = Vec::with_capacity(profile_arns.len());
         for arn in &profile_arns {
             let profile = store.profiles.get(arn).ok_or_else(|| {

@@ -18,13 +18,12 @@
 //! 3. A deleted profile leaves nothing keyed to it behind: the `ClientRequestToken` that
 //!    created it resolves to nothing afterwards, so replaying that create mints a fresh
 //!    profile instead of answering an ARN that no longer resolves.
-//! 4. An association names a profile that has to resolve, so deleting a profile a workload
-//!    is associated with drops that association and leaves the workload's other
-//!    associations exactly as they stood.
-//! 5. That dropped association is a member OF the holding workload (`Workload$Profiles`),
-//!    so every workload the delete takes one from reports the change through its
-//!    `Workload$UpdatedAt` — exactly as `DisassociateProfiles` does for the same mutation —
-//!    while a workload the delete changed nothing on keeps the instant it stood at.
+//! 4. Deleting a profile removes the PROFILE and nothing else: a workload that was
+//!    reviewed against it keeps its association exactly as it stood — the same
+//!    `ProfileArn` at the same pinned `ProfileVersion` — while the profile itself stops
+//!    resolving, so a read of it and a new `CreateWorkload` naming it are both 404.
+//! 5. A delete changes no workload, so no workload's `Workload$UpdatedAt` moves — not even
+//!    one that holds the deleted profile — because nothing about the workload changed.
 //!
 //! The `@idempotencyToken` rule on the delete's own `ClientRequestToken` — a retry under
 //! the ORIGINAL token replays the completed delete, a token spent on another target is a
@@ -43,7 +42,8 @@ use serde_json::{json, Value};
 use super::profile_lifecycle::{absent_profile_arn, created};
 use super::workload_harness::{
     age_workload, assert_not_found_by_id, completed_answers, created_id, created_profile,
-    minimal_create, profiles_of, template_choice, template_question, updated_at_of, Answer, Client,
+    lens_review_profiles, minimal_create, profiles_of, template_choice, template_question,
+    updated_at_of, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -338,12 +338,22 @@ async fn associate_profiles(client: &Client, workload_id: &str, profile_arns: &[
         .await
 }
 
-/// The `ProfileArn` of every association a workload reports, in the order it reports them.
-async fn associated_arns(client: &Client, workload_id: &str, case: &str) -> Vec<String> {
+/// Every association a workload reports, as `(ProfileArn, ProfileVersion)` pairs in the
+/// order it reports them.
+async fn associations_of(
+    client: &Client,
+    workload_id: &str,
+    case: &str,
+) -> Vec<(String, String)> {
     profiles_of(client, workload_id, case)
         .await
         .iter()
-        .map(|profile| member_of(profile, "ProfileArn"))
+        .map(|profile| {
+            (
+                member_of(profile, "ProfileArn"),
+                member_of(profile, "ProfileVersion"),
+            )
+        })
         .collect()
 }
 
@@ -355,54 +365,108 @@ fn member_of(value: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// Rule 4. The rows differ along how many workloads hold an association with the deleted
-/// profile — one profile can be reviewed by several workloads, while a workload holds at
-/// most one profile — because every association names the deleted profile and each of them
-/// goes with it; a bystander workload holding another profile keeps its own.
-#[tokio::test]
-async fn deleting_an_associated_profile_drops_that_association() {
-    let client = Client::new();
-    for holders in [1usize, 2, 3] {
-        let case = format!("{holders}-workloads-hold-it");
-        let (target, _) = created_profile(&client, &format!("target-profile-{holders}")).await;
+/// One row of the retention table below.
+struct Retention {
+    case: &'static str,
+    /// Whether each holding workload took the association at create time
+    /// (`CreateWorkload$ProfileArns`) rather than afterwards (`AssociateProfiles`) — the
+    /// two ways an association comes into existence.
+    at_create: bool,
+    /// How many workloads hold the deleted profile: one profile can be reviewed by several
+    /// workloads, while a workload holds at most one.
+    holders: usize,
+    /// A later `ProfileVersion` the profile is moved to before the delete, so a row can
+    /// tell the version an association PINNED from the one the profile ended at.
+    revised_to: Option<&'static str>,
+}
 
-        let mut workloads: Vec<String> = Vec::new();
-        for index in 0..holders {
-            let workload_id = created_id(
-                &client
-                    .create(minimal_create(
-                        &format!("holder-workload-{holders}-{index}"),
-                        &format!("tok-w-{holders}-{index}"),
-                    ))
-                    .await,
-                &case,
-            );
-            let associated =
-                associate_profiles(&client, &workload_id, std::slice::from_ref(&target)).await;
+/// The rows differ along every dimension the retention rule generalises over: how the
+/// association was made, how many workloads hold it, and whether the profile moved past
+/// the version they pinned before it was deleted.
+fn retention_rows() -> Vec<Retention> {
+    vec![
+        Retention {
+            case: "one-holder-associated-at-create",
+            at_create: true,
+            holders: 1,
+            revised_to: None,
+        },
+        Retention {
+            case: "two-holders-associated-after-create",
+            at_create: false,
+            holders: 2,
+            revised_to: None,
+        },
+        Retention {
+            case: "three-holders-profile-revised-past-the-pinned-version",
+            at_create: true,
+            holders: 3,
+            revised_to: Some("9.1.1"),
+        },
+    ]
+}
+
+/// The workloads of one row, each holding `profile_arn` at `version` by the time this
+/// answers — asserted before the delete, so a row that loses the association afterwards
+/// cannot be one that never had it.
+async fn holding_workloads(
+    client: &Client,
+    row: &Retention,
+    profile_arn: &str,
+    version: &str,
+) -> Vec<String> {
+    let mut workloads = Vec::with_capacity(row.holders);
+    for index in 0..row.holders {
+        let name = format!("holder-{}-{index}", row.case);
+        let token = format!("tok-{}-{index}", row.case);
+        let workload_id = if row.at_create {
+            let mut body = minimal_create(&name, &token);
+            body["ProfileArns"] = json!([profile_arn]);
+            created_id(&client.create(body).await, row.case)
+        } else {
+            let workload_id =
+                created_id(&client.create(minimal_create(&name, &token)).await, row.case);
+            let named = vec![profile_arn.to_string()];
+            let associated = associate_profiles(client, &workload_id, &named).await;
             assert_eq!(
                 associated.status, 200,
-                "case {case:?}/holder-{index}: expected AssociateProfiles 200, got {associated:?}"
+                "case {:?}/holder-{index}: expected AssociateProfiles 200, got {associated:?}",
+                row.case
             );
-            assert_eq!(
-                associated_arns(&client, &workload_id, &case).await,
-                vec![target.clone()],
-                "case {case:?}/holder-{index}: the workload must report the association it \
-                 was given"
-            );
-            workloads.push(workload_id);
-        }
+            workload_id
+        };
+        assert_eq!(
+            associations_of(client, &workload_id, row.case).await,
+            vec![(profile_arn.to_string(), version.to_string())],
+            "case {:?}/holder-{index}: the workload must report the association it was given",
+            row.case
+        );
+        workloads.push(workload_id);
+    }
+    workloads
+}
 
-        // A workload holding ANOTHER profile: its association must survive the delete.
-        let (bystander_profile, _) =
-            created_profile(&client, &format!("bystander-profile-{holders}")).await;
+/// Rule 4: the delete takes the profile and leaves every workload's record of it standing.
+#[tokio::test]
+async fn deleting_a_profile_keeps_it_on_every_workload_that_holds_it() {
+    for row in retention_rows() {
+        let case = row.case;
+        let client = Client::new();
+        let (target, pinned) = created_profile(&client, &format!("target-{case}")).await;
+        let holders = holding_workloads(&client, &row, &target, &pinned).await;
+
+        // A workload holding ANOTHER profile, and the profile it holds: neither may be
+        // touched by a delete that names a different profile.
+        let (bystander_profile, bystander_version) =
+            created_profile(&client, &format!("bystander-{case}")).await;
         let bystander = created_id(
             &client
                 .create(minimal_create(
-                    &format!("bystander-workload-{holders}"),
-                    &format!("tok-b-{holders}"),
+                    &format!("bystander-workload-{case}"),
+                    &format!("tok-bystander-{case}"),
                 ))
                 .await,
-            &case,
+            case,
         );
         assert_eq!(
             associate_profiles(&client, &bystander, std::slice::from_ref(&bystander_profile))
@@ -412,26 +476,67 @@ async fn deleting_an_associated_profile_drops_that_association() {
             "case {case:?}: the bystander workload must take its own association"
         );
 
+        // A profile revised after the associations were made ends at a version none of
+        // them pinned, so what the kept association reports can only be the pinned one.
+        if let Some(revision) = row.revised_to {
+            assert_ne!(
+                revision, pinned,
+                "case {case:?}: the revision must move the profile off the pinned version"
+            );
+            client.revise_profile_version(&target, revision);
+        }
+
         assert_deleted(
             &client.delete_profile(&target, &format!("del-{case}")).await,
-            &case,
+            case,
         );
 
-        for (index, workload_id) in workloads.iter().enumerate() {
+        for (index, workload_id) in holders.iter().enumerate() {
             assert_eq!(
-                associated_arns(&client, workload_id, &case).await,
-                Vec::<String>::new(),
-                "case {case:?}/holder-{index}: the deleted profile's association must go \
-                 with it"
+                associations_of(&client, workload_id, case).await,
+                vec![(target.clone(), pinned.clone())],
+                "case {case:?}/holder-{index}: deleting the profile must leave the \
+                 workload's association at the version it pinned"
+            );
+            // "The profiles associated with the workload" is what a lens review of it
+            // reports too, so the two reads have to agree about the kept association.
+            assert_eq!(
+                lens_review_profiles(&client, workload_id, "wellarchitected", case)
+                    .await
+                    .iter()
+                    .map(|profile| (
+                        member_of(profile, "ProfileArn"),
+                        member_of(profile, "ProfileVersion")
+                    ))
+                    .collect::<Vec<(String, String)>>(),
+                vec![(target.clone(), pinned.clone())],
+                "case {case:?}/holder-{index}: the workload's lens review must report the \
+                 kept association at the version it pinned too"
             );
         }
+
+        // Only the PROFILE is gone: it no longer resolves to a read, and a workload
+        // created now cannot be reviewed against it.
+        assert_profile_absent(
+            &client.get_profile(&target, None).await,
+            &target,
+            &format!("{case}/GetProfile"),
+        );
+        let mut late = minimal_create(&format!("late-workload-{case}"), &format!("tok-late-{case}"));
+        late["ProfileArns"] = json!([target]);
+        assert_profile_absent(
+            &client.create(late).await,
+            &target,
+            &format!("{case}/CreateWorkload"),
+        );
+
+        // The bystander pair is untouched: its association still reports its own profile at
+        // the version it pinned, and that profile still resolves.
         assert_eq!(
-            associated_arns(&client, &bystander, &case).await,
-            vec![bystander_profile.clone()],
+            associations_of(&client, &bystander, case).await,
+            vec![(bystander_profile.clone(), bystander_version.clone())],
             "case {case:?}: a workload holding another profile keeps its association"
         );
-        // The profile that was NOT deleted still resolves, so the delete took one profile
-        // and the associations that named it.
         let fetched = client.get_profile(&bystander_profile, None).await;
         assert_eq!(
             fetched.status, 200,
@@ -450,17 +555,17 @@ async fn deleting_an_associated_profile_drops_that_association() {
     }
 }
 
-/// Rule 5. The rows differ along how many workloads lose an association to the delete —
-/// none, one, and several — because the instant is written per workload CHANGED, not per
-/// request. Every row also stands up two workloads the delete takes nothing from (one
-/// holding another profile, one holding none), so what moves `UpdatedAt` is the dropped
-/// association and not the delete having happened.
+/// Rule 5. The rows differ along how many workloads hold the deleted profile — none, one,
+/// and several — because the instant is written per workload CHANGED and the delete changes
+/// none. Every row also stands up two workloads the profile was never on (one holding
+/// another profile, one holding none), so the rule is checked on a workload that holds the
+/// deleted profile and on one that could not have.
 #[tokio::test]
-async fn deleting_an_associated_profile_moves_every_holding_workloads_updated_at() {
+async fn deleting_a_profile_moves_no_workloads_updated_at() {
     for holders_count in [0usize, 1, 2, 3] {
-        let case = format!("{holders_count}-workloads-lose-the-association");
+        let case = format!("{holders_count}-workloads-hold-the-deleted-profile");
         let client = Client::new();
-        let (target, _) = created_profile(&client, "updated-at-target").await;
+        let (target, pinned) = created_profile(&client, "updated-at-target").await;
 
         let mut holders: Vec<String> = Vec::new();
         for index in 0..holders_count {
@@ -506,18 +611,18 @@ async fn deleting_an_associated_profile_moves_every_holding_workloads_updated_at
                 .await,
             &case,
         );
-        let untouched = [
+        let elsewhere = [
             ("holds-another-profile", holding_another.clone()),
             ("holds-no-profile", holding_none),
         ];
 
         // Every workload's instant is moved an hour into the past first, so a write the
-        // handler makes has to ADVANCE it rather than merely not go backwards — and one it
-        // must NOT make cannot hide behind the clock's granularity between two requests.
+        // handler must NOT make cannot hide behind the clock's granularity between two
+        // requests.
         let mut before: Vec<(String, f64)> = Vec::new();
         for workload_id in holders
             .iter()
-            .chain(untouched.iter().map(|(_, workload_id)| workload_id))
+            .chain(elsewhere.iter().map(|(_, workload_id)| workload_id))
         {
             age_workload(&client, workload_id, Duration::from_secs(3_600));
             before.push((
@@ -539,35 +644,39 @@ async fn deleting_an_associated_profile_moves_every_holding_workloads_updated_at
         );
 
         for (index, workload_id) in holders.iter().enumerate() {
+            // The association is still there, so the instant that did not move reports a
+            // workload the delete really left alone.
             assert_eq!(
-                associated_arns(&client, workload_id, &case).await,
-                Vec::<String>::new(),
-                "case {case:?}/holder-{index}: the deleted profile's association must go \
-                 with it"
+                associations_of(&client, workload_id, &case).await,
+                vec![(target.clone(), pinned.clone())],
+                "case {case:?}/holder-{index}: the holding workload keeps the deleted \
+                 profile's association"
             );
-            let after = updated_at_of(&client, workload_id, &case).await;
-            let was = recorded(workload_id);
-            assert!(
-                after > was,
-                "case {case:?}/holder-{index}: losing its profile changes the workload, so \
-                 its UpdatedAt must advance, got {after} after {was}"
-            );
-        }
-
-        for (label, workload_id) in &untouched {
             let after = updated_at_of(&client, workload_id, &case).await;
             let was = recorded(workload_id);
             assert_eq!(
                 after, was,
-                "case {case:?}/{label}: the delete took no association from this workload, \
-                 so its UpdatedAt must not move, got {after} after {was}"
+                "case {case:?}/holder-{index}: the delete changed nothing about this \
+                 workload, so its UpdatedAt must not move, got {after} after {was}"
             );
         }
 
-        // The bystander's own association is still there, so the instant it kept reports a
-        // workload the delete really left alone.
+        for (label, workload_id) in &elsewhere {
+            let after = updated_at_of(&client, workload_id, &case).await;
+            let was = recorded(workload_id);
+            assert_eq!(
+                after, was,
+                "case {case:?}/{label}: the delete touched no workload, so its UpdatedAt \
+                 must not move, got {after} after {was}"
+            );
+        }
+
         assert_eq!(
-            associated_arns(&client, &holding_another, &case).await,
+            associations_of(&client, &holding_another, &case)
+                .await
+                .iter()
+                .map(|(arn, _)| arn.clone())
+                .collect::<Vec<String>>(),
             vec![other_profile.clone()],
             "case {case:?}: a workload holding another profile keeps its association"
         );

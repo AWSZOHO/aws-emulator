@@ -171,10 +171,10 @@ pub const PROFILE_OWNER_TYPE_SHARED: &str = "SHARED";
 /// (`smithy_query(query="shape", shape="ProfileNotificationType")`, which publishes
 /// `PROFILE_ANSWERS_UPDATED` and `PROFILE_DELETED`).
 ///
-/// The other member cannot arise from the state this emulator keeps: an association names
-/// a profile that has to resolve, so [`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::remove_profile`]
-/// drops every association of a deleted profile with the profile itself, leaving no
-/// association that points at one that is gone.
+/// The one type this emulator raises: a notification reports the version an association is
+/// pinned at beside the version the profile is now at, and only a profile that still
+/// resolves has a version to compare — an association naming a profile that is gone is
+/// skipped rather than reported under the other member.
 pub const PROFILE_NOTIFICATION_ANSWERS_UPDATED: &str = "PROFILE_ANSWERS_UPDATED";
 
 /// `NotificationType$LENS_VERSION_UPGRADED`: the lens a resource's lens review is a review

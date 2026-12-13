@@ -1449,37 +1449,28 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
 
     /// Drop a profile and everything keyed to it: any create token that resolved to it,
     /// so a retry of the create that minted it is no longer a replay of a profile that is
-    /// gone, and the association every workload held it by, since an association reports
-    /// the ARN and the version of a profile that has to resolve for the association to
-    /// mean anything ([`WorkloadProfileRecord`]) — the same reason a share does not
-    /// outlive the resource it shares in [`Self::remove_workload`]. The questions a
-    /// profile answers and the tags it carries live INSIDE [`ProfileRecord`], so they go
-    /// with the record itself.
+    /// gone. The questions a profile answers and the tags it carries live INSIDE
+    /// [`ProfileRecord`], so they go with the record itself.
     ///
     /// [`Self::delete_profile_tokens`] is NOT among them, exactly as in
     /// [`Self::remove_workload`]: a token that names the delete itself has to survive the
     /// resource the delete removed, or the retry it was issued for could not be replayed.
     ///
-    /// `at` is the instant the removal is served at, and every workload that LOSES an
-    /// association here records it as its `UpdatedAt`: the profiles are a member of the
-    /// workload (`Workload$Profiles`), so dropping one changes the workload, and
-    /// `Workload$UpdatedAt` is what every read of the workload reports that change by —
-    /// the same rule the operation that drops an association directly writes it under.
-    /// A workload that held no association with this profile is not changed, so its own
-    /// instant stands where it stood.
-    pub fn remove_profile(&mut self, profile_arn: &str, at: SystemTime) -> Option<ProfileRecord> {
+    /// The ASSOCIATIONS workloads hold this profile by are not among them either, and no
+    /// workload is touched here. A workload's `Workload$Profiles` records which profile
+    /// that workload was reviewed against, which is the workload's own state and not the
+    /// profile's: deleting a resource removes that resource, so what another resource
+    /// recorded about it stands until something changes THAT resource. Dropping an
+    /// association is the job of the operation that disassociates one, so a workload keeps
+    /// the ARN and the pinned version it held — and keeps its `UpdatedAt` where it stood,
+    /// because nothing about the workload changed.
+    pub fn remove_profile(&mut self, profile_arn: &str) -> Option<ProfileRecord> {
         let record = self.profiles.remove(profile_arn)?;
         self.create_profile_tokens
             .retain(|token| token.profile_arn != profile_arn);
-        for workload in self.workloads.values_mut() {
-            if !workload.associates_profile(profile_arn) {
-                continue;
-            }
-            workload.disassociate_profile(profile_arn);
-            workload.updated_at = at;
-        }
-        // An upgrade token resolves to the upgrade of an association OF this profile, so
-        // it goes with the associations dropped just above.
+        // An upgrade token resolves to the upgrade of an association OF this profile to a
+        // version of it, and the profile every version was published from is gone, so a
+        // retry carrying one acts afresh — the rule the create tokens above follow.
         self.upgrade_profile_version_tokens
             .retain(|token| token.profile_arn != profile_arn);
         // A share shares THIS profile, so it cannot outlive it either — the same rule
