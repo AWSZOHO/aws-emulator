@@ -333,6 +333,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let export_id = store.fresh_id();
+            // The schedule this export's status moves come due on, through the one place
+            // it is computed (`crate::state::StoredExport::moves_due_from`) — the same
+            // one the re-count below applies once this call's own work is done, so the
+            // mint and the re-count can never state different rules.
+            let (in_progress_due_at, succeeded_due_at) =
+                crate::state::StoredExport::moves_due_from(now);
             let mut record = crate::state::StoredExport {
                 export_arn: crate::state::export_arn(&region, &input.domain_name, &export_id),
                 export_id,
@@ -353,12 +359,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 data_snapshot_at: now,
                 failure_code: None,
                 failure_message: None,
-                in_progress_due_at: now
-                    .checked_add(crate::state::IN_PROGRESS_SPAN)
-                    .unwrap_or(now),
-                succeeded_due_at: now
-                    .checked_add(crate::state::SUCCEEDED_SPAN)
-                    .unwrap_or(now),
+                in_progress_due_at,
+                succeeded_due_at,
             };
 
             // Every minted ARN is inside the modelled `ExportArn` bound, because the

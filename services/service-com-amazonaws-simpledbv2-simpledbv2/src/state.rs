@@ -232,6 +232,28 @@ pub struct StoredExport {
 }
 
 impl StoredExport {
+    /// The two instants an export's status moves come due at, counted from `from`:
+    /// [`IN_PROGRESS_SPAN`] after it for the move out of `PENDING`, [`SUCCEEDED_SPAN`]
+    /// after it for the move out of `IN_PROGRESS`, each saturating at `from` itself when
+    /// the sum is unrepresentable.
+    ///
+    /// This is the ONE place that schedule is computed: the record `StartDomainExport`
+    /// mints is stamped through it, and so is the re-count
+    /// ([`ComAmazonawsSimpledbv2Simpledbv2State::count_export_moves_from`]) that start
+    /// applies once its own work is done, so the initial schedule and the re-count can
+    /// never state different rules to [`Self::settle`], the single consumer of both
+    /// fields.
+    ///
+    /// `checked_add` rather than `+`: the panicking impl would abort the caller on a
+    /// clock far enough in the future for the sum to be unrepresentable, and an
+    /// unrepresentable due instant is a move already due, not a crash.
+    pub fn moves_due_from(from: SystemTime) -> (SystemTime, SystemTime) {
+        (
+            from.checked_add(IN_PROGRESS_SPAN).unwrap_or(from),
+            from.checked_add(SUCCEEDED_SPAN).unwrap_or(from),
+        )
+    }
+
     /// Materialise the status moves the clock already owes this export.
     ///
     /// These are the ONLY writes a reporting operation makes: each move was owed at
@@ -679,6 +701,10 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
     /// Only an export still in its first status is rescheduled, so nothing can reopen a
     /// move that has already been materialised, and an ARN this store holds no record under
     /// reschedules nothing.
+    ///
+    /// The schedule itself is [`StoredExport::moves_due_from`], the one place the two
+    /// spans are applied, so this re-count and the schedule the start minted the record
+    /// with are the same rule rather than two copies of it.
     pub fn count_export_moves_from(&mut self, export_arn: &str, from: SystemTime) {
         let Some(export) = self.exports.get_mut(export_arn) else {
             return;
@@ -686,8 +712,7 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
         if export.export_status != STATUS_PENDING {
             return;
         }
-        export.in_progress_due_at = from.checked_add(IN_PROGRESS_SPAN).unwrap_or(from);
-        export.succeeded_due_at = from.checked_add(SUCCEEDED_SPAN).unwrap_or(from);
+        (export.in_progress_due_at, export.succeeded_due_at) = StoredExport::moves_due_from(from);
     }
 
     /// Record that the export `export_arn`'s own run could not write its data, with the
