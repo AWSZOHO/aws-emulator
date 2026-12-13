@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAppImageConfigs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAppImageConfigs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAppImageConfigs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the AppImageConfigs `crate::state` holds, filtered by name
+//! substring and by the two inclusive timestamp ranges, sorted by the requested key and
+//! order, and paginated with this service's `NextToken`. A pure read: nothing about a
+//! stored configuration changes because it was listed. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -137,6 +133,24 @@ impl<Eng> ListAppImageConfigs<Eng> {
     }
 }
 
+/// `MaxResults`' documented default ("The total number of items to return in the
+/// response. … The default value is 10." — this operation's `MaxResults` member doc),
+/// applied when the caller sends none.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
+/// `AppImageConfigSortKey`'s non-default members, matched by name so the sort key is
+/// never chosen by comparing a bare literal. The accepted value SET is the generated
+/// [`APP_IMAGE_CONFIG_SORT_KEY_VALUES`], so a refusal stays in step with the model.
+const SORT_BY_NAME: &str = "Name";
+/// See [`SORT_BY_NAME`].
+const SORT_BY_LAST_MODIFIED_TIME: &str = "LastModifiedTime";
+
+/// How this listing refuses a request that both sorts on the name and filters on a name
+/// substring: the name is one or the other, never both in one call. The sentence carries
+/// nothing from the request — the fact it states is about the two members, not about the
+/// value either of them carried — and no closing period.
+const NAME_SORT_WITH_NAME_FILTER: &str = "Name cannot be used both as a SortBy and as a filter";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListAppImageConfigs<Eng>
 {
@@ -152,20 +166,160 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAppImageConfigs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAppImageConfigsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAppImageConfigs"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // Both accepted sets are the generated member lists of the modelled enums, so a
+        // refusal cannot drift from the model.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !APP_IMAGE_CONFIG_SORT_KEY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                APP_IMAGE_CONFIG_SORT_KEY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        // The name is either the sort key or the filter, never both in one call: a
+        // request that asks to sort on `Name` while filtering on a name substring is
+        // refused rather than answered with a page that applied only one of them.
+        if sort_by == SORT_BY_NAME && input.name_contains.is_some() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                NAME_SORT_WITH_NAME_FILTER,
+            ));
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+        let modified_after = input.modified_time_after.map(crate::state::timestamp_key);
+        let modified_before = input.modified_time_before.map(crate::state::timestamp_key);
+
+        // A reporting call: an AppImageConfig is ready the moment it is created and
+        // carries no status at all, so the clock owes one nothing and this listing only
+        // READS the store — what it reports is exactly what a later
+        // `DescribeAppImageConfig` replays.
+        let store = state.lock();
+        let mut matching: Vec<&crate::state::AppImageConfig> = store
+            .app_image_configs
+            .values()
+            .filter(|config| {
+                // `NameContains` selects on a SUBSTRING of the name ("returns only
+                // AppImageConfigs whose name contains the specified string"), matched
+                // anywhere in it and byte for byte.
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| config.name.contains(needle))
+            })
+            .filter(|config| {
+                // Every bound of both ranges is inclusive, as the member docs state them
+                // ("created on or after the specified time", "modified on or before the
+                // specified time"), so a bound copied straight out of a prior response's
+                // `CreationTime` or `LastModifiedTime` still selects the configuration
+                // carrying it.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(config.creation_time));
+                let modified =
+                    crate::state::timestamp_key(crate::state::timestamp(config.last_modified_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+                    && modified_after.is_none_or(|bound| modified >= bound)
+                    && modified_before.is_none_or(|bound| modified <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `AppImageConfigName`
+        // ascending in both directions, so two configurations sharing a sort key keep one
+        // order whichever way the page is sorted — and a `NextToken` resolved against a
+        // freshly computed result set lands on the same boundary.
+        matching.sort_by(|left, right| {
+            let by_key = match sort_by {
+                SORT_BY_NAME => left.name.cmp(&right.name),
+                SORT_BY_LAST_MODIFIED_TIME => {
+                    crate::state::timestamp_key(crate::state::timestamp(left.last_modified_time))
+                        .cmp(&crate::state::timestamp_key(crate::state::timestamp(
+                            right.last_modified_time,
+                        )))
+                }
+                // The only remaining member is `CreationTime`, this listing's documented
+                // default.
+                _ => crate::state::timestamp_key(crate::state::timestamp(left.creation_time)).cmp(
+                    &crate::state::timestamp_key(crate::state::timestamp(right.creation_time)),
+                ),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|config| config.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page — at its documented default of 10 when the caller
+        // sends none — and so does the service's own ceiling: a larger `MaxResults` still
+        // cannot make one call serialise the whole store. The token below is emitted
+        // whenever anything is left, so a paginating client walks the full result set
+        // exactly once either way.
+        let start = start.min(matching.len());
+        // The clamp leaves the value in `1..=MAX_PAGE_SIZE`, so the conversion cannot lose
+        // anything; the fallback keeps that invariant stated rather than asserted.
+        let page_size = usize::try_from(
+            input
+                .max_results
+                .unwrap_or(DEFAULT_MAX_RESULTS)
+                .clamp(1, crate::state::MAX_PAGE_SIZE),
+        )
+        .unwrap_or(DEFAULT_MAX_RESULTS as usize);
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < matching.len() => Some(crate::state::encode_page_token(&last.name)),
+            _ => None,
+        };
+
+        Ok(ListAppImageConfigsOutput {
+            // The member reports what the account holds, so a store with nothing matching
+            // reports the EMPTY list rather than a missing member.
+            app_image_configs: Some(
+                page.iter()
+                    .map(|config| AppImageConfigDetails {
+                        app_image_config_arn: Some(config.arn.clone()),
+                        app_image_config_name: Some(config.name.clone()),
+                        creation_time: Some(crate::state::timestamp(config.creation_time)),
+                        last_modified_time: Some(crate::state::timestamp(
+                            config.last_modified_time,
+                        )),
+                        kernel_gateway_image_config: config.kernel_gateway_image_config.clone(),
+                        jupyter_lab_app_image_config: config.jupyter_lab_app_image_config.clone(),
+                        code_editor_app_image_config: config.code_editor_app_image_config.clone(),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
