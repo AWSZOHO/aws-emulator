@@ -134,9 +134,12 @@ impl Emulator {
         self.send_in(REGION, method, path, body).await
     }
 
-    /// A fresh instance, returning its `instanceId`.
-    async fn create_instance(&self, case: &str) -> String {
-        let (status, body) = self.send("POST", "/api/instance", Some(json!({}))).await;
+    /// A fresh instance created by a call signed for `region` — so the Region the instance
+    /// LIVES in, and the one every ARN of its resources names — returning its `instanceId`.
+    async fn create_instance_in(&self, region: &str, case: &str) -> String {
+        let (status, body) = self
+            .send_in(region, "POST", "/api/instance", Some(json!({})))
+            .await;
         assert_eq!(
             status, 200,
             "case {case}: CreateInstance expected 200, got {status} with {body}"
@@ -146,6 +149,11 @@ impl Emulator {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case}: CreateInstance returned no instanceId: {body}"))
             .to_string()
+    }
+
+    /// A fresh instance of [`REGION`], returning its `instanceId`.
+    async fn create_instance(&self, case: &str) -> String {
+        self.create_instance_in(REGION, case).await
     }
 
     /// `CreateDataLakeDataset` for one triple, with `request` as its body.
@@ -1079,17 +1087,30 @@ async fn a_handlers_own_request_rule_is_judged_after_the_address_resolves() {
     }
 }
 
-/// RULE: a dataset's ARN carries the region the call that created it was signed for, and
-/// the canonical emulator account — the stored value, so a read reports the same ARN.
+/// RULE: a dataset's ARN carries the region its INSTANCE lives in — the region the
+/// `CreateInstance` call that minted the instance was signed for — and the canonical emulator
+/// account, whichever region the call that created the dataset was signed for; a dataset is a
+/// resource INSIDE the instance, so it is addressed where the instance is. The value is
+/// stored, so a read reports the same ARN.
+///
+/// Rows: the region the instance lives in, and the region the dataset's own create is signed
+/// for — the same one, and a different one in either direction.
 #[tokio::test]
-async fn a_dataset_arn_names_the_region_the_create_was_signed_for() {
+async fn a_dataset_arn_names_the_region_of_its_instance() {
     let emulator = Emulator::new();
 
-    for region in ["us-east-1", "eu-west-1", "ap-southeast-2", "us-gov-west-1"] {
-        let instance_id = emulator.create_instance(region).await;
+    for (instance_region, create_region) in [
+        ("us-east-1", "us-east-1"),
+        ("us-east-1", "eu-west-1"),
+        ("eu-west-1", "us-east-1"),
+        ("ap-southeast-2", "us-gov-west-1"),
+    ] {
+        let case = format!("an instance of {instance_region}, dataset created in {create_region}");
+        let case = case.as_str();
+        let instance_id = emulator.create_instance_in(instance_region, case).await;
         let (status, body) = emulator
             .create_dataset(
-                region,
+                create_region,
                 &instance_id,
                 "default",
                 "regional",
@@ -1098,25 +1119,25 @@ async fn a_dataset_arn_names_the_region_the_create_was_signed_for() {
             .await;
         assert_eq!(
             status, 200,
-            "case {region}: CreateDataLakeDataset expected 200, got {status} with {body}"
+            "case {case}: CreateDataLakeDataset expected 200, got {status} with {body}"
         );
-        let created = dataset_of(region, &body);
+        let created = dataset_of(case, &body);
         assert_eq!(
-            string_of(region, &created, "arn"),
-            expected_arn(region, &instance_id, "default", "regional"),
-            "case {region}: the ARN must name the region the create was signed for, got {created}"
+            string_of(case, &created, "arn"),
+            expected_arn(instance_region, &instance_id, "default", "regional"),
+            "case {case}: the ARN must name the region of the instance, got {created}"
         );
 
         // Read through the default region: the ARN is stored, not rebuilt per request.
         let (status, body) = emulator.get_dataset(&instance_id, "default", "regional").await;
         assert_eq!(
             status, 200,
-            "case {region}: GetDataLakeDataset expected 200, got {status} with {body}"
+            "case {case}: GetDataLakeDataset expected 200, got {status} with {body}"
         );
         assert_eq!(
-            dataset_of(region, &body),
+            dataset_of(case, &body),
             created,
-            "case {region}: a read reports the stored ARN, got {body}"
+            "case {case}: a read reports the stored ARN, got {body}"
         );
     }
 }

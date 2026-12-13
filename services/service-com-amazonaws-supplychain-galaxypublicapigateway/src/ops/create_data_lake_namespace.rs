@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx);
+        let _ = ctx;
         let now = ::std::time::SystemTime::now();
         // ONE lock for the whole check-then-insert, so concurrent creates of the same
         // instance and name serialize: exactly one of them inserts, and every other one
@@ -243,6 +243,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // The Region of this namespace's ARN is the Region its INSTANCE lives in, not the
+        // one this call was signed for: the namespace is a resource inside that instance,
+        // so it is addressed where the instance is. The authorization step above already
+        // established that the store holds the instance, so the Region is there to read.
+        let Some(region) = store
+            .instance_region(&input.instance_id)
+            .map(str::to_string)
+        else {
+            return Err(CreateDataLakeNamespaceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "the supplychain store holds no Region for instance {}",
+                        input.instance_id
+                    )),
+                },
+            )
+            .into());
+        };
 
         let mut record = crate::state::DataLakeNamespaceRecord::new(
             input.instance_id.clone(),

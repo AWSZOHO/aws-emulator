@@ -194,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx);
+        let _ = ctx;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         store.materialize_due_transitions(now);
@@ -308,6 +308,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // The Region of this dataset's ARN is the Region its INSTANCE lives in, not the one
+        // this call was signed for: the dataset is a resource inside that instance, so it is
+        // addressed where the instance is. The authorization step above already established
+        // that the store holds the instance, so the Region is there to read.
+        let Some(region) = store
+            .instance_region(&input.instance_id)
+            .map(str::to_string)
+        else {
+            return Err(CreateDataLakeDatasetErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "the supplychain store holds no Region for instance {}",
+                        input.instance_id
+                    )),
+                },
+            )
+            .into());
+        };
 
         let record = crate::state::DataLakeDatasetRecord {
             instance_id: input.instance_id.clone(),

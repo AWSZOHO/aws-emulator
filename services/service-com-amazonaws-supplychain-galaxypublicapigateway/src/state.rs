@@ -168,6 +168,18 @@ pub const ID_MINT_ATTEMPTS: usize = 8;
 pub struct InstanceRecord {
     pub instance_id: String,
     pub aws_account_id: String,
+    /// The Region this instance LIVES in: the one the `CreateInstance` call that minted it
+    /// addressed ([`request_region`]).
+    ///
+    /// Kept on the record because it is a property of the instance rather than of any later
+    /// call: every resource inside this instance carries it in its own ARN
+    /// ([`namespace_arn`], [`dataset_arn`], [`flow_arn`]), so a create addressed to this
+    /// instance from another Region reads the Region from here
+    /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::instance_region`]) instead of
+    /// from its own request, and one instance never reports its resources under two
+    /// Regions. No member of the modelled `Instance` shape carries it, so it is stored and
+    /// not projected.
+    pub region: String,
     pub state: String,
     pub error_message: Option<String>,
     pub instance_name: Option<String>,
@@ -207,10 +219,16 @@ impl InstanceRecord {
     /// invented — except `webAppDnsDomain`, which every instance has: the create either
     /// echoes the one the request named or mints one
     /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::fresh_web_app_dns_domain`]).
-    pub fn new(instance_id: String, now: SystemTime, creation_seq: u64) -> Self {
+    pub fn new(
+        instance_id: String,
+        region: String,
+        now: SystemTime,
+        creation_seq: u64,
+    ) -> Self {
         Self {
             instance_id,
             aws_account_id: ::engine::emulator_account_id().to_string(),
+            region,
             state: INSTANCE_STATE_INITIALIZING.to_string(),
             error_message: None,
             instance_name: None,
@@ -308,9 +326,15 @@ pub const ARN_SERVICE: &str = "scn";
 /// The region a request that carries no SigV4 credential scope is served in.
 pub const DEFAULT_REGION: &str = "us-east-1";
 
-/// The region the caller addressed, read from the request's SigV4 credential scope, so a
-/// resource's ARN names the region the call that created it was signed for. Falls back to
-/// [`DEFAULT_REGION`] for a request with no scope to read.
+/// The region the caller addressed, read from the request's SigV4 credential scope. Falls
+/// back to [`DEFAULT_REGION`] for a request with no scope to read.
+///
+/// This is the Region of the REQUEST, which is the Region an instance comes to live in:
+/// `CreateInstance` reads it here and the record keeps it ([`InstanceRecord::region`]). It
+/// is NOT how a resource created inside an instance gets the region of its ARN — that one
+/// is the instance's own ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::instance_region`]),
+/// because the resource lives where its instance does and not where the call that added it
+/// was signed for.
 pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
     ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
         .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)
@@ -485,7 +509,10 @@ pub struct DataLakeNamespaceRecord {
 }
 
 impl DataLakeNamespaceRecord {
-    /// A brand-new namespace of `instance_id`, created at `now` in `region`.
+    /// A brand-new namespace of `instance_id`, created at `now`. `region` is the Region
+    /// the INSTANCE lives in
+    /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::instance_region`]), which is
+    /// what the namespace's ARN names.
     ///
     /// `description` and `tags` are left absent/empty for the caller to fill from the
     /// request, so a member the request omitted stays absent rather than being invented.
@@ -1874,6 +1901,19 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .find(|candidate| !self.instances.contains_key(candidate))
     }
 
+    /// The Region instance `instance_id` lives in ([`InstanceRecord::region`]), or `None`
+    /// when the store holds no instance under that id.
+    ///
+    /// The ONE place a resource INSIDE an instance reads the Region of its ARN from, so no
+    /// create mints an ARN naming the Region of its own request: a namespace, dataset or
+    /// flow of this instance is addressed in the Region the instance was created in,
+    /// whichever Region the call that added it was signed for.
+    pub fn instance_region(&self, instance_id: &str) -> Option<&str> {
+        self.instances
+            .get(instance_id)
+            .map(|record| record.region.as_str())
+    }
+
     /// The namespace `name` of instance `instance_id`, or `None` when this instance's data
     /// lake holds no namespace under that name.
     ///
@@ -1900,15 +1940,15 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// and no caller may create, update or delete one ([`namespace_name_is_reserved`],
     /// [`predefined_namespace_delete_message`]).
     ///
-    /// `region` is the Region the create was addressed to, which is the one every ARN of
-    /// that instance's resources carries. Idempotent: a name already held is left as it
-    /// stands, so no replay of a create can reset one.
-    pub fn seed_predefined_namespaces(
-        &mut self,
-        instance_id: &str,
-        region: &str,
-        created: SystemTime,
-    ) {
+    /// Their ARNs carry the instance's own Region ([`Self::instance_region`]), as every
+    /// resource inside an instance does, so this is called once the instance record is in
+    /// the store and does nothing for an id the store holds no instance for. Idempotent: a
+    /// name already held is left as it stands, so no replay of a create can reset one.
+    pub fn seed_predefined_namespaces(&mut self, instance_id: &str, created: SystemTime) {
+        let Some(region) = self.instance_region(instance_id).map(str::to_string) else {
+            return;
+        };
+        let region = region.as_str();
         for name in PREDEFINED_NAMESPACES {
             self.namespaces
                 .entry(namespace_key(instance_id, name))

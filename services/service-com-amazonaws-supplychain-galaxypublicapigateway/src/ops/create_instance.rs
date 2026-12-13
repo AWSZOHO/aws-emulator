@@ -173,8 +173,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered (the address it reached this emulator at), so it is read once here and
         // handed to the projection.
         let endpoint = crate::state::announced_instance_endpoint(ctx);
-        // The Region this create was addressed to, which every ARN of the resources this
-        // instance comes with carries.
+        // The Region this create was addressed to, which is the Region the instance comes
+        // to LIVE in: the record keeps it, and every resource inside this instance carries
+        // it in its own ARN.
         let region = crate::state::request_region(ctx);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateInstanceErrorModeled::InternalServerException(
@@ -243,7 +244,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let creation_seq = store.next_instance_creation_seq();
-        let mut record = crate::state::InstanceRecord::new(instance_id.clone(), now, creation_seq);
+        let mut record =
+            crate::state::InstanceRecord::new(instance_id.clone(), region, now, creation_seq);
         record.instance_name = input.instance_name;
         record.instance_description = input.instance_description;
         record.kms_key_arn = input.kms_key_arn;
@@ -279,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An instance comes with its data lake's pre-defined namespaces, so they exist from
         // here on: every operation that resolves a namespace of this instance resolves them
         // exactly as it resolves one a caller created.
-        store.seed_predefined_namespaces(&instance_id, &region, now);
+        store.seed_predefined_namespaces(&instance_id, now);
         if let Some(token) = input.client_token {
             store.idempotency.insert(token, instance_id);
         }
