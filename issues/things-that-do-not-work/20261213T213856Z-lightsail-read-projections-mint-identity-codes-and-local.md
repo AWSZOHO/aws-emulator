@@ -1,0 +1,134 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: lightsail-disk-and-snapshot-listing-lifecycle
+Issue-Step: task#7
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: lightsail-disk-and-snapshot-listing-lifecycle lightsail-disk-created-at-epoch-seconds lightsail-key-pair-created-at-epoch-seconds lightsail-load-balancer-tls-certificate-lifecycle lightsail-domain-read-back-and-delete lightsail-bucket-instance-access-grant-and-revoke lightsail-relational-database-create-read-delete lightsail-relational-database-log-streams-and-events lightsail-relational-database-update-events-metrics
+Issue-Shape-Id: com.amazonaws.lightsail#Lightsail_20161128
+Issue-Key: lightsail|GetDiskSnapshots|2xx->2xx|$.diskSnapshots[arn="arn:aws:lightsail:us-west-2:000000000000:DiskSnapshot/ec8529b2-cd72-bfdf-7029-b7250011dd9d"].location.availabilityZone
+Issue-Key: lightsail|GetDisks|2xx->2xx|$.disks[name="sim2real-probe-lsdk-0912aede"].supportCode
+Issue-Key: lightsail|GetKeyPairs|2xx->2xx|$.keyPairs[name="sim2real-probe-lskp-e373ff05"].fingerprint
+Issue-Key: lightsail|GetKeyPairs|2xx->2xx|$.keyPairs[name="sim2real-probe-lskp-e373ff05"].supportCode
+Issue-Key: lightsail|GetLoadBalancerTlsCertificates|2xx->2xx|$.tlsCertificates[*].supportCode
+Issue-Key: lightsail|GetDomain|2xx->2xx|$.domain.domainEntries[*]
+Issue-Key: lightsail|GetDomain|2xx->2xx|$.domain.supportCode
+Issue-Key: lightsail|SetResourceAccessForBucket|2xx->2xx|$.operations[*].operationDetails
+Issue-Key: lightsail|GetRelationalDatabase|2xx->2xx|$.relationalDatabase.masterEndpoint.address
+Issue-Key: lightsail|GetRelationalDatabase|2xx->2xx|$.relationalDatabase.masterEndpoint.port
+Issue-Key: lightsail|GetRelationalDatabase|2xx->2xx|$.relationalDatabase.supportCode
+Issue-Finder-Service: com.amazonaws.lightsail#Lightsail_20161128
+Issue-Trace-Services: com.amazonaws.lightsail#Lightsail_20161128
+Issue-Commit: 634cb7afa8c0f62bdc369eb28255e6d26c0c8e21
+
+# lightsail read projections mint identity codes and local endpoints AWS never publishes
+
+> _Note: this issue was identified against the code base at commit `634cb7afa8c0f62bdc369eb28255e6d26c0c8e21`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetDiskSnapshots, GetDisks, GetKeyPairs, GetLoadBalancerTlsCertificates, GetDomain, SetResourceAccessForBucket, GetRelationalDatabase
+
+## Description
+9 net-new wire causes, all service=lightsail, all HTTP 200 vs 200 body-value divergences that share ONE fault: a lightsail read projection fills a modelled member with a value the emulator MINTS locally or COPIES from the nearest handy record — a support code assembled from the account id and the record's internal uuid, a key fingerprint rendered as a colon-separated hex digest, a domain-entry id rendered as a uuid, a snapshot location copied from its source disk, an Operation detail echoing the request's resource name, and a database master endpoint taken from the emulator's own loopback listener instead of the engine's endpoint. In every case the HTTP status and the response structure are correct and only the member's VALUE is of a form AWS never serves. A fixer MUST close ALL 9 causes below before submitting.
+
+Cause 1 of 9: GetDiskSnapshots reports the source disk's Availability Zone instead of the snapshot's regional scope (fixture lightsail-disk-and-snapshot-listing-lifecycle, step task#7).
+AWS: Smithy DiskSnapshot.location targets ResourceLocation, documented "The AWS Region and Availability Zone where the disk snapshot was created"; ResourceLocation.availabilityZone (target string) is documented "The Availability Zone. Follows the format us-east-2a (case-sensitive)" and regionName targets the RegionName enum. Recorded behavior: a disk snapshot read back through GetDiskSnapshots carries location.availabilityZone = the fixed non-zonal token 'all', with regionName the Region the request was signed for. A Lightsail disk snapshot is Region-scoped rather than zone-pinned, so 'all' is AWS's fixed token for that scope and is not a per-run value; the Region in the recording is this run's Region.
+Emulator: location.availabilityZone is the Availability Zone of the disk the snapshot was taken from (this replay 'us-west-2a', that run's disk zone). The snapshot record inherits the source disk's location when it is written and the list read serves the stored record verbatim.
+Why: a client that reasons about where a snapshot can be restored sees a Region-wide snapshot as pinned to one Availability Zone, so cross-zone restore and placement logic wrongly excludes it, and zone-grouped inventory files the snapshot under a zone AWS never reports for it.
+Fix: the disk-snapshot record written by CreateDiskSnapshot (and the snapshot-copy path) in the lightsail service's state module must set location.availabilityZone to the regional token instead of copying the source disk's zone; the snapshot read view behind GetDiskSnapshots/GetDiskSnapshot then serves that stored value.
+Traces: lightsail-disk-and-snapshot-listing-lifecycle#task#7.
+
+Cause 2 of 9: GetDisks publishes supportCode as '<account id>/<resource uuid>' (fixture lightsail-disk-created-at-epoch-seconds, step task#4).
+AWS: Smithy Disk.supportCode (target string) — "The support code. Include this code in your email to support when you have questions about an instance or another resource in Lightsail. This code enables our support team to look up your Lightsail information." It is an OPAQUE support-lookup code. The fixture asserts this member's SHAPE rather than any literal (the expected side is the shape placeholder '<shaped-not-asserted>'), and the emulator's value fails that assertion: AWS's code is not a composition of the caller's account id and the resource's own internal identifier.
+Emulator: the listed disk's supportCode is the caller's 12-digit account id, a '/', and the disk's internal uuid (this replay '000000000000/e2180186-95a2-4baa-dbde-1f28ac6b5377'). The account id, the disk name in the assertion path and the uuid are all per-run values — the requirement is the FORM of the code, not that literal.
+Emulator status/codes: 200, no error code or message involved.
+Why: a client that stores, displays or forwards the support code records a value in the wrong form, anything that treats the code as account-independent breaks, and the resource's internal uuid leaks into a field AWS does not key that way.
+Fix: the support-code minting helper in the lightsail state module (shared by every resource record) must produce AWS's opaque support-code form; the GetDisks projection then serves it unchanged from the stored record.
+Traces: lightsail-disk-created-at-epoch-seconds#task#4.
+
+Cause 3 of 9: GetKeyPairs publishes an off-shape fingerprint alongside the same minted supportCode (fixture lightsail-key-pair-created-at-epoch-seconds, step task#3).
+AWS: Smithy KeyPair.fingerprint targets Base64 and is documented "The RSA fingerprint of the key pair"; KeyPair.supportCode is the same opaque support code as cause 2. The fixture asserts both members' SHAPE (a shape placeholder on each expected side); AWS publishes the fingerprint in the modelled Base64 form, not as a hex digest with separators.
+Emulator: fingerprint is a colon-separated hex digest (this replay 'b4:cc:dc:f7:47:d3:b6:77:42:8d:12:59:44:8a:db:e9') and supportCode is '<account id>/<uuid>' (this replay '000000000000/16f81bae-157a-9004-362b-fcd1abe36837'); both fail the shape assertion. Both literals are per-run values — the requirement is the form.
+Why: a client that compares the reported fingerprint against the fingerprint it computes from the public key it holds never matches, so key identity cannot be verified; the support code is wrong exactly as in cause 2.
+Fix: the key-pair record in the lightsail state module, as written by CreateKeyPair/ImportKeyPair, must store the fingerprint in the modelled Base64 form and use the corrected support-code helper; the GetKeyPairs projection serves both members from that record.
+Traces: lightsail-key-pair-created-at-epoch-seconds#task#3.
+
+Cause 4 of 9: GetLoadBalancerTlsCertificates publishes the same minted supportCode on the TLS-certificate record (fixture lightsail-load-balancer-tls-certificate-lifecycle, step task#5).
+AWS: Smithy LoadBalancerTlsCertificate.supportCode (target string) — "The support code. Include this code in your email to support when you have questions about your Lightsail load balancer or SSL/TLS certificate. This code enables our support team to look up your Lightsail information." Same opaque support-lookup code as cause 2; the fixture asserts its SHAPE.
+Emulator: tlsCertificates[0].supportCode is '<account id>/<uuid>' (this replay '000000000000/7d253f47-9046-43c7-2696-a96f3f124fe5'), failing the shape assertion.
+Why: identical to cause 2 — a support code in a form AWS never issues cannot be used to look the resource up, and the record's internal uuid leaks.
+Fix: the load-balancer TLS-certificate record in the lightsail state module must use the corrected shared support-code helper; the GetLoadBalancerTlsCertificates projection serves it from that record.
+Traces: lightsail-load-balancer-tls-certificate-lifecycle#task#5.
+
+Cause 5 of 9: GetDomain publishes a minted supportCode and domain-entry records whose shape AWS never serves (fixture lightsail-domain-read-back-and-delete, step task#2).
+AWS: Smithy Domain.supportCode (target string) is the same opaque support-lookup code as cause 2; Domain.domainEntries targets DomainEntryList of DomainEntry, whose id member targets NonEmptyString and is documented "The ID of the domain recordset entry" and whose target member is documented as "The target IP address (192.0.2.0), or AWS name server (ns-111.awsdns-22.com.)". The fixture asserts the SHAPE of $.domain.supportCode and of each NS/SOA entry's id and target (shape placeholders on the expected side) while pinning the entry's name, type and isAlias literally; the emulator's values fail those shape assertions, so AWS does not publish a domain-entry id as a bare uuid. Recorded behavior only for the exact id form — the recording shows the shape assertion rejecting a uuid rather than naming AWS's own rendering.
+Emulator: each of the five NS/SOA entries carries id = a uuid (this replay '422da1d1-a4f7-5f4f-37d7-9239afbade0c' and siblings) and the domain carries the '<account id>/<uuid>' supportCode; the comparator reports every expected entry element as missing and every served element as extra because the elements fail their shape assertion. The entry names, uuids and name-server targets are per-run values; the requirement is the form of id and supportCode.
+Why: a client that stores a domain-entry id and replays it into UpdateDomainEntry/DeleteDomainEntry keys the record by an identifier of a form AWS never issues, so round-tripping a recordset read from one environment into another fails, and the support code is unusable exactly as in cause 2.
+Fix: the domain record and its seeded NS/SOA entries in the lightsail state module (written by CreateDomain) must mint domain-entry ids in AWS's form and use the corrected shared support-code helper; the GetDomain/GetDomains projection serves them from that record.
+Traces: lightsail-domain-read-back-and-delete#task#2.
+
+Cause 6 of 9: SetResourceAccessForBucket's Operation records echo the request's resource names as operationDetails (fixture lightsail-bucket-instance-access-grant-and-revoke, step task#7).
+AWS: Smithy Operation.operationDetails (target string) — "Details about the operation (Debian-1GB-Ohio-1)", i.e. a detail token about what the operation acted on, while the resource the operation targets is already reported separately in Operation.resourceName (ResourceName) and Operation.resourceType. The fixture asserts this member's SHAPE on both returned operations (shape placeholders on the expected side) and the emulator's values fail it, so AWS's operationDetails for a bucket-access operation is not the bucket's or the instance's own name. Hypothesis: AWS carries a detail token there (as the model's own example shows) and leaves the names to resourceName.
+Emulator: operations[0].operationDetails is the bucketName from the request and operations[1].operationDetails is the resourceName from the request (this replay 'sim2real-probe-lightsail-bkt-ebf6e0f6' and 'sim2real-probe-lightsail-vm-5f8c0e82', both per-run generated names), duplicating each operation's own resourceName.
+Why: a client that reads operationDetails to learn what the operation actually did gets back the resource name it already had, so operation history carries no detail, and a client that distinguishes the two members sees them collapse into one.
+Fix: the Operation builder used by the bucket-access handlers (SetResourceAccessForBucket and its siblings) must populate operationDetails from the operation's detail rather than echoing the request's resource names.
+Traces: lightsail-bucket-instance-access-grant-and-revoke#task#7 (the revoke step task#9 of the same fixture diverges identically and is in this cluster).
+
+Cause 7 of 9: GetRelationalDatabase publishes the emulator's own loopback listener as the database master endpoint, plus the minted supportCode (fixture lightsail-relational-database-create-read-delete, step task#2).
+AWS: Smithy RelationalDatabase.masterEndpoint ("The master endpoint for the database") targets RelationalDatabaseEndpoint, whose address targets NonEmptyString and is documented "Specifies the DNS address of the database" and whose port (integer) is documented "Specifies the port that the database is listening on"; RelationalDatabase.supportCode is the same opaque support code as cause 2. Recorded behavior: a Lightsail MySQL database reports masterEndpoint.port = 3306, the engine's own listening port, which is a property of the engine and not a per-run value, and masterEndpoint.address as a DNS name (the fixture asserts the address member's SHAPE, so the requirement is that it is a DNS address rather than any particular host).
+Emulator: masterEndpoint.port is the emulator's randomly allocated listener port (this replay 46159), masterEndpoint.address is the literal '127.0.0.1' — which fails the DNS-address shape assertion — and supportCode is '<account id>/<uuid>' (this replay '000000000000/b2819ce0-ee74-593f-31d4-3927cbc1284e').
+Why: a client that reads masterEndpoint to build a connection string, or that asserts the engine's default port to pick a driver/parameter group, gets a port that changes every boot and a non-DNS host, so any configuration derived from the published endpoint is wrong; the support code is wrong exactly as in cause 2.
+Fix: the relational-database record in the lightsail state module (written by CreateRelationalDatabase and its restore path) must set masterEndpoint.port from the database's engine default and masterEndpoint.address to a DNS-form endpoint name rather than the emulator's bound listener address/port, and must use the corrected shared support-code helper; GetRelationalDatabase serves the stored record.
+Traces: lightsail-relational-database-create-read-delete#task#2.
+
+Cause 8 of 9: the same wrong master endpoint port on the log-stream read path (fixture lightsail-relational-database-log-streams-and-events, step task#3).
+AWS: as cause 7 — RelationalDatabaseEndpoint.port is the port the database engine listens on, 3306 for the MySQL engines Lightsail offers.
+Emulator: masterEndpoint.port is the emulator's ephemeral listener port (this replay 42763).
+Why: as cause 7 — the published port is a per-boot artefact of the emulator rather than the engine's port, so a client cannot connect using the endpoint it was told.
+Fix: as cause 7, in the relational-database record's endpoint construction; this is a separate replay cluster on a separate fixture and must be re-replayed after the fix.
+Traces: lightsail-relational-database-log-streams-and-events#task#3.
+
+Cause 9 of 9: the same wrong master endpoint port and minted supportCode on the update/metrics read path (fixture lightsail-relational-database-update-events-metrics, step task#4).
+AWS: as causes 2 and 7 — RelationalDatabaseEndpoint.port is the engine's listening port (3306) and RelationalDatabase.supportCode is the opaque support-lookup code, whose SHAPE the fixture asserts.
+Emulator: masterEndpoint.port is the emulator's ephemeral listener port (this replay 38647) and supportCode is '<account id>/<uuid>' (this replay '000000000000/b4b75f8f-2671-0909-8ffe-fc15d834d051').
+Why: as causes 2 and 7.
+Fix: as causes 2 and 7; this is a separate replay cluster on a separate fixture and must be re-replayed after the fix.
+Traces: lightsail-relational-database-update-events-metrics#task#4.
+
+All 9 clusters are 200 vs 200 body-value divergences: no HTTP status, error code or error message diverged for these operations in this sweep, so no message-text requirement is at stake here.
+
+Open issues that describe parts of this fault family in prose but do NOT carry these replay keys, so none of them gates these steps (every one of the 9 clusters is reported with owned_by empty): 20261212T221239Z-lightsail-getdisksnapshots-getdisks-and-getkeypairs-serve-a-zonal.md, 20261212T164741Z-lightsail-response-projections-serve-locally-minted-member-values.md, 20261211T181217Z-lightsail-list-read-projections-mint-off-shape-supportcode.md, 20261211T140207Z-lightsail-disk-snapshot-zone-supportcode-and-key-pair.md, 20261211T102908Z-lightsail-read-projections-diverge-from-aws-empty-container.md and 20261211T084212Z-lightsail-resource-reads-publish-an-emulator-minted-supportcode.md — their recorded keys embed earlier runs' generated resource names and snapshot ARNs, which differ every run, so these clusters resolve to no owner and would otherwise be closed without being re-run. 20261211T084212Z-lightsail-operation-location-reports-the-resource-zone-instead.md concerns Operation.location on operation records (a different member) and does not cover cause 1 or cause 6. Fixing the shared support-code/fingerprint helpers, the snapshot-location write, the domain-entry id minting, the bucket-access Operation builder and the relational-database endpoint construction closes those issues' corresponding causes too.
+
+## Evidence
+Replay of corpus simparity-wire-aws-v1 against the emulator built from this checkout (branch issues/finder-wi-dc9d7b9acca74c798881117b548a2b42-1797195770762): 71 fixtures replayed, steps_total 561, steps_passed 444, steps_mismatched 116, steps_errored 1, steps_blocked 0, score_pct 79.1, emulator_up true ("/__admin/health answered 200 and the :43047 data listener accepts"), bootstrap_signal false. 79 divergence clusters, every one service=lightsail; 69 are reported owned by open issues and none is stub-blocked. The 9 clusters below are net-new (owned_by empty, stub_path empty), each a 200 vs 200 body mismatch.
+
+1. GetDiskSnapshots — lightsail-disk-and-snapshot-listing-lifecycle#task#7, expected 200 / actual 200, verdict mismatch. Detail: "$.diskSnapshots[arn=\"arn:aws:lightsail:us-west-2:000000000000:DiskSnapshot/ec8529b2-cd72-bfdf-7029-b7250011dd9d\"].location.availabilityZone: value_mismatch (expected 'all', got 'us-west-2a')". The ARN and the zone literal are this run's values; the requirement is that a disk snapshot's location.availabilityZone is the regional token 'all' while regionName stays the request's Region.
+
+2. GetDisks — lightsail-disk-created-at-epoch-seconds#task#4, expected 200 / actual 200. Detail: "$.disks[name=\"sim2real-probe-lsdk-0912aede\"].supportCode: value_mismatch (expected '<shaped-not-asserted>', got '000000000000/e2180186-95a2-4baa-dbde-1f28ac6b5377')" — the fixture asserts the member's SHAPE (hence the placeholder) and the '<account id>/<uuid>' value fails it.
+
+3. GetKeyPairs — lightsail-key-pair-created-at-epoch-seconds#task#3, expected 200 / actual 200. Detail: "$.keyPairs[name=\"sim2real-probe-lskp-e373ff05\"].fingerprint: value_mismatch (expected '<shaped-not-asserted>', got 'b4:cc:dc:f7:47:d3:b6:77:42:8d:12:59:44:8a:db:e9')" and "$.keyPairs[name=\"sim2real-probe-lskp-e373ff05\"].supportCode: value_mismatch (expected '<shaped-not-asserted>', got '000000000000/16f81bae-157a-9004-362b-fcd1abe36837')".
+
+4. GetLoadBalancerTlsCertificates — lightsail-load-balancer-tls-certificate-lifecycle#task#5, expected 200 / actual 200. Detail: "$.tlsCertificates[0].supportCode: value_mismatch (expected '<shaped-not-asserted>', got '000000000000/7d253f47-9046-43c7-2696-a96f3f124fe5')".
+
+5. GetDomain — lightsail-domain-read-back-and-delete#task#2, expected 200 / actual 200. Divergence key: "service=lightsail|GetDomain|status=200->200|keys=$.domain.domainEntries[0],$.domain.domainEntries[1],$.domain.domainEntries[2],$.domain.domainEntries[3],$.domain.domainEntries[4],$.domain.supportCode". Detail reports each expected entry as missing and each served entry as extra, e.g. "$.domain.domainEntries[0]: missing (expected {'id': '<shaped-not-asserted>', 'isAlias': False, 'name': 'sim2real-probe-ls-45cf1461.example', 'target': '<shaped-not-asserted>', 'type': 'NS'}, got {'id': '422da1d1-a4f7-5f4f-37d7-9239afbade0c', 'name': 'sim2real-probe-ls-45cf1461.example', 'target': 'ns-1377.awsdns-41.com.', 'isAlias': False, 'type': 'NS'})", with the SOA entry likewise, plus the domain's supportCode. The domain name, the uuids and the name-server targets are this run's values.
+
+6. SetResourceAccessForBucket — lightsail-bucket-instance-access-grant-and-revoke#task#7, expected 200 / actual 200, affected also task#9 of the same fixture. Detail: "$.operations[0].operationDetails: value_mismatch (expected '<shaped-not-asserted>', got 'sim2real-probe-lightsail-bkt-ebf6e0f6')" and "$.operations[1].operationDetails: value_mismatch (expected '<shaped-not-asserted>', got 'sim2real-probe-lightsail-vm-5f8c0e82')" — the emulator echoes the request's bucketName and resourceName (per-run generated names) into operationDetails.
+
+7. GetRelationalDatabase — lightsail-relational-database-create-read-delete#task#2, expected 200 / actual 200. Detail: "$.relationalDatabase.masterEndpoint.address: value_mismatch (expected '<shaped-not-asserted>', got '127.0.0.1')", "$.relationalDatabase.masterEndpoint.port: value_mismatch (expected 3306, got 46159)", "$.relationalDatabase.supportCode: value_mismatch (expected '<shaped-not-asserted>', got '000000000000/b2819ce0-ee74-593f-31d4-3927cbc1284e')". 3306 is the MySQL engine's port and is pinned literally by the fixture; 46159 is this boot's emulator listener port.
+
+8. GetRelationalDatabase — lightsail-relational-database-log-streams-and-events#task#3, expected 200 / actual 200. Detail: "$.relationalDatabase.masterEndpoint.port: value_mismatch (expected 3306, got 42763)".
+
+9. GetRelationalDatabase — lightsail-relational-database-update-events-metrics#task#4, expected 200 / actual 200. Detail: "$.relationalDatabase.masterEndpoint.port: value_mismatch (expected 3306, got 38647)" and "$.relationalDatabase.supportCode: value_mismatch (expected '<shaped-not-asserted>', got '000000000000/b4b75f8f-2671-0909-8ffe-fc15d834d051')".
+
+Model citations, all from services/service-com-amazonaws-lightsail-lightsail-20161128/smithy-model/com-amazonaws-lightsail-lightsail-20161128.json: DiskSnapshot.location -> ResourceLocation (availabilityZone string "Follows the format us-east-2a (case-sensitive)", regionName RegionName enum); Disk.supportCode, KeyPair.supportCode, LoadBalancerTlsCertificate.supportCode, Domain.supportCode and RelationalDatabase.supportCode (all target string, opaque support-lookup code); KeyPair.fingerprint (target Base64, "The RSA fingerprint of the key pair"); Domain.domainEntries -> DomainEntryList of DomainEntry (id -> NonEmptyString "The ID of the domain recordset entry", target -> string "The target IP address (192.0.2.0), or AWS name server (ns-111.awsdns-22.com.)"); Operation.operationDetails (string, "Details about the operation (Debian-1GB-Ohio-1)") and Operation.resourceName (ResourceName); RelationalDatabase.masterEndpoint ("The master endpoint for the database") -> RelationalDatabaseEndpoint (address -> NonEmptyString "Specifies the DNS address of the database", port integer "Specifies the port that the database is listening on").
+
+## Steps to Reproduce
+1. Clone this checkout, boot the emulator from it and point a lightsail client at its data listener (the sweep's health probe answered 200 and the data listener accepted).
+2. Replay corpus simparity-wire-aws-v1 and inspect the nine steps under Traces: lightsail-disk-and-snapshot-listing-lifecycle#task#7, lightsail-disk-created-at-epoch-seconds#task#4, lightsail-key-pair-created-at-epoch-seconds#task#3, lightsail-load-balancer-tls-certificate-lifecycle#task#5, lightsail-domain-read-back-and-delete#task#2, lightsail-bucket-instance-access-grant-and-revoke#task#7, lightsail-relational-database-create-read-delete#task#2, lightsail-relational-database-log-streams-and-events#task#3, lightsail-relational-database-update-events-metrics#task#4.
+3. Cause 1 by hand: CreateDisk in an Availability Zone (e.g. us-west-2a), CreateDiskSnapshot from it, wait until available, then GetDiskSnapshots — location.availabilityZone is the source disk's zone instead of the regional token 'all'.
+4. Cause 2 by hand: CreateDisk, then GetDisks — the listed disk's supportCode is the caller's account id, '/', and the disk's internal uuid.
+5. Cause 3 by hand: CreateKeyPair, then GetKeyPairs — fingerprint is a colon-separated hex digest rather than the modelled Base64 form, and supportCode has the same '<account id>/<uuid>' form.
+6. Cause 4 by hand: CreateLoadBalancer, AttachLoadBalancerTlsCertificate (or create the certificate), then GetLoadBalancerTlsCertificates — supportCode has the same minted form.
+7. Cause 5 by hand: CreateDomain, then GetDomain — each seeded NS/SOA entry's id is a bare uuid and the domain's supportCode has the minted form; feeding that id back into DeleteDomainEntry keys the record by an identifier AWS never issues.
+8. Cause 6 by hand: CreateBucket and CreateInstances, then SetResourceAccessForBucket with access=allow and read the returned operations — operations[0].operationDetails is the request's bucketName and operations[1].operationDetails is the request's resourceName, duplicating each operation's resourceName. Repeating with access=deny shows the same.
+9. Causes 7-9 by hand: CreateRelationalDatabase with a MySQL blueprint, wait until available, then GetRelationalDatabase — masterEndpoint.port is the emulator's randomly bound listener port instead of 3306 and masterEndpoint.address is '127.0.0.1' instead of a DNS address; the same read after UpdateRelationalDatabase and alongside GetRelationalDatabaseLogStreams shows the same endpoint, and supportCode has the minted form.
