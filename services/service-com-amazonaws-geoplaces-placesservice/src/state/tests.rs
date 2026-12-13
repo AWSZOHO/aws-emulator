@@ -61,7 +61,7 @@ fn every_seeded_place_is_indexed_under_a_unique_id() {
 #[test]
 fn every_seeded_record_carries_the_handle_its_place_data_names() {
     let state = ComAmazonawsGeoplacesPlacesserviceState::default();
-    let prefix = place_id_token(&PLACE_ID_VERSION);
+    let prefix = opaque_token(&PLACE_ID_VERSION);
     let mut named = Vec::new();
     let mut derived = 0_usize;
     for place in &state.places {
@@ -269,4 +269,207 @@ fn a_page_token_is_bound_to_its_operation_and_query() {
         decode_page_token("not-a-token", "SearchText", "fingerprint").is_none(),
         "case garbage: an unparseable token must be refused"
     );
+}
+
+/// The characters the model allows the member a minted `QueryId` is written into
+/// (`SuggestQueryResult$QueryId`, `len 0..500`) and the member it is handed back on
+/// (`SearchTextRequest$QueryId`, `len 1..500`).
+const QUERY_ID_CEILING: usize = 500;
+
+/// The codes a country filter may name (`CountryCodeList`, `len 1..100`).
+const COUNTRY_CODES_MAX: usize = 100;
+
+/// The characters a language tag may spell (`LanguageTag`, `len 2..35`).
+const LANGUAGE_TAG_CEILING: usize = 35;
+
+/// The widest shaping a Suggest request can give the query its `QueryId`s stand
+/// for: the whole country filter the model allows, one search area, a political
+/// view and a language tag at its published ceiling.
+fn widest_context(area: &str) -> QueryContext {
+    QueryContext {
+        include_countries: Some(
+            ISO_3166_1_COUNTRIES
+                .iter()
+                .take(COUNTRY_CODES_MAX)
+                .map(|(_, alpha3)| (*alpha3).to_string())
+                .collect(),
+        ),
+        bias_position: (area == "bias-position").then_some([-122.349_358, 47.620_506]),
+        bounding_box: (area == "bounding-box").then(|| vec![-180.0, -90.0, 180.0, 90.0]),
+        circle: (area == "circle").then(|| FilterCircle {
+            center: vec![-122.349_358, 47.620_506],
+            radius: 21_000_000,
+        }),
+        political_view: Some("FRA".to_string()),
+        language: Some("a".repeat(LANGUAGE_TAG_CEILING)),
+    }
+}
+
+/// Every `QueryId` this service mints fits the ceiling the model declares for the
+/// member it is written into, and reads back as the very query it was minted for —
+/// under the WIDEST shaping a Suggest request may give that query.
+///
+/// The rows are every query term the seeded catalog can suggest (each category
+/// name and each business chain name it holds, which is the whole vocabulary
+/// `query_terms` draws a `Query` suggestion from) crossed with each kind of search
+/// area a request may name, so the ceiling is asserted over every id a mint can
+/// produce rather than over the terms one request reaches.
+#[test]
+fn every_minted_query_id_fits_the_ceiling_its_member_is_modeled_with() {
+    let state = ComAmazonawsGeoplacesPlacesserviceState::default();
+    let mut terms: Vec<(&str, String)> = Vec::new();
+    for place in &state.places {
+        for category in &place.categories {
+            terms.push((QUERY_TYPE_CATEGORY, category.name.clone()));
+        }
+        for chain in &place.business_chains {
+            terms.push((QUERY_TYPE_BUSINESS_CHAIN, chain.clone()));
+        }
+    }
+    assert!(
+        terms.len() > 1,
+        "case vocabulary: expected the seeded catalog to hold query terms to mint ids \
+         for, got {}",
+        terms.len()
+    );
+
+    for area in ["none", "bias-position", "bounding-box", "circle"] {
+        let context = widest_context(area);
+        for (query_type, term) in &terms {
+            let case = format!("{area}/{query_type}/{term}");
+            let query_id = encode_query_id(query_type, term, &context);
+            assert!(
+                !query_id.is_empty() && query_id.len() <= QUERY_ID_CEILING,
+                "case {case}: expected a minted id of 1 to {QUERY_ID_CEILING} characters, \
+                 got {} characters",
+                query_id.len()
+            );
+            let decoded = decode_query_id(&query_id);
+            let Some(decoded) = decoded else {
+                panic!("case {case}: expected the minted id {query_id:?} to read back");
+            };
+            assert_eq!(
+                (decoded.query_type.as_str(), decoded.term.as_str()),
+                (*query_type, term.as_str()),
+                "case {case}: expected the id to name the query it was minted for"
+            );
+            assert_eq!(
+                format!("{:?}", decoded.context),
+                format!("{context:?}"),
+                "case {case}: expected the id to retain the shaping it was minted with"
+            );
+        }
+    }
+}
+
+/// A retained country filter reads back as the very codes it was minted with,
+/// across the whole code space the modeled `CountryCode` pattern spells
+/// (`^([A-Z]{2}|[A-Z]{3})$`) — the two-letter codes and the three-letter ones
+/// alike, not only the ones ISO 3166-1 assigns a country to.
+///
+/// The codes are walked in filters of the length `CountryCodeList` allows, so
+/// every code the pattern admits is minted into an id and read back out of one.
+#[test]
+fn a_retained_country_filter_reads_back_every_code_the_pattern_spells() {
+    let letters = || (b'A'..=b'Z').map(char::from);
+    let mut spelled: Vec<String> = Vec::new();
+    for first in letters() {
+        for second in letters() {
+            spelled.push(format!("{first}{second}"));
+            for third in letters() {
+                spelled.push(format!("{first}{second}{third}"));
+            }
+        }
+    }
+    assert_eq!(
+        spelled.len(),
+        26 * 26 + 26 * 26 * 26,
+        "case code-space: expected every two- and three-letter code, got {}",
+        spelled.len()
+    );
+
+    for filter in spelled.chunks(COUNTRY_CODES_MAX) {
+        let context = QueryContext {
+            include_countries: Some(filter.to_vec()),
+            ..QueryContext::default()
+        };
+        let query_id = encode_query_id(QUERY_TYPE_CATEGORY, "coffee_shop", &context);
+        assert!(
+            query_id.len() <= QUERY_ID_CEILING,
+            "case {:?}: expected a minted id inside the modeled ceiling, got {} characters",
+            filter.first(),
+            query_id.len()
+        );
+        let read_back = decode_query_id(&query_id).and_then(|query| query.context.include_countries);
+        assert_eq!(
+            read_back.as_deref(),
+            Some(filter),
+            "case {:?}: expected the retained filter to read back as the codes it was \
+             minted with, got {read_back:?}",
+            filter.first()
+        );
+    }
+}
+
+/// Only the spelling an opaque byte token was handed out in names the bytes it
+/// carries: the bytes round-trip through the minted spelling, the spellings the
+/// minter cannot emit (the padded form, the `+`/`/` alphabet, a trailing group
+/// whose unused bits are set) are refused outright, and a re-cased token never
+/// reads back as the bytes the minted one carried.
+#[test]
+fn only_the_minted_spelling_of_an_opaque_byte_token_reads_back() {
+    // One payload per remainder the encoding has to handle (none, one and two
+    // bytes over a whole three-byte group), plus the empty one.
+    for length in 0_usize..=8 {
+        let bytes: Vec<u8> = (0..length).map(|index| (index * 37 + 1) as u8).collect();
+        let token = opaque_token(&bytes);
+        assert_eq!(
+            decode_opaque_bytes(&token).as_deref(),
+            Some(bytes.as_slice()),
+            "case {length}-bytes: expected {token:?} to read back as the bytes it carries"
+        );
+        assert!(
+            !token.contains('='),
+            "case {length}-bytes: expected an unpadded token, got {token:?}"
+        );
+    }
+
+    let bytes: Vec<u8> = (0..32).map(|index| (index * 7 + 3) as u8).collect();
+    let token = opaque_token(&bytes);
+    // A trailing group whose unused bits are not zero carries the same bytes in a
+    // spelling the encoder cannot emit.
+    let trailing = opaque_token(&[0x01]);
+    let non_canonical: String = trailing
+        .char_indices()
+        .map(|(index, character)| if index == 1 { 'B' } else { character })
+        .collect();
+    for (case, respelled) in [
+        ("padded", format!("{token}=")),
+        (
+            "standard-alphabet",
+            ::aws_smithy_types::base64::encode(&bytes),
+        ),
+        ("non-canonical-trailing-bits", non_canonical),
+    ] {
+        assert!(
+            respelled != token && decode_opaque_bytes(&respelled).is_none(),
+            "case {case}: expected a spelling the minter never emits to be refused, got \
+             {:?} for {respelled:?}",
+            decode_opaque_bytes(&respelled)
+        );
+    }
+
+    // base64 is case-SENSITIVE, so a re-cased token spells other bytes than the
+    // ones the minted token carries — never the same ones under another spelling.
+    for (case, respelled) in [
+        ("upper-cased", token.to_uppercase()),
+        ("lower-cased", token.to_lowercase()),
+    ] {
+        assert!(
+            respelled != token
+                && decode_opaque_bytes(&respelled).as_deref() != Some(bytes.as_slice()),
+            "case {case}: expected {respelled:?} not to name the bytes the minted token \
+             carries"
+        );
+    }
 }

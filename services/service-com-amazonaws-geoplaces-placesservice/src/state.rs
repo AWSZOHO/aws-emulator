@@ -2586,20 +2586,6 @@ const PLACE_ID_VERSION: [u8; 6] = [0x01, 0x00, 0x00, 0x00, 0x38, 0x00];
 /// token, well inside the modeled `PlaceId` `length(0, 500)`.
 const PLACE_ID_PAYLOAD_BYTES: usize = 88;
 
-/// `bytes` as one unpadded base64url token, so the whole handle is URL- and
-/// path-safe — a `PlaceId` travels in `GET /v2/place/{PlaceId}`.
-///
-/// The encoding is the runtime's own base64 encoder; base64url (RFC 4648 section
-/// 5, "base64url") is that same encoding over an alphabet whose last two
-/// characters are `-` and `_` instead of `+` and `/`, written without the `=`
-/// padding, which is the whole of the adjustment made here.
-fn place_id_token(bytes: &[u8]) -> String {
-    ::aws_smithy_types::base64::encode(bytes)
-        .trim_end_matches('=')
-        .replace('+', "-")
-        .replace('/', "_")
-}
-
 /// A derived opaque `PlaceId` for a record whose row names no handle: the
 /// service's version header followed by a payload derived from what the record IS
 /// (its title and its position), rendered as one opaque base64url token of a fixed
@@ -2645,7 +2631,7 @@ fn place_id_from_seed(seed: &str) -> String {
         block += 1;
     }
     bytes.truncate(PLACE_ID_VERSION.len() + PLACE_ID_PAYLOAD_BYTES);
-    place_id_token(&bytes)
+    opaque_token(&bytes)
 }
 
 /// How well a query matches a set of indexed terms, or `None` when it does not
@@ -3414,6 +3400,46 @@ pub fn decode_opaque(token: &str) -> Option<String> {
         return None;
     }
     String::from_utf8(payload).ok()
+}
+
+/// `bytes` as one unpadded base64url token: the spelling every opaque token this
+/// service hands out whose payload is BYTES rather than text is rendered in — a
+/// place handle ([`place_id_from_seed`]) and the `QueryId` of a query suggestion
+/// ([`encode_query_id`]).
+///
+/// base64url is URL- and path-safe, which a handle has to be — a `PlaceId` travels
+/// in `GET /v2/place/{PlaceId}` — and it spends four characters on every three
+/// bytes where hex spends six, which is what keeps a token carrying a whole
+/// retained query inside the length its member is modeled with.
+///
+/// The encoding is the runtime's own base64 encoder; base64url (RFC 4648 section
+/// 5, "base64url") is that same encoding over an alphabet whose last two
+/// characters are `-` and `_` instead of `+` and `/`, written without the `=`
+/// padding, which is the whole of the adjustment made here.
+pub fn opaque_token(bytes: &[u8]) -> String {
+    ::aws_smithy_types::base64::encode(bytes)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
+/// Read back the bytes an [`opaque_token`] carries, admitting ONLY the spelling
+/// this service mints.
+///
+/// As with [`decode_opaque`], a token stands for exactly the string a response
+/// handed out, and the same bytes have other base64 spellings beside the one the
+/// minter emits — the padded form, the `+`/`/` alphabet, a trailing group whose
+/// unused bits are not zero, a letter in the other case. The bytes are read back
+/// only when they re-encode to the very string the caller sent; every other
+/// spelling of them is a token no response of this service ever carried.
+pub fn decode_opaque_bytes(token: &str) -> Option<Vec<u8>> {
+    // The runtime's decoder reads the padded, `+`/`/` form, so the token is
+    // written back into it before decoding; a length that no unpadded token can
+    // have leaves the padding malformed and the decode fails.
+    let mut padded = token.replace('-', "+").replace('_', "/");
+    padded.push_str(&"=".repeat((4 - token.len() % 4) % 4));
+    let bytes = ::aws_smithy_types::base64::decode(padded).ok()?;
+    (opaque_token(&bytes) == token).then_some(bytes)
 }
 
 /// Decode a `NextToken` back to the offset it resumes at, refusing one this

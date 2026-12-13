@@ -24,6 +24,7 @@
 //! reusing the harness in [`crate::places_catalog`].
 
 use serde_json::{json, Value};
+use service_com_amazonaws_geoplaces_placesservice::state::opaque_token;
 
 use crate::places_catalog::{
     assert_member_refusal, assert_success, distance, items, place_ids, position, text, Emulator,
@@ -705,18 +706,96 @@ async fn the_resuming_request_s_own_members_shape_the_query_over_the_retained_on
     }
 }
 
-/// A row of the malformed-context table: the retained context an id spells, and
-/// whether a Suggest request could have shaped a query with it — a context one
-/// could is resumed, and one no request could is refused.
+/// A row of the malformed-context table: the retained context an id spells, as the
+/// BYTES the id carries it as, and whether a Suggest request could have shaped a
+/// query with it — a context one could is resumed, and one no request could is
+/// refused.
 struct ContextRow {
     case: &'static str,
-    retained: String,
+    retained: Vec<u8>,
     refused: bool,
     /// Does the context the id carries admit any place of the catalog? A context
     /// that is answered still answers with NOTHING when the area it retains is a
     /// metre wide, so the assertion is two-sided: places where the context admits
     /// them, none where it admits none. Unread for a row that is refused.
     admits_places: bool,
+}
+
+/// The layout a minted `QueryId` carries its payload in (`state::encode_query_id`):
+/// the version byte it opens with, then the kind of term and the term itself as
+/// length-prefixed blocks, then one entry per retained member, behind the tag that
+/// names that member.
+const PAYLOAD_VERSION: u8 = 0x01;
+/// See [`PAYLOAD_VERSION`]: the tag of `Filter.IncludeCountries`.
+const TAG_INCLUDE_COUNTRIES: u8 = 0x01;
+/// See [`PAYLOAD_VERSION`]: the tag of `BiasPosition`.
+const TAG_BIAS_POSITION: u8 = 0x02;
+/// See [`PAYLOAD_VERSION`]: the tag of `Filter.BoundingBox`.
+const TAG_BOUNDING_BOX: u8 = 0x03;
+/// See [`PAYLOAD_VERSION`]: the tag of `Filter.Circle`.
+const TAG_CIRCLE: u8 = 0x04;
+/// See [`PAYLOAD_VERSION`]: the tag of `PoliticalView`.
+const TAG_POLITICAL_VIEW: u8 = 0x05;
+/// See [`PAYLOAD_VERSION`]: the tag of `Language`.
+const TAG_LANGUAGE: u8 = 0x06;
+
+/// The codes a country filter may name (`CountryCodeList`, `len 1..100`).
+const COUNTRY_CODES_MAX: usize = 100;
+
+/// One length-prefixed block: the bytes the value spends, then the value.
+fn block(value: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(value.len()).expect("a block of this test is short");
+    let mut written = length.to_be_bytes().to_vec();
+    written.extend_from_slice(value);
+    written
+}
+
+/// One retained entry: the tag of the member it belongs to, then its value as a
+/// length-prefixed block.
+fn entry(tag: u8, value: &[u8]) -> Vec<u8> {
+    let mut written = vec![tag];
+    written.extend_from_slice(&block(value));
+    written
+}
+
+/// A `CountryCode` as the number its letters spell — the letters in base 26, the
+/// three-letter codes (`pattern ^([A-Z]{2}|[A-Z]{3})$`) numbered first — which is
+/// how a retained country code and a retained political view are written.
+fn packed_code(code: &str) -> Vec<u8> {
+    let letters: Vec<u16> = code
+        .bytes()
+        .map(|letter| u16::from(letter - b'A'))
+        .collect();
+    let packed = match letters[..] {
+        [first, second, third] => first * 26 * 26 + second * 26 + third,
+        [first, second] => 26 * 26 * 26 + first * 26 + second,
+        _ => panic!("case {code}: a country code is two or three letters"),
+    };
+    packed.to_be_bytes().to_vec()
+}
+
+/// `count` distinct codes that pattern spells, for the rows that test how MANY
+/// codes a retained filter names rather than which.
+fn distinct_codes(count: usize) -> Vec<u8> {
+    (0..count)
+        .flat_map(|index| {
+            let letter = |index: usize| char::from(b'A' + u8::try_from(index % 26).unwrap_or(0));
+            packed_code(&format!("Q{}{}", letter(index / 26), letter(index)))
+        })
+        .collect()
+}
+
+/// Coordinates as the bytes of the doubles they are, which is how a retained
+/// position, box and circle centre are written.
+fn coordinate_bytes(values: &[f64]) -> Vec<u8> {
+    values.iter().flat_map(|value| value.to_be_bytes()).collect()
+}
+
+/// A circle as the bytes it is retained as: its centre, then its radius in metres.
+fn circle_bytes(center: &[f64], radius: i64) -> Vec<u8> {
+    let mut written = coordinate_bytes(center);
+    written.extend_from_slice(&u32::try_from(radius).unwrap_or(u32::MAX).to_be_bytes());
+    written
 }
 
 /// The published bounds of `LanguageTag` (`len 2..35`), the member a retained
@@ -742,86 +821,100 @@ const INVALID_ID: &str = "'QueryId' must be a valid ID.";
 /// this service never issued: it is refused, never resumed as if it shaped nothing.
 ///
 /// The rows differ along WHICH part of the context is unaskable — a member no
-/// request declares, a coordinate list of the wrong length, a coordinate outside
-/// the coordinate contract, a language tag under the published floor, a country code
-/// naming no country — with a well-formed context as the row that is answered.
+/// request declares, an entry that stops before its value, a coordinate list of the
+/// wrong length, a coordinate outside the coordinate contract, a language tag under
+/// the published floor, a country code the modeled pattern spells no code for, more
+/// codes than a filter may name — with well-formed contexts, the widest filter the
+/// model allows among them, as the rows that are answered.
 #[tokio::test]
 async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
     let emulator = Emulator::new();
     // A `QueryId` is opaque to a caller; these are built the way a minted one is,
-    // which is what lets a row spell a context no mint produces.
-    let id_carrying = |retained: &str| {
-        hex::encode(format!(
-            "SuggestQuery\u{1f}Category\u{1f}Coffee Shop\u{1f}{retained}"
-        ))
+    // which is what lets a row spell a context no mint produces: the payload a mint
+    // writes for the query "Coffee Shop" of kind "Category", with the retained
+    // context replaced by the row's own bytes.
+    let id_carrying = |retained: &[u8]| {
+        let mut payload = vec![PAYLOAD_VERSION];
+        payload.extend_from_slice(&block(b"Category"));
+        payload.extend_from_slice(&block(b"Coffee Shop"));
+        payload.extend_from_slice(retained);
+        opaque_token(&payload)
     };
 
     let rows = [
         ContextRow {
             case: "well-formed",
-            retained: "IncludeCountries=FRA\u{1e}PoliticalView=FRA\u{1e}Language=fr".to_string(),
+            retained: [
+                entry(TAG_INCLUDE_COUNTRIES, &packed_code("FRA")),
+                entry(TAG_POLITICAL_VIEW, &packed_code("FRA")),
+                entry(TAG_LANGUAGE, b"fr"),
+            ]
+            .concat(),
             refused: false,
             admits_places: true,
         },
         ContextRow {
             case: "nothing-retained",
-            retained: String::new(),
+            retained: Vec::new(),
             refused: false,
             admits_places: true,
         },
         ContextRow {
             case: "a-member-no-request-declares",
-            retained: "TravelMode=Truck".to_string(),
+            retained: entry(TAG_LANGUAGE + 1, b"Truck"),
             refused: true,
             admits_places: false,
         },
         ContextRow {
-            case: "no-value-at-all",
-            retained: "Language".to_string(),
+            case: "an-entry-that-stops-before-its-value",
+            retained: vec![TAG_LANGUAGE],
             refused: true,
             admits_places: false,
         },
         ContextRow {
             // `BoundingBox` is `len 4..4` and `Position` is `len 2..2`.
             case: "a-box-of-three-corners",
-            retained: "BoundingBox=-122.36,47.60,-122.33".to_string(),
+            retained: entry(
+                TAG_BOUNDING_BOX,
+                &coordinate_bytes(&[-122.36, 47.60, -122.33]),
+            ),
             refused: true,
             admits_places: false,
         },
         ContextRow {
             case: "a-bias-of-one-coordinate",
-            retained: "BiasPosition=-122.36".to_string(),
+            retained: entry(TAG_BIAS_POSITION, &coordinate_bytes(&[-122.36])),
             refused: true,
             admits_places: false,
         },
         ContextRow {
             // Latitude is within [-90, 90] in WGS 84 format.
             case: "a-bias-off-the-globe",
-            retained: "BiasPosition=-122.36,91".to_string(),
+            retained: entry(TAG_BIAS_POSITION, &coordinate_bytes(&[-122.36, 91.0])),
             refused: true,
             admits_places: false,
         },
         ContextRow {
             case: "a-language-at-the-floor",
-            retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MIN)),
+            retained: entry(TAG_LANGUAGE, "a".repeat(LANGUAGE_TAG_MIN).as_bytes()),
             refused: false,
             admits_places: true,
         },
         ContextRow {
             case: "a-language-under-the-floor",
-            retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MIN - 1)),
+            retained: entry(TAG_LANGUAGE, "a".repeat(LANGUAGE_TAG_MIN - 1).as_bytes()),
             refused: true,
             admits_places: false,
         },
         ContextRow {
             case: "a-language-at-the-ceiling",
-            retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MAX)),
+            retained: entry(TAG_LANGUAGE, "a".repeat(LANGUAGE_TAG_MAX).as_bytes()),
             refused: false,
             admits_places: true,
         },
         ContextRow {
             case: "a-language-past-the-ceiling",
-            retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MAX + 1)),
+            retained: entry(TAG_LANGUAGE, "a".repeat(LANGUAGE_TAG_MAX + 1).as_bytes()),
             refused: true,
             admits_places: false,
         },
@@ -829,27 +922,35 @@ async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
             // A `PoliticalView` is "the alpha-2 or alpha-3 character code" of a
             // country, so a code ISO 3166-1 assigns to none names no view.
             case: "a-view-naming-no-country",
-            retained: "PoliticalView=ZZZ".to_string(),
+            retained: entry(TAG_POLITICAL_VIEW, &packed_code("ZZZ")),
             refused: true,
             admits_places: false,
         },
         ContextRow {
-            // `CountryCode` is `pattern ^([A-Z]{2}|[A-Z]{3})$`.
-            case: "a-country-code-of-four-letters",
-            retained: "IncludeCountries=FRAN".to_string(),
+            // `CountryCode` is `pattern ^([A-Z]{2}|[A-Z]{3})$`, which spells
+            // 26^3 + 26^2 codes; numbered from zero, the next number spells none.
+            case: "a-country-code-the-pattern-spells-none-of",
+            retained: entry(
+                TAG_INCLUDE_COUNTRIES,
+                &(26_u16 * 26 * 26 + 26 * 26).to_be_bytes(),
+            ),
             refused: true,
             admits_places: false,
         },
         ContextRow {
-            case: "a-country-code-in-lower-case",
-            retained: "IncludeCountries=fra".to_string(),
+            // A retained country code spells a whole number of packed codes.
+            case: "a-country-code-of-half-a-code",
+            retained: entry(TAG_INCLUDE_COUNTRIES, &[0x00]),
             refused: true,
             admits_places: false,
         },
         ContextRow {
             // `CountryCodeList` is `uniqueItems`.
             case: "the-same-country-twice",
-            retained: "IncludeCountries=FRA,USA,FRA".to_string(),
+            retained: entry(
+                TAG_INCLUDE_COUNTRIES,
+                &[packed_code("FRA"), packed_code("USA"), packed_code("FRA")].concat(),
+            ),
             refused: true,
             admits_places: false,
         },
@@ -858,31 +959,97 @@ async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
             // metre wide is an area a Suggest request could have named, and no
             // place of the catalog stands inside it.
             case: "a-circle-at-the-radius-floor",
-            retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MIN),
+            retained: entry(
+                TAG_CIRCLE,
+                &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MIN),
+            ),
             refused: false,
             admits_places: false,
         },
         ContextRow {
             case: "a-circle-under-the-radius-floor",
-            retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MIN - 1),
+            retained: entry(
+                TAG_CIRCLE,
+                &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MIN - 1),
+            ),
             refused: true,
             admits_places: false,
         },
         ContextRow {
             case: "a-circle-at-the-radius-ceiling",
-            retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MAX),
+            retained: entry(
+                TAG_CIRCLE,
+                &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MAX),
+            ),
             refused: false,
             admits_places: true,
         },
         ContextRow {
             case: "a-circle-past-the-radius-ceiling",
-            retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MAX + 1),
+            retained: entry(
+                TAG_CIRCLE,
+                &circle_bytes(&ANCHOR, CIRCLE_RADIUS_MAX + 1),
+            ),
             refused: true,
             admits_places: false,
         },
         ContextRow {
             case: "the-same-member-twice",
-            retained: "Language=fr\u{1e}Language=es".to_string(),
+            retained: [
+                entry(TAG_LANGUAGE, b"fr"),
+                entry(TAG_LANGUAGE, b"es"),
+            ]
+            .concat(),
+            refused: true,
+            admits_places: false,
+        },
+        ContextRow {
+            // The mint writes the entries it has in one order, so an id spelling
+            // them in another is no id this service issued.
+            case: "the-members-out-of-order",
+            retained: [
+                entry(TAG_LANGUAGE, b"fr"),
+                entry(TAG_POLITICAL_VIEW, &packed_code("FRA")),
+            ]
+            .concat(),
+            refused: true,
+            admits_places: false,
+        },
+        ContextRow {
+            case: "a-byte-behind-the-last-entry",
+            retained: [entry(TAG_LANGUAGE, b"fr"), vec![0x00]].concat(),
+            refused: true,
+            admits_places: false,
+        },
+        ContextRow {
+            // The whole filter the model allows: 100 distinct codes, the last of
+            // them one the catalog holds places in.
+            case: "the-codes-a-filter-may-name",
+            retained: entry(
+                TAG_INCLUDE_COUNTRIES,
+                &[
+                    distinct_codes(COUNTRY_CODES_MAX - 1),
+                    packed_code("FRA"),
+                ]
+                .concat(),
+            ),
+            refused: false,
+            admits_places: true,
+        },
+        ContextRow {
+            case: "more-codes-than-a-filter-may-name",
+            retained: entry(
+                TAG_INCLUDE_COUNTRIES,
+                &[distinct_codes(COUNTRY_CODES_MAX), packed_code("FRA")].concat(),
+            ),
+            refused: true,
+            admits_places: false,
+        },
+        ContextRow {
+            // `CountryCodeList` is `len 1..100`, so a filter naming no code at all
+            // is no filter a request could have sent.
+            case: "a-filter-of-no-codes",
+            retained: entry(TAG_INCLUDE_COUNTRIES, &[]),
             refused: true,
             admits_places: false,
         },
