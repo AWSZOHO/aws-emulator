@@ -27,13 +27,8 @@ pub struct ListComponentsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.amplifyuibuilder#ComponentSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct ComponentSummary {
-    pub app_id: String,
-    pub environment_name: String,
-    pub id: String,
-    pub name: String,
-    pub component_type: String,
-}
+// `ComponentSummary` is declared in `types/shared_types.rs`, beside `Component`: this
+// service reports `createdAt` and `modifiedAt` on a component summary while the model
+// declares neither on `ComponentSummary`, and only a hand-written schema can carry a member
+// the model does not declare — see that module's note.
 

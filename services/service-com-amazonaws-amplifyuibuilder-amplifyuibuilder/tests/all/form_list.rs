@@ -3,7 +3,8 @@
 //! `ListForms`, end to end over HTTP.
 //!
 //! The rule under test: a list of an app environment reports the `FormSummary`
-//! projection — appId, dataType, environmentName, formActionType, id and name, and
+//! projection — appId, dataType, environmentName, formActionType, id and name, plus the
+//! `createdAt`/`modifiedAt` pair this service reports on every projection of a form, and
 //! nothing else — of every form stored for the addressed (appId, environmentName) and of
 //! nothing else, in the service's one creation order; it changes nothing, a page carries
 //! at most as many summaries as `maxResults` asked for, and following `nextToken`
@@ -16,7 +17,9 @@
 //! `appId`/`environmentName` as `@httpLabel` and `maxResults`/`nextToken` as
 //! `@httpQuery`, `entities` targets a list of `FormSummary` whose six `@required`
 //! members are appId, dataType, environmentName, formActionType, id and name, and
-//! `maxResults` targets `ListEntityLimit`, `@range(min: 1, max: 100)`.
+//! `maxResults` targets `ListEntityLimit`, `@range(min: 1, max: 100)`. The two timestamps
+//! are declared on no form shape of the model and reported by this service on every one of
+//! them, the summary included — `tests/all/summary_stamps.rs` is the suite for that rule.
 //!
 //! Each case is driven through the router, so it exercises routing, deserialization, the
 //! handler, the persisted state and serialization — the same path a client takes.
@@ -45,14 +48,17 @@ const ENVIRONMENT: &str = "staging";
 const MAX_RESULTS_FLOOR: i32 = 1;
 const MAX_RESULTS_CEILING: i32 = 100;
 
-/// The members `FormSummary` declares, every one of them `@required`: a listed entity
-/// carries exactly these and no part of the full `Form` record.
-const SUMMARY_MEMBERS: [&str; 6] = [
+/// The members a listed entity carries: the six `FormSummary` declares, every one of them
+/// `@required`, and the two stamps this service reports on every projection of a form. A
+/// listed entity carries exactly these and no other part of the full `Form` record.
+const SUMMARY_MEMBERS: [&str; 8] = [
     "appId",
+    "createdAt",
     "dataType",
     "environmentName",
     "formActionType",
     "id",
+    "modifiedAt",
     "name",
 ];
 
@@ -296,7 +302,7 @@ fn create_cases() -> Vec<(&'static str, Value)> {
     cases
 }
 
-/// A list reports the six-member `FormSummary` of every form of the addressed app
+/// A list reports the `FormSummary` of every form of the addressed app
 /// environment, in creation order — and of no other app environment's forms.
 #[tokio::test]
 async fn list_forms_reports_the_summary_of_every_stored_form() {
@@ -364,7 +370,8 @@ async fn list_forms_reports_the_summary_of_every_stored_form() {
     );
 
     // Each entity is the SUMMARY projection of the stored record: the six members the
-    // model declares, each read off what the create persisted, and no other member.
+    // model declares and the two stamps the service reports on every form, each read off
+    // the one record, and no other member.
     for (index, (case, id, create_data)) in created.iter().enumerate() {
         let entity = &listed.entities()[index];
         let read = get(&router, id).await;
@@ -380,6 +387,11 @@ async fn list_forms_reports_the_summary_of_every_stored_form() {
             "formActionType": create_data["formActionType"],
             "id": id,
             "name": create_data["name"],
+            // The two stamps the summary reports are the record's own, so they are read
+            // from what the full projection of that same form reports rather than written
+            // out: `summary_stamps.rs` is what pins their form and their movement.
+            "createdAt": read.body["createdAt"],
+            "modifiedAt": read.body["modifiedAt"],
         });
         assert_eq!(
             entity, &expected,
@@ -404,8 +416,8 @@ async fn list_forms_reports_the_summary_of_every_stored_form() {
         declared.sort();
         assert_eq!(
             members, declared,
-            "case {case:?}: a summary carries only the members FormSummary declares, got \
-             {members:?}"
+            "case {case:?}: a summary carries only the members FormSummary declares and the \
+             two stamps the service reports on every form, got {members:?}"
         );
     }
 

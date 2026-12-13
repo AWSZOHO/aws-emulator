@@ -537,6 +537,12 @@ impl StoredComponent {
     }
 
     /// The `ComponentSummary` projection `ListComponents` returns.
+    ///
+    /// The two stamps are reported here for the reason
+    /// [`StoredComponent::to_component`] reports them: they are what the one stored
+    /// record holds, and a summary of a record this service stamps carries the pair
+    /// the full projection of that same record carries — see the doc of
+    /// [`ComponentSummary`] for why the model declares neither.
     pub fn to_summary(&self) -> ComponentSummary {
         ComponentSummary {
             app_id: self.app_id.clone(),
@@ -544,6 +550,8 @@ impl StoredComponent {
             id: self.id.clone(),
             name: self.name.clone(),
             component_type: self.component_type.clone(),
+            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            modified_at: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
         }
     }
 }
@@ -775,11 +783,14 @@ impl StoredForm {
     }
 
     /// The `FormSummary` projection `ListForms` returns: the six members the
-    /// model declares on it, read off the one stored record.
+    /// model declares on it and the two stamps the record holds, read off the one
+    /// stored record.
     ///
     /// Three of the six are form data, so a summary reports them only while the
     /// form holds them — the same rule [`StoredForm::to_form`] reports the full
-    /// record by.
+    /// record by. The stamps are reported for the reason that projection reports
+    /// them: a summary of a record this service stamps carries the pair the full
+    /// projection of that same record carries.
     pub fn to_summary(&self) -> FormSummary {
         FormSummary {
             app_id: self.app_id.clone(),
@@ -788,6 +799,8 @@ impl StoredForm {
             form_action_type: self.form_action_type.clone(),
             id: self.id.clone(),
             name: self.name.clone(),
+            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            modified_at: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
         }
     }
 }

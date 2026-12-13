@@ -11,13 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplifyuibuilder.json");
 
-// `Component`, `Theme`, `CodegenJob`, `CodegenJobSummary` and `Form` are the FIVE shapes in
-// this module whose schemas are written out below rather than produced by
-// `#[smithy_macros::smithy(shape = ...)]`. For the first four the reason is a single trait
-// the vendored codegen does not read: `@timestampFormat`. `Form` is here for a second
-// reason, stated at its own declaration: this service reports two date-time members on a
-// form that its model declares on no form shape, and a macro-built schema can only carry
-// the members the model declares.
+// `Component`, `Theme`, `CodegenJob`, `CodegenJobSummary`, `ComponentSummary`, `Form` and
+// `FormSummary` are the SEVEN shapes in this module whose schemas are written out below
+// rather than produced by `#[smithy_macros::smithy(shape = ...)]`. For the first four the
+// reason is a single trait the vendored codegen does not read: `@timestampFormat`. The last
+// three are here for a second reason, stated at each of their declarations: this service
+// reports two date-time members on a form, on the summary of a form and on the summary of a
+// component that its model declares on none of those three shapes, and a macro-built schema
+// can only carry the members the model declares.
 //
 // Every `Timestamp` member of those four shapes carries `@timestampFormat("date-time")`
 // — `smithy_query(query="shape",shape="Component,Theme,CodegenJob,CodegenJobSummary")`
@@ -34,9 +35,10 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplif
 // differ from the macro's output in exactly that one chain call, which [`schema_for`]
 // attaches for the `date_time` member kind.
 //
-// `CodegenJobSummary` is reached by one operation only, so by this module's own rule it
-// would live in `list_codegen_jobs_types`; it is here because the five macros below are
-// what carries the format, and they are local to this module.
+// `CodegenJobSummary` and `ComponentSummary` are each reached by one operation only, so by
+// this module's own rule they would live in `list_codegen_jobs_types` and in
+// `list_components_types`; they are here because the macros below are what carries the
+// format and the two unmodelled members, and they are local to this module.
 //
 // Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` member
 // schema per member (index = that member's position in the model's member list, and a
@@ -44,7 +46,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplif
 // `SCHEMA` naming them in that order, the `<SHAPE>_SCHEMA` alias, and the
 // serialize/deserialize pair (a `@required` member is read into a slot and refused when
 // absent, exactly as the codegen does). Constraint traits are deliberately absent: the
-// validating walk runs on operation INPUTS only and all five shapes are output-only, so
+// validating walk runs on operation INPUTS only and all seven shapes are output-only, so
 // the macro's captured constraints would be inert here too.
 //
 // The `@timestampFormat` half of this block can go when the vendored codegen learns
@@ -53,8 +55,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplif
 // what a fix may change. Once `vendor/smithy-macros` emits `with_timestamp_format`, the
 // four shapes whose members the model DOES declare can go back to
 // `#[smithy_macros::smithy(shape = ...)]` — `tests/all/component_wire_fidelity.rs` pins
-// the wire form, so it fails if the attribute does not carry it. `Form` stays written out
-// either way: no attribute can emit a member the model does not declare.
+// the wire form, so it fails if the attribute does not carry it. `Form`, `FormSummary` and
+// `ComponentSummary` stay written out either way: no attribute can emit a member the model
+// does not declare.
 
 /// The `ShapeType` one member kind names. Mirrors the vendored codegen's
 /// `shape_type_ident`.
@@ -882,6 +885,56 @@ schema_and_codec_for!(
     ),
 );
 
+/// The summary of a component `ListComponents` reports. The member set and order of the
+/// first five members are from `smithy_query(query="shape", shape="ComponentSummary")`; its
+/// schema is hand-written because the two members AFTER them — `createdAt` and `modifiedAt`
+/// — are reported by this service on every component it summarises while the model declares
+/// no timestamp member on `ComponentSummary`, and `#[smithy_macros::smithy(shape = ...)]`
+/// can only emit the members the model declares. They are the stamps the summarised record
+/// already holds (`Component$createdAt` is modelled `@required` and `$modifiedAt` optional),
+/// rendered as the same `date-time` instants the full `Component` reports.
+#[derive(Debug, Clone)]
+pub struct ComponentSummary {
+    pub app_id: String,
+    pub environment_name: String,
+    pub id: String,
+    pub name: String,
+    pub component_type: String,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub modified_at: Option<::aws_smithy_types::DateTime>,
+}
+
+schema_and_codec_for!(
+    ComponentSummary,
+    COMPONENT_SUMMARY_SCHEMA,
+    "com.amazonaws.amplifyuibuilder#ComponentSummary",
+    "com.amazonaws.amplifyuibuilder",
+    "ComponentSummary",
+    (M_APP_ID, app_id, "appId", 0, req, string),
+    (
+        M_ENVIRONMENT_NAME,
+        environment_name,
+        "environmentName",
+        1,
+        req,
+        string
+    ),
+    (M_ID, id, "id", 2, req, string),
+    (M_NAME, name, "name", 3, req, string),
+    (
+        M_COMPONENT_TYPE,
+        component_type,
+        "componentType",
+        4,
+        req,
+        string
+    ),
+    // The two members the model declares on no component summary and the service reports on
+    // every one of them: the slots after the last modelled member.
+    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
+    (M_MODIFIED_AT, modified_at, "modifiedAt", 6, opt, date_time),
+);
+
 #[smithy_macros::smithy(shape = "com.amazonaws.amplifyuibuilder#ResourceConflictException")]
 #[derive(Debug, Clone, Default)]
 pub struct ResourceConflictException {
@@ -1149,15 +1202,20 @@ schema_and_codec_for!(
     (M_MODIFIED_AT, modified_at, "modifiedAt", 14, opt, date_time),
 );
 
-/// The summary of a form `ListForms` reports. Member set and order from
-/// `smithy_query(query="shape", shape="FormSummary")`; its schema is hand-written for the
-/// reason the `Form` above it is: three of its six members — `name`, `dataType` and
-/// `formActionType` — are form data a write of a form saves, so a form whose last write
-/// did not save one does not carry it and the summary of that form reports it no more than
-/// the full record does (see `crate::state::StoredForm`). `@required` constrains what a
-/// request must carry and no request carries this shape; `#[smithy_macros::smithy(shape =
-/// ...)]` would emit those three as bare fields it always writes.
-#[derive(Debug, Clone, Default)]
+/// The summary of a form `ListForms` reports. The member set and order of the first six
+/// members are from `smithy_query(query="shape", shape="FormSummary")`; its schema is
+/// hand-written for both of the reasons the `Form` above it is. Three of those six members —
+/// `name`, `dataType` and `formActionType` — are form data a write of a form saves, so a
+/// form whose last write did not save one does not carry it and the summary of that form
+/// reports it no more than the full record does (see `crate::state::StoredForm`);
+/// `@required` constrains what a request must carry and no request carries this shape, while
+/// `#[smithy_macros::smithy(shape = ...)]` would emit those three as bare fields it always
+/// writes. The two members AFTER them — `createdAt` and `modifiedAt` — are reported by this
+/// service on every form summary while the model declares no timestamp member on
+/// `FormSummary` at all, and a macro-built schema can only carry the members the model
+/// declares; they are the same stamps, in the same `date-time` form, the full `Form`
+/// projection of that record reports.
+#[derive(Debug, Clone)]
 pub struct FormSummary {
     pub app_id: String,
     pub data_type: Option<FormDataTypeConfig>,
@@ -1165,6 +1223,8 @@ pub struct FormSummary {
     pub form_action_type: Option<String>,
     pub id: String,
     pub name: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub modified_at: Option<::aws_smithy_types::DateTime>,
 }
 
 schema_and_codec_for!(
@@ -1200,6 +1260,10 @@ schema_and_codec_for!(
     ),
     (M_ID, id, "id", 4, req, string),
     (M_NAME, name, "name", 5, opt, string),
+    // The two members the model declares on no form shape and the service reports on every
+    // summary of a form: the slots after the last modelled member.
+    (M_CREATED_AT, created_at, "createdAt", 6, req, date_time),
+    (M_MODIFIED_AT, modified_at, "modifiedAt", 7, opt, date_time),
 );
 
 #[smithy_macros::smithy(shape = "com.amazonaws.amplifyuibuilder#ThemeValues")]
