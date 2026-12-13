@@ -27,14 +27,25 @@
 //! operations have to agree on what a `ZonedDateTime` means, and duplicating that across
 //! five handlers is how they would drift apart. The pagination cursor codec and the page
 //! walk every paginated read shares are in [`pagination`], for the same reason, and the
-//! `DateInterval` every report takes — what its two `YearMonthDay` members name, and the
-//! order rule the service enforces on them — is in [`date_interval`].
+//! `DateInterval` every report takes — what its two `YearMonthDay` members name, the order
+//! rule the service enforces on them and how far forward a report may reach — is in
+//! [`date_interval`].
+//!
+//! What a member that REFERENCES a cost anomaly resource has to look like for a read to
+//! filter on it is in [`anomaly_references`], once for every read that takes one, so no two
+//! of them disagree about which values are references at all.
 
+mod anomaly_references;
 mod anomaly_subscriptions;
 mod date_interval;
 mod pagination;
 mod resource_tags;
 
+pub use anomaly_references::{
+    validate_monitor_arn_filter, validate_subscription_filter, ANOMALY_MONITOR_RESOURCE,
+    ANOMALY_SUBSCRIPTION_RESOURCE, INVALID_MONITOR_ARN_REFUSAL,
+    INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL,
+};
 pub use anomaly_subscriptions::{
     absolute_threshold_of, admitted_subscribers, threshold_expression_for, unknown_subscription,
     validate_anomaly_subscription, validate_monitor_arn_list, validate_subscribers,
@@ -44,8 +55,8 @@ pub use anomaly_subscriptions::{
     THRESHOLD_VALUE_MAX,
 };
 pub use date_interval::{
-    invalid_time_period_date, parse_year_month_day, time_period_window,
-    INVERTED_TIME_PERIOD_REFUSAL,
+    invalid_time_period_date, parse_year_month_day, report_period_window, time_period_window,
+    END_PAST_NEXT_MONTH_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL,
 };
 pub use pagination::{
     decode_next_token, encode_next_token, invalid_next_token_refusal, page,

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The `DateInterval` every Cost Explorer report takes: which instant each of its two
-//! `YearMonthDay` members names, and the one rule the service enforces on their order.
+//! `YearMonthDay` members names, and the rules the service enforces on the window they
+//! name — the order of its two ends, and how far forward a report over incurred cost and
+//! usage may reach.
 //!
 //! Every retrieval operation in this service takes the SAME `DateInterval`
 //! (`GetCostCategories`, `GetCostAndUsage`, `GetDimensionValues`, `GetTags`, the forecasts
@@ -54,6 +56,14 @@ pub fn invalid_time_period_date(role: &str) -> String {
     format!("{role} time  is invalid. Valid format is: yyyy-MM-dd.")
 }
 
+/// What Cost Explorer answers a report whose window reaches past the beginning of the
+/// month AFTER the current one.
+///
+/// Cost Explorer's own sentence, and wholly FIXED text: it carries neither bound of the
+/// period the caller sent nor the month the window may not pass, so every window reaching
+/// too far forward reads the same.
+pub const END_PAST_NEXT_MONTH_REFUSAL: &str = "end date past the beginning of next month";
+
 /// The half-open window a `DateInterval` names: `Start` inclusive, `End` exclusive — "if
 /// start is 2017-01-01 and end is 2017-05-01, then the data is retrieved from 2017-01-01
 /// up to and including 2017-04-30 but not including 2017-05-01"
@@ -67,6 +77,43 @@ pub fn time_period_window(period: &DateInterval) -> Result<(Timestamp, Timestamp
     let end = parse_year_month_day(&period.end).ok_or_else(|| invalid_time_period_date("End"))?;
     if start >= end {
         return Err(INVERTED_TIME_PERIOD_REFUSAL.to_string());
+    }
+    Ok((start, end))
+}
+
+/// The latest instant a report's window may CLOSE at: the beginning of the month after
+/// the month `at` falls in.
+///
+/// Read off the one month-shift this service shares, so the bound lands on a billing
+/// start date by construction and no month length or leap year is reasoned about here.
+/// `None` only for a current month whose successor falls outside the four-digit years the
+/// timestamp forms can express, which the wall clock does not reach.
+pub fn latest_report_end(at: Timestamp) -> Option<Timestamp> {
+    super::month_start_shifted(at, 1)
+        .as_deref()
+        .and_then(Timestamp::parse)
+}
+
+/// The half-open window a HISTORICAL report's `DateInterval` names: the one
+/// [`time_period_window`] reads, refused as well when it reaches past
+/// [`latest_report_end`].
+///
+/// Cost Explorer reports cost and usage that has already been incurred, so the window a
+/// report may be asked for stops at the beginning of the month after the current one —
+/// the end of the billing period now being accumulated. The end is EXCLUSIVE, so a
+/// window closing exactly at that instant asks for no later data and is admitted; one
+/// closing after it is refused with [`END_PAST_NEXT_MONTH_REFUSAL`].
+///
+/// This is the reader every report over incurred cost and usage takes — the cost and
+/// usage reports, the dimension, tag and cost category reports, and the reservation and
+/// savings-plans reports — so two of them asked for the same window cannot answer
+/// differently. The FORECASTS are the operations this bound does not hold for: a forecast
+/// is asked about a period that has not happened yet, so they read their period through
+/// [`time_period_window`] instead.
+pub fn report_period_window(period: &DateInterval) -> Result<(Timestamp, Timestamp), String> {
+    let (start, end) = time_period_window(period)?;
+    if latest_report_end(Timestamp::now()).is_some_and(|latest| end > latest) {
+        return Err(END_PAST_NEXT_MONTH_REFUSAL.to_string());
     }
     Ok((start, end))
 }

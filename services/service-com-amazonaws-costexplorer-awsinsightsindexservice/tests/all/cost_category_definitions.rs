@@ -12,9 +12,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::get_cost_categories::MAX_PAGE_SIZE;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    invalid_next_token_refusal, invalid_time_period_date, month_start_shifted, Timestamp,
-    EFFECTIVE_START_MONTHS_BACK, INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES,
-    PROCESSING_SPAN,
+    invalid_next_token_refusal, invalid_time_period_date, month_start_shifted,
+    now_zoned_date_time, Timestamp, EFFECTIVE_START_MONTHS_BACK, END_PAST_NEXT_MONTH_REFUSAL,
+    INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES, PROCESSING_SPAN,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -1310,6 +1310,155 @@ async fn a_report_period_must_open_strictly_before_it_closes() {
     }
 }
 
+/// RULE: a report over incurred cost and usage may be asked for a window that closes no
+/// later than the beginning of the month AFTER the current one — the end of the billing
+/// period still being accumulated — and a window reaching past it is refused 400
+/// `ValidationException` with Cost Explorer's fixed sentence for that bound. The end is
+/// EXCLUSIVE, so the bound itself asks for no later data and is admitted.
+///
+/// Every bound below is computed from the CLOCK rather than written as a date, so the table
+/// asserts the same rule whenever it runs. The rows differ along how far past the bound the
+/// window closes (a second, a day, a month, a year), which of the two forms `YearMonthDay`
+/// admits the bound is written in, how far back the window opens, and — the precedence rows
+/// — a window that is also inverted or carries a date no calendar has, which are refused for
+/// those first.
+#[tokio::test]
+async fn a_report_window_may_not_reach_past_the_beginning_of_next_month() {
+    let emulator = Emulator::start();
+    // One definition, so an admitted window has something it could report.
+    emulator
+        .ok("CreateCostCategoryDefinition", &create_body("windowBravo"))
+        .await;
+
+    // The furthest forward a report may reach, in both forms the member admits.
+    let bound = month_shifted(1);
+    let bound_date = bound
+        .split('T')
+        .next()
+        .expect("a rendered month start carries a date")
+        .to_string();
+    let bound_month = bound_date
+        .get(..7)
+        .expect("a rendered date carries a year and a month")
+        .to_string();
+    let past_the_bound = END_PAST_NEXT_MONTH_REFUSAL.to_string();
+
+    // `None` is an admitted window; `Some(message)` is the refusal it must carry.
+    let rows: Vec<(&str, String, String, Option<String>)> = vec![
+        (
+            "a window closing exactly at the bound",
+            month_shifted(0),
+            bound.clone(),
+            None,
+        ),
+        (
+            "the bound written as a bare date",
+            month_shifted(0),
+            bound_date.clone(),
+            None,
+        ),
+        (
+            "a window entirely in the past",
+            month_shifted(-2),
+            month_shifted(-1),
+            None,
+        ),
+        (
+            "a window opening a year back and closing at the bound",
+            month_shifted(-EFFECTIVE_START_MONTHS_BACK),
+            bound.clone(),
+            None,
+        ),
+        (
+            "a window closing one second past the bound",
+            month_shifted(0),
+            format!("{bound_date}T00:00:01Z"),
+            Some(past_the_bound.clone()),
+        ),
+        (
+            "a window closing one day past the bound",
+            month_shifted(0),
+            format!("{bound_month}-02"),
+            Some(past_the_bound.clone()),
+        ),
+        (
+            "a window closing a month past the bound",
+            month_shifted(0),
+            month_shifted(2),
+            Some(past_the_bound.clone()),
+        ),
+        (
+            "a window closing a year past the bound",
+            month_shifted(0),
+            month_shifted(12),
+            Some(past_the_bound.clone()),
+        ),
+        (
+            "a window opening at the bound and closing past it",
+            bound.clone(),
+            month_shifted(2),
+            Some(past_the_bound.clone()),
+        ),
+        (
+            // Both wrong: the order is what the service reports.
+            "a window past the bound whose end precedes its start",
+            month_shifted(13),
+            month_shifted(12),
+            Some(INVERTED_TIME_PERIOD_REFUSAL.to_string()),
+        ),
+        (
+            // Both wrong: the unreadable date is what the service reports.
+            "a window past the bound whose start is no date",
+            "2026-02-30".to_string(),
+            month_shifted(12),
+            Some(invalid_time_period_date("Start")),
+        ),
+    ];
+
+    for (case, start, end, refusal) in rows {
+        let (status, body) = emulator
+            .call("GetCostCategories", &read_body(&start, &end))
+            .await;
+        match refusal {
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the window {start}..{end} to be admitted, \
+                     got {status}: {body}"
+                );
+                assert_ne!(
+                    sizes(&body),
+                    (-1, -1),
+                    "case {case:?}: an admitted window reports its two required sizes, \
+                     got {body}"
+                );
+            }
+            Some(message) => assert_eq!(
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    error_message(&body).as_str()
+                ),
+                (400, "ValidationException", message.as_str()),
+                "case {case:?}: expected a 400 ValidationException {message:?} for \
+                 {start}..{end}, got {status}: {body}"
+            ),
+        }
+    }
+
+    // The bound itself is a window over the month the definition took effect in, so the
+    // read it admits is the registry's own answer rather than an empty one.
+    let served = emulator
+        .ok("GetCostCategories", &read_body(&month_shifted(0), &bound))
+        .await;
+    assert_eq!(
+        string_list(&served, "CostCategoryNames"),
+        vec!["windowBravo".to_string()],
+        "case \"the window closing exactly at the bound\": expected the registry's own \
+         answer, got {served}"
+    );
+}
+
 /// RULE: with no `CostCategoryName`, the report answers the names of the cost categories
 /// the account's registry holds IN EFFECT over the requested period — a definition whose
 /// own effective window overlaps it — with `ReturnSize` the page's size, `TotalSize` the
@@ -1331,7 +1480,6 @@ async fn the_names_reported_are_the_definitions_in_effect_over_the_period() {
 
     let this_month = month_period(0);
     let next_month = month_period(1);
-    let month_after = month_period(2);
     let reported = emulator
         .ok("GetCostCategories", &read_body(&this_month, &next_month))
         .await;
@@ -1399,8 +1547,15 @@ async fn the_names_reported_are_the_definitions_in_effect_over_the_period() {
         "case \"a period inside the ended definition's lifetime\": expected Bravo, \
          got {lifetime}"
     );
+    // A period that OPENS at the instant the delete ended Bravo reports only the two still
+    // in effect: a definition's effective window is half-open, so one whose end is the
+    // period's start was no longer in effect over it. The period closes at the beginning of
+    // next month, the furthest forward a report may be asked to reach.
     let after = emulator
-        .ok("GetCostCategories", &read_body(&next_month, &month_after))
+        .ok(
+            "GetCostCategories",
+            &read_body(&now_zoned_date_time(), &next_month),
+        )
         .await;
     assert_eq!(
         (string_list(&after, "CostCategoryNames"), sizes(&after)),

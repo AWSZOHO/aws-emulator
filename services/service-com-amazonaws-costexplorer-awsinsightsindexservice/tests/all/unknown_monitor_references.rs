@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for what the cost anomaly plane answers a request that names a monitor
-//! (or a subscription) the account does not hold.
+//! (or a subscription) the account does not hold, or names one with a value that is no such
+//! reference at all.
 //!
-//! Two rules, each asserted over a table of inputs:
+//! Four rules, each asserted over a table of inputs:
 //!
 //! * an ARN-list member documented as a FILTER on a paginated read SELECTS the resources
 //!   the account holds that it names — it asserts the existence of none of them — so an
 //!   ARN naming nothing contributes no element and the read still answers HTTP 200 with
 //!   its required list;
+//! * a reference member of such a read must BE an ARN of the resource kind it names, since
+//!   nothing resolves it, so a value that is not one is refused 400 `ValidationException`
+//!   with Cost Explorer's fixed sentence for that read's reference members;
 //! * an operation that resolves a monitor ARN and finds no monitor refuses with
 //!   `UnknownMonitorException` at HTTP 400, carrying Cost Explorer's fixed "no monitor
 //!   present" sentence over the bare monitor id of the ARN the request named;
@@ -21,7 +25,9 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    MONITOR_ID_AS_MONITOR, MONITOR_ID_AS_RESOURCE, MONITOR_TYPE_CUSTOM,
+    ANOMALY_MONITOR_RESOURCE, ANOMALY_SUBSCRIPTION_RESOURCE, INVALID_MONITOR_ARN_REFUSAL,
+    INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL, MONITOR_ID_AS_MONITOR, MONITOR_ID_AS_RESOURCE,
+    MONITOR_TYPE_CUSTOM,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -125,26 +131,45 @@ struct UnknownArn {
     arn: String,
 }
 
-/// The ways a well-formed ARN can name no monitor the account holds.
+/// The ways a well-formed ARN of the resource kind `resource` can name no resource of that
+/// kind the account holds.
 ///
-/// Every row satisfies the `Arn` shape `AnomalySubscription$MonitorArnList`'s member
-/// targets (`smithy_query(query="shape", shape="Arn")`: length 20..2048, pattern
-/// `^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$`), so these reach
-/// every operation that takes a monitor reference however tightly it constrains it.
-fn well_formed_unknown_arns() -> Vec<UnknownArn> {
+/// Every row satisfies the `Arn` shape this service's tightly typed ARN members target
+/// (`smithy_query(query="shape", shape="Arn")`: length 20..2048, pattern
+/// `^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$`) and names this
+/// service's own namespace and the given resource kind, so each one IS a reference to a
+/// resource of that kind — it just names none the account holds.
+fn well_formed_unknown_arns_of(resource: &str) -> Vec<UnknownArn> {
     let account = engine::emulator_account_id();
     vec![
         UnknownArn {
-            label: "a well-formed monitor ARN of this account naming no monitor",
+            label: "a well-formed ARN of this account naming no such resource",
+            arn: format!("arn:aws:ce::{account}:{resource}/00000000-0000-8000-8000-000000000000"),
+        },
+        UnknownArn {
+            label: "an ARN of another account",
             arn: format!(
-                "arn:aws:ce::{account}:anomalymonitor/00000000-0000-8000-8000-000000000000"
+                "arn:aws:ce::999999999999:{resource}/11111111-1111-8111-8111-111111111111"
             ),
         },
         UnknownArn {
-            label: "a monitor ARN of another account",
-            arn: "arn:aws:ce::999999999999:anomalymonitor/11111111-1111-8111-8111-111111111111"
-                .to_string(),
+            label: "an ARN in another partition",
+            arn: format!("arn:aws-us-gov:ce::{account}:{resource}/another-partition"),
         },
+        UnknownArn {
+            label: "an ARN carrying a Region",
+            arn: format!("arn:aws:ce:eu-west-1:{account}:{resource}/regional"),
+        },
+    ]
+}
+
+/// The ways a well-formed ARN can name no monitor the account holds: one of the monitor
+/// kind that names no monitor, and one that names something else entirely — which the
+/// operations that RESOLVE a monitor ARN still resolve against the monitor registry.
+fn well_formed_unknown_arns() -> Vec<UnknownArn> {
+    let account = engine::emulator_account_id();
+    let mut rows = well_formed_unknown_arns_of(ANOMALY_MONITOR_RESOURCE);
+    rows.extend([
         UnknownArn {
             label: "the ARN of another of this service's resource kinds",
             arn: engine::emulator_arn("ce", "", "costcategory/not-a-monitor"),
@@ -153,7 +178,8 @@ fn well_formed_unknown_arns() -> Vec<UnknownArn> {
             label: "the ARN of another service's resource",
             arn: format!("arn:aws:sns:us-east-1:{account}:not-a-monitor"),
         },
-    ]
+    ]);
+    rows
 }
 
 /// The ways a value that is NOT a well-formed ARN can name no monitor the account holds.
@@ -194,9 +220,11 @@ fn unknown_arns() -> Vec<UnknownArn> {
 /// empty when nothing matched.
 ///
 /// The table spans the filter shapes that can name something the account does not hold:
-/// one unknown ARN alone, one beside a known ARN, several unknown ARNs at once, every kind
-/// of unknown value from [`unknown_arns`], and — the teardown-then-confirm loop — the ARN
-/// of a resource an earlier delete removed.
+/// one unknown ARN of the read's own resource kind alone, one beside a known ARN, several
+/// unknown ARNs at once, and — the teardown-then-confirm loop — the ARN of a resource an
+/// earlier delete removed. A value that is not an ARN of that kind at all is a different
+/// rule: it is refused, as
+/// [`a_malformed_reference_in_a_read_filter_is_refused`] asserts.
 #[tokio::test]
 async fn an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence() {
     let emulator = Emulator::start();
@@ -208,6 +236,18 @@ async fn an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence()
     )
     .await;
     let deleted_monitor = create_monitor(&emulator, "deleted-monitor").await;
+    let deleted_subscription = create_subscription(
+        &emulator,
+        "deleted-subscription",
+        std::slice::from_ref(&kept_monitor),
+    )
+    .await;
+    emulator
+        .ok(
+            "DeleteAnomalySubscription",
+            &json!({"SubscriptionArn": deleted_subscription}),
+        )
+        .await;
     emulator
         .ok(
             "DeleteAnomalyMonitor",
@@ -215,15 +255,18 @@ async fn an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence()
         )
         .await;
 
-    // Each read is driven with its own filter member, its own output list and the member
-    // that identifies an element — the rule is the same for both.
-    let reads: [(&str, &str, &str, &str, &str); 2] = [
+    // Each read is driven with its own filter member, its own output list, the member that
+    // identifies an element, and the resource kind its filter references — the rule is the
+    // same for both.
+    let reads: [(&str, &str, &str, &str, &str, &str, &str); 2] = [
         (
             "GetAnomalyMonitors",
             "MonitorArnList",
             "AnomalyMonitors",
             "MonitorArn",
             kept_monitor.as_str(),
+            deleted_monitor.as_str(),
+            ANOMALY_MONITOR_RESOURCE,
         ),
         (
             "GetAnomalySubscriptions",
@@ -231,12 +274,14 @@ async fn an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence()
             "AnomalySubscriptions",
             "SubscriptionArn",
             kept_subscription.as_str(),
+            deleted_subscription.as_str(),
+            ANOMALY_SUBSCRIPTION_RESOURCE,
         ),
     ];
 
-    for (operation, filter_member, list, id_member, known) in reads {
+    for (operation, filter_member, list, id_member, known, removed, resource) in reads {
         let mut filters: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
-        for unknown in unknown_arns() {
+        for unknown in well_formed_unknown_arns_of(resource) {
             filters.push((
                 format!("{} on its own", unknown.label),
                 vec![unknown.arn.clone()],
@@ -248,15 +293,18 @@ async fn an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence()
                 vec![known.to_string()],
             ));
         }
-        let every_unknown: Vec<String> = unknown_arns().into_iter().map(|row| row.arn).collect();
+        let every_unknown: Vec<String> = well_formed_unknown_arns_of(resource)
+            .into_iter()
+            .map(|row| row.arn)
+            .collect();
         filters.push((
             "every unknown ARN at once".to_string(),
             every_unknown,
             Vec::new(),
         ));
         filters.push((
-            "the ARN of a monitor an earlier delete removed".to_string(),
-            vec![deleted_monitor.clone()],
+            "the ARN of a resource an earlier delete removed".to_string(),
+            vec![removed.to_string()],
             Vec::new(),
         ));
         filters.push((
@@ -290,6 +338,197 @@ async fn an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence()
             );
         }
     }
+}
+
+/// One value that is not an ARN of the resource kind a read's reference member names.
+struct MalformedReference {
+    label: &'static str,
+    value: String,
+}
+
+/// A request body carrying `values` in `member`: as the list the ARN-list filters take, or
+/// as the one value the scalar monitor filter takes.
+fn reference_body(member: &str, values: &[String], scalar: bool) -> Value {
+    if scalar {
+        json!({ member: values.first().cloned().unwrap_or_default() })
+    } else {
+        json!({ member: values })
+    }
+}
+
+/// Every way a value can fail to be an ARN of the resource kind `resource`, with
+/// `other_resource` the anomaly kind the member does NOT reference.
+///
+/// Each row is admitted by the loose shapes these members target
+/// (`smithy_query(query="shape", shape="Values,GenericString")`: length 0..1024, pattern
+/// `^[\S\s]*$`), so every one of them reaches the read rather than being refused at the
+/// boundary. The rows differ along what is wrong with the value: no ARN at all, an ARN of
+/// another vendor, an ARN of another of this service's resource kinds, an ARN of the other
+/// anomaly kind, and an ARN broken in each of the fields the form fixes.
+fn malformed_references(resource: &str, other_resource: &str) -> Vec<MalformedReference> {
+    let account = engine::emulator_account_id();
+    [
+        ("a value that is no ARN at all", "not-an-arn".to_string()),
+        (
+            "a bare resource id with no ARN around it",
+            "00000000-0000-8000-8000-000000000000".to_string(),
+        ),
+        ("the empty string", String::new()),
+        (
+            "a value that only begins like an ARN",
+            "arn:aws:ce".to_string(),
+        ),
+        (
+            "an ARN of another service's resource",
+            format!("arn:aws:sns:us-east-1:{account}:not-a-reference"),
+        ),
+        (
+            "an ARN of another of this service's resource kinds",
+            format!("arn:aws:ce::{account}:costcategory/not-a-reference"),
+        ),
+        (
+            "an ARN of the other cost anomaly resource kind",
+            format!("arn:aws:ce::{account}:{other_resource}/the-other-kind"),
+        ),
+        (
+            "an ARN naming the resource kind with no id after it",
+            format!("arn:aws:ce::{account}:{resource}"),
+        ),
+        (
+            "an ARN whose account id is not twelve digits",
+            format!("arn:aws:ce::1234:{resource}/short-account"),
+        ),
+        (
+            "an ARN in no ARN partition",
+            format!("arn:azure:ce::{account}:{resource}/other-cloud"),
+        ),
+    ]
+    .into_iter()
+    .map(|(label, value)| MalformedReference { label, value })
+    .collect()
+}
+
+/// RULE: a reference member of a paginated cost anomaly read must BE an ARN of the resource
+/// kind it names — nothing resolves these members, the read SELECTS with them — so a value
+/// that is not one is refused 400 `ValidationException` carrying Cost Explorer's fixed
+/// sentence for that read's reference members, while a well-formed ARN of that kind is
+/// admitted however little it names (asserted in
+/// [`an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence`]).
+///
+/// The table spans the three reference members of the two reads (an ARN-list filter over
+/// monitors, one over subscriptions, and the scalar monitor filter), every way a value can
+/// fail to be an ARN of the referenced kind, and where the bad value sits in a list filter
+/// (alone, beside an ARN the account holds, repeated, and beside the read's other members).
+#[tokio::test]
+async fn a_malformed_reference_in_a_read_filter_is_refused() {
+    let emulator = Emulator::start();
+    let monitor = create_monitor(&emulator, "the-monitor-that-stays").await;
+    let subscription = create_subscription(
+        &emulator,
+        "the-subscription-that-stays",
+        std::slice::from_ref(&monitor),
+    )
+    .await;
+
+    // (operation, the member, the kind it references, the other anomaly kind, an ARN of its
+    //  own kind the account holds, the sentence the read refuses with)
+    let members: [(&str, &str, &str, &str, &str, &str); 3] = [
+        (
+            "GetAnomalyMonitors",
+            "MonitorArnList",
+            ANOMALY_MONITOR_RESOURCE,
+            ANOMALY_SUBSCRIPTION_RESOURCE,
+            monitor.as_str(),
+            INVALID_MONITOR_ARN_REFUSAL,
+        ),
+        (
+            "GetAnomalySubscriptions",
+            "SubscriptionArnList",
+            ANOMALY_SUBSCRIPTION_RESOURCE,
+            ANOMALY_MONITOR_RESOURCE,
+            subscription.as_str(),
+            INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL,
+        ),
+        (
+            "GetAnomalySubscriptions",
+            "MonitorArn",
+            ANOMALY_MONITOR_RESOURCE,
+            ANOMALY_SUBSCRIPTION_RESOURCE,
+            monitor.as_str(),
+            INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL,
+        ),
+    ];
+
+    for (operation, member, resource, other_resource, known, refusal) in members {
+        // `MonitorArn` carries ONE reference; the two ARN-list members carry a list, so a
+        // bad value in them is driven at each position a list admits.
+        let scalar = member == "MonitorArn";
+        for malformed in malformed_references(resource, other_resource) {
+            let MalformedReference { label, value } = &malformed;
+            let mut requests: Vec<(String, Value)> = vec![(
+                format!("{label} alone"),
+                reference_body(member, std::slice::from_ref(value), scalar),
+            )];
+            if scalar {
+                let mut with_page_size = reference_body(member, std::slice::from_ref(value), true);
+                with_page_size["MaxResults"] = json!(10);
+                requests.push((format!("{label} beside a page size"), with_page_size));
+            } else {
+                requests.push((
+                    format!("{label} beside an ARN the account holds"),
+                    reference_body(member, &[known.to_string(), value.clone()], false),
+                ));
+                requests.push((
+                    format!("{label} named twice"),
+                    reference_body(member, &[value.clone(), value.clone()], false),
+                ));
+                let mut with_page_size =
+                    reference_body(member, std::slice::from_ref(value), false);
+                with_page_size["MaxResults"] = json!(10);
+                requests.push((format!("{label} beside a page size"), with_page_size));
+            }
+
+            for (case, body) in requests {
+                let case = format!("{case} ({operation} {member}={value:?})");
+                let (status, answered) = emulator.call(operation, &body).await;
+                assert_eq!(
+                    (
+                        status,
+                        error_code(&answered).as_str(),
+                        error_message(&answered).as_str()
+                    ),
+                    (400, "ValidationException", refusal),
+                    "case {case:?}: expected a 400 ValidationException {refusal:?}, got \
+                     {status}: {answered}"
+                );
+            }
+        }
+
+        // The other side of the rule: the same member carrying an ARN of the kind it
+        // references is read rather than refused.
+        let admitted = reference_body(member, &[known.to_string()], scalar);
+        let (status, answered) = emulator.call(operation, &admitted).await;
+        assert_eq!(
+            status, 200,
+            "case \"an ARN of the referenced kind\" ({operation} {member}={known:?}): expected \
+             HTTP 200, got {status}: {answered}"
+        );
+    }
+
+    // A refused read changed nothing a later caller sees: both registries still report
+    // exactly what was created.
+    let monitors = emulator.ok("GetAnomalyMonitors", &json!({})).await;
+    assert_eq!(
+        reported(&monitors, "AnomalyMonitors", "MonitorArn"),
+        vec![monitor],
+        "the refused reads must leave the monitor registry as it was, got {monitors}"
+    );
+    let subscriptions = emulator.ok("GetAnomalySubscriptions", &json!({})).await;
+    assert_eq!(
+        reported(&subscriptions, "AnomalySubscriptions", "SubscriptionArn"),
+        vec![subscription],
+        "the refused reads must leave the subscription registry as it was, got {subscriptions}"
+    );
 }
 
 /// RULE: an operation that resolves a monitor ARN against the account's monitor registry

@@ -150,6 +150,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // "A list of cost anomaly subscription ARNs" and a cost anomaly monitor ARN: each
+        // reference has to BE an ARN of the kind its member names. Nothing resolves either
+        // member — both SELECT among the subscriptions the account holds — so a value that
+        // is not such an ARN names nothing the read could have selected on and is reported
+        // as the malformed argument it is, before any subscription is read.
+        crate::state::validate_subscription_filter(
+            input.subscription_arn_list.as_deref().unwrap_or_default(),
+            input.monitor_arn.as_deref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         // A page resumes at the ARN its cursor names. An unreadable cursor is the one
         // failure this operation models for the member, carrying the sentence every
         // paginated read in this service shares, which names the member that carried it.

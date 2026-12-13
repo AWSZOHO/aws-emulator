@@ -149,6 +149,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // "A list of cost anomaly monitor Amazon Resource Names (ARNs)": every entry has
+        // to BE one. Nothing resolves this member — it SELECTS among the monitors the
+        // account holds — so an entry that is not a monitor ARN names nothing the read
+        // could have selected on and is reported as the malformed argument it is, before
+        // any monitor is read.
+        crate::state::validate_monitor_arn_filter(
+            input.monitor_arn_list.as_deref().unwrap_or_default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         // A page resumes at the ARN its cursor names. An unreadable cursor is the one
         // failure this operation models for the member, carrying the sentence every
         // paginated read in this service shares, which names the member that carried it.

@@ -242,9 +242,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
-        // "The time period of the request": start inclusive, end exclusive, and the start
-        // strictly before the end — the one rule every report in this service shares.
-        let (from, to) = crate::state::time_period_window(&input.time_period)
+        // "The time period of the request": start inclusive, end exclusive, the start
+        // strictly before the end, and the window closing no later than the beginning of
+        // the month after the current one — the rules every report over incurred cost and
+        // usage in this service shares.
+        let (from, to) = crate::state::report_period_window(&input.time_period)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // `Filter` selects on cost and usage data (an `Expression` over dimensions, tags
