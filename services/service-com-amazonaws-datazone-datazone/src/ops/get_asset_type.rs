@@ -232,20 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: asset_type.name.clone(),
             revision: asset_type.revision.clone(),
             description: asset_type.description.clone(),
-            forms_output: asset_type
-                .forms
-                .iter()
-                .map(|(form_name, form)| {
-                    (
-                        form_name.clone(),
-                        FormEntryOutput {
-                            type_name: form.type_name.clone(),
-                            type_revision: form.type_revision.clone(),
-                            required: form.required,
-                        },
-                    )
-                })
-                .collect(),
+            forms_output: crate::state::asset_type_forms_output(asset_type),
             owning_project_id: asset_type.owning_project_id.clone(),
             // The stored type was created in this domain and project, so it has no other
             // domain or project it originated in.

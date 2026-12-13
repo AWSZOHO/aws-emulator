@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this operation answers
+//!
+//! The domain's TYPES of one kind — `searchScope` is ASSET_TYPE | FORM_TYPE |
+//! LINEAGE_NODE_TYPE — of the provenance `managed` asks for, narrowed to the entries that
+//! satisfy the request, in one total order, one page at a time:
+//!
+//! * every type of that scope the domain holds whose provenance the request asked for —
+//!   the ones the SERVICE defines when `managed` is true, the ones a caller created when it
+//!   is false — projected out of the same stored record its own reader reports
+//!   ([`crate::state::type_entries`]);
+//! * kept when it satisfies `filters` and every term of `searchText` is found in some
+//!   attribute the search looks at (`searchIn`, else the type's searchable text
+//!   attributes);
+//! * ordered by the attribute `sort` names, ascending unless the request says
+//!   `DESCENDING`, with the type's name as the tiebreak so the order is total, and by that
+//!   name alone when the request sorts on nothing;
+//! * cut to `maxResults`, with a `nextToken` that resumes after the entry this page ended
+//!   on, and `totalMatchCount` reporting every match rather than only this page's.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +181,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchTypes"))
+        let _ = ctx;
+        use crate::state::{
+            attributes_text_match_rationale, clause_matches_attributes, encode_page_token, now_ms,
+            resolve_search_query, search_request_refusal, type_entries, type_scope_attributes,
+            SearchRequest,
+        };
+
+        // What makes any search of this service answerable — the scope, the sort and the
+        // filter clause tree — is read by the one shared check, before this handler reaches
+        // the store at all.
+        if let Some(refusal) = search_request_refusal(&SearchRequest {
+            scope: &input.search_scope,
+            scope_values: TYPES_SEARCH_SCOPE_VALUES,
+            attributes: type_scope_attributes(&input.search_scope),
+            sort: input.sort.as_ref(),
+            filters: input.filters.as_ref(),
+        }) {
+            return Err(validation(refusal));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SearchTypesErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise the domain lifecycle
+        // steps the clock already owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the request
+        // carries: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the search is denied before any
+        // pagination token is decoded or any type looked up, rather than reported as a miss
+        // or as bad input.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(SearchTypesErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage. The rest of the query (the clamped page size, the order, the
+        // attributes a free text is looked for in) is resolved by the same shared reading
+        // every search of this service uses.
+        let query = resolve_search_query(
+            input.sort.as_ref(),
+            input.next_token.as_deref(),
+            input.max_results,
+            input.search_in.as_deref(),
+        )
+        .map_err(validation)?;
+
+        // What is left for the lookup is a domain on its way out, which no longer holds its
+        // contents. This operation models no `ResourceNotFoundException`, so that is refused
+        // as bad input naming the member to fix rather than answered as a domain holding no
+        // type at all.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            validation(format!(
+                "domainIdentifier {} does not identify a domain",
+                input.domain_identifier
+            ))
+        })?;
+
+        // One total order over the matches: the sort key each entry takes, with the type's
+        // name as its tiebreak, which is also what a page's token carries — so the next page
+        // resumes exactly after the entry this one ended on however the stored types have
+        // changed in between.
+        let mut matched: Vec<(String, SearchTypesResultItem)> = Vec::new();
+        for entry in type_entries(domain, &input.search_scope, input.managed) {
+            if let Some(clause) = input.filters.as_ref() {
+                if !clause_matches_attributes(&entry.text, &entry.numbers, clause) {
+                    continue;
+                }
+            }
+            if let Some(text) = input.search_text.as_deref() {
+                // A types search reports no match rationale — no member of
+                // `SearchTypesResultItem` carries one — so only WHETHER the type matches is
+                // asked, never where each term was found.
+                if attributes_text_match_rationale(
+                    &entry.text,
+                    &entry.searchable,
+                    text,
+                    query.search_in(),
+                    false,
+                )
+                .is_none()
+                {
+                    continue;
+                }
+            }
+            matched.push((entry.sort_key(query.sort_attribute()), entry.item));
+        }
+        matched.sort_by(|left, right| left.0.cmp(&right.0));
+        // `DESCENDING` walks the same sequence backwards.
+        if query.descending {
+            matched.reverse();
+        }
+        // Every match, not just this page's: that is what `totalMatchCount` reports.
+        let total_match_count = i32::try_from(matched.len()).unwrap_or(i32::MAX);
+
+        // The page starts after the key the previous one ended on, located the one way every
+        // search of this service locates it.
+        let keys: Vec<&str> = matched.iter().map(|(key, _)| key.as_str()).collect();
+        let remaining = &matched[query.page_start(&keys)..];
+        let items: Vec<SearchTypesResultItem> = remaining
+            .iter()
+            .take(query.page_size)
+            .map(|(_, item)| item.clone())
+            .collect();
+        // A token only when a match is left over, and it names the key this page ended on.
+        let next_token = remaining
+            .get(query.page_size)
+            .and(remaining.get(query.page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(SearchTypesOutput {
+            items: Some(items),
+            next_token,
+            total_match_count: Some(total_match_count),
+        })
     }
+}
+
+/// A bad request this operation's model has no more specific error for: the 400
+/// `ValidationException` it does model, worded with the member to fix.
+fn validation(message: String) -> SearchTypesError {
+    SearchTypesErrorModeled::ValidationException(ValidationException { message }).into()
 }

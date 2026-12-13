@@ -156,6 +156,21 @@ pub use notebooks::*;
 mod inventory_search;
 pub use inventory_search::*;
 
+/// What makes a SEARCH request answerable and the query an answerable one resolves to — the
+/// part every search of this service shares, whichever records it walks. A concern of its
+/// own, so it lives in its own module beside this one; everything it declares is re-exported
+/// here, so a handler reaches it as `crate::state::…` like the rest of the store.
+mod search_query;
+pub use search_query::*;
+
+/// The searchable TYPES of a domain: the entries a types search reports, and the attributes
+/// it matches, filters and sorts them on — evaluated by the one query evaluation the
+/// inventory search above also uses. A concern of its own, so it lives in its own module
+/// beside this one; everything it declares is re-exported here, so a handler reaches it as
+/// `crate::state::…` like the rest of the store.
+mod types_search;
+pub use types_search::*;
+
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
 /// in-progress (`DELETING` -> gone).
 ///
@@ -2902,6 +2917,78 @@ pub struct AssetTypeForm {
     pub type_name: String,
     pub type_revision: String,
     pub required: Option<bool>,
+}
+
+/// The form type whose form EVERY asset type carries: the common details of an asset, one
+/// of the form types the service defines ([`MANAGED_FORM_TYPES`]), so it is registered in
+/// every domain and a form of it resolves without any `CreateFormType`.
+pub const ASSET_COMMON_DETAILS_FORM_TYPE_NAME: &str = "amazon.datazone.AssetCommonDetailsFormType";
+
+/// The `formName` that form is reported under.
+///
+/// The naming convention the service's own forms follow: the type's name with the service
+/// namespace and the `Type` suffix dropped, which is also how the form of a job run node is
+/// named after its type ([`JOB_RUN_FORM_NAME`] for `amazon.datazone.JobRunFormType`).
+/// Unqualified, as `FormName`'s own pattern requires (smithy_query shape="FormName").
+pub const ASSET_COMMON_DETAILS_FORM_NAME: &str = "AssetCommonDetailsForm";
+
+/// The most forms a type REPORTS: the modelled `FormsOutputMap` is bounded at 10 entries
+/// (smithy_query shape="FormsOutputMap"), which is also the bound on the `formsInput` a
+/// create may name, so a type whose create filled the map has no room left for the form the
+/// service attaches.
+pub const MAX_TYPE_FORMS: usize = 10;
+
+/// The forms an asset type REPORTS: the ones its create named, plus the common details form
+/// the service attaches to every asset type.
+///
+/// Recorded behaviour: an asset type created with forms of its own is reported carrying
+/// those forms and the common details form beside them — the service defines that form for
+/// every asset, so every type declares it and no create has to. A create that named a form
+/// of that type itself already supplies it, under the name it chose, so the type carries one
+/// such form either way rather than two; and a create that filled the modelled map leaves no
+/// entry for it ([`MAX_TYPE_FORMS`]).
+///
+/// The one projection every reader of an asset type uses (`CreateAssetType`, `GetAssetType`,
+/// `SearchTypes`), so they cannot report one stored type's forms differently.
+#[must_use]
+pub fn asset_type_forms_output(
+    asset_type: &AssetType,
+) -> std::collections::HashMap<String, crate::ops::types::FormEntryOutput> {
+    let mut forms: std::collections::HashMap<String, crate::ops::types::FormEntryOutput> =
+        asset_type
+            .forms
+            .iter()
+            .map(|(form_name, form)| {
+                (
+                    form_name.clone(),
+                    crate::ops::types::FormEntryOutput {
+                        type_name: form.type_name.clone(),
+                        type_revision: form.type_revision.clone(),
+                        required: form.required,
+                    },
+                )
+            })
+            .collect();
+    let already_declared = asset_type
+        .forms
+        .values()
+        .any(|form| form.type_name == ASSET_COMMON_DETAILS_FORM_TYPE_NAME);
+    if !already_declared && forms.len() < MAX_TYPE_FORMS {
+        forms.insert(
+            ASSET_COMMON_DETAILS_FORM_NAME.to_string(),
+            crate::ops::types::FormEntryOutput {
+                type_name: ASSET_COMMON_DETAILS_FORM_TYPE_NAME.to_string(),
+                // The service defines the type once, so the form is of its first revision,
+                // which is the revision every domain registers it at
+                // ([`managed_form_types`]).
+                type_revision: FIRST_REVISION.to_string(),
+                // The stored type records no requirement for a form the service attached
+                // rather than a create, so none is reported for it.
+                required: None,
+            },
+        );
+    }
+    forms
 }
 
 /// The most domains this emulator stores.

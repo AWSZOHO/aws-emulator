@@ -182,22 +182,43 @@ impl InventoryEntry {
     /// before every entry that does.
     #[must_use]
     pub fn sort_key(&self, attribute: Option<&str>) -> String {
-        let Some(attribute) = attribute else {
-            return self.id.clone();
-        };
-        if let Some(number) = self.numbers.get(attribute) {
-            // Epoch milliseconds, so 20 digits hold every instant this emulator is
-            // called at, and a negative instant (before the epoch) sorts as zero.
-            return name_sort_key(&format!("{:020}", number.max(&0)), &self.id);
-        }
-        let value = self
-            .text
-            .get(attribute)
-            .and_then(|values| values.first())
-            .map(String::as_str)
-            .unwrap_or_default();
-        name_sort_key(value, &self.id)
+        attribute_sort_key(&self.text, &self.numbers, attribute, &self.id)
     }
+}
+
+/// The key a record holding the text attributes `text` and the numeric attributes `numbers`
+/// takes in the order a search sorted on `attribute` answers in, or the key of the order a
+/// search that sorts on nothing answers in: the resource's own `id`, which is the order the
+/// store keys its map under.
+///
+/// A numeric attribute is rendered zero-padded so the one STRING order the page token resumes
+/// in is the numeric order; an attribute the record holds no value for sorts before every one
+/// that does.
+///
+/// The one ordering key every search of this service takes, so an inventory search
+/// ([`InventoryEntry::sort_key`]) and a types search ([`super::TypeEntry::sort_key`]) cannot
+/// order two records differently.
+#[must_use]
+pub fn attribute_sort_key(
+    text: &BTreeMap<&'static str, Vec<String>>,
+    numbers: &BTreeMap<&'static str, i64>,
+    attribute: Option<&str>,
+    id: &str,
+) -> String {
+    let Some(attribute) = attribute else {
+        return id.to_string();
+    };
+    if let Some(number) = numbers.get(attribute) {
+        // Epoch milliseconds, so 20 digits hold every instant this emulator is
+        // called at, and a negative instant (before the epoch) sorts as zero.
+        return name_sort_key(&format!("{:020}", number.max(&0)), id);
+    }
+    let value = text
+        .get(attribute)
+        .and_then(|values| values.first())
+        .map(String::as_str)
+        .unwrap_or_default();
+    name_sort_key(value, id)
 }
 
 /// Every searchable entry of `domain` in `scope`, in the order the store keys them under.
@@ -583,6 +604,29 @@ pub fn text_match_rationale(
     search_in: Option<&[String]>,
     with_rationale: bool,
 ) -> Option<Vec<TextMatchItem>> {
+    attributes_text_match_rationale(
+        &entry.text,
+        &entry.searchable,
+        search_text,
+        search_in,
+        with_rationale,
+    )
+}
+
+/// Why a record holding the text attributes `text` matches the free text `search_text`, or
+/// `None` when it does not — by the rule [`text_match_rationale`] states.
+///
+/// `searchable` is the record's own free-text attributes, looked at when the request names no
+/// `search_in`. The one free-text evaluation this service has, so an inventory search and a
+/// types search ([`super::type_entries`]) cannot read one `searchText` differently.
+#[must_use]
+pub fn attributes_text_match_rationale(
+    text: &BTreeMap<&'static str, Vec<String>>,
+    searchable: &[&'static str],
+    search_text: &str,
+    search_in: Option<&[String]>,
+    with_rationale: bool,
+) -> Option<Vec<TextMatchItem>> {
     let (terms, lexical) = search_terms(search_text);
     if terms.is_empty() {
         return Some(Vec::new());
@@ -597,13 +641,13 @@ pub fn text_match_rationale(
             .map(String::as_str)
             .filter(|attribute| named_once.insert(*attribute))
             .collect(),
-        None => entry.searchable.clone(),
+        None => searchable.to_vec(),
     };
     let mut matches: Vec<TextMatchItem> = Vec::new();
     for term in &terms {
         let mut found = false;
         for attribute in &looked_at {
-            for value in entry.text.get(*attribute).into_iter().flatten() {
+            for value in text.get(*attribute).into_iter().flatten() {
                 if !with_rationale {
                     found |= carries_term(value, term, lexical);
                     continue;

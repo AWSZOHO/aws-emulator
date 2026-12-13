@@ -133,7 +133,9 @@ impl AssetTypeCase {
         Value::Object(body)
     }
 
-    /// The `formsOutput` the response must carry for this row.
+    /// The `formsOutput` the response must carry for this row: every `formsInput` entry,
+    /// plus the common details form the service attaches to every asset type — unless the
+    /// row's own forms already name one of that type or fill the modelled map.
     fn expected_forms_output(&self) -> Value {
         let mut forms = Map::new();
         for form in &self.forms {
@@ -150,6 +152,19 @@ impl AssetTypeCase {
                 entry.insert("required".to_string(), Value::Bool(required));
             }
             forms.insert(form.form_name.clone(), Value::Object(entry));
+        }
+        let common = "amazon.datazone.AssetCommonDetailsFormType";
+        let declared = self
+            .forms
+            .iter()
+            .any(|form| form.expect_type_name == common);
+        // `FormsOutputMap` is len 0..10 (smithy_query shape="FormsOutputMap"), so a row
+        // naming ten forms of its own leaves no entry for the service's.
+        if !declared && forms.len() < 10 {
+            forms.insert(
+                "AssetCommonDetailsForm".to_string(),
+                json!({ "typeName": common, "typeRevision": "1" }),
+            );
         }
         Value::Object(forms)
     }

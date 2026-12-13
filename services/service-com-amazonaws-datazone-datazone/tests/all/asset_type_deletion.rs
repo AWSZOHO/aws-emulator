@@ -286,7 +286,15 @@ async fn deleting_an_unused_asset_type_removes_the_record() {
         );
         assert_eq!(
             remade.body.get("formsOutput"),
-            Some(&json!({})),
+            // Its own forms — this create named none — beside the common details form the
+            // service attaches to every asset type
+            // (`crate::state::asset_type_forms_output`).
+            Some(&json!({
+                "AssetCommonDetailsForm": {
+                    "typeName": "amazon.datazone.AssetCommonDetailsFormType",
+                    "typeRevision": "1",
+                },
+            })),
             "case {label:?}: the re-created type must carry only its own forms, got {:?}",
             remade.body.get("formsOutput")
         );

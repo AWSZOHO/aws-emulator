@@ -194,13 +194,6 @@ impl<Eng> Search<Eng> {
     }
 }
 
-/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
-/// on `MaxResults`). A request naming no `maxResults` gets the top of the range, and a
-/// value is clamped into it rather than trusted: a 0 would otherwise answer an empty page
-/// while the domain's inventory has matches.
-const MIN_MAX_RESULTS: usize = 1;
-const MAX_MAX_RESULTS: usize = 50;
-
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for Search<Eng>
 {
@@ -220,66 +213,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         use crate::state::{
-            clause_matches, decode_page_token, encode_page_token, filter_clause_depth,
-            inventory_entries, now_ms, scope_attributes, set_match_rationale, text_match_rationale,
-            unknown_filter_operator, ADDITIONAL_ATTRIBUTE_TEXT_MATCH_RATIONALE,
-            ATTRIBUTE_OWNING_PROJECT_ID, MAX_FILTER_CLAUSE_DEPTH, SORT_ORDER_DESCENDING,
+            clause_matches, encode_page_token, inventory_entries, now_ms, resolve_search_query,
+            scope_attributes, search_request_refusal, set_match_rationale, text_match_rationale,
+            SearchRequest, ADDITIONAL_ATTRIBUTE_TEXT_MATCH_RATIONALE, ATTRIBUTE_OWNING_PROJECT_ID,
         };
 
-        // `searchScope`, `sort.order` and each `additionalAttributes` entry target enum
-        // SHAPES, whose member sets the request walk does not check, so they are checked
-        // here rather than taken: a scope this service searches nothing of is bad input,
-        // not an inventory with no matches.
-        if !INVENTORY_SEARCH_SCOPE_VALUES.contains(&input.search_scope.as_str()) {
-            return Err(validation(format!(
-                "searchScope must be one of {}",
-                INVENTORY_SEARCH_SCOPE_VALUES.join(", ")
-            )));
+        // What makes any search of this service answerable — the scope, the sort and the
+        // filter clause tree — is read by the one shared check, before this handler reaches
+        // the store at all.
+        if let Some(refusal) = search_request_refusal(&SearchRequest {
+            scope: &input.search_scope,
+            scope_values: INVENTORY_SEARCH_SCOPE_VALUES,
+            attributes: scope_attributes(&input.search_scope),
+            sort: input.sort.as_ref(),
+            filters: input.filters.as_ref(),
+        }) {
+            return Err(validation(refusal));
         }
+        // `additionalAttributes` targets an enum SHAPE of this operation's own, whose member
+        // set the request walk does not check, so it is checked here rather than taken.
         for named in input.additional_attributes.iter().flatten() {
             if !SEARCH_OUTPUT_ADDITIONAL_ATTRIBUTE_VALUES.contains(&named.as_str()) {
                 return Err(validation(format!(
                     "additionalAttributes must each be one of {}",
                     SEARCH_OUTPUT_ADDITIONAL_ATTRIBUTE_VALUES.join(", ")
-                )));
-            }
-        }
-        // A sort names the attribute to order on, so one no entry of this scope carries is
-        // bad input: there is no such value to order by.
-        let sortable = scope_attributes(&input.search_scope);
-        if let Some(sort) = input.sort.as_ref() {
-            if let Some(order) = sort.order.as_deref() {
-                if !SORT_ORDER_VALUES.contains(&order) {
-                    return Err(validation(format!(
-                        "sort.order must be one of {}",
-                        SORT_ORDER_VALUES.join(", ")
-                    )));
-                }
-            }
-            if !sortable.contains(&sort.attribute.as_str()) {
-                return Err(validation(format!(
-                    "sort.attribute {} is not an attribute of {}; it must be one of {}",
-                    sort.attribute,
-                    input.search_scope,
-                    sortable.join(", ")
-                )));
-            }
-        }
-        // And a filter clause tree is walked to evaluate it, so one nested deeper than
-        // this service walks is refused before anything walks it; then a filter whose
-        // operator names no `FilterOperator` member asks nothing answerable, so the whole
-        // request is refused rather than quietly answered as if the clause had been
-        // equality.
-        if let Some(clause) = input.filters.as_ref() {
-            if filter_clause_depth(clause, MAX_FILTER_CLAUSE_DEPTH) > MAX_FILTER_CLAUSE_DEPTH {
-                return Err(validation(format!(
-                    "filters nests clauses more than {MAX_FILTER_CLAUSE_DEPTH} deep"
-                )));
-            }
-            if let Some(unknown) = unknown_filter_operator(clause) {
-                return Err(validation(format!(
-                    "filters names the operator {unknown}, which must be one of {}",
-                    FILTER_OPERATOR_VALUES.join(", ")
                 )));
             }
         }
@@ -308,35 +265,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A token this service never issued satisfies `PaginationToken`'s modelled
         // length, so it is refused HERE — by the handler, after authorization — and not
-        // by the validation stage.
-        let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
-                validation(crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string())
-            })?),
-            None => None,
-        };
-        let page_size = input
-            .max_results
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(MAX_MAX_RESULTS)
-            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
-        let sort_attribute = input.sort.as_ref().map(|sort| sort.attribute.as_str());
-        let descending = input
-            .sort
-            .as_ref()
-            .and_then(|sort| sort.order.as_deref())
-            .is_some_and(|order| order == SORT_ORDER_DESCENDING);
+        // by the validation stage. The rest of the query (the clamped page size, the order,
+        // the attributes a free text is looked for in) is resolved by the same shared
+        // reading every search of this service uses.
+        let query = resolve_search_query(
+            input.sort.as_ref(),
+            input.next_token.as_deref(),
+            input.max_results,
+            input.search_in.as_deref(),
+        )
+        .map_err(validation)?;
         let wants_rationale = input
             .additional_attributes
             .iter()
             .flatten()
             .any(|named| named == ADDITIONAL_ATTRIBUTE_TEXT_MATCH_RATIONALE);
-        // `searchIn` names the attributes a free text is looked for in; a request naming
-        // none leaves each entry's own searchable attributes.
-        let search_in: Option<Vec<String>> = input
-            .search_in
-            .as_ref()
-            .map(|named| named.iter().map(|item| item.attribute.clone()).collect());
 
         // What is left for the lookup is a domain on its way out, which no longer holds
         // its contents. This operation models no `ResourceNotFoundException`, so that is
@@ -368,15 +311,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let rationale = match input.search_text.as_deref() {
                 Some(text) => {
-                    match text_match_rationale(&entry, text, search_in.as_deref(), wants_rationale)
-                    {
+                    match text_match_rationale(&entry, text, query.search_in(), wants_rationale) {
                         Some(rationale) => rationale,
                         None => continue,
                     }
                 }
                 None => Vec::new(),
             };
-            let key = entry.sort_key(sort_attribute);
+            let key = entry.sort_key(query.sort_attribute());
             let mut item = entry.item;
             if wants_rationale && !rationale.is_empty() {
                 set_match_rationale(&mut item, rationale);
@@ -385,35 +327,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         matched.sort_by(|left, right| left.0.cmp(&right.0));
         // `DESCENDING` walks the same sequence backwards.
-        if descending {
+        if query.descending {
             matched.reverse();
         }
         // Every match, not just this page's: that is what `totalMatchCount` reports.
         let total_match_count = i32::try_from(matched.len()).unwrap_or(i32::MAX);
 
-        // Resume AFTER the key the previous page ended on, in whichever direction this
-        // page runs — located by comparison, so an entry created or deleted between two
-        // pages cannot make the next page skip or repeat a different one.
-        let start = match resume_after.as_deref() {
-            Some(after) => matched.partition_point(|(key, _)| {
-                if descending {
-                    key.as_str() >= after
-                } else {
-                    key.as_str() <= after
-                }
-            }),
-            None => 0,
-        };
-        let remaining = &matched[start..];
+        // The page starts after the key the previous one ended on, located the one way every
+        // search of this service locates it.
+        let keys: Vec<&str> = matched.iter().map(|(key, _)| key.as_str()).collect();
+        let remaining = &matched[query.page_start(&keys)..];
         let items: Vec<SearchInventoryResultItem> = remaining
             .iter()
-            .take(page_size)
+            .take(query.page_size)
             .map(|(_, item)| item.clone())
             .collect();
         // A token only when a match is left over, and it names the key this page ended on.
         let next_token = remaining
-            .get(page_size)
-            .and(remaining.get(page_size - 1))
+            .get(query.page_size)
+            .and(remaining.get(query.page_size - 1))
             .map(|(key, _)| encode_page_token(key));
 
         Ok(SearchOutput {

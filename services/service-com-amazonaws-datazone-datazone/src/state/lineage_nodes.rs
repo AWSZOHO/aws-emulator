@@ -748,6 +748,19 @@ pub const JOB_RUN_FORM_NAME: &str = "JobRunForm";
 /// defines for it ([`super::MANAGED_FORM_TYPES`]), so a client can read its model.
 pub const JOB_RUN_FORM_TYPE_NAME: &str = "amazon.datazone.JobRunFormType";
 
+/// The metadata form the node TYPE `type_name` defines: the `formName` it is reported under
+/// and the form type it is an instance of, or `None` for a type that defines none.
+///
+/// The one place the rule lives: a DATASET and a JOB node type define no form — an
+/// OpenLineage run event states no metadata for the data it names or for the job itself —
+/// while a JOB RUN node type defines the one form the run itself is reported in. Read both
+/// by a read of a node ([`lineage_node_forms`]) and by a search over the types
+/// ([`super::type_entries`]), so the two cannot disagree about which types carry a form.
+#[must_use]
+pub fn lineage_node_type_form(type_name: &str) -> Option<(&'static str, &'static str)> {
+    (type_name == LINEAGE_NODE_TYPE_JOB_RUN).then_some((JOB_RUN_FORM_NAME, JOB_RUN_FORM_TYPE_NAME))
+}
+
 /// The metadata forms a read of `node` at `version` reports.
 ///
 /// A DATASET and a JOB node carry none: an OpenLineage run event states no metadata for the
@@ -765,9 +778,9 @@ pub fn lineage_node_forms(
     node: &LineageNode,
     version: &LineageNodeVersion,
 ) -> Vec<crate::ops::types::FormOutput> {
-    if node.type_name != LINEAGE_NODE_TYPE_JOB_RUN {
+    let Some((form_name, form_type_name)) = lineage_node_type_form(&node.type_name) else {
         return Vec::new();
-    }
+    };
     let mut content = serde_json::Map::new();
     if let Some(run_id) = node.name.as_deref() {
         content.insert("jobRunId".to_string(), run_id.into());
@@ -792,8 +805,8 @@ pub fn lineage_node_forms(
         node.source_identifier.as_str().into(),
     );
     vec![crate::ops::types::FormOutput {
-        form_name: JOB_RUN_FORM_NAME.to_string(),
-        type_name: Some(JOB_RUN_FORM_TYPE_NAME.to_string()),
+        form_name: form_name.to_string(),
+        type_name: Some(form_type_name.to_string()),
         type_revision: Some(LINEAGE_NODE_TYPE_REVISION.to_string()),
         content: serde_json::to_string(&serde_json::Value::Object(content)).ok(),
     }]
