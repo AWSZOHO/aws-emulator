@@ -12,6 +12,12 @@
 //! A pure READ of both records: nothing about either domain changes because its configuration
 //! was compared, and a domain compared against itself counts every entry in sync.
 //!
+//! A category is COMPARED only where both domains hold it to be read: the security categories
+//! are the configuration of a domain's security plugin, which fine-grained access control is
+//! what switches on, so a side without it has no such configuration to read and that category
+//! reports the status that says it could not be read, naming no item and counting nothing —
+//! "error means the category could not be read" ([`crate::state::compare_category`]).
+//!
 //! "Only the categories you name are read and returned", and a category outside the supported
 //! set is refused with that set named — before either domain is resolved, because what a
 //! category IS is decided from the request alone.
@@ -249,10 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|category| {
                 (
                     category.to_string(),
-                    crate::state::category_difference(
-                        &crate::state::configured(source, category),
-                        &crate::state::configured(target, category),
-                    ),
+                    crate::state::compare_category(source, target, category),
                 )
             })
             .collect();

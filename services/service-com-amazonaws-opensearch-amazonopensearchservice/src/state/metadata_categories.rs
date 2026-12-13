@@ -12,6 +12,11 @@
 //!
 //! A domain compared against itself therefore counts every entry in sync and none anywhere
 //! else, whatever it holds.
+//!
+//! A category is only read where the domain HOLDS it to be read: the security categories are
+//! the configuration of a domain's security plugin, which fine-grained access control is what
+//! switches on, so on a domain decided by IAM alone there is no such configuration and the
+//! category reports the status for one that could not be read ([`readable_category`]).
 
 use ::serde_json::{json, Value};
 
@@ -47,6 +52,19 @@ pub const SUPPORTED_CATEGORIES: [&str; 11] = [
 
 /// `DiffStatus$compared`: the status a category this call read reports.
 pub const DIFF_STATUS_COMPARED: &str = "compared";
+
+/// `DiffStatus$error`: the status a category the comparison could NOT read reports —
+/// "`compared` means the result is complete; `error` means the category could not be read"
+/// (`smithy_query(query="shape",shape="CategoryDiffResult")`).
+pub const DIFF_STATUS_ERROR: &str = "error";
+
+/// How the categories a domain's SECURITY PLUGIN holds are named.
+///
+/// `CompareDomainConfigurationRequest$Categories` names them `security_action_groups`,
+/// `security_internal_users`, `security_role_mappings` and `security_roles`, and "the set of
+/// categories grows over time", so the prefix — not a fixed list — is what says a category is
+/// held by that plugin rather than by the cluster itself.
+const SECURITY_CATEGORY_PREFIX: &str = "security_";
 
 /// How many names one category's `Items` carries per list, and how many fields one diverging
 /// entry carries: `DiffItemNameList`/`DivergentItemList` are `@length(0, 1000)` and
@@ -141,6 +159,58 @@ pub fn domain_named_by(arn: &str) -> Option<&str> {
     (!named.is_empty()).then_some(named)
 }
 
+/// Whether the comparison can READ `category` on `domain`.
+///
+/// The security categories are the configuration of a domain's security plugin, and that
+/// plugin is what fine-grained access control switches on
+/// (`AdvancedSecurityOptions$Enabled`): a domain decided by IAM alone runs no such plugin, so
+/// there is no security configuration to read on it and the category cannot be compared.
+/// Every other category is cluster configuration the domain's own APIs hold, which is
+/// readable on any domain.
+#[must_use]
+pub(crate) fn readable_category(domain: &Domain, category: &str) -> bool {
+    !category.starts_with(SECURITY_CATEGORY_PREFIX) || fgac::enforced(domain)
+}
+
+/// What one category reports when the comparison could not read it: the status that says so,
+/// and NO result — an `Items` container that names nothing, and the counts at their default,
+/// because nothing was counted.
+///
+/// "`error` means the category could not be read", and a count of zero differences beside a
+/// list of none would assert the two domains agree on configuration that was never examined.
+#[must_use]
+pub(crate) fn unreadable_category() -> CategoryDiffResult {
+    CategoryDiffResult {
+        status: Some(DIFF_STATUS_ERROR.to_string()),
+        in_sync: 0,
+        source_only: 0,
+        target_only: 0,
+        diverged: 0,
+        // Not an empty list per side — that is the answer for a category that WAS read and
+        // holds no difference — but no list at all.
+        items: Some(DiffItems {
+            source_only: None,
+            target_only: None,
+            diverged: None,
+        }),
+        truncated: None,
+    }
+}
+
+/// One category of the comparison between two domains: its difference where BOTH sides can be
+/// read in that category, and the unreadable result where either side cannot.
+///
+/// A category is compared only where it exists to be read on both domains — a comparison of
+/// what one side holds against what the other does not even publish is not a difference
+/// between the two configurations.
+#[must_use]
+pub fn compare_category(source: &Domain, target: &Domain, category: &str) -> CategoryDiffResult {
+    if !readable_category(source, category) || !readable_category(target, category) {
+        return unreadable_category();
+    }
+    category_difference(&configured(source, category), &configured(target, category))
+}
+
 /// What one category's comparison reports: the counts, and the names and fields behind them.
 #[must_use]
 pub fn category_difference(
@@ -175,7 +245,9 @@ pub fn category_difference(
         }
     }
     // "Whether `Items` omits some differences because the category contained more than the
-    // response can carry. The counts remain complete when this is true."
+    // response can carry. The counts remain complete when this is true." — so the member is
+    // SENT only where differences were omitted, and left out altogether otherwise rather than
+    // sent as a false claim about a category whose differences the answer carries whole.
     let truncated = source_only.len() > ITEM_LIST_CAP
         || target_only.len() > ITEM_LIST_CAP
         || diverged.len() > ITEM_LIST_CAP
@@ -203,7 +275,7 @@ pub fn category_difference(
                     .collect(),
             ),
         }),
-        truncated: Some(truncated),
+        truncated: truncated.then_some(true),
     }
 }
 

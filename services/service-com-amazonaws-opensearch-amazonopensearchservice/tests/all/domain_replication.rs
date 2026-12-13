@@ -78,8 +78,10 @@ const EJECTED: &str = "EJECTED";
 /// Written out here rather than read off the implementation, because the list AND its order
 /// are part of that message's fixed text: the expectation is the published catalogue
 /// (`smithy_query(query="doc",shape="CompareDomainConfigurationRequest",member="Categories")`),
-/// not whatever the code currently carries.
-const SUPPORTED_CATEGORIES: [&str; 11] = [
+/// not whatever the code currently carries. `pub(crate)` because the sibling suite that
+/// asserts WHICH of them a comparison can read reads the same catalogue rather than growing a
+/// second copy.
+pub(crate) const SUPPORTED_CATEGORIES: [&str; 11] = [
     "cluster_settings",
     "security_role_mappings",
     "ism_policies",
@@ -118,7 +120,10 @@ async fn replication_action(
 }
 
 /// `POST /2021-01-01/opensearch/compareDomainConfiguration`.
-async fn compare(emulator: &Emulator, body: Value) -> Answer {
+///
+/// `pub(crate)` because the sibling suite that asserts WHICH categories a comparison can
+/// read drives the same call rather than growing a second copy of it.
+pub(crate) async fn compare(emulator: &Emulator, body: Value) -> Answer {
     emulator
         .call(
             "POST",
@@ -130,8 +135,18 @@ async fn compare(emulator: &Emulator, body: Value) -> Answer {
 
 /// Create a domain and hand back the ARN its own `DomainStatus` reports, so no case composes
 /// an ARN by hand.
-async fn given_domain(emulator: &Emulator, name: &str) -> String {
-    let created = emulator.create(json!({ "DomainName": name })).await;
+pub(crate) async fn given_domain(emulator: &Emulator, name: &str) -> String {
+    given_domain_created_with(emulator, name, json!({ "DomainName": name })).await
+}
+
+/// The same, for a domain created with a body of the case's own — the configuration that
+/// decides what a comparison can read on it.
+pub(crate) async fn given_domain_created_with(
+    emulator: &Emulator,
+    name: &str,
+    body: Value,
+) -> String {
+    let created = emulator.create(body).await;
     assert_eq!(
         created.status, 200,
         "case CreateDomain({name:?}): expected 200, got {} with {:?}",
@@ -1057,7 +1072,9 @@ async fn compare_takes_every_supported_category_and_refuses_any_other() {
     let absent = arn_like(&arn, "never-created-domain");
 
     // Every category the catalogue publishes is taken — including the ones no case of this
-    // suite configures — and a domain compared with itself diverges on none of them.
+    // suite configures — and a domain compared with itself diverges on none of the categories
+    // it can be read in. The domain here runs no security plugin, so the categories that
+    // plugin holds are the ones reported as unread ([`super::compare_category_readability`]).
     for category in SUPPORTED_CATEGORIES {
         let answer = compare(
             &emulator,
@@ -1081,6 +1098,10 @@ async fn compare_takes_every_supported_category_and_refuses_any_other() {
             answer.body
         );
         let reported = &answer.body["Categories"][category];
+        // A category the comparison could not read reports the status that says so and no
+        // result at all: an `Items` that names nothing, and the counters at their default.
+        let readable = !category.starts_with("security_");
+        let expected_status = if readable { "compared" } else { "error" };
         assert_eq!(
             (
                 reported["Status"].as_str(),
@@ -1088,8 +1109,16 @@ async fn compare_takes_every_supported_category_and_refuses_any_other() {
                 reported["SourceOnly"].as_i64(),
                 reported["TargetOnly"].as_i64(),
                 reported["Truncated"].as_bool(),
+                reported["Items"]["Diverged"].is_array(),
             ),
-            (Some("compared"), Some(0), Some(0), Some(0), Some(false)),
+            (
+                Some(expected_status),
+                Some(0),
+                Some(0),
+                Some(0),
+                None,
+                readable
+            ),
             "case CompareDomainConfiguration({category}) of a domain against itself: got {:?}",
             answer.body
         );

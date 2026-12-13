@@ -25,7 +25,9 @@
 //! configuration at all. Each row is read in both provisioning regimes, and the
 //! suite then pins the invariants: the census follows an update of the record, two
 //! reads report the same nodes and change nothing, the zones agree with
-//! `DescribeDomainHealth`, and a name that names no domain is not found.
+//! `DescribeDomainHealth`, a node's storage is published in the census's own
+//! vocabulary over every volume type the model publishes, and a name that names no
+//! domain is not found.
 
 use std::collections::BTreeSet;
 
@@ -53,10 +55,18 @@ const NODE_TYPE_VALUES: &[&str] = &["Data", "Ultrawarm", "Master", "Warm"];
 /// (smithy_query query="shape" shape="NodeStatus").
 const NODE_STATUS_VALUES: &[&str] = &["Active", "StandBy", "NotAvailable"];
 
-/// The storage types `StorageTypeName` documents — "instance: built-in storage
-/// available for the instance" and "ebs: Elastic Block Storage"
-/// (smithy_query query="doc" shape="StorageTypeName").
-const STORAGE_TYPE_VALUES: &[&str] = &["instance", "ebs"];
+/// The storage kinds `StorageTypeName` documents — "built-in storage available for
+/// the instance" and "Elastic Block Storage"
+/// (smithy_query query="doc" shape="StorageTypeName") — in the CENSUS's own
+/// vocabulary, which is the capitalised one its sibling `NodeType`/`NodeStatus`
+/// members publish and the one the service reports for an EBS-backed node.
+const STORAGE_TYPE_VALUES: &[&str] = &[STORAGE_INSTANCE, STORAGE_EBS];
+
+/// What a node on an attached EBS volume reports as its `StorageType`.
+const STORAGE_EBS: &str = "EBS";
+
+/// What a node on its instance's own storage reports.
+const STORAGE_INSTANCE: &str = "Instance";
 
 /// `NodeId`'s published length bounds
 /// (smithy_query query="shape" shape="NodeId").
@@ -279,7 +289,7 @@ fn data_on_ebs(
         node_type: "Data",
         placement,
         instance_type: Some(instance_type),
-        storage_type: "ebs",
+        storage_type: STORAGE_EBS,
         storage_volume_type: Some(volume_type),
         storage_size: Some(size),
     }
@@ -295,7 +305,7 @@ fn on_instance_storage(
         node_type,
         placement,
         instance_type: Some(instance_type),
-        storage_type: "instance",
+        storage_type: STORAGE_INSTANCE,
         storage_volume_type: None,
         storage_size: None,
     }
@@ -607,7 +617,7 @@ async fn the_node_census_follows_the_record_through_an_update() {
         availability_zone: Some(format!("{REGION}a")),
         instance_type: Some("r6g.large.search".to_string()),
         node_status: ACTIVE.to_string(),
-        storage_type: "instance".to_string(),
+        storage_type: STORAGE_INSTANCE.to_string(),
         storage_volume_type: None,
         storage_size: None,
     }; 2];
@@ -648,7 +658,7 @@ async fn the_node_census_follows_the_record_through_an_update() {
         availability_zone: Some(format!("{REGION}{zone}")),
         instance_type: Some("r6g.xlarge.search".to_string()),
         node_status: ACTIVE.to_string(),
-        storage_type: "ebs".to_string(),
+        storage_type: STORAGE_EBS.to_string(),
         storage_volume_type: Some("gp3".to_string()),
         storage_size: Some("50".to_string()),
     };
@@ -769,6 +779,119 @@ async fn the_nodes_and_the_health_of_one_domain_agree_on_its_zones() {
                 case.case
             );
         }
+    }
+}
+
+/// Every value `VolumeType` models
+/// (smithy_query query="shape" shape="VolumeType") — the catalogue a node's
+/// `StorageVolumeType` is reported from, lower case by that enum's own definition.
+const VOLUME_TYPE_VALUES: [&str; 4] = ["standard", "gp2", "io1", "gp3"];
+
+/// One role's storage as the census reports it: `(NodeType, StorageType,
+/// StorageVolumeType)`.
+type ReportedStorage = (String, String, Option<String>);
+
+/// The storage a row expects, as a set — the census reports one entry per NODE, and
+/// what this rule is about is the per-role storage rather than how many nodes hold it.
+fn storage_set(expected: &[(&str, &str, Option<&str>)]) -> BTreeSet<ReportedStorage> {
+    expected
+        .iter()
+        .map(|(node_type, storage_type, volume_type)| {
+            (
+                (*node_type).to_string(),
+                (*storage_type).to_string(),
+                volume_type.map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+/// RULE: a node's `StorageType` is published in the CENSUS's own vocabulary — the
+/// capitalised tokens its sibling `NodeType` and `NodeStatus` members are published in,
+/// with the acronym capitalised — for a node on an attached EBS volume and for one on
+/// its instance's own built-in storage alike, while the sibling `StorageVolumeType`
+/// carries `VolumeType`'s own lower-case enum value exactly as configured.
+///
+/// The rows span what the rule generalises over: every volume type the enum publishes,
+/// EBS switched off, no `EBSOptions` at all, and a cluster whose master and warm roles
+/// ride their instances' own storage while its data nodes are on a volume.
+#[tokio::test]
+async fn node_storage_is_reported_in_the_census_vocabulary() {
+    let emulator = Emulator::new();
+
+    // (case, domain, ClusterConfig, EBSOptions, the storage each role must report)
+    let mut rows: Vec<(String, String, Value, Value, BTreeSet<ReportedStorage>)> = Vec::new();
+    for volume_type in VOLUME_TYPE_VALUES {
+        rows.push((
+            format!("a data node on a {volume_type} EBS volume"),
+            format!("nodes-storage-{volume_type}"),
+            json!({ "InstanceType": "t3.small.search", "InstanceCount": 1 }),
+            json!({ "EBSEnabled": true, "VolumeType": volume_type, "VolumeSize": 10 }),
+            storage_set(&[("Data", STORAGE_EBS, Some(volume_type))]),
+        ));
+    }
+    rows.push((
+        "EBS switched off".to_string(),
+        "nodes-storage-off".to_string(),
+        json!({ "InstanceType": "t3.small.search", "InstanceCount": 2 }),
+        json!({ "EBSEnabled": false }),
+        storage_set(&[("Data", STORAGE_INSTANCE, None)]),
+    ));
+    rows.push((
+        "no EBS options at all".to_string(),
+        "nodes-storage-none".to_string(),
+        json!({ "InstanceType": "r6g.large.search", "InstanceCount": 1 }),
+        Value::Null,
+        storage_set(&[("Data", STORAGE_INSTANCE, None)]),
+    ));
+    rows.push((
+        "the master and warm roles while the data nodes are on a volume".to_string(),
+        "nodes-storage-roles".to_string(),
+        json!({
+            "InstanceType": "m6g.large.search",
+            "InstanceCount": 2,
+            "DedicatedMasterEnabled": true,
+            "DedicatedMasterType": "c5.large.search",
+            "DedicatedMasterCount": 3,
+            "WarmEnabled": true,
+            "WarmType": "ultrawarm1.medium.search",
+            "WarmCount": 2,
+        }),
+        json!({ "EBSEnabled": true, "VolumeType": "gp2", "VolumeSize": 20 }),
+        storage_set(&[
+            ("Data", STORAGE_EBS, Some("gp2")),
+            ("Master", STORAGE_INSTANCE, None),
+            ("Ultrawarm", STORAGE_INSTANCE, None),
+        ]),
+    ));
+
+    // Every domain is created first, so the clock owes each of them the same provisioning
+    // span at once rather than one after another.
+    for (case, domain, cluster, ebs, _) in &rows {
+        let mut body = json!({ "DomainName": domain, "ClusterConfig": cluster });
+        if !ebs.is_null() {
+            body["EBSOptions"] = ebs.clone();
+        }
+        let answer = emulator.create(body).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case}: expected CreateDomain({domain:?}) to answer 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+    }
+
+    for (case, domain, _, _, want) in &rows {
+        settled_domain(&emulator, domain).await;
+        let list = node_list(&describe_nodes(&emulator, domain).await, case);
+        assert_modelled(case, &list);
+        let actual: BTreeSet<ReportedStorage> = reported(&list, case)
+            .into_iter()
+            .map(|node| (node.node_type, node.storage_type, node.storage_volume_type))
+            .collect();
+        assert_eq!(
+            &actual, want,
+            "case {case}: expected the storage {want:?}, got {actual:?}"
+        );
     }
 }
 

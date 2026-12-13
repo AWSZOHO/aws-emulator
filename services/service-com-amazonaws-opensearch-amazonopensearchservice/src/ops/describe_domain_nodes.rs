@@ -117,12 +117,23 @@ const NODE_STATUS_STANDBY: &str = "StandBy";
 /// something the service can report.
 const NODE_STATUS_NOT_AVAILABLE: &str = "NotAvailable";
 
-/// `StorageTypeName`'s `ebs`: "Elastic Block Storage" attached to the node, which
-/// `EBSOptions` configures.
-const STORAGE_TYPE_EBS: &str = "ebs";
+/// What a node ON AN EBS VOLUME reports as its `StorageType`: "Elastic Block Storage"
+/// attached to the node, which `EBSOptions` configures.
+///
+/// The node census publishes its storage kind in the vocabulary its own sibling members
+/// are published in — `NodeType` (`Data`, `Ultrawarm`, `Master`) and `NodeStatus`
+/// (`Active`, `StandBy`, `NotAvailable`) are capitalised display tokens, and the acronym
+/// is capitalised throughout. `StorageType` is an unconstrained string
+/// (`smithy_query(query="shape",shape="StorageTypeName")`), so it is this token and not
+/// the lower-case one the instance-type LIMITS publish for the same storage
+/// ([`crate::state::STORAGE_TYPE_EBS`]), which is a different member of a different
+/// answer. The sibling `StorageVolumeType` keeps `VolumeType`'s own lower-case enum
+/// value, which that member's type constrains it to.
+const CENSUS_STORAGE_TYPE_EBS: &str = "EBS";
 
-/// `StorageTypeName`'s `instance`: "built-in storage available for the instance".
-const STORAGE_TYPE_INSTANCE: &str = "instance";
+/// What a node on its INSTANCE's own storage reports — "built-in storage available for
+/// the instance" — in the same vocabulary as [`CENSUS_STORAGE_TYPE_EBS`].
+const CENSUS_STORAGE_TYPE_INSTANCE: &str = "Instance";
 
 /// One role a domain's nodes are provisioned in: the `NodeType` the response reports
 /// them under, how many of them the record configures, the instance type they run,
@@ -208,8 +219,9 @@ fn node_zones(count: Option<i32>, zones: Option<i32>) -> Vec<Option<usize>> {
 
 /// What a node's storage is reported as.
 ///
-/// `StorageTypeName` documents the two kinds a domain's storage comes in —
-/// `instance`, "built-in storage available for the instance", and `ebs` — and
+/// `StorageTypeName` documents the two kinds a domain's storage comes in — built-in
+/// storage available for the instance, and Elastic Block Storage (the census's own
+/// tokens for them are [`CENSUS_STORAGE_TYPE_INSTANCE`] and [`CENSUS_STORAGE_TYPE_EBS`]) — and
 /// `EBSOptions` is about "EBS volumes attached to data nodes", so a node is on EBS
 /// only where it fills a role EBS volumes attach to AND the domain has them turned
 /// on. Every other node runs on its instance's own storage, whose size is a property
@@ -222,7 +234,7 @@ fn storage(ebs_attached: bool, ebs: Option<&EBSOptions>) -> Storage {
         .filter(|options| options.ebs_enabled == Some(true));
     match attached {
         Some(options) => Storage {
-            type_name: STORAGE_TYPE_EBS,
+            type_name: CENSUS_STORAGE_TYPE_EBS,
             volume_type: options.volume_type.clone(),
             // `StorageSize` is "the storage size of the node, in GiB", which is the
             // unit `EBSOptions$VolumeSize` is specified in. A negative size is no
@@ -233,7 +245,7 @@ fn storage(ebs_attached: bool, ebs: Option<&EBSOptions>) -> Storage {
                 .map(|size| size.to_string()),
         },
         None => Storage {
-            type_name: STORAGE_TYPE_INSTANCE,
+            type_name: CENSUS_STORAGE_TYPE_INSTANCE,
             volume_type: None,
             size: None,
         },
