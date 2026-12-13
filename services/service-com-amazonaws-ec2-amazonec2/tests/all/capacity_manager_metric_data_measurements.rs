@@ -405,6 +405,39 @@ async fn served(
     );
 }
 
+/// Ask the metric read until it is served AND reports a datapoint for the combination whose
+/// `instanceType` is `instance_type`, or the same deadline passes.
+///
+/// A datapoint measures the capacity a period HELD, counted in whole seconds, so capacity
+/// created in the same second as the read has been held for none of the period yet and is
+/// measured from the next second on. The read is served as soon as ANY of the account's
+/// capacity has been held for a second, which need not be the YOUNGEST resource — so a case
+/// about the youngest polls for ITS datapoint rather than for the first served answer.
+///
+/// A poll, not a wait: it returns as soon as that datapoint is reported.
+async fn served_measuring(
+    router: &MultiServiceRouter,
+    case: &str,
+    params: &[(String, String)],
+    instance_type: &str,
+) -> (Vec<Point>, Option<String>) {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let (points, token) = served(router, case, params).await;
+        if points.iter().any(|point| {
+            point.dimensions.get("instanceType").map(String::as_str) == Some(instance_type)
+        }) {
+            return (points, token);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected a datapoint for {instance_type} once its capacity had been \
+             held for a second of the period, got {points:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // RULE 1: a datapoint is a measurement of the account's own capacity
 // ---------------------------------------------------------------------------
@@ -727,7 +760,9 @@ async fn each_metric_is_measured_over_the_capacity_it_names() {
     let mut params = query(&[reservation_metric, usage_metric], &window);
     params.extend(indexed("GroupBy", &["instance-type"]));
 
-    let (points, _) = served(&router, case, &params).await;
+    // The instance is the youngest capacity of the account, so the read is polled until ITS
+    // datapoint is reported rather than until the read is first served.
+    let (points, _) = served_measuring(&router, case, &params, instance_type).await;
     let by_type: BTreeMap<String, Point> = points
         .iter()
         .map(|point| {
