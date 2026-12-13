@@ -62,3 +62,49 @@ The queue name, role name, schedule name, the generated payload string, the acco
    Expect one message whose Body is exactly "scheduled-<id>" and no other body. Observe: the queue stays empty for the whole window.
 8. Control for the Name-reuse hypothesis: repeat steps 2-3 and 6-7 with a FRESH schedule Name that no refused request ever used, and compare — if that one delivers, the defect is the refused Name poisoning the occurrence registry; if it also stays empty, the SQS dispatch path itself never sends.
 9. While reproducing, use a lead time well inside the per-check harness cap (the recorded check uses at(now+70s) against a 30 s receive-budget floor), so a missing SendMessage is not confused with a lead-time-bound observation.
+
+## Resolution
+
+Cause 1 of 1 was DECLINED as a per-run value, the fire instant the check itself asks for.
+
+The claim above — that an accepted one-time schedule with a plain standard-queue target in
+the default group never issues `sqs:SendMessage`, and that the refused `CreateSchedule` which
+used the Name first leaves something behind that shadows it — does not hold against the code
+base. Both halves are implemented and now pinned:
+
+* the dispatch is
+  `services/service-com-amazonaws-scheduler-awschronosservice/src/state/invocation.rs` (the
+  invocation clock, `perform` and `deliver`), which at the occurrence resolves
+  `Target.RoleArn` against IAM, decides `sqs:SendMessage` on the target queue against the
+  role's own permissions and the queue's own policy, and sends `MessageBody = Target.Input`
+  to the queue the ARN names — no `SqsParameters` being needed for a standard queue;
+* nothing survives a refused write for the clock to consult: a schedule is held under
+  `(group name, schedule name)` and is only stored once every refusal has been answered
+  (`src/ops/create_schedule.rs`), and the clock's armed entries are keyed by the schedule's
+  own group-qualified ARN and REBUILT from the stored schedules on every tick
+  (`Invocations::take_due`), so a Name a refused request asked for is not reserved, armed or
+  tombstoned anywhere.
+
+Run with a lead time inside the window the check observes, exactly as the Observation caveat
+above asks a fixer to do, the re-created schedule's occurrence DOES deliver its `Input` to
+the queue.
+
+What the recorded check reaches no verdict on is therefore the lead instant it states: it
+arms its one occurrence at `at(now+70s)` and polls the queue for a receive budget that
+collapsed to its 30 s floor, so the whole window in which anything is observable closes some
+forty seconds before the instant the request asked for. An `at(<instant>)` occurrence is due
+when the caller said and never earlier — a message that appeared before the named instant is
+itself a defect
+(`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`)
+— so no faithful change makes that check reach its assertion.
+
+The rule the check's failing leg states is pinned instead by
+`services/service-com-amazonaws-scheduler-awschronosservice/tests/all/name_reuse_after_a_refusal.rs`:
+a table over the class of refused writes (a `@required` target member left null, a templated
+parameter that means nothing for the queue it was stated for, an execution role this account
+holds none of), each reusing the refused Name — in the built-in group and in a created one,
+with a plain-text payload, a JSON payload and a payload of the one character `Input`'s
+`@length` minimum admits — and asserting the refusal's status, code and message, the 404 the
+refused Name reads as, the group-qualified ARN the accepted twin answers, the read-back of
+its target, that nothing reaches the queue before the occurrence, and then the one message
+the occurrence delivers, whose body is the schedule's own `Input` verbatim.

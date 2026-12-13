@@ -226,15 +226,32 @@ pub(crate) async fn given_execution_role_granting(
     name: &str,
     grants: &[(&str, &str)],
 ) -> String {
-    let trust = json!({
-        "Version": "2012-10-17",
-        "Statement": [{
-            "Effect": "Allow",
-            "Principal": { "Service": SCHEDULER_PRINCIPAL },
-            "Action": "sts:AssumeRole",
-        }],
-    })
-    .to_string();
+    given_execution_role_trusted_under(router, case, name, grants, None).await
+}
+
+/// The same role, its trust statement carrying `condition` as its own `Condition` element —
+/// `None` for the unconditioned grant above.
+///
+/// The one builder both entry points share, so a suite that writes the confused-deputy guard
+/// AWS documents for an execution role (a `Condition` over the account or the schedule group
+/// the assume is made for) states only the clause it is about. WHICH conditions grant that
+/// assume and which withhold it is the table in `tests/all/execution_role_trust_conditions.rs`.
+pub(crate) async fn given_execution_role_trusted_under(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    grants: &[(&str, &str)],
+    condition: Option<Value>,
+) -> String {
+    let mut statement = json!({
+        "Effect": "Allow",
+        "Principal": { "Service": SCHEDULER_PRINCIPAL },
+        "Action": "sts:AssumeRole",
+    });
+    if let Some(condition) = condition {
+        statement["Condition"] = condition;
+    }
+    let trust = json!({ "Version": "2012-10-17", "Statement": [statement] }).to_string();
     let (status, created) = iam(
         router,
         "CreateRole",
