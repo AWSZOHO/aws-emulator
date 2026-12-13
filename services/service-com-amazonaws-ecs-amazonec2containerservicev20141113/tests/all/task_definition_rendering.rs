@@ -310,7 +310,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     // container-agent capability attributes it requires, in the order the derivation
     // reports them: each container's own features, container by container, then the
     // revision's own. Sources: the Amazon ECS container-agent capability names —
-    // `ecs.capability.task-eni` and the Docker remote-API version task networking needs
+    // `ecs.capability.task-eni` and the Docker remote-API versions task networking needs
     // for `awsvpc`, the Docker remote-API versions a `logConfiguration` and its `options`
     // need, `ecs.capability.secrets.{asm,ssm}.environment-variables` for a `secrets`
     // reference (`Secret$valueFrom`: "the full ARN of the Secrets Manager secret or the
@@ -329,6 +329,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     const SSM_SECRET: &str = "arn:aws:ssm:us-west-2:000000000000:parameter/prod/db";
     const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
     const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+    const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
     const TASK_ENI: &str = "ecs.capability.task-eni";
     const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
     const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -359,7 +360,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             network_mode: "awsvpc",
             execution_role: true,
             containers: vec![json!({})],
-            expected: vec![DOCKER_1_18, TASK_ENI],
+            expected: vec![DOCKER_1_21, DOCKER_1_18, TASK_ENI],
         },
         Row {
             case: "secrets manager secret",
@@ -515,6 +516,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 EXECUTION_ROLE_AWSLOGS,
                 "ecs.capability.firelens.fluentbit",
                 DRIVER_AWSFIRELENS,
+                DOCKER_1_21,
                 TASK_ENI,
             ],
         },
@@ -581,6 +583,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             expected: vec![
                 "com.amazonaws.ecs.capability.privileged-container",
                 "ecs.capability.secrets.asm.environment-variables",
+                DOCKER_1_21,
                 DOCKER_1_18,
                 TASK_ENI,
             ],

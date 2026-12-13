@@ -424,6 +424,11 @@ pub use task_events::*;
 mod service_action_events;
 pub use service_action_events::*;
 
+/// What a TASK SET reaching its steady state writes onto the event stream of the service it
+/// belongs to, and the one reading of whether a task set has reached one.
+mod task_set_steady_state;
+pub use task_set_steady_state::*;
+
 /// The `ECS Deployment State Change` events this service publishes as a service DEPLOYMENT
 /// moves through its rollout states — started, completed, failed.
 mod deployment_events;
@@ -1473,6 +1478,17 @@ pub const DAEMON_ACTIVE: &str = "ACTIVE";
 /// "The default value is true."
 pub const DAEMON_CRITICAL_DEFAULT: bool = true;
 
+/// How the FARGATE TASK SIZE of a daemon's tasks is settled, which every revision of the
+/// daemon is captured with (`DaemonRevision$fargateTaskSizeStrategy`).
+///
+/// RECORDED behavior: the published model snapshot declares neither the member nor an input
+/// that sets it (`smithy_query(query="shape", shape="DaemonRevision,CreateDaemonRequest")`),
+/// and the recorded reads of a daemon revision report this one value — the strategy Amazon
+/// ECS settles a daemon's Fargate task size by. It is stored on the daemon the revision is
+/// captured from, so every read of that revision reports what the daemon runs rather than
+/// a value a serializer made up.
+pub const DAEMON_FARGATE_TASK_SIZE_STRATEGY: &str = "UPSIZE";
+
 /// How many daemons this emulator holds, across every cluster. EMULATOR-CHOSEN, for the
 /// same reason as [`MAX_SERVICES`].
 pub const MAX_DAEMONS: usize = MAX_SERVICES;
@@ -2072,10 +2088,20 @@ pub fn empty_capacity_provider_message(provider_name: &str) -> String {
 /// a task on it.
 pub const ATTRIBUTE_TASK_ENI: &str = "ecs.capability.task-eni";
 
-/// The minimum Docker remote-API version an `awsvpc` task needs on the container
-/// instance, as the agent publishes it (`com.amazonaws.ecs.capability.docker-remote-api.<version>`).
+/// The Docker remote-API version a container's own logging and labelling members need on
+/// the container instance, as the agent publishes it
+/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`) — `ContainerDefinition$logConfiguration`,
+/// `$dockerLabels` and `$ulimits` each document the same floor ("This parameter requires
+/// version 1.18 of the Docker Remote API or greater on your container instance").
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_18: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.18";
+
+/// The Docker remote-API version TASK NETWORKING needs on the container instance: an
+/// `awsvpc` task is given an elastic network interface of its own
+/// ([`ATTRIBUTE_TASK_ENI`]), and this is the API version recorded Amazon ECS responses
+/// pair that capability with.
+pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
+    "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
 /// The attribute a container needs to read a Secrets Manager secret into an environment
 /// variable (`Secret$valueFrom` holding a `secretsmanager` ARN).
@@ -2515,6 +2541,12 @@ pub const DEFAULT_LIFECYCLE_HOOK_TIMEOUT_MINUTES: i32 = 1440;
 /// configuration's `action` doc: "Default: ROLLBACK".
 pub const DEFAULT_LIFECYCLE_HOOK_TIMEOUT_ACTION: &str = LIFECYCLE_HOOK_ACTION_ROLLBACK;
 
+/// The lifecycle stage a rollout SHIFTS ITS TEST TRAFFIC at, from the stage order below:
+/// the revision a rollout is rolling out serves the test traffic from that stage on, while
+/// the production traffic stays on the revision the service serves until the production
+/// shift (`ServiceDeployment$lifecycleStage` orders the test shift before it).
+pub const LIFECYCLE_STAGE_TEST_TRAFFIC_SHIFT: &str = "TEST_TRAFFIC_SHIFT";
+
 /// The stages a deployment lifecycle hook can run at, in the order a rollout passes
 /// through them.
 ///
@@ -2527,7 +2559,7 @@ pub const LIFECYCLE_HOOK_STAGE_ORDER: [&str; 8] = [
     "RECONCILE_SERVICE",
     "PRE_SCALE_UP",
     "POST_SCALE_UP",
-    "TEST_TRAFFIC_SHIFT",
+    LIFECYCLE_STAGE_TEST_TRAFFIC_SHIFT,
     "POST_TEST_TRAFFIC_SHIFT",
     "PRE_PRODUCTION_TRAFFIC_SHIFT",
     "PRODUCTION_TRAFFIC_SHIFT",
@@ -2537,7 +2569,7 @@ pub const LIFECYCLE_HOOK_STAGE_ORDER: [&str; 8] = [
 /// How far through [`LIFECYCLE_HOOK_STAGE_ORDER`] `stage` is, or `None` for a stage that
 /// order does not name (one a newer model adds, which is then reached after every stage it
 /// does name).
-fn lifecycle_stage_index(stage: &str) -> Option<usize> {
+pub(crate) fn lifecycle_stage_index(stage: &str) -> Option<usize> {
     LIFECYCLE_HOOK_STAGE_ORDER
         .iter()
         .position(|named| *named == stage)
@@ -4149,6 +4181,10 @@ pub struct DaemonRecord {
     /// fails, stops, or becomes unhealthy, Amazon ECS drains the container instance",
     /// defaulted at creation ([`DAEMON_CRITICAL_DEFAULT`]) so every read reports it.
     pub critical: bool,
+    /// How the Fargate task size of the daemon's tasks is settled, which every revision
+    /// of the daemon is captured with and every read of such a revision reports
+    /// ([`DAEMON_FARGATE_TASK_SIZE_STRATEGY`]).
+    pub fargate_task_size_strategy: String,
     pub tags: Vec<Tag>,
     /// The `clientToken` the create carried, so a repeat of the SAME create is answered
     /// with the stored daemon instead of a second one.

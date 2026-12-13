@@ -44,6 +44,7 @@ use crate::ecs_wire::{list, ok, service};
 const CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
 const CONTAINER_ORDERING: &str = "ecs.capability.container-ordering";
 const DOCKER_1_29: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.29";
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
@@ -241,7 +242,8 @@ async fn startup_capabilities_follow_the_members_the_containers_declare() {
 }
 
 /// RULE 1, beside the capabilities the revision as a whole needs: a task that runs with its own
-/// elastic network interface requires the task-networking pair too, and the Docker remote-API
+/// elastic network interface requires the task-networking capabilities too — the two Docker
+/// remote-API versions and the agent's own task-ENI capability — and the Docker remote-API
 /// version the ordering feature is served by comes last, as a recorded list carries it.
 #[tokio::test]
 async fn the_task_networking_capabilities_are_derived_beside_them() {
@@ -250,6 +252,7 @@ async fn the_task_networking_capabilities_are_derived_beside_them() {
     let expected = [
         CONTAINER_HEALTH_CHECK,
         CONTAINER_ORDERING,
+        DOCKER_1_21,
         DOCKER_1_18,
         TASK_ENI,
         DOCKER_1_29,

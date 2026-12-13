@@ -270,6 +270,11 @@ impl TaskDefinitionRecord {
             require(&mut names, ATTRIBUTE_EXECUTION_ROLE_ECR_PULL.to_string());
         }
         if self.network_mode == NETWORK_MODE_AWSVPC {
+            // TASK NETWORKING needs the API version that carries a container attached to an
+            // interface of its own, the API floor every container of such a task needs, and
+            // the agent capability that attaches the interface — in that order, as a
+            // recorded list carries them.
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
             require(&mut names, ATTRIBUTE_TASK_ENI.to_string());
         }

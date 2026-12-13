@@ -1038,9 +1038,12 @@ async fn a_service_deploying_through_a_task_set_reports_the_version_its_tasks_ru
         }
     }
 
-    // The ARN a task set names its service by follows WHO created it, so one service can
-    // report both forms: the `PRIMARY` task set Amazon ECS minted carries the service's own
-    // ARN, and the one a deployment controller creates carries the cluster-less form.
+    // The task sets a SERVICE reports name it by the service's OWN ARN, whoever created
+    // them: the `PRIMARY` one Amazon ECS minted and the one a deployment controller created
+    // are both reported through the service's projection, so both carry the
+    // `service/<cluster>/<name>` form every operation that addresses a service by ARN takes.
+    // (The task-set operations' own answers carry the ARN the task set stores, which is the
+    // cluster-less form for a controller's own task set.)
     let case = "a controller's own task set beside the one Amazon ECS minted";
     let service_name = "setpinned";
     let created = ok(
@@ -1082,10 +1085,10 @@ async fn a_service_deploying_through_a_task_set_reports_the_version_its_tasks_ru
         (
             "ACTIVE".to_string(),
             "1.4.0".to_string(),
-            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{service_name}"),
+            service_arn.clone(),
         ),
-        "case {case:?}: a controller's own task set names the service by the cluster-less \
-         form, got {read}"
+        "case {case:?}: a controller's own task set is reported through the service by the \
+         service's own ARN too, got {read}"
     );
     assert!(
         !controller_task_set_id.is_empty(),
@@ -1151,9 +1154,10 @@ fn reported_instants(service_view: &Value, case: &str) -> Vec<(String, Value)> {
 /// * `platformVersion` — the version the service's tasks are placed with, which for a
 ///   service whose tasks come from a task set is the concrete version the `LATEST` alias
 ///   resolves to for the revision's operating system, never the alias;
-/// * `taskSets[].serviceArn` — the ARN of the owning service, which for the task set Amazon
-///   ECS mints is the service's own long-ARN form, cluster segment included, so it parses
-///   back into the (cluster, service) pair every operation addressing a service by ARN takes;
+/// * `taskSets[].serviceArn` — the ARN of the owning service, which every task set a SERVICE
+///   reports carries in the service's own long-ARN form, cluster segment included, so it
+///   parses back into the (cluster, service) pair every operation addressing a service by ARN
+///   takes;
 /// * every instant in the record — `Service$createdAt` and each deployment's and task set's
 ///   `createdAt`/`updatedAt` — encoded at no finer than millisecond resolution, which is
 ///   what this API's epoch-second timestamps carry.

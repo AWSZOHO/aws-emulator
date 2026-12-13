@@ -34,6 +34,7 @@ shape of that name.
 | `TaskDefinition` | `previousStatus` | `src/ops/types/task_definition_report_types.rs` | `TaskDefinitionRecord::transition_view`, the status the revision held when the call arrived |
 | `ManagedScaling` | `scalingApproach` | `src/ops/types/managed_scaling_types.rs` | `crate::state::stored_managed_scaling`, the one rule every path that stores a provider runs |
 | `Gateway` | `resourceManagementType` | `src/ops/types/gateway_report_types.rs` | `GatewayRecord::resource_management_type`, read off the gateway's own provenance by the one projection every gateway read runs |
+| `DaemonRevision` | `fargateTaskSizeStrategy` | `src/ops/types/daemon_revision_report_types.rs` | `DaemonRevisionRecord`, the snapshot the rollout captured from the daemon |
 
 Each is an open `string`, an `integer` with the `@default 0` its neighbours
 carry, a structure the snapshot does declare (`Scale`), or an enum the snapshot

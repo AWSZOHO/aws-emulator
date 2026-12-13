@@ -17,19 +17,13 @@
 //! door a client uses, so nothing reaches into the state struct and a response that is not
 //! computed from persisted state cannot pass.
 
-use std::time::Duration;
-
 use serde_json::json;
 
 use crate::ecs_wire::{
-    count, create_cluster, list, ok, register_capacity, register_definition, service, string,
-    ACCOUNT, SIGNED_REGION,
+    count, create_cluster, list, ok, poll_until, register_capacity, register_definition, service,
+    string, ACCOUNT, SIGNED_REGION,
 };
 use crate::task_sets::create_external_service;
-
-/// Long enough for one clock-owed transition (`state::TRANSITION_SPAN` is 500 ms) to fall
-/// due, with margin for a loaded test machine.
-const ONE_SPAN: Duration = Duration::from_millis(900);
 
 /// Which deployment controller places the service's tasks, and so whether the service
 /// carries task sets at all (`Service$taskSets`: "a set of Amazon ECS tasks in either an
@@ -253,9 +247,12 @@ async fn a_deleted_service_drains_with_its_task_sets_and_settles_on_the_clock() 
             );
             assert_eq!(
                 string(task_set, "serviceArn", case),
-                format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{}", row.name),
-                "case {case:?}: the task set reports the ARN of the service it exists in, \
-                 got {task_set}"
+                format!(
+                    "arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{cluster}/{}",
+                    row.name
+                ),
+                "case {case:?}: the task sets a SERVICE reports name it by the service's own \
+                 ARN, got {task_set}"
             );
             assert_eq!(
                 string(task_set, "status", case),
@@ -288,16 +285,27 @@ async fn a_deleted_service_drains_with_its_task_sets_and_settles_on_the_clock() 
         );
     }
 
-    // The DRAINING -> INACTIVE move is owed by the CLOCK, not by whoever reads next.
-    tokio::time::sleep(ONE_SPAN).await;
-
     for row in &rows {
         let case = row.case;
-        let read = ok(
-            &router,
-            "DescribeServices",
-            json!({ "cluster": cluster, "services": [row.name] }),
+        // The DRAINING -> INACTIVE move is owed by the CLOCK, not by whoever reads next, so
+        // the case waits for the CONDITION rather than for a span.
+        let read = poll_until(
             case,
+            "the owed move to INACTIVE to have fallen due",
+            || {
+                ok(
+                    &router,
+                    "DescribeServices",
+                    json!({ "cluster": cluster, "services": [row.name] }),
+                    case,
+                )
+            },
+            |body| {
+                body["services"]
+                    .as_array()
+                    .and_then(|services| services.first())
+                    .is_some_and(|stored| stored["status"] == json!("INACTIVE"))
+            },
         )
         .await;
         assert!(

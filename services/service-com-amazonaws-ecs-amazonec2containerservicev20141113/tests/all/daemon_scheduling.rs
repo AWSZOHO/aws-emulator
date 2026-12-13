@@ -2092,56 +2092,63 @@ async fn an_update_states_the_whole_configuration_and_the_revision_it_captures_s
         );
 
         // "Optional deployment parameters that control how the daemon rolls out updates":
-        // the rollout runs under the configuration the request carried, member for member —
-        // and under none at all where the request carried none.
-        match stated.get("deploymentConfiguration") {
-            Some(configuration) => {
-                let reported = deployment["deploymentConfiguration"].clone();
-                assert_eq!(
-                    reported["drainPercent"].as_f64(),
-                    configuration["drainPercent"].as_f64(),
-                    "case {case:?}: expected the drain percentage the update stated, got \
-                     {reported}"
+        // the rollout runs under the configuration the request carried, member for member,
+        // with each member the request left out resolved to the value its own doc documents
+        // as the default — so a request that carried none at all still runs, and reports,
+        // the configuration the rollout is paced by.
+        {
+            let stated_configuration = stated
+                .get("deploymentConfiguration")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let reported = deployment["deploymentConfiguration"].clone();
+            // The share of the daemon's instances a rollout that stated none drains at a
+            // time, as the recorded rollouts of this API report it.
+            const DEFAULT_DRAIN_PERCENT: f64 = 25.0;
+            assert_eq!(
+                reported["drainPercent"].as_f64(),
+                Some(
+                    stated_configuration["drainPercent"]
+                        .as_f64()
+                        .unwrap_or(DEFAULT_DRAIN_PERCENT)
+                ),
+                "case {case:?}: expected the drain percentage the update stated, or the \
+                 resolved default where it stated none, got {reported}"
+            );
+            // "The default value is 0" for a configuration that states no bake time.
+            assert_eq!(
+                reported["bakeTimeInMinutes"].as_i64(),
+                Some(stated_configuration["bakeTimeInMinutes"].as_i64().unwrap_or(0)),
+                "case {case:?}: expected the bake time the update stated, got {reported}"
+            );
+            let alarms = deployment["alarms"].clone();
+            assert_eq!(
+                list(&alarms, "alarmNames", case),
+                stated_configuration["alarms"]["alarmNames"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+                "case {case:?}: expected the alarms the update stated, got {alarms}"
+            );
+            // "Amazon ECS is not using alarms for daemon deployment failures when the
+            // status is DISABLED": a configuration that enables none leaves them off,
+            // and one that enables them is watching the rollout or has finished doing so.
+            let status = string(&alarms, "status", case);
+            if stated_configuration["alarms"]["enable"]
+                .as_bool()
+                .unwrap_or(false)
+            {
+                assert!(
+                    ["MONITORING", "MONITORING_COMPLETE"].contains(&status.as_str()),
+                    "case {case:?}: expected the alarms of the rollout to be watched, \
+                     got {alarms}"
                 );
-                // "The default value is 0" for a configuration that states no bake time.
+            } else {
                 assert_eq!(
-                    reported["bakeTimeInMinutes"].as_i64(),
-                    Some(configuration["bakeTimeInMinutes"].as_i64().unwrap_or(0)),
-                    "case {case:?}: expected the bake time the update stated, got {reported}"
+                    status, "DISABLED",
+                    "case {case:?}: expected no alarm option on the rollout, got {alarms}"
                 );
-                let alarms = deployment["alarms"].clone();
-                assert_eq!(
-                    list(&alarms, "alarmNames", case),
-                    configuration["alarms"]["alarmNames"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default(),
-                    "case {case:?}: expected the alarms the update stated, got {alarms}"
-                );
-                // "Amazon ECS is not using alarms for daemon deployment failures when the
-                // status is DISABLED": a configuration that enables none leaves them off,
-                // and one that enables them is watching the rollout or has finished doing so.
-                let status = string(&alarms, "status", case);
-                if configuration["alarms"]["enable"].as_bool().unwrap_or(false) {
-                    assert!(
-                        ["MONITORING", "MONITORING_COMPLETE"].contains(&status.as_str()),
-                        "case {case:?}: expected the alarms of the rollout to be watched, \
-                         got {alarms}"
-                    );
-                } else {
-                    assert_eq!(
-                        status, "DISABLED",
-                        "case {case:?}: expected no alarm option on the rollout, got {alarms}"
-                    );
-                }
             }
-            None => assert!(
-                deployment
-                    .get("deploymentConfiguration")
-                    .is_none_or(Value::is_null),
-                "case {case:?}: expected no deployment configuration on a rollout the \
-                 update stated none for, got {deployment}"
-            ),
         }
 
         // The revision the update captured, read back: the daemon task definition the

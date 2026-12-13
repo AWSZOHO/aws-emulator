@@ -426,8 +426,8 @@ async fn a_write_restabilizes_the_deployment_and_moves_no_service_version() {
     }
 
     // A forced new deployment rolls out a NEW service revision: the new rollout has taken
-    // nothing over yet, and the deployment it replaces is reported beside it holding none
-    // of the service either. `Service$version` does not move with it.
+    // nothing over yet, while the deployment it is replacing still holds the service's tasks
+    // and the steady state it reached with them. `Service$version` does not move with it.
     let case = "a forced new deployment";
     let updated = ok(
         &router,
@@ -468,8 +468,13 @@ async fn a_write_restabilizes_the_deployment_and_moves_no_service_version() {
             scale_value(&deployments[1], case),
             string(&deployments[1], "stabilityStatus", case),
         ),
-        ("ACTIVE".to_string(), Some(0.0), "STABILIZING".to_string()),
-        "case {case:?}: a replaced deployment holds none of the service, got {updated}"
+        (
+            "ACTIVE".to_string(),
+            Some(100.0),
+            "STEADY_STATE".to_string()
+        ),
+        "case {case:?}: the deployment being replaced still holds the service's tasks, and \
+         holding the ones it was asked for is its steady state, got {updated}"
     );
 
     // Once the replacement is through, the new deployment holds the service and COUNTS

@@ -309,6 +309,34 @@
         "resourceManagementType": { "target": "com.amazonaws.ecs#ResourceManagementType" }
       }
     },
+    "com.amazonaws.ecs#DaemonRevision": {
+      "type": "structure",
+      "members": {
+        "daemonRevisionArn": { "target": "com.amazonaws.ecs#String" },
+        "clusterArn": { "target": "com.amazonaws.ecs#String" },
+        "daemonArn": { "target": "com.amazonaws.ecs#String" },
+        "daemonTaskDefinitionArn": { "target": "com.amazonaws.ecs#String" },
+        "createdAt": { "target": "com.amazonaws.ecs#Timestamp" },
+        "containerImages": { "target": "com.amazonaws.ecs#DaemonContainerImages" },
+        "propagateTags": { "target": "com.amazonaws.ecs#DaemonPropagateTags" },
+        "enableECSManagedTags": { "target": "com.amazonaws.ecs#BoxedBoolean" },
+        "enableExecuteCommand": { "target": "com.amazonaws.ecs#BoxedBoolean" },
+        "critical": { "target": "com.amazonaws.ecs#BoxedBoolean" },
+        "fargateTaskSizeStrategy": { "target": "com.amazonaws.ecs#String" }
+      }
+    },
+    "com.amazonaws.ecs#DaemonContainerImages": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.ecs#DaemonContainerImage" }
+    },
+    "com.amazonaws.ecs#DaemonContainerImage": { "type": "structure", "members": {} },
+    "com.amazonaws.ecs#DaemonPropagateTags": {
+      "type": "enum",
+      "members": {
+        "DAEMON": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DAEMON" } },
+        "NONE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "NONE" } }
+      }
+    },
     "com.amazonaws.ecs#String": { "type": "string" },
     "com.amazonaws.ecs#Integer": { "type": "integer" },
     "com.amazonaws.ecs#BoxedInteger": { "type": "integer" },

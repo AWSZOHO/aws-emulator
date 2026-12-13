@@ -877,6 +877,26 @@ impl ServiceDeploymentRecord {
     }
 }
 
+/// Whether `record` runs a rollout with a TEST TRAFFIC path — one that puts the revision it
+/// is rolling out in front of test traffic before any production traffic reaches it.
+///
+/// The rollout's own `deploymentConfiguration.strategy` decides it. The `ROLLING` strategy
+/// has no such path: "the Amazon ECS service scheduler replaces the currently running tasks
+/// with new tasks" in place, and the lifecycle of such a rollout runs no traffic shift at
+/// all — so there is no test traffic for its revisions to hold a share of, and
+/// `ServiceRevisionSummary$requestedTestTrafficWeight` stays ABSENT for it rather than
+/// reporting a share of traffic that does not exist. Every other strategy shifts traffic
+/// between two running revisions (`ServiceDeployment$lifecycleStage` runs a
+/// `TEST_TRAFFIC_SHIFT` stage before the production one), so its revisions report that
+/// share.
+pub(super) fn shifts_test_traffic(record: &ServiceDeploymentRecord) -> bool {
+    record
+        .deployment_configuration
+        .strategy
+        .as_deref()
+        .is_some_and(|strategy| strategy != DEPLOYMENT_STRATEGY_ROLLING)
+}
+
 /// One SERVICE REVISION: the workload configuration ONE rollout released, as the call that
 /// released it left the service.
 ///

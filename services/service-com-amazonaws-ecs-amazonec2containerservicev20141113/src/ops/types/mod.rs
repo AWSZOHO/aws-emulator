@@ -40,6 +40,7 @@ pub mod delete_gateway_types;
 pub mod delete_service_types;
 pub mod delete_task_definitions_types;
 pub mod delete_task_set_types;
+pub mod daemon_revision_report_types;
 pub mod deployment_configuration_types;
 pub mod deregister_container_instance_types;
 pub mod deregister_task_definition_types;
@@ -204,6 +205,7 @@ pub use discover_poll_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use execute_command_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use daemon_revision_report_types::*;
 pub use gateway_report_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_task_protection_types::*;

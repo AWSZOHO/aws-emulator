@@ -552,6 +552,9 @@ pub struct DaemonRevisionRecord {
     pub enable_ecs_managed_tags: bool,
     pub enable_execute_command: bool,
     pub critical: bool,
+    /// `DaemonRevision$fargateTaskSizeStrategy`: how the Fargate task size of the tasks
+    /// this revision runs is settled, as the daemon it was captured from holds it.
+    pub fargate_task_size_strategy: String,
     pub created_at: DateTime,
 }
 
@@ -570,6 +573,7 @@ impl DaemonRevisionRecord {
             enable_ecs_managed_tags: Some(self.enable_ecs_managed_tags),
             enable_execute_command: Some(self.enable_execute_command),
             critical: Some(self.critical),
+            fargate_task_size_strategy: Some(self.fargate_task_size_strategy.clone()),
         }
     }
 }
@@ -672,6 +676,34 @@ impl DaemonDeploymentRecord {
             triggered_alarm_names: Some(Vec::new()),
         }
     }
+}
+
+/// The `drainPercent` a daemon rollout paces itself by when the call that started it named
+/// none.
+///
+/// `DaemonDeploymentConfiguration$drainPercent` is "the percentage of container instances
+/// to drain simultaneously during a daemon deployment. Valid values are between 0.0 and
+/// 100.0" and documents no default, so this is RECORDED behavior: the share of a daemon's
+/// instances Amazon ECS drains at a time for a rollout that asked for no pace of its own,
+/// which every read of that rollout reports back.
+pub const DEFAULT_DAEMON_DRAIN_PERCENT: f64 = 25.0;
+
+/// The deployment configuration a daemon rollout RUNS under, resolved from the one the call
+/// that started it carried.
+///
+/// Each member the call left out takes the value its own model doc documents as the
+/// default — `bakeTimeInMinutes`: "The default value is 0", which the model's own
+/// `@default` carries, and `drainPercent` the share a rollout that named none drains at
+/// ([`DEFAULT_DAEMON_DRAIN_PERCENT`]) — so a read reports the configuration the rollout is
+/// paced by rather than the half of it a request happened to spell, exactly as a created
+/// gateway reports the configuration it RUNS ([`super::gateways`]).
+pub fn resolved_daemon_deployment_configuration(
+    requested: Option<&DaemonDeploymentConfiguration>,
+) -> DaemonDeploymentConfiguration {
+    let mut configuration = requested.cloned().unwrap_or_default();
+    configuration.drain_percent =
+        Some(configuration.drain_percent.unwrap_or(DEFAULT_DAEMON_DRAIN_PERCENT));
+    configuration
 }
 
 /// The Region a daemon's own ARNs carry, read off the cluster that hosts it.
@@ -932,6 +964,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             enable_ecs_managed_tags: daemon.enable_ecs_managed_tags,
             enable_execute_command: daemon.enable_execute_command,
             critical: daemon.critical,
+            fargate_task_size_strategy: daemon.fargate_task_size_strategy.clone(),
             created_at: at,
         };
         self.daemon_revisions
@@ -964,7 +997,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             status_reason: None,
             target_revision_arn: Some(revision_arn.clone()),
             source_revision_arns,
-            deployment_configuration: daemon.deployment_configuration.clone(),
+            deployment_configuration: Some(resolved_daemon_deployment_configuration(
+                daemon.deployment_configuration.as_ref(),
+            )),
             created_at: at,
             started_at: None,
             stopped_at: None,
@@ -1130,7 +1165,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // are being replaced" are the ones a rollout onto a NEW revision supersedes,
             // and the daemon this drain belongs to is going rather than moving on.
             source_revision_arns: Vec::new(),
-            deployment_configuration: daemon.deployment_configuration.clone(),
+            deployment_configuration: Some(resolved_daemon_deployment_configuration(
+                daemon.deployment_configuration.as_ref(),
+            )),
             created_at: at,
             started_at: Some(at),
             stopped_at: None,
@@ -1797,21 +1834,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// now, plus every earlier revision it still holds tasks of — which is what a rollout
     /// in progress looks like.
     pub fn daemon_detail(&self, daemon: &DaemonRecord) -> DaemonDetail {
-        let mut revision_arns: Vec<String> =
-            daemon.current_revision_arn.clone().into_iter().collect();
-        for task in self.tasks.values() {
-            if task.daemon_arn.as_deref() != Some(daemon.arn.as_str())
-                || task.desired_status != STATUS_RUNNING
-                || !task.is_active()
-            {
-                continue;
-            }
-            if let Some(arn) = task.daemon_revision_arn.clone() {
-                if !revision_arns.contains(&arn) {
-                    revision_arns.push(arn);
-                }
-            }
-        }
+        let revision_arns = self.deployed_daemon_revision_arns(daemon);
         DaemonDetail {
             daemon_arn: Some(daemon.arn.clone()),
             cluster_arn: Some(daemon.cluster_arn.clone()),
@@ -1850,27 +1873,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             source_daemon_revisions: Some(
                 daemon
                     .map(|daemon| {
-                        deployment
-                            .source_revision_arns
+                        self.source_daemon_revision_arns(deployment)
                             .iter()
                             .map(|arn| self.daemon_deployment_revision_detail(daemon, arn))
                             .collect()
                     })
                     .unwrap_or_default(),
             ),
-            // `DaemonDeploymentConfiguration` carries no circuit-breaker configuration, so
-            // no daemon deployment turns one on: "Amazon ECS is not using the circuit
-            // breaker for daemon deployment failures when the status is `DISABLED`".
-            circuit_breaker: Some(DaemonCircuitBreaker {
-                failure_count: 0,
-                status: Some(ROLLBACK_MONITORS_DISABLED.to_string()),
-                threshold: 0,
-            }),
+            circuit_breaker: Some(self.daemon_circuit_breaker(deployment)),
             alarms: Some(deployment.alarms()),
             // `DaemonDeployment$rollback` is "the rollback options for the daemon
             // deployment", carried by exactly the rollouts a rollback ended — and nothing
-            // rolls a daemon deployment back here, because no failure detector is turned
-            // on to end one.
+            // rolls a daemon deployment back here, because no monitor of one has failed a
+            // revision.
             rollback: None,
             deployment_configuration: deployment.deployment_configuration.clone(),
             created_at: Some(deployment.created_at),
@@ -1878,6 +1893,104 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             stopped_at: deployment.stopped_at,
             finished_at: deployment.finished_at,
         }
+    }
+
+    /// The revisions `deployment` reports as the ones it is REPLACING.
+    ///
+    /// `DaemonDeployment$sourceDaemonRevisions` is "the currently deployed daemon revisions
+    /// that are being replaced": while the rollout is under way those are the revisions it
+    /// found deployed when it started, and once it has REACHED its target the revision it
+    /// put in place is the deployed one — the revision the next rollout of the daemon will
+    /// replace. A rollout that ended WITHOUT reaching its target put none in place, so it
+    /// goes on reporting the ones it found.
+    fn source_daemon_revision_arns(
+        &self,
+        deployment: &DaemonDeploymentRecord,
+    ) -> Vec<String> {
+        if deployment.status == DAEMON_DEPLOYMENT_SUCCESSFUL {
+            return deployment.target_revision_arn.clone().into_iter().collect();
+        }
+        deployment.source_revision_arns.clone()
+    }
+
+    /// The revisions `daemon` is DEPLOYED on: the one it is deploying now, plus every
+    /// earlier revision it still holds a running task of — which is what a rollout in
+    /// progress looks like.
+    ///
+    /// The one reading of it: `DaemonDetail$currentRevisions` ("The current daemon revision
+    /// details, including the running task counts per capacity provider") and the revisions
+    /// a rollout reports as deployed are the same question asked twice.
+    pub fn deployed_daemon_revision_arns(&self, daemon: &DaemonRecord) -> Vec<String> {
+        let mut revision_arns: Vec<String> =
+            daemon.current_revision_arn.clone().into_iter().collect();
+        for task in self.tasks.values() {
+            if task.daemon_arn.as_deref() != Some(daemon.arn.as_str())
+                || task.desired_status != STATUS_RUNNING
+                || !task.is_active()
+            {
+                continue;
+            }
+            if let Some(arn) = task.daemon_revision_arn.clone() {
+                if !revision_arns.contains(&arn) {
+                    revision_arns.push(arn);
+                }
+            }
+        }
+        revision_arns
+    }
+
+    /// `DaemonDeployment$circuitBreaker`: "the circuit breaker configuration that determines
+    /// when a daemon deployment has failed".
+    ///
+    /// A daemon rollout is watched by the breaker whatever its configuration says, because
+    /// no member of `DaemonDeploymentConfiguration` turns one on and off
+    /// (`smithy_query(query="shape", shape="DaemonDeploymentConfiguration")`) while
+    /// `CreateDaemonRequest$critical` states that it counts: "Daemon task launch failures
+    /// during a deployment are still counted by the deployment circuit breaker. The circuit
+    /// breaker can roll back an unstable target revision." So the breaker WATCHES a rollout
+    /// that is under way and has nothing left to watch once it has ended
+    /// ([`rollback_monitors_status`]), the same reading every other monitor of a rollout of
+    /// this API gets.
+    ///
+    /// `failureCount` is "the number of times the circuit breaker detected a daemon
+    /// deployment failure", COUNTED off the daemon tasks of the revision this rollout is
+    /// placing that never started, and `threshold` "the threshold which determines that the
+    /// daemon deployment failed" — the threshold a deployment circuit breaker of this API
+    /// computes from the count the rollout is placing ([`circuit_breaker_threshold`], the
+    /// documented `BOUNDED_PERCENT` default), which for a daemon is one task per container
+    /// instance of the capacity providers it deploys onto.
+    fn daemon_circuit_breaker(
+        &self,
+        deployment: &DaemonDeploymentRecord,
+    ) -> DaemonCircuitBreaker {
+        let daemon = self.daemons.get(&deployment.daemon_arn);
+        let tally = daemon
+            .zip(deployment.target_revision_arn.as_deref())
+            .map(|(daemon, target)| self.daemon_tally(daemon, target))
+            .unwrap_or_default();
+        let instances = tally.running + tally.without_daemon + tally.draining;
+        DaemonCircuitBreaker {
+            failure_count: self.daemon_launch_failures(deployment),
+            status: Some(rollback_monitors_status(true, deployment.is_finished()).to_string()),
+            threshold: circuit_breaker_threshold(None, instances),
+        }
+    }
+
+    /// How many daemon tasks the revision `deployment` is placing never started — the
+    /// launches its circuit breaker has counted, read off the task records rather than
+    /// bumped by whoever called.
+    fn daemon_launch_failures(&self, deployment: &DaemonDeploymentRecord) -> i32 {
+        let Some(target) = deployment.target_revision_arn.as_deref() else {
+            return 0;
+        };
+        let failed = self
+            .tasks
+            .values()
+            .filter(|task| {
+                task.daemon_revision_arn.as_deref() == Some(target) && task.failed_to_launch()
+            })
+            .count();
+        i32::try_from(failed).unwrap_or(i32::MAX)
     }
 
     /// What the clock owes the DAEMON surface next: the earliest due instant a rollout or a

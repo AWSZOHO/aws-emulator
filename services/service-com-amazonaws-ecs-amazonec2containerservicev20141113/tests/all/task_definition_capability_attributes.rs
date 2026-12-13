@@ -41,6 +41,7 @@ const EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-role-ecr-pull";
 const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const TASK_IAM_ROLE: &str = "com.amazonaws.ecs.capability.task-iam-role";
 const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -379,6 +380,7 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
                 ECR_AUTH,
                 TASK_IAM_ROLE,
                 EXECUTION_ROLE_ECR_PULL,
+                DOCKER_1_21,
                 TASK_ENI,
             ],
         },

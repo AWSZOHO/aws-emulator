@@ -20,10 +20,11 @@
 //!   `totalDrainingInstanceCount` is "the total number of instances being drained for this
 //!   revision during the deployment") with the instance counts that revision's tasks add up
 //!   to, and reports in `sourceDaemonRevisions` ("The currently deployed daemon revisions
-//!   that are being replaced") exactly the revisions it supersedes — so the revision ARN is
-//!   there to chain into `DescribeDaemonRevisions` for the rollout a create started, the
-//!   rollout an update started, a rollout a later one replaced, and the drain `DeleteDaemon`
-//!   starts.
+//!   that are being replaced") the revisions it found deployed — and, once it has REACHED its
+//!   target, the revision it put in place, which is the deployed one from then on — so the
+//!   revision ARN is there to chain into `DescribeDaemonRevisions` for the rollout a create
+//!   started, the rollout an update started, a rollout a later one replaced, and the drain
+//!   `DeleteDaemon` starts.
 //!
 //! Every case drives the emulator through the shared wire harness in [`crate::ecs_wire`], the
 //! same front door a client uses, so nothing reaches into the state struct and a response
@@ -500,8 +501,19 @@ async fn every_rollout_reports_the_daemon_revision_it_is_working_on() {
     .await;
     wait_for_the_daemon_to_converge(&router, &daemon_arn, capacity.instances, CASE).await;
     let first_revision = current_revision(&router, &daemon_arn, CASE).await;
+    // Where a rollout ENDS is the clock's, and what a rollout reports as replaced follows
+    // from whether it reached its target, so the case waits for the CONDITION.
+    poll_until(
+        CASE,
+        "the rollout the create started to reach its target",
+        || describe_deployment(&router, &created, CASE),
+        |deployment| deployment["status"] == json!("SUCCESSFUL"),
+    )
+    .await;
 
-    // The rollout a CREATE started, deploying the revision it captured and replacing none.
+    // The rollout a CREATE started, which has REACHED the revision it captured: the revision
+    // it put in place is the daemon's deployed one now, so that is what it reports as being
+    // replaced.
     assert_reports_the_revision_it_works_on(
         &router,
         WorkingOn {
@@ -511,7 +523,7 @@ async fn every_rollout_reports_the_daemon_revision_it_is_working_on() {
             definition: &capacity.definitions[0],
             provider: &capacity.provider,
             instances: capacity.instances,
-            replaces: &[],
+            replaces: std::slice::from_ref(&first_revision),
         },
         "the rollout the create started",
     )
@@ -553,7 +565,8 @@ async fn every_rollout_reports_the_daemon_revision_it_is_working_on() {
     .await;
 
     // The rollout the update REPLACED still reports the revision it was working on: a rollout
-    // that has ended is still read back through the revision it was about.
+    // that has ended is still read back through the revision it was about — and this one had
+    // REACHED that revision, so it goes on reporting it as the one it put in place.
     assert_reports_the_revision_it_works_on(
         &router,
         WorkingOn {
@@ -563,7 +576,7 @@ async fn every_rollout_reports_the_daemon_revision_it_is_working_on() {
             definition: &capacity.definitions[0],
             provider: &capacity.provider,
             instances: capacity.instances,
-            replaces: &[],
+            replaces: std::slice::from_ref(&first_revision),
         },
         "the rollout a later rollout replaced",
     )

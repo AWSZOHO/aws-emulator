@@ -83,6 +83,10 @@ const LOCAL_SHAPES: &[(&str, &[&str])] = &[
     ("com.amazonaws.ecs#TaskDefinition", &["previousStatus"]),
     ("com.amazonaws.ecs#ManagedScaling", &["scalingApproach"]),
     ("com.amazonaws.ecs#Gateway", &["resourceManagementType"]),
+    (
+        "com.amazonaws.ecs#DaemonRevision",
+        &["fargateTaskSizeStrategy"],
+    ),
     ("com.amazonaws.ecs#DeploymentCircuitBreaker", &[]),
     ("com.amazonaws.ecs#ThresholdConfiguration", &[]),
     ("com.amazonaws.ecs#DeploymentAlarms", &[]),

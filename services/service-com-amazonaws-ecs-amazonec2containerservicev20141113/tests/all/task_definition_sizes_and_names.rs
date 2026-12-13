@@ -51,6 +51,7 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 /// publishes them.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const DOCKER_1_22: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.22";
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const DRIVER_SPLUNK: &str = "com.amazonaws.ecs.capability.logging-driver.splunk";
 
@@ -328,7 +329,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_18, TASK_ENI],
+            expected: vec![DOCKER_1_22, DOCKER_1_21, DOCKER_1_18, TASK_ENI],
         },
     ];
 

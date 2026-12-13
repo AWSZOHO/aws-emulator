@@ -16,8 +16,10 @@
 //! * every member of a reported `DaemonDeployment` is computed from the rollout the store
 //!   holds: the cluster that hosts the daemon, the status the clock left the rollout in, the
 //!   revision it is deploying with the per-capacity-provider instance counts its tasks add up
-//!   to, the deployment configuration the call that started it stated, and the state of the
-//!   failure detectors that configuration turned on — so the same rollout read through
+//!   to, the deployment configuration it RUNS under (the one the call that started it stated,
+//!   with each member it left out resolved to its documented default), and the state of its
+//!   failure detectors — the circuit breaker every daemon rollout is watched by, and the
+//!   alarms its own configuration turned on — so the same rollout read through
 //!   `ListDaemonDeployments` agrees with it member for member;
 //! * and because this read only reports, repeating it changes nothing a later caller sees.
 //!
@@ -363,29 +365,40 @@ async fn every_reported_member_is_computed_from_the_rollout_the_store_holds() {
             "case {case:?}: nothing is being drained, got {target}"
         );
         assert!(
-            list(&reported, "sourceDaemonRevisions", case).is_empty(),
-            "case {case:?}: a daemon's FIRST rollout replaces no revision, got {reported}"
+            list(&reported, "sourceDaemonRevisions", case)
+                .iter()
+                .map(|source| string(source, "arn", case))
+                .eq(::std::iter::once(revision_arn.clone())),
+            "case {case:?}: a rollout that REACHED its target reports the revision it put in \
+             place as the daemon's deployed one, got {reported}"
         );
 
-        // The failure detectors, each as this rollout's own configuration turned it on. No
-        // daemon deployment configuration can turn the circuit breaker on — the shape carries
-        // no circuit-breaker option (`smithy_query(query="shape",
-        // shape="DaemonDeploymentConfiguration")`) — so every rollout reports it off.
+        // The failure detectors, each as this rollout stands. The CIRCUIT BREAKER watches
+        // every daemon rollout, whatever its configuration says — no member of
+        // `DaemonDeploymentConfiguration` turns one on or off
+        // (`smithy_query(query="shape", shape="DaemonDeploymentConfiguration")`) while
+        // `CreateDaemonRequest$critical` states that it counts ("Daemon task launch failures
+        // during a deployment are still counted by the deployment circuit breaker") — so a
+        // rollout that has ENDED reports its watch complete, with the threshold a deployment
+        // circuit breaker of this API computes for the count it was placing: half of it, and
+        // never fewer than the three failures the documented clamp's minimum is.
         let breaker = &reported["circuitBreaker"];
         assert_eq!(
             string(breaker, "status", case),
-            "DISABLED",
-            "case {case:?}: expected the circuit breaker off, got {breaker}"
+            "MONITORING_COMPLETE",
+            "case {case:?}: expected the breaker's watch of an ended rollout to be complete, \
+             got {breaker}"
         );
         assert_eq!(
             count(breaker, "failureCount", case),
             0,
-            "case {case:?}: a breaker that is off counts no failure, got {breaker}"
+            "case {case:?}: no daemon task of this rollout failed to launch, got {breaker}"
         );
         assert_eq!(
             count(breaker, "threshold", case),
-            0,
-            "case {case:?}: a breaker that is off has no threshold, got {breaker}"
+            3,
+            "case {case:?}: expected the clamped minimum threshold for a daemon of one \
+             instance, got {breaker}"
         );
 
         let alarms_enabled = configuration["alarms"]["enable"] == json!(true);
@@ -414,30 +427,34 @@ async fn every_reported_member_is_computed_from_the_rollout_the_store_holds() {
              got {reported}"
         );
 
-        // The deployment configuration the call that started it stated, as it stated it.
+        // The deployment configuration the rollout RUNS under: the one the call that started
+        // it stated, with each member it left out resolved to its documented default — so a
+        // create that stated none still reports the configuration its rollout is paced by.
         let stored = &reported["deploymentConfiguration"];
-        if configuration.is_null() {
-            assert!(
-                stored.is_null(),
-                "case {case:?}: a rollout that was given no configuration reports none, got \
-                 {reported}"
-            );
-        } else {
-            assert_eq!(
-                stored["drainPercent"], configuration["drainPercent"],
-                "case {case:?}: expected the drain percent the create stated, got {stored}"
-            );
-            assert_eq!(
-                count(stored, "bakeTimeInMinutes", case),
-                count(&configuration, "bakeTimeInMinutes", case),
-                "case {case:?}: expected the bake time the create stated, got {stored}"
-            );
-            assert_eq!(
-                stored["alarms"]["enable"] == json!(true),
-                alarms_enabled,
-                "case {case:?}: expected the alarm option the create stated, got {stored}"
-            );
-        }
+        // The share of a daemon's instances a rollout that stated no pace drains at a time,
+        // as the recorded rollouts of this API report it.
+        const DEFAULT_DRAIN_PERCENT: f64 = 25.0;
+        assert_eq!(
+            stored["drainPercent"].as_f64(),
+            Some(
+                configuration["drainPercent"]
+                    .as_f64()
+                    .unwrap_or(DEFAULT_DRAIN_PERCENT)
+            ),
+            "case {case:?}: expected the drain percent the create stated, or the resolved \
+             default where it stated none, got {stored}"
+        );
+        assert_eq!(
+            count(stored, "bakeTimeInMinutes", case),
+            configuration["bakeTimeInMinutes"].as_i64().unwrap_or(0),
+            "case {case:?}: expected the bake time the create stated, or the modelled default \
+             of 0 where it stated none, got {stored}"
+        );
+        assert_eq!(
+            stored["alarms"]["enable"] == json!(true),
+            alarms_enabled,
+            "case {case:?}: expected the alarm option the create stated, got {stored}"
+        );
 
         // The LISTING of this daemon's rollouts reports the same rollout out of the same state,
         // so the two reads agree member for member on everything they share.

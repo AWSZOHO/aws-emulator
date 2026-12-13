@@ -458,6 +458,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             critical: input
                 .critical
                 .unwrap_or(crate::state::DAEMON_CRITICAL_DEFAULT),
+            // How the Fargate task size of this daemon's tasks is settled, which every
+            // revision captured from the daemon carries
+            // (`crate::state::DAEMON_FARGATE_TASK_SIZE_STRATEGY`).
+            fargate_task_size_strategy: crate::state::DAEMON_FARGATE_TASK_SIZE_STRATEGY
+                .to_string(),
             tags: input.tags.clone().unwrap_or_default(),
             client_token: input.client_token.clone(),
             // All three are filled in by the rollout this create starts, which is what

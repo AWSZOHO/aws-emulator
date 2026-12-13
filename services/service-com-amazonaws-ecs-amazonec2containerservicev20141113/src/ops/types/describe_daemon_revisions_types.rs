@@ -24,20 +24,9 @@ pub struct DescribeDaemonRevisionsOutput {
     pub failures: Option<Vec<Failure>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#DaemonRevision")]
-#[derive(Debug, Clone, Default)]
-pub struct DaemonRevision {
-    pub daemon_revision_arn: Option<String>,
-    pub cluster_arn: Option<String>,
-    pub daemon_arn: Option<String>,
-    pub daemon_task_definition_arn: Option<String>,
-    pub created_at: Option<::aws_smithy_types::DateTime>,
-    pub container_images: Option<Vec<DaemonContainerImage>>,
-    pub propagate_tags: Option<String>,
-    pub enable_ecs_managed_tags: Option<bool>,
-    pub enable_execute_command: Option<bool>,
-    pub critical: Option<bool>,
-}
+// `DaemonRevision` itself is declared in `super::daemon_revision_report_types`: Amazon ECS
+// answers with one member this snapshot does not declare, so that shape is generated from
+// this crate's overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#DaemonContainerImage")]
 #[derive(Debug, Clone, Default)]
