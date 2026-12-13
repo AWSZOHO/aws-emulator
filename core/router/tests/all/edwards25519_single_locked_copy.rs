@@ -17,9 +17,7 @@
 //!
 //! So this suite pins two things on the committed files: the lock holds exactly one copy
 //! of each, at or past those releases, and no manifest asks for a requirement that would
-//! admit an earlier one. Each check is a function over text, driven once over the committed
-//! files and once over synthetic ones, so it is known to REPORT the states it is there to
-//! catch rather than only to pass on the tree as it stands.
+//! admit an earlier one.
 //!
 //! It reads files only; it resolves nothing, starts no router and reaches no network. The
 //! lock and manifest readers, and the two checks themselves, come from
@@ -27,7 +25,11 @@
 //! `sql_engine_single_locked_copy` and `python_guest_integer_arithmetic_single_locked_copy`
 //! state the same rule for the SQL engine and the Python guest's arithmetic through the
 //! same pair of readings, so this suite brings only the crates, the bound and the refused
-//! release.
+//! release. Those SHARED readers are driven over synthetic locks and manifests — so that
+//! they are known to REPORT the states they are there to catch rather than only to pass on
+//! the tree as it stands — once, beside the crates of `sql_engine_single_locked_copy`,
+//! rather than once per suite that calls them: this crate's one integration-test target
+//! links every service crate, and its compiled code has to stay inside the link budget.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -117,108 +119,6 @@ fn the_lock_carries_one_copy_of_the_curve_at_or_past_its_pinned_release() {
     }
 }
 
-/// RULE: the same — stated as the reader, over synthetic locks that each break the rule one
-/// way, so the check above is known to fail on a second copy and on an older one rather
-/// than only to pass on the tree as it stands.
-#[test]
-fn a_second_or_older_locked_copy_is_reported() {
-    let crate_pin = &CURVE_CRATES[0];
-    // (case, the `[[package]]` entries of a synthetic lock, how many reports it owes)
-    let cases = [
-        (
-            "one copy at the pinned release",
-            "[[package]]\nname = \"curve25519-dalek\"\nversion = \"5.1.0\"\n",
-            0,
-        ),
-        (
-            "one copy past the pinned release",
-            "[[package]]\nname = \"curve25519-dalek\"\nversion = \"5.2.0\"\n",
-            0,
-        ),
-        (
-            "two copies, both at or past it",
-            "[[package]]\nname = \"curve25519-dalek\"\nversion = \"5.1.0\"\n\
-             [[package]]\nname = \"curve25519-dalek\"\nversion = \"5.2.0\"\n",
-            1,
-        ),
-        (
-            // The state this suite exists to catch: a feature of another crate pulling the
-            // line the fix replaced back in beside the fixed one.
-            "two copies, one of them the line the fix replaced",
-            "[[package]]\nname = \"curve25519-dalek\"\nversion = \"5.1.0\"\n\
-             [[package]]\nname = \"curve25519-dalek\"\nversion = \"4.1.3\"\n",
-            2,
-        ),
-        (
-            "one copy, below the pinned release",
-            "[[package]]\nname = \"curve25519-dalek\"\nversion = \"4.1.3\"\n",
-            1,
-        ),
-        (
-            "no copy at all",
-            "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n",
-            1,
-        ),
-    ];
-    for case in cases {
-        let (name, lock, expected) = case;
-        let reports = locked_copy_reports(
-            &locked_packages(lock),
-            crate_pin.case,
-            crate_pin.name,
-            bound(crate_pin),
-        );
-        assert_eq!(
-            reports.len(),
-            expected,
-            "case {name:?}: expected {expected} report(s), got {reports:#?}"
-        );
-    }
-}
-
-/// RULE: the same bound, stated as the release comparison the check makes, over releases
-/// spanning it in both directions.
-///
-/// The rows are, for each floor: the floor itself, one step past it in each of the three
-/// components a release is written in, one step below it, and the release this suite refuses.
-#[test]
-fn the_release_comparison_spans_the_pinned_bound() {
-    // (case, the floor, the release, whether a build may link it)
-    let cases = [
-        ("the curve floor itself", "5.1.0", "5.1.0", true),
-        ("one patch past the curve floor", "5.1.0", "5.1.1", true),
-        ("one minor past the curve floor", "5.1.0", "5.2.0", true),
-        ("one major past the curve floor", "5.1.0", "6.0.0", true),
-        ("one patch below the curve floor", "5.1.0", "5.0.9", false),
-        ("the newest curve release that carried it", "5.1.0", "4.1.3", false),
-        ("the signature floor itself", "3.0.0", "3.0.0", true),
-        ("one patch past the signature floor", "3.0.0", "3.0.1", true),
-        ("one minor past the signature floor", "3.0.0", "3.1.0", true),
-        ("one major past the signature floor", "3.0.0", "4.0.0", true),
-        ("one minor below the signature floor", "3.0.0", "2.9.0", false),
-        ("the newest signature release of that line", "3.0.0", "2.2.0", false),
-    ];
-    for case in cases {
-        let (name, floor, release, allowed) = case;
-        let bound = ReleaseBound::AtOrPast(floor);
-        assert_eq!(
-            bound.admits(release),
-            Some(allowed),
-            "case {name:?}: expected release {release:?} against the floor {floor:?} to be \
-             allowed = {allowed}, got {:?}",
-            bound.admits(release)
-        );
-    }
-    // A release that is not written as numbers is reported unreadable rather than
-    // acceptable, so no check above can pass on one.
-    assert_eq!(
-        ReleaseBound::AtOrPast("5.1.0").admits("not-a-release"),
-        None,
-        "case \"an unreadable release\": expected no comparison at all, got {:?}",
-        ReleaseBound::AtOrPast("5.1.0").admits("not-a-release")
-    );
-}
-
 /// RULE: every service crate that declares the signature crate requires the locked copy and
 /// no earlier release — so a manifest cannot quietly take the build back to the line that
 /// resolves the curve release this workspace refuses.
@@ -268,98 +168,4 @@ fn every_service_manifest_requires_the_pinned_signature_release() {
          {SIGNATURE_CRATE}, got {} ({declaring:?})",
         declaring.len()
     );
-}
-
-/// RULE: the same — stated as the reader, over synthetic manifests, so the check above is
-/// known to fail on a requirement that admits the line the pin replaced.
-///
-/// The rows span the declaration forms the tree uses: a bare requirement, an inline table
-/// with features spread over several lines, a dev-dependency, an exact pin, a renamed
-/// dependency, and a declaration deferred to a root table that does not declare it, which
-/// resolves to nothing to read here.
-#[test]
-fn a_manifest_requirement_admitting_the_replaced_line_is_reported() {
-    // (case, the manifest, how many requirements it declares, how many reports it owes)
-    let cases = [
-        (
-            "a bare requirement at the pin",
-            "[dependencies]\ned25519-dalek = \"3\"\n",
-            1,
-            0,
-        ),
-        (
-            "an inline table with features spread over several lines",
-            "[dependencies]\ned25519-dalek = { version = \"3\", features = [\n  \"hazmat\",\n] }\n",
-            1,
-            0,
-        ),
-        (
-            "the same crate in two tables",
-            "[dependencies]\ned25519-dalek = \"3\"\n\n[dev-dependencies]\ned25519-dalek = \"3\"\n",
-            2,
-            0,
-        ),
-        (
-            "an exact pin on the locked release",
-            "[dependencies]\ned25519-dalek = \"=3.0.0\"\n",
-            1,
-            0,
-        ),
-        (
-            "the line the pin replaced",
-            "[dependencies]\ned25519-dalek = \"2\"\n",
-            1,
-            2,
-        ),
-        (
-            "a dev-dependency on the line the pin replaced",
-            "[dev-dependencies]\ned25519-dalek = { version = \"2\", features = [\"hazmat\"] }\n",
-            1,
-            2,
-        ),
-        (
-            "the signature crate under another key",
-            "[dependencies]\neddsa = { version = \"2\", package = \"ed25519-dalek\" }\n",
-            1,
-            2,
-        ),
-        (
-            "a crate that is not the signature crate",
-            "[dependencies]\nring = \"0.17\"\n",
-            0,
-            0,
-        ),
-        (
-            // A declaration deferred to a root `[workspace.dependencies]` table that does
-            // not declare it resolves to nothing to read here, so it is counted as no
-            // requirement rather than reported as one without a version: the unresolvable
-            // state is `every_dependency_a_workspace_manifest_declares_is_locked`'s to
-            // report.
-            "the signature crate deferred to a root table that does not declare it",
-            "[dependencies]\ned25519-dalek = { workspace = true }\n",
-            0,
-            0,
-        ),
-    ];
-    for case in cases {
-        let (name, manifest, declared, expected) = case;
-        let (counted, reports) = pinned_requirement_reports(
-            name,
-            manifest,
-            &BTreeMap::new(),
-            &[SIGNATURE_CRATE],
-            "3.0.0",
-            "2.2.0",
-        );
-        assert_eq!(
-            counted, declared,
-            "case {name:?}: expected {declared} requirement(s) on the signature crate, got \
-             {counted}"
-        );
-        assert_eq!(
-            reports.len(),
-            expected,
-            "case {name:?}: expected {expected} report(s), got {reports:#?}"
-        );
-    }
 }

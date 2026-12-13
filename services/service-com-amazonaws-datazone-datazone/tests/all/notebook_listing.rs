@@ -685,7 +685,9 @@ async fn a_listing_naming_what_the_store_or_the_model_does_not_hold_is_refused()
     // One value outside each enum the request carries: every one of them is bound to the
     // query and targets a modelled enum, so the request boundary refuses it naming the
     // member and the member set that enum declares — a set that drifts from the model fails
-    // here.
+    // here. The clause names the member alone: a DataZone constraint clause other than a
+    // reported `@pattern` states no value it refused (see
+    // [`crate::constraint_clause_values`]).
     for (name, values) in [
         ("status", NOTEBOOK_STATUSES),
         ("type", NOTEBOOK_TYPES),
@@ -696,7 +698,7 @@ async fn a_listing_naming_what_the_store_or_the_model_does_not_hold_is_refused()
             format!("a {name} outside the modelled enum"),
             format!("&{name}=NOT_A_MEMBER"),
             Some(format!(
-                "1 validation error detected: Value 'NOT_A_MEMBER' at '{name}' failed to \
+                "1 validation error detected: Value at '{name}' failed to \
                  satisfy constraint: Member must satisfy enum value set: [{}]",
                 values.join(", ")
             )),

@@ -7,8 +7,9 @@
 //! (`::aws_smithy_schema_server::constraints`), which is where the sentence a constraint
 //! violation states is written and where a `@sensitive` member's value is withheld from
 //! it. This module owns the parts of that sentence the framework cannot derive: how a
-//! `@pattern` is REPORTED, which member's rejected value that clause SHOWS, and how a
-//! member the request did not carry is named.
+//! `@pattern` is REPORTED, which member's rejected value that clause SHOWS, how a
+//! member the request did not carry is named, and the order an enum's value set is listed
+//! in.
 //!
 //! RULE 1 — the reported expression: a modelled `@pattern` is a FIND expression — the
 //! value satisfies it when the expression matches anywhere in it — while the expression a
@@ -35,6 +36,18 @@
 //! SERVICE requires though the model leaves them optional are checked by the handler that
 //! takes them and worded there — `crate::state::domain_admission` — not here.)
 //!
+//! RULE 4 — every OTHER constraint: a clause about anything but a pattern — a length bound,
+//! a value range, an enum value set, repeated items — states the requirement and the member
+//! alone. The rejected value is NOT inlined, whatever the member and however the value was
+//! rendered, so a collection and a number are reported the same way a string is. A pattern
+//! clause (RULE 2) is the one clause of this service that shows a value at all.
+//!
+//! RULE 5 — the value set an enum clause LISTS: the values in the order the service states
+//! them, which is the order the model declares its members except for the sets
+//! [`STATED_VALUE_SETS`] declares — a set whose order the live wire states differently
+//! from this checkout's model snapshot. Nothing is sorted: a set is listed, never
+//! alphabetised.
+//!
 //! Applied at the two places a DataZone refusal reports a pattern, so the two cannot
 //! drift: [`reworded`], which this service hands
 //! [`smithy_server_runtime::Service::override_refusal`] for every violation the request
@@ -45,6 +58,7 @@
 
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::aws_smithy_schema_server::envelope;
+use ::service_common::validation_message::{in_stated_enum_order, StatedEnumValueSets};
 use ::smithy_server_runtime::{Refusal, Refused};
 
 /// The error shape a refusal of the input names, as `x-amzn-errortype` carries it. It is
@@ -71,6 +85,26 @@ const CLASS_CLOSE: char = ']';
 
 /// The escape a character class spells a literal `]` or a shorthand class with.
 const ESCAPE: char = '\\';
+
+/// The value sets this service LISTS in an order of its own: one row per enumerated type,
+/// holding the values as this checkout's model snapshot declares them and the values as the
+/// live DataZone wire states them, in the order it states them.
+///
+/// A row is matched as a SET rather than by the shape or the member that targets it
+/// (`::service_common::validation_message::stated_enum_value_set`), so a clause about any
+/// member of that enum — whichever operation takes it, in whatever binding carried the
+/// value — lists the values this way, and a set no row names keeps the order the generated
+/// value set carries, which is the order the model declares its members. Nothing is sorted
+/// anywhere: an enum has an order and a refusal states it.
+///
+/// `TypesSearchScope` is the one set this snapshot and the wire disagree about:
+/// `smithy_query(query="shape", shape="TypesSearchScope")` declares `ASSET_TYPE`,
+/// `FORM_TYPE`, `LINEAGE_NODE_TYPE`, while a refusal of `SearchTypes`'s `searchScope` on the
+/// live wire lists the lineage scope first.
+const STATED_VALUE_SETS: &StatedEnumValueSets<'static> = &[(
+    &["ASSET_TYPE", "FORM_TYPE", "LINEAGE_NODE_TYPE"],
+    &["LINEAGE_NODE_TYPE", "ASSET_TYPE", "FORM_TYPE"],
+)];
 
 /// `modelled` as a refusal reports it: the whole-value form of the modelled find
 /// expression (see the module docs).
@@ -212,14 +246,45 @@ pub fn pattern_violation_message(
     envelope(&[pattern_violation(member, modelled_pattern, shown_value)]).unwrap_or_default()
 }
 
+/// Whether the clause the framework states for `violation` INLINES the value it refused —
+/// which is what RULE 4 drops.
+fn states_the_rejected_value(violation: &Violation) -> bool {
+    !violation.sensitive && violation.value.is_some()
+}
+
+/// One clause about a constraint other than a pattern, as this service states it: the
+/// requirement and the member alone (RULES 3 and 4), with an enum's value set in the order
+/// this service lists it (RULE 5).
+///
+/// No value is left to show, which is also what marks the violation sensitive, so the
+/// framework's clause names the member alone rather than reporting the value as `null`.
+fn member_alone(violation: &Violation) -> Violation {
+    let stated = in_stated_enum_order(violation, STATED_VALUE_SETS);
+    Violation {
+        path: stated.path,
+        kind: stated.kind,
+        value: None,
+        sensitive: true,
+    }
+}
+
 /// Whether `violation` is one of the clauses the rules above word, so a refusal carrying it
 /// is restated here rather than left as the framework states it: a reported `@pattern`
-/// (RULES 1 and 2) or an absent member whose clause still states a value (RULE 3).
+/// (RULES 1 and 2), a clause that inlines the value it refused (RULES 3 and 4) or an enum
+/// value set listed in an order this service does not state (RULE 5).
 fn worded_here(violation: &Violation) -> bool {
-    match violation.kind {
+    match &violation.kind {
         ViolationKind::Pattern(_) => true,
+        // An absent member carries no value, and the framework reports that absence as the
+        // `null` token RULE 3 drops.
         ViolationKind::MissingRequiredMember => !violation.sensitive,
-        _ => false,
+        // A set this service lists in an order of its own is restated even when the clause
+        // states no value: the order moved, which is what the result reads back.
+        ViolationKind::EnumValue(_) => {
+            states_the_rejected_value(violation)
+                || in_stated_enum_order(violation, STATED_VALUE_SETS).kind != violation.kind
+        }
+        _ => states_the_rejected_value(violation),
     }
 }
 
@@ -229,8 +294,9 @@ fn worded_here(violation: &Violation) -> bool {
 /// Only the clauses the rules above word are this service's to state, so a refusal carrying
 /// none of them is left entirely alone; one carrying any is restated clause for clause
 /// through the framework's own envelope, with every pattern in whole-value form (RULE 1),
-/// the value of an opaque member withheld (RULE 2) and an absent member named alone
-/// (RULE 3).
+/// the value of an opaque member withheld (RULE 2), an absent member named alone (RULE 3),
+/// every other clause stating no value at all (RULE 4) and an enum's value set in the order
+/// this service lists it (RULE 5).
 #[must_use]
 pub fn reworded(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
@@ -242,16 +308,19 @@ pub fn reworded(refusal: &Refusal) -> Option<Refused> {
     let reported: Vec<Violation> = violations
         .iter()
         .map(|violation| match &violation.kind {
-            ViolationKind::Pattern(modelled) => {
-                pattern_violation(&violation.path, modelled, violation.value.as_deref())
-            }
-            // RULE 3: the member was not carried at all, so the clause names it alone.
-            ViolationKind::MissingRequiredMember => Violation {
-                value: None,
-                sensitive: true,
-                ..violation.clone()
-            },
-            _ => violation.clone(),
+            ViolationKind::Pattern(modelled) => pattern_violation(
+                &violation.path,
+                modelled,
+                // A member the framework marked `@sensitive` keeps its value withheld
+                // whatever its pattern states, so the marking is carried through rather
+                // than re-derived from the pattern alone.
+                violation
+                    .value
+                    .as_deref()
+                    .filter(|_| !violation.sensitive),
+            ),
+            // RULES 3, 4 and 5: every clause but a pattern's names the member alone.
+            _ => member_alone(violation),
         })
         .collect();
     Some(Refused {
@@ -377,12 +446,14 @@ mod tests {
 
     /// RULE: only a refusal carrying a clause the rules above word is this service's to
     /// state — every other refusal keeps the framework's own wording, which is what `None`
-    /// asks for.
+    /// asks for. A clause that already states the member alone, and whose value set is
+    /// already listed as this service lists it, is such a refusal: there is nothing left to
+    /// restate.
     #[test]
     fn a_refusal_this_service_does_not_word_keeps_the_frameworks_wording() {
         for (case, refusal) in [
             (
-                "a length bound",
+                "a length bound of a member whose value is already withheld",
                 Refusal::Invalid(vec![Violation {
                     path: "requestReason".to_string(),
                     kind: ViolationKind::MaxLength(4096),
@@ -395,6 +466,18 @@ mod tests {
                 Refusal::Invalid(vec![Violation {
                     path: "name".to_string(),
                     kind: ViolationKind::MissingRequiredMember,
+                    value: None,
+                    sensitive: true,
+                }]),
+            ),
+            (
+                "an enum value set already listed the way this service lists it",
+                Refusal::Invalid(vec![Violation {
+                    path: "status".to_string(),
+                    kind: ViolationKind::EnumValue(vec![
+                        "ACTIVE".to_string(),
+                        "INACTIVE".to_string(),
+                    ]),
                     value: None,
                     sensitive: true,
                 }]),
@@ -531,16 +614,18 @@ mod tests {
 
     /// RULE 2 over the violations the request boundary itself found: the value of a member
     /// the framework did NOT mark sensitive is withheld all the same when the member holds
-    /// an opaque value, and kept when the pattern states structure of its own — and the rest
-    /// of the clause is untouched either way.
+    /// an opaque value, kept when the pattern states structure of its own, and withheld
+    /// whatever the pattern states when the framework DID mark the member sensitive — and
+    /// the rest of the clause is untouched in every case.
     #[test]
     fn a_boundary_refusal_withholds_an_opaque_values_value() {
-        for (case, path, modelled, rejected, expected) in [
+        for (case, path, modelled, rejected, sensitive, expected) in [
             (
                 "an opaque identifier in a path label",
                 "identifier",
                 r"^[a-zA-Z0-9_-]{1,36}$",
                 "run.with.dots",
+                false,
                 r"1 validation error detected: Value at 'identifier' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_-]{1,36}",
             ),
             (
@@ -548,6 +633,7 @@ mod tests {
                 "notebookIdentifier",
                 r"^[a-zA-Z0-9_-]{1,36}$",
                 "notebook.with.dots",
+                false,
                 r"1 validation error detected: Value at 'notebookIdentifier' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_-]{1,36}",
             ),
             (
@@ -555,6 +641,7 @@ mod tests {
                 "clientToken",
                 r"^[\x21-\x7E]+$",
                 "token with spaces",
+                false,
                 r"1 validation error detected: Value at 'clientToken' failed to satisfy constraint: Member must satisfy regular expression pattern: [\x21-\x7E]+",
             ),
             (
@@ -562,16 +649,185 @@ mod tests {
                 "domainIdentifier",
                 r"^dzd[-_][a-zA-Z0-9_-]{1,36}$",
                 "dzd_bad.scope",
+                false,
                 r"1 validation error detected: Value 'dzd_bad.scope' at 'domainIdentifier' failed to satisfy constraint: Member must satisfy regular expression pattern: dzd[-_][a-zA-Z0-9_-]{1,36}",
+            ),
+            // The same structured pattern on a member the framework marked SENSITIVE: the
+            // marking decides it, so the value stays withheld.
+            (
+                "a sensitive member whose pattern states structure of its own",
+                "typeName",
+                r"^(amazon.datazone.)?(?![0-9_])\w+$|^_\w*[a-zA-Z0-9]\w*$",
+                "0badformtype",
+                true,
+                r"1 validation error detected: Value at 'typeName' failed to satisfy constraint: Member must satisfy regular expression pattern: (amazon.datazone.)?(?![0-9_])\w+$|^_\w*[a-zA-Z0-9]\w*",
             ),
         ] {
             let refusal = Refusal::Invalid(vec![Violation {
                 path: path.to_string(),
                 kind: ViolationKind::Pattern(modelled.to_string()),
                 value: Some(rejected.to_string()),
-                sensitive: false,
+                sensitive,
             }]);
             let chosen = reworded(&refusal).expect("a refusal reporting a pattern is reworded");
+            assert_eq!(
+                chosen.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                chosen.message
+            );
+        }
+    }
+
+    /// RULE 4: a clause about any constraint but a pattern states the requirement and the
+    /// member alone — the value it refused is not inlined, however the framework rendered
+    /// it.
+    ///
+    /// The rows differ along what the rule generalises over: which constraint was broken,
+    /// which bound of it, what kind of value broke it (a string, a number, a collection
+    /// whose rendering is a count), and where the member sits. SOURCE for each constraint
+    /// named: `smithy_query(query="operation",
+    /// operation="QueryGraph,ListDataSources,SearchTypes,CreateSubscriptionRequest")`.
+    #[test]
+    fn a_constraint_other_than_a_pattern_states_no_value() {
+        for (case, path, kind, rejected, expected) in [
+            (
+                "a list shorter than its modelled minimum (QueryGraph's match)",
+                "match",
+                ViolationKind::MinLength(2),
+                "1 items",
+                "Member must have length greater than or equal to 2",
+            ),
+            (
+                "a list longer than its modelled maximum (SearchTypes' searchIn)",
+                "searchIn",
+                ViolationKind::MaxLength(10),
+                "11 items",
+                "Member must have length less than or equal to 10",
+            ),
+            (
+                "a string past its modelled bound (a pagination token)",
+                "nextToken",
+                ViolationKind::MaxLength(8192),
+                "tokentokentoken",
+                "Member must have length less than or equal to 8192",
+            ),
+            (
+                "a number above its modelled range (ListDataSources' maxResults)",
+                "maxResults",
+                ViolationKind::MaxValue("50".to_string()),
+                "51",
+                "Member must have value less than or equal to 50",
+            ),
+            (
+                "a number below its modelled range (the same member)",
+                "maxResults",
+                ViolationKind::MinValue("1".to_string()),
+                "0",
+                "Member must have value greater than or equal to 1",
+            ),
+            (
+                "a value outside an enum value set (SearchTypes' searchScope)",
+                "searchScope",
+                ViolationKind::EnumValue(vec![
+                    "LINEAGE_NODE_TYPE".to_string(),
+                    "ASSET_TYPE".to_string(),
+                    "FORM_TYPE".to_string(),
+                ]),
+                "TABLE_TYPE",
+                "Member must satisfy enum value set: [LINEAGE_NODE_TYPE, ASSET_TYPE, FORM_TYPE]",
+            ),
+            (
+                "a repeated element of a list that admits none",
+                "glossaryTerms",
+                ViolationKind::UniqueItems,
+                "term1",
+                "Member must have unique values",
+            ),
+            (
+                "a member of a structure nested in the input",
+                "match.1.member.relationPattern.maxPathLength",
+                ViolationKind::MaxValue("5".to_string()),
+                "6",
+                "Member must have value less than or equal to 5",
+            ),
+        ] {
+            let refusal = Refusal::Invalid(vec![Violation {
+                path: path.to_string(),
+                kind,
+                value: Some(rejected.to_string()),
+                sensitive: false,
+            }]);
+            let chosen = reworded(&refusal).expect("a clause stating a value is reworded");
+            let expected = format!(
+                "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+                 {expected}"
+            );
+            assert_eq!(
+                chosen.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                chosen.message
+            );
+            assert!(
+                !chosen.message.contains(rejected),
+                "case {case:?}: the refused value {rejected:?} must be withheld, got {:?}",
+                chosen.message
+            );
+        }
+    }
+
+    /// RULE 5: an enum clause lists its value set in the order this service states it — the
+    /// order declared for that set, and otherwise the order the set was handed in, which is
+    /// the model's own declaration order. Nothing is alphabetised.
+    ///
+    /// The rows differ along what the rule generalises over: a set this service states an
+    /// order for (handed in in each of the orders it can arrive in, since the order is the
+    /// SET's and not one member's) and sets it does not, whose declaration order is neither
+    /// alphabetical nor reverse-alphabetical. SOURCE for every set below:
+    /// `smithy_query(query="shape",
+    /// shape="TypesSearchScope,NotebookStatus,FilterOperator,DataSourceRunStatus")`.
+    #[test]
+    fn an_enum_clause_lists_its_value_set_in_the_order_this_service_states_it() {
+        for (case, handed_in, listed) in [
+            (
+                "TypesSearchScope as the model snapshot declares it",
+                &["ASSET_TYPE", "FORM_TYPE", "LINEAGE_NODE_TYPE"][..],
+                &["LINEAGE_NODE_TYPE", "ASSET_TYPE", "FORM_TYPE"][..],
+            ),
+            (
+                "TypesSearchScope in another order, matched by its values",
+                &["FORM_TYPE", "LINEAGE_NODE_TYPE", "ASSET_TYPE"][..],
+                &["LINEAGE_NODE_TYPE", "ASSET_TYPE", "FORM_TYPE"][..],
+            ),
+            (
+                "NotebookStatus, a set stated in the order declared",
+                &["ACTIVE", "ARCHIVED", "SYNC_IN_PROGRESS", "SYNC_FAILED"][..],
+                &["ACTIVE", "ARCHIVED", "SYNC_IN_PROGRESS", "SYNC_FAILED"][..],
+            ),
+            (
+                "FilterOperator, whose declaration order is its own",
+                &["EQ", "LE", "LT", "GE", "GT", "TEXT_SEARCH"][..],
+                &["EQ", "LE", "LT", "GE", "GT", "TEXT_SEARCH"][..],
+            ),
+            (
+                "DataSourceRunStatus, the same rule on another resource's set",
+                &["REQUESTED", "RUNNING", "FAILED", "PARTIALLY_SUCCEEDED", "SUCCESS"][..],
+                &["REQUESTED", "RUNNING", "FAILED", "PARTIALLY_SUCCEEDED", "SUCCESS"][..],
+            ),
+        ] {
+            let refusal = Refusal::Invalid(vec![Violation {
+                path: "status".to_string(),
+                kind: ViolationKind::EnumValue(
+                    handed_in.iter().map(|value| (*value).to_string()).collect(),
+                ),
+                value: Some("NOT_A_MEMBER".to_string()),
+                sensitive: false,
+            }]);
+            let chosen = reworded(&refusal).expect("a clause stating a value is reworded");
+            let expected = format!(
+                "1 validation error detected: Value at 'status' failed to satisfy constraint: \
+                 Member must satisfy enum value set: [{}]",
+                listed.join(", ")
+            );
             assert_eq!(
                 chosen.message, expected,
                 "case {case:?}: expected {expected:?}, got {:?}",

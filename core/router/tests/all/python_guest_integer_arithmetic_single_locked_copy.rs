@@ -23,10 +23,13 @@
 //! lives in, so moving the pin moves the test with it, and a crate hard-coded here could not make
 //! a check pass on its own.
 //!
-//! Each check is a function over text, driven once over the committed files and once over
-//! synthetic ones, so it is known to REPORT the states it is there to catch rather than only to
-//! pass on the tree as it stands. It reads files only; it resolves nothing, starts no router and
-//! reaches no network.
+//! It reads files only; it resolves nothing, starts no router and reaches no network. The
+//! readers this suite's own checks are built out of are driven over synthetic locks and
+//! manifests — so that they are known to REPORT the states they are there to catch rather
+//! than only to pass on the tree as it stands — beside the crates of
+//! `sql_engine_single_locked_copy`, which exercises the same shared readers once for every
+//! suite that calls them: this crate's one integration-test target links every service
+//! crate, and its compiled code has to stay inside the link budget.
 //!
 //! The lock and manifest readers come from `workspace_lockfile_covers_every_manifest`, which
 //! already pairs these two files, and the shape of the suite follows its sibling
@@ -165,114 +168,6 @@ fn the_lock_carries_one_copy_of_the_guest_integer_arithmetic_at_its_pinned_relea
             "case {name:?}: expected one locked copy of {name:?} at the pinned {pin}, got {} \
              report(s): {reports:#?}",
             reports.len()
-        );
-    }
-}
-
-/// RULE: the same — stated as the reader, over synthetic locks that each break the rule one way,
-/// so the check above is known to fail on a second copy and on the release line ahead rather than
-/// only to pass on the tree as it stands.
-#[test]
-fn a_second_or_unpinned_locked_copy_is_reported() {
-    // (case, the `[[package]]` entries of a synthetic lock, how many reports it owes)
-    let cases = [
-        (
-            "one copy at the pinned release",
-            "[[package]]\nname = \"malachite-bigint\"\nversion = \"0.12.0\"\n",
-            0,
-        ),
-        (
-            "two copies, the second one line ahead",
-            "[[package]]\nname = \"malachite-bigint\"\nversion = \"0.12.0\"\n\
-             [[package]]\nname = \"malachite-bigint\"\nversion = \"0.15.0\"\n",
-            2,
-        ),
-        (
-            "one copy, one line ahead of the pin",
-            "[[package]]\nname = \"malachite-bigint\"\nversion = \"0.15.0\"\n",
-            1,
-        ),
-        (
-            "one copy, one patch past the pin",
-            "[[package]]\nname = \"malachite-bigint\"\nversion = \"0.12.1\"\n",
-            1,
-        ),
-        (
-            "no copy at all",
-            "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n",
-            1,
-        ),
-    ];
-    for case in cases {
-        let (name, lock, expected) = case;
-        let reports = copy_reports(&locked_packages(lock), PINNED_CRATE, "=0.12.0");
-        assert_eq!(
-            reports.len(),
-            expected,
-            "case {name:?}: expected {expected} report(s), got {reports:#?}"
-        );
-    }
-}
-
-/// RULE: the same, stated as the manifest reader, over synthetic manifests — so the check above is
-/// known to fail on a requirement a resolve may walk forward.
-///
-/// The rows span the declaration forms this workspace's manifests use: an exact pin, a bare caret
-/// requirement, an inline table, a renamed dependency, a declaration deferring to the root table,
-/// and a manifest that declares the crate not at all.
-#[test]
-fn a_requirement_a_resolve_may_walk_forward_is_reported() {
-    // (case, the manifest, the requirement it is read as, how many reports it owes)
-    let cases = [
-        (
-            "an exact pin",
-            "[dependencies]\nmalachite-bigint = \"=0.12.0\"\n",
-            Some("=0.12.0"),
-            0,
-        ),
-        (
-            "an exact pin in an inline table",
-            "[dependencies]\nmalachite-bigint = { version = \"=0.12.0\" }\n",
-            Some("=0.12.0"),
-            0,
-        ),
-        (
-            "a bare caret requirement",
-            "[dependencies]\nmalachite-bigint = \"0.12\"\n",
-            Some("0.12"),
-            1,
-        ),
-        (
-            "the crate under another key",
-            "[dependencies]\nbigint = { version = \"0.12\", package = \"malachite-bigint\" }\n",
-            Some("0.12"),
-            1,
-        ),
-        (
-            "a declaration deferring to the root table",
-            "[dependencies]\nmalachite-bigint = { workspace = true }\n",
-            None,
-            1,
-        ),
-        (
-            "a manifest that declares something else",
-            "[dependencies]\nnix = \"0.31\"\n",
-            None,
-            1,
-        ),
-    ];
-    for case in cases {
-        let (name, manifest, expected_req, expected) = case;
-        let (req, reports) = pin_reports(name, manifest);
-        assert_eq!(
-            req.as_deref(),
-            expected_req,
-            "case {name:?}: expected the requirement {expected_req:?}, got {req:?}"
-        );
-        assert_eq!(
-            reports.len(),
-            expected,
-            "case {name:?}: expected {expected} report(s), got {reports:#?}"
         );
     }
 }
