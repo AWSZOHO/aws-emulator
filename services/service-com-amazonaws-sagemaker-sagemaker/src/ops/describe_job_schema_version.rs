@@ -147,13 +147,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = (ctx, &self.engine);
 
         // "The version of the schema to retrieve. If not specified, the latest version is
-        // returned." This service publishes one version, so that is the latest; a request
-        // naming any other version names a schema the service does not hold, which is the
-        // modelled `ResourceNotFound`.
+        // returned." The latest is the first of the versions this service publishes
+        // (`crate::state::job_config_schema`, the catalogue `ListJobSchemaVersions` walks);
+        // a request naming a version that catalogue does not hold names a schema the
+        // service does not hold, which is the modelled `ResourceNotFound`.
         let requested = input
             .job_config_schema_version
             .unwrap_or_else(|| crate::state::JOB_CONFIG_SCHEMA_VERSION.to_string());
-        if requested != crate::state::JOB_CONFIG_SCHEMA_VERSION {
+        if !crate::state::job_config_schema::is_published(&requested) {
             return Err(DescribeJobSchemaVersionErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(crate::state::could_not_find(
                     crate::state::JOB_CONFIG_SCHEMA_KIND_LABEL,
