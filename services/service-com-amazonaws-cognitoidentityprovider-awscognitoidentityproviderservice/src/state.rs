@@ -417,6 +417,55 @@ pub fn exclusive_auth_flow_violation(flows: &[String]) -> Option<&'static str> {
     (names_exclusive_flow && names_another_flow).then_some(EXCLUSIVE_AUTH_FLOW_MESSAGE)
 }
 
+/// The LEGACY `ExplicitAuthFlows` values, the ones that name a sign-in without the
+/// prefix the current values carry: "in some environments, you will see the values
+/// `ADMIN_NO_SRP_AUTH`, `CUSTOM_AUTH_FLOW_ONLY`, or `USER_PASSWORD_AUTH`"
+/// (`CreateUserPoolClient.ExplicitAuthFlows` in this service's model, which is also
+/// the order [`EXPLICIT_AUTH_FLOWS_DECLARED_ORDER`] declares them in).
+pub const LEGACY_AUTH_FLOWS: [&str; 3] =
+    ["ADMIN_NO_SRP_AUTH", "CUSTOM_AUTH_FLOW_ONLY", "USER_PASSWORD_AUTH"];
+
+/// The prefix every CURRENT `ExplicitAuthFlows` value carries, which is what tells one
+/// of them apart from a legacy value ("values that begin with `ALLOW_`", that same
+/// member).
+pub const CURRENT_AUTH_FLOW_PREFIX: &str = "ALLOW_";
+
+/// The message an app-client configuration owes when its `ExplicitAuthFlows` name a
+/// legacy value beside a current one: the sentence this service answers for that
+/// configuration, whose fixed text names the PREFIX the current values carry and the
+/// legacy names it cannot be used with, and which carries no value from the request.
+///
+/// Read from the refusal the service really answers (in the behavioral corpus
+/// `simparity-behavioral-aws-v1`, check `cloudformation__cognito-idp.\
+/// cfn-user-pool-client-mixed-legacy-and-allow-auth-flows-update-rejected-rollback`, whose
+/// failed resource quotes it), which is the same rule
+/// `CreateUserPoolClient.ExplicitAuthFlows` states in this service's model.
+pub const MIXED_AUTH_FLOW_MESSAGE: &str =
+    "Auth flow name with prefix 'ALLOW' cannot be used with legacy auth flow names.";
+
+/// [`MIXED_AUTH_FLOW_MESSAGE`] when `flows` name a LEGACY sign-in value
+/// ([`LEGACY_AUTH_FLOWS`]) beside a current one, and `None` for every set this service
+/// accepts.
+///
+/// "You can't assign these legacy `ExplicitAuthFlows` values to user pool clients at the
+/// same time as values that begin with `ALLOW_`, like `ALLOW_USER_SRP_AUTH`"
+/// (`CreateUserPoolClient.ExplicitAuthFlows` in this service's model). A legacy value
+/// names the same sign-in its prefixed replacement does — `ADMIN_NO_SRP_AUTH` is what
+/// `ALLOW_ADMIN_USER_PASSWORD_AUTH` "replaces" ([`ADMIN_PASSWORD_AUTH_FLOWS`]) — so a set
+/// that names both vocabularies describes an app client that cannot exist, while a set
+/// written wholly in either one is a configuration an app client holds. Both the create
+/// and the update path ask this one function, so the two cannot disagree about what an app
+/// client may hold.
+pub fn mixed_auth_flow_violation(flows: &[String]) -> Option<&'static str> {
+    let names_legacy_flow = flows
+        .iter()
+        .any(|flow| LEGACY_AUTH_FLOWS.contains(&flow.as_str()));
+    let names_current_flow = flows
+        .iter()
+        .any(|flow| flow.starts_with(CURRENT_AUTH_FLOW_PREFIX));
+    (names_legacy_flow && names_current_flow).then_some(MIXED_AUTH_FLOW_MESSAGE)
+}
+
 /// Whether `rotation` configures an app client that ROTATES its refresh tokens.
 ///
 /// `RefreshTokenRotationType.Feature` is "the state of refresh token rotation for

@@ -2838,6 +2838,18 @@ pub const COGNITO_USER_POOL_IDENTITY_PROVIDER: &str = "AWS::Cognito::UserPoolIde
 /// it is stated in.
 pub const COGNITO_USER_POOL_RESOURCE_SERVER: &str = "AWS::Cognito::UserPoolResourceServer";
 
+/// The type of a USER of a user pool: the account a stack seeds the pool with. Its identity is
+/// the `Username` its declaration states — the value every cognito-idp call on one addresses
+/// it by beside its pool ("Ref returns the user name") — which is what
+/// [`declared_name_property`] names the property it is stated in.
+///
+/// It deliberately carries NO [`return_values`] arm, so the default applies and the physical
+/// resource id is that name; the type publishes no `Fn::GetAtt` attribute at all, every
+/// member of the account being the user's own rather than a value a template reads back. This
+/// is a type [`crate::state::provisioning::cognito_user_pool`] creates in Amazon Cognito user
+/// pools itself, through that service's `AdminCreateUser`.
+pub const COGNITO_USER_POOL_USER: &str = "AWS::Cognito::UserPoolUser";
+
 /// Amazon Cognito user pools' ARN namespace and endpoint prefix, which its own model
 /// carries as `awsService.arnNamespace` and `endpointPrefix` (`cognito-idp`) — the service
 /// segment of a pool's ARN and the host its pool endpoints are served under.

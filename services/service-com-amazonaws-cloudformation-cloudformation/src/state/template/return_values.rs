@@ -3141,6 +3141,17 @@ pub fn name_scope_properties(resource_type: &str) -> &'static [&'static str] {
         MEDIAPACKAGEV2_ORIGIN_ENDPOINT => {
             crate::state::provisioner::mediapackagev2_resources::CHANNEL_ADDRESS
         }
+        // The three children of an Amazon Cognito USER POOL this emulator creates: a group's
+        // `GroupName`, a resource server's `Identifier` and a user's `Username` each identify
+        // the resource WITHIN one pool — every cognito-idp call on one takes the `UserPoolId`
+        // beside it (`smithy_query(query="operation",operation="CreateGroup,\
+        // CreateResourceServer,AdminCreateUser")`), and that pair is what the type's schema
+        // declares as its primary identifier ([`crate::state::primary_identifier`]) — so two
+        // pools of one stack each holding a group of one name hold two groups, and Amazon
+        // Cognito creates both.
+        COGNITO_USER_POOL_GROUP | COGNITO_USER_POOL_RESOURCE_SERVER | COGNITO_USER_POOL_USER => {
+            &["UserPoolId"]
+        }
         _ => &[],
     }
 }

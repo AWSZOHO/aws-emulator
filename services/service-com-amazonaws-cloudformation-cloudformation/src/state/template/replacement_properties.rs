@@ -1420,6 +1420,24 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         COGNITO_USER_POOL => &["AliasAttributes", "UsernameAttributes", "UsernameConfiguration"],
         COGNITO_USER_POOL_CLIENT => &["GenerateSecret"],
         COGNITO_USER_POOL_IDENTITY_PROVIDER => &["ProviderType"],
+        // A USER of a pool keeps EVERY property but its own name: Amazon Cognito publishes no
+        // call that takes the members `AdminCreateUser` does — the attributes the account is
+        // created with, the data validated against them, the mediums the invitation is
+        // delivered over, whether that invitation is sent at all, the alias it may take over
+        // and the metadata handed to the pool's Lambda triggers are the create's own and of no
+        // update's — so a declaration restating one asks for a user this stack can only make
+        // by creating it. (Its `Username` is in that position through
+        // [`name_is_create_only`], and the POOL it belongs to is the other half of its
+        // identity, which no call moves it between.)
+        COGNITO_USER_POOL_USER => &[
+            "ClientMetadata",
+            "DesiredDeliveryMediums",
+            "ForceAliasCreation",
+            "MessageAction",
+            "UserAttributes",
+            "UserPoolId",
+            "ValidationData",
+        ],
         // A rotation schedule IS the rotation configured on the secret its `SecretId` names:
         // `RotateSecret` takes that secret's id and there is no call that moves a rotation to
         // another secret, so a declaration naming another secret asks for a different

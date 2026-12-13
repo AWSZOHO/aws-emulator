@@ -19,13 +19,15 @@
 //!
 //! 1. the parts of a COMPOSITE primary identifier, for a type whose resource IS a binding
 //!    between others ([`super::template::composite_identity_properties`]);
-//! 2. the published return value that carries the resource's IDENTITY, for a type whose
+//! 2. the parent and the name, for a type whose resource lives INSIDE a parent and whose name
+//!    identifies it only there ([`parented_identity`]);
+//! 3. the published return value that carries the resource's IDENTITY, for a type whose
 //!    `Ref` returns something other than the resource's name ([`identifying_return_value`]);
-//! 3. otherwise the property the type takes its NAME from
+//! 4. otherwise the property the type takes its NAME from
 //!    ([`super::template::name_property_candidates`]), because a physical id that IS the
 //!    resource's name is the value of that property.
 //!
-//! Step 3 always answers, so every resource type has a primary identifier to report: a type
+//! Step 4 always answers, so every resource type has a primary identifier to report: a type
 //! whose name property is a convention of the type's own name is identified by that
 //! property, which is how the majority of CloudFormation types are identified.
 
@@ -44,7 +46,8 @@ pub fn properties(resource_type: &str) -> Vec<String> {
 
 /// The properties this emulator RECORDS as a type's identity, which is what the resource
 /// provider schema the registry serves declares as its `primaryIdentifier`: the parts of a
-/// COMPOSITE identifier ([`super::template::composite_identity_properties`]), or the published
+/// COMPOSITE identifier ([`super::template::composite_identity_properties`]), the parent and
+/// the name of a resource that lives inside one ([`parented_identity`]), or the published
 /// return value that carries the resource's identity ([`identifying_return_value`]); the EMPTY
 /// list for a type whose identity is its own NAME, which is a convention rather than a record.
 ///
@@ -57,9 +60,42 @@ pub(crate) fn recorded_identity(resource_type: &str) -> Vec<String> {
     if !composite.is_empty() {
         return composite.iter().map(|part| (*part).to_string()).collect();
     }
+    if let Some(parented) = parented_identity(resource_type) {
+        return parented.iter().map(|part| (*part).to_string()).collect();
+    }
     identifying_return_value(resource_type)
         .map(|published| vec![published.to_string()])
         .unwrap_or_default()
+}
+
+/// The properties a client names one resource of `resource_type` by, for a type whose
+/// resource lives INSIDE a parent and whose own `Ref` returns its name alone: the parent and
+/// that name, which is what the type's schema declares as its `primaryIdentifier`; `None` for
+/// every type a single value identifies.
+///
+/// Such a resource's name is unique only within its parent ([`super::template::name_scope_properties`]
+/// is the same reading, for the collision question), so the name on its own names no resource
+/// of the type: every call of the owning service that addresses one takes the parent beside
+/// it, and so does a client naming an existing one.
+///
+/// The three children of an Amazon Cognito USER POOL this emulator provisions are rows: a
+/// group, a resource server and a user each belong to one pool, which every cognito-idp call
+/// on one takes beside the group's `GroupName`, the resource server's `Identifier` or the
+/// user's `Username` (`smithy_query(query="operation",operation="CreateGroup,\
+/// CreateResourceServer,AdminCreateUser")` — each takes the `UserPoolId` as a required member
+/// beside the resource's own name). Their `Ref` still returns that name alone, which is why
+/// they are not [`super::template::composite_identity_properties`] rows.
+fn parented_identity(resource_type: &str) -> Option<&'static [&'static str]> {
+    use super::template::{
+        COGNITO_USER_POOL_GROUP, COGNITO_USER_POOL_RESOURCE_SERVER, COGNITO_USER_POOL_USER,
+    };
+
+    match resource_type {
+        COGNITO_USER_POOL_GROUP => Some(&["UserPoolId", "GroupName"]),
+        COGNITO_USER_POOL_RESOURCE_SERVER => Some(&["UserPoolId", "Identifier"]),
+        COGNITO_USER_POOL_USER => Some(&["UserPoolId", "Username"]),
+        _ => None,
+    }
 }
 
 /// The published return value a resource of `resource_type` is identified BY, for a type

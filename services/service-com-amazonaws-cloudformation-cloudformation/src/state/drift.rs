@@ -101,12 +101,22 @@ const NOT_IMPLEMENTED: &str = "NotImplemented";
 /// published support, while the function, its versions, aliases, permissions, layer versions
 /// and event-invoke configurations this emulator also provisions are all inside it — so a
 /// stack's queue-worker wiring is left out of every drift read however completely AWS Lambda
-/// reports the mapping back (recorded). A type of this emulator that no provisioner owns, or
+/// reports the mapping back (recorded). An Amazon Cognito USER POOL and a user-pool USER are
+/// two more: a drift read of a stack whose resource server and user a client has deleted out
+/// of band reports the deleted RESOURCE SERVER of that same stack and no entry at all for the
+/// user or for the pool that holds both (in the behavioral corpus
+/// `simparity-behavioral-aws-v1`, check `cloudformation__cognito-idp.\
+/// cfn-cognito-resource-server-and-user-stay-create-complete-after-out-of-band-delete`, where
+/// the detection covered the whole stack), so those two are outside that published support
+/// while the resource server is inside it. A type
+/// of this emulator that no provisioner owns, or
 /// whose owning service does not serve the read, is already NOT_CHECKED without being named
 /// here — nothing was read for it either way.
 const DRIFT_DETECTION_UNSUPPORTED_TYPES: &[&str] = &[
     super::template::BEDROCK_KNOWLEDGE_BASE,
     super::provisioning::lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING,
+    super::template::COGNITO_USER_POOL,
+    super::template::COGNITO_USER_POOL_USER,
 ];
 
 /// Whether drift detection is supported for `resource_type`

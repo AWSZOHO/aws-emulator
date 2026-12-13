@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! `AWS::Cognito::UserPool`, `AWS::Cognito::UserPoolClient`,
-//! `AWS::Cognito::UserPoolDomain`, `AWS::Cognito::UserPoolIdentityProvider` and
-//! `AWS::Cognito::UserPoolResourceServer`: the user pool a stack declares, the app client
-//! that signs in against it, the domain its managed login and OAuth2 endpoints are served
-//! on, the third-party identity provider it federates with and the resource server whose
-//! scopes that client is permitted, created in Amazon Cognito user pools itself.
+//! `AWS::Cognito::UserPoolDomain`, `AWS::Cognito::UserPoolIdentityProvider`,
+//! `AWS::Cognito::UserPoolResourceServer` and `AWS::Cognito::UserPoolUser`: the user pool a
+//! stack declares, the app client that signs in against it, the domain its managed login and
+//! OAuth2 endpoints are served on, the third-party identity provider it federates with, the
+//! resource server whose scopes that client is permitted and the users the stack seeds the
+//! pool with, created in Amazon Cognito user pools itself.
 //!
-//! This is the per-type half of provisioning for five resource types, the half
+//! This is the per-type half of provisioning for six resource types, the half
 //! [`super::super::provisioner`] holds for every other type this emulator creates; it lives
 //! in its own module beside [`super::cognito_identity_pool`] for the reason that module
 //! records — that file is far past the length a change to this repository may touch — and is
@@ -27,9 +28,11 @@
 //! answered). The pool's NAME and the client's NAME stay CloudFormation's own: that is what
 //! each create is made under.
 //!
-//! A DOMAIN, an IDENTITY PROVIDER and a RESOURCE SERVER are the other case: a domain string
-//! resolves to one pool, a pool holds at most one provider per `ProviderName` and at most one
-//! resource server per `Identifier`, which is what each declaration states and what "Ref
+//! A DOMAIN, an IDENTITY PROVIDER, a RESOURCE SERVER and a USER are the other case: a domain
+//! string
+//! resolves to one pool, a pool holds at most one provider per `ProviderName`, at most one
+//! resource server per `Identifier` and at most one user per `Username`, which is what each
+//! declaration states and what "Ref
 //! returns" for it, so the physical id is that value
 //! ([`super::super::template::declared_name_property`] names the property it is stated in)
 //! and nothing is adopted from the create.
@@ -80,7 +83,7 @@ use crate::state::StoredResource;
 /// beside the return values each of them publishes.
 use crate::state::template::{
     COGNITO_USER_POOL, COGNITO_USER_POOL_CLIENT, COGNITO_USER_POOL_DOMAIN,
-    COGNITO_USER_POOL_IDENTITY_PROVIDER, COGNITO_USER_POOL_RESOURCE_SERVER,
+    COGNITO_USER_POOL_IDENTITY_PROVIDER, COGNITO_USER_POOL_RESOURCE_SERVER, COGNITO_USER_POOL_USER,
 };
 
 /// Amazon Cognito user pools' signing name, which is what routes the in-process call to its
@@ -95,6 +98,12 @@ const COGNITO_IDP_TARGET_PREFIX: &str = "AWSCognitoIdentityProviderService";
 /// not hold (`ResourceNotFoundException`, the modelled 404 of its reads, writes and deletes),
 /// which is what says a delete has nothing left to remove.
 const NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// The error code that same service answers for a USER it does not hold
+/// (`UserNotFoundException`, the second modelled 404 of every call that addresses one:
+/// `smithy_query(query="operation",operation="AdminGetUser,AdminDeleteUser")`), which says
+/// the same about a user as [`NOT_FOUND`] says about the pool it would be in.
+const USER_NOT_FOUND: &str = "UserNotFoundException";
 
 /// The code a refusal of this module's own carries for a declaration it cannot act on: the
 /// same one the catalogue's arms use for a property this emulator does not apply.
@@ -120,6 +129,8 @@ pub(in crate::state) enum Kind {
     IdentityProvider,
     /// `AWS::Cognito::UserPoolResourceServer`.
     ResourceServer,
+    /// `AWS::Cognito::UserPoolUser`.
+    User,
 }
 
 /// The kind `resource_type` names, or `None` for a type this module does not own.
@@ -130,6 +141,7 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         COGNITO_USER_POOL_DOMAIN => Some(Kind::Domain),
         COGNITO_USER_POOL_IDENTITY_PROVIDER => Some(Kind::IdentityProvider),
         COGNITO_USER_POOL_RESOURCE_SERVER => Some(Kind::ResourceServer),
+        COGNITO_USER_POOL_USER => Some(Kind::User),
         _ => None,
     }
 }
@@ -335,6 +347,31 @@ const IDENTITY_PROVIDER_UPDATE_MEMBERS: &[&str] = &[
 /// the same name.
 const RESOURCE_SERVER_MEMBERS: &[&str] = &["Identifier", "Name", "Scopes", "UserPoolId"];
 
+/// The properties of `AWS::Cognito::UserPoolUser`, every one of them a member of
+/// `AdminCreateUser` under the same name — including the pool the user belongs to and the
+/// user's own name.
+///
+/// Source: `AdminCreateUser`'s member list
+/// (`smithy_query(query="operation",operation="AdminCreateUser")`), less the
+/// `TemporaryPassword` that call also takes and this type publishes no property for: the
+/// password a template states would be a secret in the stack's own template body, so the type
+/// states none and the invitation the create sends carries the password Amazon Cognito
+/// generated.
+const USER_MEMBERS: &[&str] = &[
+    "ClientMetadata",
+    "DesiredDeliveryMediums",
+    "ForceAliasCreation",
+    "MessageAction",
+    "UserAttributes",
+    "UserPoolId",
+    "Username",
+    "ValidationData",
+];
+
+/// The member every call on a user addresses it by, and the property a user's declaration
+/// states its own name in.
+const USERNAME: &str = "Username";
+
 /// The properties of `AWS::Cognito::UserPoolDomain`, every one of them a member of
 /// `CreateUserPoolDomain` — and of `UpdateUserPoolDomain`, which takes the same set — under
 /// the same name
@@ -385,6 +422,9 @@ pub(super) async fn create(
         Kind::Domain => create_domain(ctx, region, resource).await,
         Kind::IdentityProvider => create_identity_provider(ctx, region, resource).await,
         Kind::ResourceServer => create_resource_server(ctx, region, resource).await,
+        // A USER is not taggable either: every tagging call of the owning service addresses
+        // a pool, so there is no call that could carry a tag to one.
+        Kind::User => create_user(ctx, region, resource).await,
     }
 }
 
@@ -565,6 +605,35 @@ fn resource_server_request(
     Ok(Value::Object(request))
 }
 
+/// Create the user an `AWS::Cognito::UserPoolUser` declares, in the pool its declaration
+/// names — so a client that deployed the stack and then calls `cognito-idp AdminGetUser` with
+/// the pool it declared and the name the stack publishes reads the account back rather than a
+/// `UserNotFoundException`, and the user can be added to the pool's groups and sign in.
+///
+/// The type's properties ARE `AdminCreateUser`'s own members ([`USER_MEMBERS`]), so they are
+/// passed through with the one member CloudFormation decides — the user's NAME, which is this
+/// resource's physical id — set to it, and nothing is adopted from the answer: the account's
+/// identity is the `Username` it was created under, which every call on it takes beside its
+/// pool, and the type publishes no attribute of its own.
+async fn create_user(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    refuse_unapplied_properties(&resource.properties, resource, Kind::User)?;
+    let mut request = declared_members(&resource.properties, USER_MEMBERS);
+    request.insert(
+        USER_POOL_ID.to_string(),
+        Value::String(declared_pool(resource)?),
+    );
+    request.insert(
+        USERNAME.to_string(),
+        Value::String(resource.physical_resource_id.clone()),
+    );
+    call_cognito_idp(ctx, region, "AdminCreateUser", &Value::Object(request)).await?;
+    Ok(Created::attributes(BTreeMap::new()))
+}
+
 /// Create the domain an `AWS::Cognito::UserPoolDomain` declares, in the pool its declaration
 /// names — so the managed login pages, the OAuth2 endpoints and the OpenID Connect discovery
 /// document of that pool are really served, and `DescribeUserPoolDomain` resolves the domain
@@ -663,8 +732,11 @@ async fn domain_attributes(
 ///
 /// Nothing is asked, and nothing waits: a pool EXISTS from the moment `CreateUserPool`
 /// answers — `DescribeUserPool` resolves it and `AdminCreateUser` puts users in it — and so do
-/// an app client, an identity provider and a resource server. None of those creates reports a
-/// non-terminal state for the resource to settle out of.
+/// an app client, an identity provider, a resource server and a user. None of those creates
+/// reports a non-terminal state for the resource to settle out of. (A user `AdminCreateUser`
+/// made is reported in `FORCE_CHANGE_PASSWORD`, which is the account's own sign-in state
+/// rather than a provisioning status: `AdminGetUser` resolves the account from the moment the
+/// create answers, and no later call of that service moves it on its own.)
 pub(super) fn ready() -> super::Readiness {
     super::Readiness::Ready
 }
@@ -796,6 +868,11 @@ pub(super) async fn update(
             call_cognito_idp(ctx, region, "UpdateResourceServer", &request).await?;
             Ok(Some(Created::attributes(BTreeMap::new())))
         }
+        // Amazon Cognito publishes no call that takes the members a user is created with, so
+        // a changed declaration of one is a change nothing can apply: the deployment reports
+        // it as not applied, and every property of the type is in the position
+        // [`create_only_properties`] already reported above.
+        Kind::User => Ok(None),
     }
 }
 
@@ -847,10 +924,20 @@ pub(super) async fn delete(
                 RESOURCE_SERVER_IDENTIFIER: resource.physical_resource_id.clone(),
             }),
         ),
+        Kind::User => (
+            "AdminDeleteUser",
+            serde_json::json!({
+                USER_POOL_ID: declared_pool(resource)?,
+                USERNAME: resource.physical_resource_id.clone(),
+            }),
+        ),
     };
     match call_cognito_idp(ctx, region, operation, &request).await {
         Ok(_) => Ok(()),
-        Err(refusal) if refusal.code == NOT_FOUND => Ok(()),
+        // A USER the owning service no longer holds is its `UserNotFoundException`, the
+        // modelled 404 of every call that addresses one — the same answer `NOT_FOUND` is for
+        // the resources above, and judged the same way: on the CODE and never on a message.
+        Err(refusal) if refusal.code == NOT_FOUND || refusal.code == USER_NOT_FOUND => Ok(()),
         Err(refusal) => Err(refusal),
     }
 }
@@ -860,8 +947,10 @@ pub(super) async fn delete(
 /// Each read answers the resource's own structure, whose members carry the very names the
 /// type declares its properties with — except the pool's name and its attribute schema, which
 /// `UserPoolType` reports as `Name` and `SchemaAttributes` ([`REPORTED_POOL_MEMBERS`]) — so
-/// the answer maps onto the property vocabulary one for one. A resource the owning service no
-/// longer holds was deleted ([`NOT_FOUND`]).
+/// the answer maps onto the property vocabulary one for one. A USER is the one read whose
+/// answer is the resource itself rather than a member holding it (`AdminGetUser` answers the
+/// account's own members at the top level), which is what `held` being `None` says. A resource
+/// the owning service no longer holds was deleted ([`NOT_FOUND`], [`USER_NOT_FOUND`]).
 pub(super) async fn actual_configuration(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -873,7 +962,7 @@ pub(super) async fn actual_configuration(
             "DescribeUserPool",
             serde_json::json!({USER_POOL_ID: resource.physical_resource_id.clone()}),
             REPORTED_POOL_MEMBERS,
-            "UserPool",
+            Some("UserPool"),
         ),
         Kind::Client => (
             "DescribeUserPoolClient",
@@ -882,13 +971,13 @@ pub(super) async fn actual_configuration(
                 CLIENT_ID_MEMBER: resource.physical_resource_id.clone(),
             }),
             REPORTED_CLIENT_MEMBERS,
-            "UserPoolClient",
+            Some("UserPoolClient"),
         ),
         Kind::Domain => (
             "DescribeUserPoolDomain",
             serde_json::json!({DOMAIN: resource.physical_resource_id.clone()}),
             REPORTED_DOMAIN_MEMBERS,
-            DOMAIN_DESCRIPTION,
+            Some(DOMAIN_DESCRIPTION),
         ),
         Kind::IdentityProvider => (
             "DescribeIdentityProvider",
@@ -897,7 +986,7 @@ pub(super) async fn actual_configuration(
                 PROVIDER_NAME: resource.physical_resource_id.clone(),
             }),
             REPORTED_PROVIDER_MEMBERS,
-            "IdentityProvider",
+            Some("IdentityProvider"),
         ),
         Kind::ResourceServer => (
             "DescribeResourceServer",
@@ -906,13 +995,26 @@ pub(super) async fn actual_configuration(
                 RESOURCE_SERVER_IDENTIFIER: resource.physical_resource_id.clone(),
             }),
             REPORTED_RESOURCE_SERVER_MEMBERS,
-            "ResourceServer",
+            Some("ResourceServer"),
+        ),
+        Kind::User => (
+            "AdminGetUser",
+            serde_json::json!({
+                USER_POOL_ID: declared_pool(resource)?,
+                USERNAME: resource.physical_resource_id.clone(),
+            }),
+            REPORTED_USER_MEMBERS,
+            None,
         ),
     };
     match call_cognito_idp(ctx, region, operation, &request).await {
         Ok(answer) => {
-            let Some(detail) = answer.get(held) else {
-                return Ok(None);
+            let detail = match held {
+                Some(member) => match answer.get(member) {
+                    Some(detail) => detail.clone(),
+                    None => return Ok(None),
+                },
+                None => answer,
             };
             // A read of a DOMAIN the owning service no longer holds is not a refusal: that
             // operation "reports the absence by answering a 200 carrying an empty
@@ -922,7 +1024,7 @@ pub(super) async fn actual_configuration(
                 .get(DOMAIN)
                 .and_then(Value::as_str)
                 .is_none_or(str::is_empty)
-                && held == DOMAIN_DESCRIPTION
+                && held == Some(DOMAIN_DESCRIPTION)
             {
                 return Ok(None);
             }
@@ -934,7 +1036,7 @@ pub(super) async fn actual_configuration(
             }
             Ok(Some(Value::Object(configuration)))
         }
-        Err(refusal) if refusal.code == NOT_FOUND => Ok(None),
+        Err(refusal) if refusal.code == NOT_FOUND || refusal.code == USER_NOT_FOUND => Ok(None),
         Err(refusal) => Err(refusal),
     }
 }
@@ -1027,6 +1129,16 @@ const REPORTED_RESOURCE_SERVER_MEMBERS: &[(&str, &str)] = &[
     ("Scopes", "Scopes"),
     ("UserPoolId", "UserPoolId"),
 ];
+
+/// The members `AdminGetUser` reports a user's declared configuration under, each spelled
+/// identically to the property it is the value of.
+///
+/// Two of the type's properties, since `AdminGetUser` answers no others: the account's own
+/// name and the attributes it carries. The rest of the declaration is about the invitation
+/// `AdminCreateUser` sends and the data it validates, which that read reports nothing of —
+/// and the pool is no member of the answer either, the read being addressed by it.
+const REPORTED_USER_MEMBERS: &[(&str, &str)] =
+    &[("Username", "Username"), ("UserAttributes", "UserAttributes")];
 
 /// Apply the MFA configuration a pool's declaration states, with the one call that states it.
 ///
@@ -1159,6 +1271,11 @@ fn create_only_properties(kind: Kind) -> &'static [&'static str] {
         Kind::Domain => &["UserPoolId"],
         Kind::IdentityProvider => &["ProviderType", "UserPoolId"],
         Kind::ResourceServer => &["UserPoolId"],
+        // A USER takes NO property in place: Amazon Cognito publishes no call that takes the
+        // members `AdminCreateUser` does, so every property of the type is fixed when the
+        // account is created ([`crate::state::template::replacement_properties`] names them
+        // all, which is what replaces such a declaration before it reaches the update).
+        Kind::User => USER_MEMBERS,
     }
 }
 
@@ -1251,14 +1368,14 @@ const STANDARD_ATTRIBUTES: &[&str] = &[
     "zoneinfo",
 ];
 
-/// The pool a client's, a provider's or a resource server's declaration names — the other
-/// half of the resource's identity.
+/// The pool a client's, a provider's, a resource server's or a user's declaration names — the
+/// other half of the resource's identity.
 ///
 /// Read off the RECORD, which states the pool the resource was created in: an update is
 /// addressed to the resource that exists, and a declaration naming another pool is a change
 /// [`create_only_change`] has already reported as not applied.
 ///
-/// `UserPoolId` is a required property of all three types, so a declaration carrying none
+/// `UserPoolId` is a required property of all four types, so a declaration carrying none
 /// describes no resource that could be created: it is refused here, naming that property,
 /// rather than sent as a request the owning service would reject.
 fn declared_pool(resource: &StoredResource) -> Result<String, Refusal> {
@@ -1404,6 +1521,7 @@ fn applied_properties(kind: Kind) -> Vec<&'static str> {
         Kind::Domain => DOMAIN_MEMBERS.to_vec(),
         Kind::IdentityProvider => IDENTITY_PROVIDER_MEMBERS.to_vec(),
         Kind::ResourceServer => RESOURCE_SERVER_MEMBERS.to_vec(),
+        Kind::User => USER_MEMBERS.to_vec(),
     }
 }
 

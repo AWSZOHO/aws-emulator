@@ -36,7 +36,11 @@
 //! to the service that OWNS the type, through the same in-process read drift detection asks
 //! ([`super::provisioning::Owner::actual_configuration`]), so a name is reported taken only
 //! when that service really holds a resource under it; a type with no owning provisioner
-//! here, and a service whose read is not served, report nothing and so fail nothing.
+//! here, and a service whose read is not served, report nothing and so fail nothing. It is
+//! put with the RESOLVED DECLARATION beside the identifier, because that is what addresses
+//! the resource: a resource that lives inside a parent is read back by the parent its
+//! declaration names together with its own identifier, and a read given the identifier alone
+//! could establish nothing about such a name.
 //!
 //! Nor is a name a live stack of the account and Region MANAGES this stage's to fail, where
 //! CloudFormation can report that stack ITSELF: it keeps its own record of which stack holds
@@ -124,10 +128,7 @@ pub fn name_conflict_failure(conflicting: &NamedResource) -> super::StoredValida
     super::StoredValidationFailure {
         name: NAME_CONFLICT_VALIDATION.to_string(),
         status: VALIDATION_FAILED.to_string(),
-        reason: already_exists(
-            &conflicting.resource_type,
-            &conflicting.physical_resource_id,
-        ),
+        reason: already_exists(&conflicting.resource_type, &conflicting.reported_identifier()),
         path: resource_path(&conflicting.logical_id),
     }
 }
@@ -203,6 +204,54 @@ pub struct NamedResource {
     /// the form the owning service identifies the resource by (which for some types is an
     /// ARN built from that name).
     pub physical_resource_id: String,
+    /// The declaration's own RESOLVED property document, as the deployment would send it.
+    ///
+    /// It is what addresses the resource in the service that owns it: a resource that lives
+    /// INSIDE a parent is read back by the parent its declaration names beside its own
+    /// identifier, so the read this stage makes carries the declaration rather than the
+    /// identifier alone ([`taken_names`]).
+    pub properties: Value,
+}
+
+impl NamedResource {
+    /// The identifier an already-exists report NAMES this resource by: every part of the
+    /// identifier a client names one resource of the type by
+    /// ([`super::primary_identifier::recorded_identity`]), joined as CloudFormation joins the
+    /// parts of a composite identifier.
+    ///
+    /// For the majority of types that is the physical resource id itself — one value
+    /// identifies the resource, and the id IS it. A type whose resource is named by SEVERAL
+    /// properties has no single value to report, so the report names the values the
+    /// declaration states for them: a resource that lives inside a parent is reported with
+    /// that parent, which is what says WHICH resource is already there. A declaration that
+    /// states none of a part leaves nothing to join and is reported by its physical id.
+    pub fn reported_identifier(&self) -> String {
+        let parts = super::primary_identifier::recorded_identity(&self.resource_type);
+        if parts.len() < 2 {
+            return self.physical_resource_id.clone();
+        }
+        let stated: Option<Vec<String>> = parts
+            .iter()
+            .map(|part| stated_text(&self.properties, part))
+            .collect();
+        stated.map_or_else(
+            || self.physical_resource_id.clone(),
+            |values| values.join(template::COMPOSITE_IDENTITY_SEPARATOR),
+        )
+    }
+}
+
+/// The text a resolved declaration states `property` as, where it states a non-empty scalar:
+/// a number or a boolean is spelled as the text CloudFormation substitutes for it, and a list
+/// or an object states no identifier at all.
+fn stated_text(properties: &Value, property: &str) -> Option<String> {
+    let stated = match properties.get(property)? {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        _ => return None,
+    };
+    (!stated.is_empty()).then_some(stated)
 }
 
 /// The resources `template` declares whose physical name it STATES, in the order the
@@ -211,9 +260,11 @@ pub struct NamedResource {
 ///
 /// The identifiers are computed by the ONE naming pipeline a deployment uses
 /// ([`template::provision`]), so the resource this check asks about is the resource the
-/// execution would create, down to the id form its owning service uses. `stack` and
-/// `parameters` are that evaluation's scope, since a stated name may be built from a
-/// parameter or a pseudo parameter.
+/// execution would create, down to the id form its owning service uses, and each candidate
+/// carries the RESOLVED declaration that same pipeline computes
+/// ([`template::resolve_properties`]) — which is what a read of the resource is addressed
+/// with. `stack` and `parameters` are that evaluation's scope, since a stated name may be
+/// built from a parameter or a pseudo parameter.
 ///
 /// A declaration that names the resource NOWHERE is not among them — CloudFormation
 /// generates that name, and a generated name carries a unique suffix, so nothing can already
@@ -242,7 +293,19 @@ pub fn named_resources(
     // ONE budget for the whole template, as a deployment evaluates a whole template out of
     // one: the work this check can be asked for is bounded.
     let mut budget = template::Budget::new();
-    template::provision(template, &scope, &mut budget)
+    let mut provisioned = template::provision(template, &scope, &mut budget);
+    // ...and the declarations those resources would be created from, resolved against the
+    // identities just computed, exactly as the deployment resolves them.
+    let by_logical_id: BTreeMap<String, StoredResource> = provisioned
+        .iter()
+        .map(|resource| (resource.logical_id.clone(), resource.clone()))
+        .collect();
+    let resolved = template::Scope {
+        resources: &by_logical_id,
+        ..scope
+    };
+    template::resolve_properties(template, &mut provisioned, &resolved, &mut budget);
+    provisioned
         .into_iter()
         .filter(|provisioned| states_its_name(template, provisioned))
         .filter(|provisioned| the_declaration_fixes_the_identifier(&provisioned.resource_type))
@@ -251,6 +314,7 @@ pub fn named_resources(
             logical_id: provisioned.logical_id,
             resource_type: provisioned.resource_type,
             physical_resource_id: provisioned.physical_resource_id,
+            properties: provisioned.properties,
         })
         .collect()
 }
@@ -460,6 +524,16 @@ const NO_ALREADY_EXISTS_REFUSAL: &[&str] = &[
     template::RESOURCE_GROUPS_GROUP,
     template::SCHEDULER_SCHEDULE_GROUP,
     template::SCHEDULER_SCHEDULE,
+    // An Amazon Cognito RESOURCE SERVER is a row on the same reading: `CreateResourceServer`
+    // models `InternalErrorException`/`InvalidParameterException`/`LimitExceededException`/
+    // `NotAuthorizedException`/`OperationNotEnabledException`/`ResourceNotFoundException`/
+    // `TooManyRequestsException` and no more
+    // (`smithy_query(query="operation",operation="CreateResourceServer")`), so an identifier
+    // a pool already holds a resource server under comes back as a plain invalid parameter
+    // and nothing of CloudFormation's own could name the stack that holds it. (That service's
+    // `CreateGroup` DOES model a group-exists error of its own, so a group name another
+    // stack manages is left to the deployment.)
+    template::COGNITO_USER_POOL_RESOURCE_SERVER,
 ];
 
 /// Those of `candidates` whose identifier the owning service already holds a resource under.
@@ -480,14 +554,18 @@ pub async fn taken_names(
             continue;
         };
         // The read is by the resource's own identifier: what the create would produce for
-        // this declaration is what the owning service would know it by.
+        // this declaration is what the owning service would know it by — together with the
+        // declaration itself, which is what addresses a resource that lives INSIDE a parent
+        // (the pool a group is in, the log group a stream is in): the owning service's read
+        // takes that parent beside the identifier, so a read given the identifier alone could
+        // establish nothing about such a name.
         let existing = StoredResource {
             logical_id: candidate.logical_id.clone(),
             resource_type: candidate.resource_type.clone(),
             physical_resource_id: candidate.physical_resource_id.clone(),
             attributes: BTreeMap::new(),
             metadata: None,
-            properties: Value::Null,
+            properties: candidate.properties.clone(),
             materialised: true,
             deletion_policy: None,
             update_replace_policy: None,
@@ -589,11 +667,13 @@ mod tests {
                 logical_id: "Changed".to_string(),
                 resource_type: "AWS::S3::Bucket".to_string(),
                 physical_resource_id: "kept".to_string(),
+                properties: ::serde_json::json!({"BucketName": "kept"}),
             },
             NamedResource {
                 logical_id: "Named".to_string(),
                 resource_type: "AWS::S3::Bucket".to_string(),
                 physical_resource_id: "already-there".to_string(),
+                properties: ::serde_json::json!({"BucketName": "already-there"}),
             },
             // A topic is identified by its ARN, which is what the create produces from the
             // name the template states — so that is what the check asks Amazon SNS about.
@@ -605,6 +685,7 @@ mod tests {
                     "us-east-1",
                     "events",
                 ),
+                properties: ::serde_json::json!({"TopicName": "events"}),
             },
         ];
         assert_eq!(
@@ -656,6 +737,112 @@ mod tests {
                 failing.map(|resource| resource.logical_id.as_str()),
                 *expected,
                 "case {case:?}: expected {expected:?}, got {failing:?}"
+            );
+        }
+    }
+
+    /// RULE: a failed existence check names the resource by the identifier a client names one
+    /// of its type by — the physical id for a type a single value identifies, and every part
+    /// of the identity joined for a type named by several properties.
+    ///
+    /// The rows span what the rule generalises over: how many parts the type's identity has
+    /// (one, two), which kind of type it is (a top-level resource, each of the three children
+    /// of an Amazon Cognito user pool, a binding whose whole identity IS the pair), and a
+    /// declaration that states none of a part it is named by.
+    #[test]
+    fn a_failed_check_names_the_whole_identifier_of_the_resource() {
+        struct Row {
+            case: &'static str,
+            resource_type: &'static str,
+            physical_resource_id: &'static str,
+            properties: Value,
+            expected: &'static str,
+        }
+        let rows = [
+            Row {
+                case: "a bucket, identified by its name alone",
+                resource_type: "AWS::S3::Bucket",
+                physical_resource_id: "reports",
+                properties: ::serde_json::json!({"BucketName": "reports"}),
+                expected: "reports",
+            },
+            Row {
+                case: "a user-pool group, identified by its pool and its name",
+                resource_type: template::COGNITO_USER_POOL_GROUP,
+                physical_resource_id: "store-admins",
+                properties: ::serde_json::json!({
+                    "UserPoolId": "us-east-1_abc123",
+                    "GroupName": "store-admins",
+                }),
+                expected: "us-east-1_abc123|store-admins",
+            },
+            Row {
+                case: "a resource server, identified by its pool and its identifier",
+                resource_type: template::COGNITO_USER_POOL_RESOURCE_SERVER,
+                physical_resource_id: "https://api.example.com",
+                properties: ::serde_json::json!({
+                    "UserPoolId": "eu-west-1_zz9",
+                    "Identifier": "https://api.example.com",
+                }),
+                expected: "eu-west-1_zz9|https://api.example.com",
+            },
+            Row {
+                case: "a user, identified by its pool and its user name",
+                resource_type: template::COGNITO_USER_POOL_USER,
+                physical_resource_id: "ada",
+                properties: ::serde_json::json!({
+                    "UserPoolId": "us-west-2_seed",
+                    "Username": "ada",
+                }),
+                expected: "us-west-2_seed|ada",
+            },
+            Row {
+                case: "a binding whose physical id already IS the pair",
+                resource_type: "AWS::EKS::AccessEntry",
+                physical_resource_id: "shop|arn:aws:iam::000000000000:role/reader",
+                properties: ::serde_json::json!({
+                    "ClusterName": "shop",
+                    "PrincipalArn": "arn:aws:iam::000000000000:role/reader",
+                }),
+                expected: "shop|arn:aws:iam::000000000000:role/reader",
+            },
+            Row {
+                case: "a group whose declaration states no pool: nothing to join",
+                resource_type: template::COGNITO_USER_POOL_GROUP,
+                physical_resource_id: "poolless",
+                properties: ::serde_json::json!({"GroupName": "poolless"}),
+                expected: "poolless",
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let conflicting = NamedResource {
+                logical_id: "Conflicting".to_string(),
+                resource_type: row.resource_type.to_string(),
+                physical_resource_id: row.physical_resource_id.to_string(),
+                properties: row.properties,
+            };
+            let reported = conflicting.reported_identifier();
+            assert_eq!(
+                reported, row.expected,
+                "case {case:?}: expected the identifier {:?}, got {reported:?}",
+                row.expected
+            );
+            let failure = name_conflict_failure(&conflicting);
+            assert_eq!(
+                failure.reason,
+                already_exists(row.resource_type, row.expected),
+                "case {case:?}: expected the already-exists sentence over {:?}, got {:?}",
+                row.expected,
+                failure.reason
+            );
+            assert_eq!(
+                (failure.name.as_str(), failure.status.as_str()),
+                (NAME_CONFLICT_VALIDATION, VALIDATION_FAILED),
+                "case {case:?}: expected the name-conflict validation to have FAILED, got \
+                 {:?} and {:?}",
+                failure.name,
+                failure.status
             );
         }
     }

@@ -580,6 +580,11 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // inside — every character one is built from is printable and is neither a quotation
         // mark nor a backslash — but may be longer than.
         COGNITO_USER_POOL_RESOURCE_SERVER => rules(256, Characters::AsGenerated),
+        // The same service's `AdminCreateUser.Username`: `UsernameType`,
+        // `@length(min: 1, max: 128)` with pattern `^[\p{L}\p{M}\p{S}\p{N}\p{P}]+$` (that
+        // same model) — the bound a group's name is held to, and a set a generated name is
+        // already inside.
+        COGNITO_USER_POOL_USER => rules(128, Characters::AsGenerated),
         // Elastic Beanstalk `CreateApplication.ApplicationName` (`ApplicationName`),
         // `CreateApplicationVersion.VersionLabel` (`VersionLabel`) and
         // `CreateConfigurationTemplate.TemplateName` (`ConfigurationTemplateName`): each
@@ -1713,6 +1718,12 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // identifier is what every call on one takes and what a custom scope of it is spelled
         // with, so it is the physical id rather than the `Name` the convention would find.
         COGNITO_USER_POOL_RESOURCE_SERVER => Some("Identifier"),
+        // The same service's `AdminCreateUser` takes a `Username` — "the value that you want
+        // to set as the username sign-in attribute", which every call on a user takes beside
+        // its pool and what "Ref returns" for the type — so the type publishes `Username`; the
+        // type's last segment is `UserPoolUser`, so neither `UserPoolUserName` nor `Name`
+        // finds it.
+        COGNITO_USER_POOL_USER => Some("Username"),
         // Amazon EC2's `CreateSecurityGroup` takes a `GroupName`, so the type publishes
         // `GroupName` — the type's last segment is `SecurityGroup`, so neither
         // `SecurityGroupName` nor `Name` finds it. That name is what the group is CREATED

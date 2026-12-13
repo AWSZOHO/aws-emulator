@@ -111,10 +111,11 @@ const PUBLISHED: &[&str] = &[
 /// A group is identified by the pair `(UserPoolId, GroupName)`, so a declaration naming no
 /// pool describes no group `CreateGroup` could make: the provisioner refuses it, naming
 /// that property, rather than sending a request the owning service would reject. An app
-/// client, a domain, an identity provider and a resource server are in the same position — each
+/// client, a domain, an identity provider, a resource server and a USER are in the same
+/// position — each
 /// belongs to ONE user pool, which `CreateUserPoolClient`, `CreateUserPoolDomain`,
-/// `CreateIdentityProvider` and
-/// `CreateResourceServer` all require — and a role attachment too: it configures ONE identity
+/// `CreateIdentityProvider`, `CreateResourceServer` and `AdminCreateUser` all require — and a
+/// role attachment too: it configures ONE identity
 /// pool, which its `IdentityPoolId` names. A principal-tag attribute map is the same case
 /// twice over: it is the mapping of ONE provider of ONE pool, and
 /// `SetPrincipalTagAttributeMap` requires both.
@@ -124,6 +125,7 @@ const REQUIRES_A_PROPERTY: &[(&str, &str)] = &[
     ("AWS::Cognito::UserPoolDomain", "UserPoolId"),
     ("AWS::Cognito::UserPoolIdentityProvider", "UserPoolId"),
     ("AWS::Cognito::UserPoolResourceServer", "UserPoolId"),
+    ("AWS::Cognito::UserPoolUser", "UserPoolId"),
     (
         "AWS::Cognito::IdentityPoolRoleAttachment",
         "IdentityPoolId",

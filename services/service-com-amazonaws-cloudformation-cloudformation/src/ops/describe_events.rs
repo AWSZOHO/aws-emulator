@@ -228,7 +228,14 @@ fn operation_event_view(stored: &StoredEvent, operation: Option<&StoredOperation
             .or_else(|| operation.map(|operation| operation.status.clone())),
         event_type: Some(event_type_of(stored).to_string()),
         logical_resource_id: about_a_resource.then(|| stored.logical_resource_id.clone()),
-        physical_resource_id: stored.physical_resource_id.clone(),
+        // A resource NOTHING was done to still has this member in its result: an event
+        // reporting a pre-deployment VALIDATION failure carries the EMPTY identifier rather
+        // than leaving the member out, since what the validation is about is a resource the
+        // operation never created ([`crate::state::StoredEvent::validation`]).
+        physical_resource_id: stored
+            .physical_resource_id
+            .clone()
+            .or_else(|| stored.validation.as_ref().map(|_| String::new())),
         resource_type: about_a_resource.then(|| stored.resource_type.clone()),
         timestamp: Some(crate::state::timestamp(stored.timestamp)),
         // The operation's own span, not the event's: when the call that opened it was

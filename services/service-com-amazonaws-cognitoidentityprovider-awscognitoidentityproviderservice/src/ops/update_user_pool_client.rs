@@ -342,6 +342,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message.to_string()));
         }
 
+        // ...and the flows this update puts in force are written in ONE of the two
+        // vocabularies that name a sign-in: "you can't assign these legacy
+        // ExplicitAuthFlows values to user pool clients at the same time as values that
+        // begin with ALLOW_" (`CreateUserPoolClient.ExplicitAuthFlows` in this service's
+        // model). Asked through the same `state.rs` rule the create path asks, over the
+        // member this update replaces, and BEFORE anything is written — so a refused
+        // update leaves the app client's flows exactly as they were.
+        if let Some(message) = input
+            .explicit_auth_flows
+            .as_deref()
+            .and_then(crate::state::mixed_auth_flow_violation)
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
         // An app client that ROTATES its refresh tokens does not also enable the
         // legacy refresh-token sign-in: the rotation configuration describes the
         // renewal that replaces it, so the two together describe an app client

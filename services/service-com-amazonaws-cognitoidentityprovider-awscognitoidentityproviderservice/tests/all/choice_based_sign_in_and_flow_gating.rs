@@ -325,12 +325,14 @@ async fn the_administrative_flows_are_not_initiate_auth_methods() {
     let router = router();
     let user_pool_id = pool_with_user(&router, "admin-flow-pool", json!({})).await;
     // The app client ENABLES the administrative flow, so what refuses the request
-    // is the operation it was asked of rather than the client's configuration.
+    // is the operation it was asked of rather than the client's configuration. It is
+    // enabled through the LEGACY value alone, which names that same flow: a list may not
+    // mix a legacy value with the `ALLOW_`-prefixed ones (`tests/all/mixed_legacy_auth_flows.rs`).
     let client_id = client_with_flows(
         &router,
         &user_pool_id,
         "admin-flow-client",
-        &["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH"],
+        &["ADMIN_NO_SRP_AUTH"],
     )
     .await;
 

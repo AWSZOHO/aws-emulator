@@ -68,9 +68,9 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a legacy flow value beside a current one",
-            submitted: Some(&["ALLOW_USER_SRP_AUTH", "ADMIN_NO_SRP_AUTH"]),
-            held: &["ADMIN_NO_SRP_AUTH", "ALLOW_USER_SRP_AUTH"],
+            case: "two legacy flow values whose declared order is not the submitted one",
+            submitted: Some(&["USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH"]),
+            held: &["ADMIN_NO_SRP_AUTH", "USER_PASSWORD_AUTH"],
         },
         Row {
             case: "one flow, which has one order",

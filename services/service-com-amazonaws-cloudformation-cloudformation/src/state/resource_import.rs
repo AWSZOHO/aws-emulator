@@ -176,6 +176,10 @@ pub fn import_candidates(changes: &[StoredResourceChange]) -> Vec<NamedResource>
                 logical_id: change.logical_resource_id.clone(),
                 resource_type: change.resource_type.clone(),
                 physical_resource_id: change.physical_resource_id.clone()?,
+                // An `Import` change states no property document of its own — adopting a
+                // resource changes nothing about it ([`import_change`]) — so the read is
+                // addressed by the identifier the request named and nothing else.
+                properties: ::serde_json::Value::Null,
             })
         })
         .collect()
@@ -810,6 +814,7 @@ mod tests {
             logical_id: "Adopted".to_string(),
             resource_type: "AWS::SSM::Parameter".to_string(),
             physical_resource_id: "/held".to_string(),
+            properties: ::serde_json::json!({"Name": "/held"}),
         }];
         let rows: &[(&str, &str, &str, Option<&str>)] = &[
             (

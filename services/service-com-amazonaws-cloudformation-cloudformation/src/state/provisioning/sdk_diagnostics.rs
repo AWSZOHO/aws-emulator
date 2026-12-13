@@ -353,6 +353,21 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // emulator provisions over this signing name is that service's
     // (`crate::state::provisioner`'s pipeline, custom-action-type and webhook arms).
     ("codepipeline", "CodePipeline", SdkDiagnostic::Attempts),
+    // Amazon Cognito user pools' SDK names it `CognitoIdentityProvider` — that model's own
+    // `sdkId` (`Cognito Identity Provider`, `smithy_query(query="service_info")` on that
+    // service's model) written as one word, which is the client name its SDK carries; it is
+    // neither its signing name (`cognito-idp`) nor the `cloudFormationName` the type names of
+    // its resources carry (`Cognito`). The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::Cognito::UserPool` whose
+    // `VerificationMessageTemplate.EmailMessage` omits the code placeholder that member's
+    // pattern requires carries it (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `cloudformation__cognito-idp.cfn-user-pool-verification-message-template-\
+    // email-message-invalid-pattern-rejected`, whose reason reads `Resource handler returned
+    // message: "<the service's sentence> (Service: CognitoIdentityProvider, Status Code: 400,
+    // Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+    // InvalidRequest)`). Every type this emulator provisions over this signing name is that
+    // service's ([`provisioning::cognito_user_pool`] and the user-pool group arm beside it).
+    ("cognito-idp", "CognitoIdentityProvider", SdkDiagnostic::Attempts),
     // Amazon Data Lifecycle Manager's SDK names it `Dlm` — that model's own `sdkId` (`DLM`) with
     // only the initial capitalised, exactly as Amazon RDS's and Amazon EC2's below are — and
     // words the ATTEMPT-counting shape, as the recorded `ResourceStatusReason` of an
