@@ -476,6 +476,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // your REST API configuration", so an edit to any of them reaches live traffic
             // only once the api is deployed again — see `DeploymentEntry::policy`.
             policy: api.policy.clone(),
+            // ... with the identities that document's principals grant to, captured with it:
+            // the binding is part of the grant — see `DeploymentEntry::policy_principal_ids`.
+            policy_principal_ids: api.policy_principal_ids.clone(),
             disable_execute_api_endpoint: api.disable_execute_api_endpoint,
             gateway_responses: api.gateway_responses.clone(),
             binary_media_types: api.binary_media_types.clone(),

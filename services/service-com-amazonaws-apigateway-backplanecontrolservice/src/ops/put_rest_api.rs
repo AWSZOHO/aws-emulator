@@ -3786,9 +3786,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing reports no warnings — never a value some other call left behind.
         output.warnings =
             (!definition.warnings.is_empty()).then(|| definition.warnings.clone());
+        let stored_policy = stored.policy.clone();
+        let stored_policy_principals = stored.policy_principal_ids.clone();
         // Everything below is owned, so the store lock is released before the record is
         // formatted: the critical section covers the state change only.
         drop(store);
+        // The stored document's principals as a read of them reports them, which the
+        // conversion above cannot reach because it is a function of this record alone
+        // ([`crate::state::reported_policy`]).
+        output.policy = crate::state::reported_policy(
+            &*self.engine,
+            stored_policy.as_deref(),
+            &stored_policy_principals,
+        );
         // The access record for a state-changing operation: who, what, and the outcome.
         // Metadata only — never the definition itself.
         ::tracing::info!(

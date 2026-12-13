@@ -345,6 +345,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for patch in &patches {
             apply_patch(&mut updated, patch).map_err(patch_failure)?;
         }
+        // A patch that WROTE the resource policy is a SAVE of that document, so the
+        // identities its principals name are bound to the entities the account holds at them
+        // now ([`crate::state::bound_policy_principals`]) — a grant is held against the
+        // entity, not against the name. A list that does not write the policy leaves the
+        // binding the save that wrote it took.
+        if patches.iter().any(|patch| patch.member() == "policy") {
+            updated.policy_principal_ids =
+                crate::state::bound_policy_principals(&*self.engine, updated.policy.as_deref());
+        }
 
         // The PATCHED record is held to the pairing its own members publish:
         // `endpointAccessMode` is only available on an api whose `securityPolicy` admits
@@ -366,6 +375,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Rendered through the one `RestApi` body this crate builds, so the update
         // reports the record exactly as `GetRestApi` will read it back.
         let body = CreateRestApiOutput::from(stored);
+        let reported_policy = crate::state::reported_policy(
+            &*self.engine,
+            stored.policy.as_deref(),
+            &stored.policy_principal_ids,
+        );
         Ok(UpdateRestApiOutput {
             id: body.id,
             name: body.name,
@@ -377,7 +391,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             minimum_compression_size: body.minimum_compression_size,
             api_key_source: body.api_key_source,
             endpoint_configuration: body.endpoint_configuration,
-            policy: body.policy,
+            // The stored document's principals as a read of them reports them, which the
+            // conversion above cannot reach because it is a function of this record alone
+            // ([`crate::state::reported_policy`]).
+            policy: reported_policy,
             tags: body.tags,
             disable_execute_api_endpoint: body.disable_execute_api_endpoint,
             root_resource_id: body.root_resource_id,

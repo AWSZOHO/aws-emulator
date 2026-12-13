@@ -1471,8 +1471,14 @@ async fn serving<Eng: Send + Sync + 'static>(
             }
             // The api's own RESOURCE POLICY as the DEPLOYMENT captured it: the document every
             // decision about this request is taken from, for the same reason — replacing or
-            // removing one reaches live traffic only at the next deployment.
-            let attached_policy = deployment.attached_policy();
+            // removing one reaches live traffic only at the next deployment. Read as a read of
+            // it reports it, so a grant held against an entity the account no longer holds
+            // admits nobody ([`crate::state::policy_as_read_back`]).
+            let captured_policy = deployment.attached_policy().map(|document| {
+                let bound = &deployment.policy_principal_ids;
+                crate::state::policy_as_read_back(engine, document, bound)
+            });
+            let attached_policy = captured_policy.as_deref();
 
             // The DEPLOYMENT decides what is served: a method put on the API after the
             // stage's deployment was created is not in it, and one deleted afterwards still

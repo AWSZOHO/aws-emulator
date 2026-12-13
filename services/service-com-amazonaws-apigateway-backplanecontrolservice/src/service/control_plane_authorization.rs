@@ -37,6 +37,18 @@
 //! policies its credential was minted with. The decision itself is
 //! [`::service_common::iam_authorization`], the tree's one evaluation of policy documents.
 //!
+//! ## What the decision is taken over
+//!
+//! The condition keys the caller's own credential answers ([`SigningCaller::conditions`]),
+//! and the global tag keys of the resource the request ADDRESSED —
+//! `aws:ResourceTag/<key>`, answered from the tags that resource holds, or from those of
+//! the nearest enclosing resource API Gateway tags
+//! ([`crate::state::addressed_resource_tag_conditions`]). So a grant a developer scoped to
+//! a tagged api, or to a tagged usage plan, admits exactly the calls AWS admits with it,
+//! and one whose tag does not match is refused rather than left to hang.
+//!
+//! [`SigningCaller::conditions`]: crate::service::invoke::execute_api_authorization::SigningCaller::conditions
+//!
 //! ## The two callers the decision cannot refuse
 //!
 //! * **The account's own published credential**, which no IAM record holds policies for —
@@ -119,8 +131,9 @@ fn judged_path(req: &RtRequest) -> &str {
 /// permissions boundary sets the maximum permissions that an identity-based policy can
 /// grant". Each cap takes permissions away and grants none of its own.
 ///
-/// Asked with NO store guard of this service held, and before the request's own
-/// identifiers are resolved.
+/// Asked with NO store guard of this service held — the tags of the addressed resource are
+/// read through a guard this takes and releases — and before the request's own identifiers
+/// are resolved.
 #[must_use]
 pub fn denial<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -145,8 +158,27 @@ pub fn denial<Eng: Send + Sync + 'static>(
     // spellings — and what the credential presented ANSWERS for the keys naming the calling
     // principal, which the caller answers for (`SigningCaller::conditions`), so a statement
     // conditioned on one of them decides here exactly as it does on the data plane beside it.
-    let context = caller.conditions();
-    let published = published_keys(&context);
+    let mut context = caller.conditions();
+    // Beside them, the global tag keys of the resource the request ADDRESSED: "use the
+    // `aws:ResourceTag/<key>` condition key to allow (or deny) access based on the tags
+    // attached to a resource", which for this plane are the tags of the resource the request's
+    // own path names, or of the nearest enclosing resource API Gateway tags
+    // ([`crate::state::addressed_resource_tag_conditions`]). That is what lets a grant scoped
+    // to a tagged api, or to a tagged usage plan, be decided here as IAM decides it.
+    let addressed_tags =
+        crate::state::addressed_resource_tag_conditions(engine, judged_path(req));
+    // Whether this plane can answer the family at all, which is what publishing it declares.
+    let answers_resource_tags = addressed_tags.is_some();
+    if let Some(tags) = addressed_tags {
+        context.extend(tags);
+    }
+    let mut published = published_keys(&context);
+    // A resource this service HOLDS answers the whole family, so a clause over a tag key it
+    // does not carry decides rather than standing undecided; the tags of a path no record
+    // answers to are unknown, and an unmodelled key is the fail-closed reading.
+    if answers_resource_tags {
+        published.push(crate::state::RESOURCE_TAG_KEY_PREFIX);
+    }
     let request = iam::Request::new(&action, &resource, caller.spellings())
         .with_context(&context)
         .with_published_keys(&published);

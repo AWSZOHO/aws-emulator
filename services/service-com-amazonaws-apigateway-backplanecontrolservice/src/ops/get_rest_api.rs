@@ -217,6 +217,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::no_such_rest_api(&input.rest_api_id)),
             })
         })?;
-        Ok(GetRestApiOutput::from(entry))
+        let mut body = GetRestApiOutput::from(entry);
+        // The stored document's principals as a read of them reports them, which the
+        // conversion above cannot reach because it is a function of this record alone
+        // ([`crate::state::reported_policy`]).
+        body.policy = crate::state::reported_policy(
+            &*self.engine,
+            entry.policy.as_deref(),
+            &entry.policy_principal_ids,
+        );
+        Ok(body)
     }
 }

@@ -161,7 +161,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ids
             .iter()
             .filter_map(|id| store.rest_apis.get(id))
-            .map(CreateRestApiOutput::from)
+            .map(|entry| {
+                let mut body = CreateRestApiOutput::from(entry);
+                // Each document's principals as a read of them reports them, exactly as
+                // `GetRestApi` reports one ([`crate::state::reported_policy`]).
+                body.policy = crate::state::reported_policy(
+                    &*self.engine,
+                    entry.policy.as_deref(),
+                    &entry.policy_principal_ids,
+                );
+                body
+            })
             .collect();
         Ok(Paged::new(
             GetRestApisOutput {

@@ -551,6 +551,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             api_key_source: Some(crate::state::DEFAULT_API_KEY_SOURCE.to_string()),
             endpoint_configuration: Some(parameters.endpoint_configuration()),
             policy: None,
+            // ... so there is no resource policy to bind an identity for either.
+            policy_principal_ids: BTreeMap::new(),
             security_policy: Some(crate::state::DEFAULT_SECURITY_POLICY.to_string()),
             endpoint_access_mode: None,
             api_status: Some(API_STATUS_AVAILABLE.to_string()),
@@ -599,9 +601,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not carry over. Assigned unconditionally, because an import that warned about
         // nothing reports no warnings.
         output.warnings = (!definition.warnings.is_empty()).then(|| definition.warnings.clone());
+        let stored_policy = stored.policy.clone();
+        let stored_policy_principals = stored.policy_principal_ids.clone();
         // Everything below is owned, so the store lock is released before the record is
         // formatted: the critical section covers the state change only.
         drop(store);
+        // The stored document's principals as a read of them reports them, which the
+        // conversion above cannot reach because it is a function of this record alone
+        // ([`crate::state::reported_policy`]).
+        output.policy = crate::state::reported_policy(
+            &*self.engine,
+            stored_policy.as_deref(),
+            &stored_policy_principals,
+        );
         // The access record for a state-changing operation: who, what, and the outcome.
         // Metadata only — never the definition itself.
         ::tracing::info!(

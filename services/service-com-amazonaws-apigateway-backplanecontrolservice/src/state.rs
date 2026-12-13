@@ -279,6 +279,17 @@ pub struct RestApiEntry {
     /// stored configuration always names its endpoint types and its IP address type.
     pub endpoint_configuration: Option<EndpointConfiguration>,
     pub policy: Option<String>,
+    /// WHICH IDENTITY each principal of [`Self::policy`] grants to: the unique id the account
+    /// held an entity under at that principal's ARN when the document was SAVED, keyed by the
+    /// ARN as the document writes it ([`bound_policy_principals`]).
+    ///
+    /// A resource-based grant is held against the entity rather than against the name, so this
+    /// is what a read of the document is rendered through and what every decision taken from
+    /// it reads ([`policy_as_read_back`]): an api whose policy names only live principals
+    /// reports the caller's own text, and one naming an entity the account no longer holds
+    /// reports that entity's unique id. Empty for a document naming no identity of this
+    /// account, and for an api carrying no document.
+    pub policy_principal_ids: BTreeMap<String, String>,
     /// What the request set, or [`DEFAULT_SECURITY_POLICY`]; see [`api_key_source`].
     ///
     /// [`api_key_source`]: RestApiEntry::api_key_source
@@ -1142,6 +1153,11 @@ pub struct DeploymentEntry {
     /// deployment it points at captured, so attaching, replacing or removing one reaches
     /// live traffic only once the API is deployed again.
     pub policy: Option<String>,
+    /// WHICH IDENTITY each principal of the captured [`Self::policy`] grants to —
+    /// [`RestApiEntry::policy_principal_ids`] as it then stood, captured with the document it
+    /// belongs to: the binding is part of the grant, so the decision this deployment's stage
+    /// takes reads the document the way a read of the api reports it.
+    pub policy_principal_ids: BTreeMap<String, String>,
     /// Whether the API's DEFAULT `execute-api` endpoint was turned off when this deployment
     /// was created — [`RestApiEntry::disable_execute_api_endpoint`] as it then stood.
     ///
@@ -2661,7 +2677,19 @@ pub fn arn_account(resource_arn: &str) -> Option<&str> {
 
 pub fn parse_tagged_resource(resource_arn: &str) -> Option<TaggedResource> {
     let arn = ::service_common::arn::parse_of(resource_arn, ARN_SERVICE)?;
-    let path: Vec<&str> = arn.resource.strip_prefix('/')?.split('/').collect();
+    tagged_resource_at_path(arn.resource)
+}
+
+/// Read the resource PORTION of an ARN — which is also the PATH of the request that addresses
+/// that resource — as the taggable resource it names.
+///
+/// The inverse of [`tagged_resource_path`], and the body of [`parse_tagged_resource`] once
+/// the ARN's other five fields have been read: an ARN a tag call carries and a request path
+/// the authorization gate reads ([`addressed_resource_tags`]) therefore resolve to one
+/// record, rather than through two readings of the same path shapes.
+#[must_use]
+pub fn tagged_resource_at_path(resource_path: &str) -> Option<TaggedResource> {
+    let path: Vec<&str> = resource_path.strip_prefix('/')?.split('/').collect();
     if path.iter().any(|segment| segment.is_empty()) {
         return None;
     }
@@ -4784,6 +4812,18 @@ pub mod identifier;
 /// re-exported whole, so a handler still reaches each name as `crate::state::…`.
 mod stringified_policy;
 pub use stringified_policy::*;
+
+/// What a stored resource policy naming an IAM entity of this account reads back as — and is
+/// decided as — once that entity is no longer held at the ARN the statement names it by; see
+/// that module. Re-exported whole, so a handler still reaches each name as `crate::state::…`.
+mod stored_policy_principals;
+pub use stored_policy_principals::*;
+
+/// The tags the resource a control-plane request addresses holds, which are what
+/// `aws:ResourceTag/<key>` answers for that request; see that module. Re-exported whole, so
+/// the authorization gate reaches each name as `crate::state::…`.
+mod addressed_resource_tags;
+pub use addressed_resource_tags::*;
 
 /// The KEY one entry of a stage's `methodSettings` map is held under — the one the control
 /// plane writes and the data plane reads; re-exported whole, so a handler still reaches each

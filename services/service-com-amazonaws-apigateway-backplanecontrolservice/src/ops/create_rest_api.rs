@@ -566,6 +566,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .policy
             .as_deref()
             .map(|document| crate::state::expanded_policy_resources(document, &region, &id));
+        // WHICH IDENTITY each principal of that document grants to, resolved as the document
+        // is saved: a resource-based grant is held against the entity the ARN named, not
+        // against the name ([`crate::state::bound_policy_principals`]).
+        let policy_principal_ids =
+            crate::state::bound_policy_principals(&*self.engine, policy.as_deref());
 
         let mut entry = RestApiEntry {
             id: id.clone(),
@@ -590,6 +595,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.endpoint_configuration,
             )),
             policy,
+            policy_principal_ids,
             security_policy: Some(security_policy),
             endpoint_access_mode: input.endpoint_access_mode,
             api_status: Some(API_STATUS_AVAILABLE.to_string()),
@@ -689,6 +695,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .rest_apis
             .get(&id)
             .ok_or_else(crate::state::state_unavailable)?;
-        Ok(CreateRestApiOutput::from(stored))
+        let mut body = CreateRestApiOutput::from(stored);
+        // The stored document's principals as a read of them reports them, which the
+        // conversion above cannot reach because it is a function of this record alone
+        // ([`crate::state::reported_policy`]).
+        body.policy = crate::state::reported_policy(
+            &*self.engine,
+            stored.policy.as_deref(),
+            &stored.policy_principal_ids,
+        );
+        Ok(body)
     }
 }
