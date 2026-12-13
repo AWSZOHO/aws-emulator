@@ -490,24 +490,25 @@ fn configure_trail(
         })?;
     let record = match located {
         crate::state::TrailForMutation::Found(record) => record,
-        crate::state::TrailForMutation::AddressedInAnotherRegion { name, addressed } => {
+        // Both ways of reaching a trail that is not homed here are the one error class,
+        // so both answer the one sentence the service words for it
+        // (`crate::state::invalid_home_region_message`): the Region this call was made
+        // in, and the Region the trail lives in — the ARN's own Region when the
+        // identifier pinned one, the Region the registry holds the name in otherwise.
+        crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
             return Err(PutEventConfigurationErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
-                    message: Some(format!(
-                        "Trail {name} was addressed in {addressed}, but this request was made \
-                         in {region}: event configuration is written in the Region the trail \
-                         was created in"
-                    )),
+                    message: Some(crate::state::invalid_home_region_message(region, &addressed)),
                 },
             )
             .into())
         }
-        crate::state::TrailForMutation::HomedInAnotherRegion { name, home_region } => {
+        crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
             return Err(PutEventConfigurationErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
-                    message: Some(format!(
-                        "Trail {name} was created in {home_region}, not in {region}: event \
-                         configuration is written in the Region the trail was created in"
+                    message: Some(crate::state::invalid_home_region_message(
+                        region,
+                        &home_region,
                     )),
                 },
             )

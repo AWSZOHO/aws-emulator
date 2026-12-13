@@ -790,20 +790,17 @@ fn locate<'store>(
         .map_err(identifier_error)?;
     match located {
         crate::state::TrailForMutation::Found(record) => Ok(record),
-        crate::state::TrailForMutation::AddressedInAnotherRegion { name, addressed } => Err(
+        crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => Err(
             UpdateTrailErrorModeled::InvalidHomeRegionException(InvalidHomeRegionException {
-                message: Some(format!(
-                    "Trail {name} was addressed in {addressed}, but this request was made in \
-                     {region}: a trail is updated from the Region it was created in"
-                )),
+                message: Some(crate::state::invalid_home_region_message(region, &addressed)),
             })
             .into(),
         ),
-        crate::state::TrailForMutation::HomedInAnotherRegion { name, home_region } => Err(
+        crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => Err(
             UpdateTrailErrorModeled::InvalidHomeRegionException(InvalidHomeRegionException {
-                message: Some(format!(
-                    "Trail {name} was created in {home_region}, not in {region}: a trail is \
-                     updated from the Region it was created in"
+                message: Some(crate::state::invalid_home_region_message(
+                    region,
+                    &home_region,
                 )),
             })
             .into(),

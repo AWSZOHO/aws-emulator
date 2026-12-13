@@ -588,6 +588,24 @@ pub fn unknown_trail_message(subject: &str) -> String {
     )
 }
 
+/// The refusal text for an operation called on a trail from a Region other than the
+/// Region in which the trail was created, shared by every operation that answers
+/// `InvalidHomeRegionException`.
+///
+/// The service words this error class as ONE sentence, whichever operation raised it and
+/// whichever trail it was raised for: the Region the request was made in, then the Region
+/// the trail was created in — the only actionable content of the refusal, since it is the
+/// Region the caller has to call again in. It names neither the trail nor the operation,
+/// so this one text serves every mutation the home-Region rule covers, whether the
+/// identifier pinned another Region itself (a trail ARN from there) or the trail of that
+/// name turned out to be homed in one.
+pub fn invalid_home_region_message(called_region: &str, home_region: &str) -> String {
+    format!(
+        "This operation is not supported in {called_region}. Try the operation again in \
+         your home region, {home_region}."
+    )
+}
+
 /// The rule a trail name's CHARACTER SET states, as the service words it: the set of
 /// character classes it admits, the same shape as the adjacency sentence, rather than
 /// the model's parenthesised ranges.
@@ -2461,10 +2479,13 @@ pub enum TrailForMutation<'a> {
     /// The trail, homed in the caller's own Region.
     Found(&'a mut TrailRecord),
     /// The identifier pinned a Region other than the caller's — a trail ARN from
-    /// another Region, which is how a shadow trail is addressed.
-    AddressedInAnotherRegion { name: String, addressed: String },
-    /// A trail of this name exists, but it is homed in another Region.
-    HomedInAnotherRegion { name: String, home_region: String },
+    /// another Region, which is how a shadow trail is addressed. Carries the Region
+    /// it pinned, which the refusal states as the trail's home Region (see
+    /// [`invalid_home_region_message`]).
+    AddressedInAnotherRegion { addressed: String },
+    /// A trail of this name exists, but it is homed in another Region. Carries that
+    /// Region, which the refusal states (see [`invalid_home_region_message`]).
+    HomedInAnotherRegion { home_region: String },
     /// No trail of this name in any Region. Carries the name the identifier
     /// resolved to, which the not-found refusal names as that trail's ARN (see
     /// [`trail_not_found_arn_message`]).
@@ -2556,7 +2577,7 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
     ) -> Result<TrailForMutation<'_>, IdentifierRejection> {
         let (name, addressed) = self.addressed_key(identifier, request_region)?;
         if addressed != request_region {
-            return Ok(TrailForMutation::AddressedInAnotherRegion { name, addressed });
+            return Ok(TrailForMutation::AddressedInAnotherRegion { addressed });
         }
         // Read where the name lives BEFORE taking the mutable borrow, so the
         // lookup below is the only one.
@@ -2564,7 +2585,7 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
         match self.trails.get_mut(&(name.clone(), addressed)) {
             Some(record) => Ok(TrailForMutation::Found(record)),
             None => Ok(match elsewhere.into_iter().next() {
-                Some(home_region) => TrailForMutation::HomedInAnotherRegion { name, home_region },
+                Some(home_region) => TrailForMutation::HomedInAnotherRegion { home_region },
                 None => TrailForMutation::Absent { name },
             }),
         }

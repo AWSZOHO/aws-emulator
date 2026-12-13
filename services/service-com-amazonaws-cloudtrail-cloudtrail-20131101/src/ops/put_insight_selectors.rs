@@ -658,24 +658,20 @@ fn locate_trail<'store>(
         })?;
     let record = match located {
         crate::state::TrailForMutation::Found(record) => record,
-        crate::state::TrailForMutation::AddressedInAnotherRegion { name, addressed } => {
+        crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
             return Err(PutInsightSelectorsErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
-                    message: Some(format!(
-                        "Trail {name} was addressed in {addressed}, but this request was made \
-                         in {region}: Insights selectors are configured from the Region the \
-                         trail was created in"
-                    )),
+                    message: Some(crate::state::invalid_home_region_message(region, &addressed)),
                 },
             )
             .into())
         }
-        crate::state::TrailForMutation::HomedInAnotherRegion { name, home_region } => {
+        crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
             return Err(PutInsightSelectorsErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
-                    message: Some(format!(
-                        "Trail {name} was created in {home_region}, not in {region}: Insights \
-                         selectors are configured from the Region the trail was created in"
+                    message: Some(crate::state::invalid_home_region_message(
+                        region,
+                        &home_region,
                     )),
                 },
             )

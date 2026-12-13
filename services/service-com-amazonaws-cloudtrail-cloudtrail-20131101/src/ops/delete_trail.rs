@@ -236,9 +236,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
         if addressed != region {
             return Err(DeleteTrailErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
-                    message: Some(format!(
-                        "Trail {name} was addressed in {addressed}, but this request was made \
-                         in {region}: a trail is deleted from the Region it was created in"
+                    message: Some(crate::state::invalid_home_region_message(
+                        &region, &addressed,
                     )),
                 },
             )
@@ -251,9 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
         Err(match store.home_regions_of(&name).into_iter().next() {
             Some(home_region) => DeleteTrailErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
-                    message: Some(format!(
-                        "Trail {name} was created in {home_region}, not in {region}: a trail \
-                         is deleted from the Region it was created in"
+                    message: Some(crate::state::invalid_home_region_message(
+                        &region,
+                        &home_region,
                     )),
                 },
             )

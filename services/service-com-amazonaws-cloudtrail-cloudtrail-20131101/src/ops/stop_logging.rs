@@ -238,24 +238,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StopLogging<Eng> 
                 }
                 Ok(StopLoggingOutput {})
             }
-            crate::state::TrailForMutation::AddressedInAnotherRegion { name, addressed } => {
+            crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
                 Err(StopLoggingErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {
-                        message: Some(format!(
-                            "Trail {name} was addressed in {addressed}, but this request was \
-                             made in {region}: logging is stopped from the Region the trail \
-                             was created in"
+                        message: Some(crate::state::invalid_home_region_message(
+                            &region, &addressed,
                         )),
                     },
                 )
                 .into())
             }
-            crate::state::TrailForMutation::HomedInAnotherRegion { name, home_region } => {
+            crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
                 Err(StopLoggingErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {
-                        message: Some(format!(
-                            "Trail {name} was created in {home_region}, not in {region}: \
-                             logging is stopped from the Region the trail was created in"
+                        message: Some(crate::state::invalid_home_region_message(
+                            &region,
+                            &home_region,
                         )),
                     },
                 )

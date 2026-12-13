@@ -235,24 +235,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartLogging<Eng>
                 }
                 Ok(StartLoggingOutput {})
             }
-            crate::state::TrailForMutation::AddressedInAnotherRegion { name, addressed } => {
+            crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
                 Err(StartLoggingErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {
-                        message: Some(format!(
-                            "Trail {name} was addressed in {addressed}, but this request was \
-                             made in {region}: logging is started from the Region the trail \
-                             was created in"
+                        message: Some(crate::state::invalid_home_region_message(
+                            &region, &addressed,
                         )),
                     },
                 )
                 .into())
             }
-            crate::state::TrailForMutation::HomedInAnotherRegion { name, home_region } => {
+            crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
                 Err(StartLoggingErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {
-                        message: Some(format!(
-                            "Trail {name} was created in {home_region}, not in {region}: \
-                             logging is started from the Region the trail was created in"
+                        message: Some(crate::state::invalid_home_region_message(
+                            &region,
+                            &home_region,
                         )),
                     },
                 )

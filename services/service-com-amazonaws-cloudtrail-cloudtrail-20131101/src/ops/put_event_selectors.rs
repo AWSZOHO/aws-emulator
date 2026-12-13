@@ -299,24 +299,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let record = match located {
             crate::state::TrailForMutation::Found(record) => record,
-            crate::state::TrailForMutation::AddressedInAnotherRegion { name, addressed } => {
+            crate::state::TrailForMutation::AddressedInAnotherRegion { addressed } => {
                 return Err(PutEventSelectorsErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {
-                        message: Some(format!(
-                            "Trail {name} was addressed in {addressed}, but this request was \
-                             made in {region}: event selectors are configured from the Region \
-                             the trail was created in"
+                        message: Some(crate::state::invalid_home_region_message(
+                            &region, &addressed,
                         )),
                     },
                 )
                 .into());
             }
-            crate::state::TrailForMutation::HomedInAnotherRegion { name, home_region } => {
+            crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
                 return Err(PutEventSelectorsErrorModeled::InvalidHomeRegionException(
                     InvalidHomeRegionException {
-                        message: Some(format!(
-                            "Trail {name} was created in {home_region}, not in {region}: event \
-                             selectors are configured from the Region the trail was created in"
+                        message: Some(crate::state::invalid_home_region_message(
+                            &region,
+                            &home_region,
                         )),
                     },
                 )
