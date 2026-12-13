@@ -29,7 +29,10 @@
 //!   ([`control_plane_authorization`]), then states a refused request the way this service
 //!   states it and, ahead of that, answers a query value that cannot be converted to its
 //!   member's modelled type through [`query_coercion`] — a deserialization failure, not
-//!   a constraint violation. A request addressed to a stage invoke URL is served by
+//!   a constraint violation. INSIDE that wrapper each operation is served AUDITED, so
+//!   every control-plane call this service serves is recorded as a management event of
+//!   `apigateway.amazonaws.com` ([`management_events`]) — the record a trail delivers and
+//!   a lookup reports. A request addressed to a stage invoke URL is served by
 //!   [`StageDataPlane`] instead, which the model's routing key cannot
 //!   name.
 //! - `override_refusal` — how this service words a request the framework refused
@@ -140,6 +143,7 @@ pub mod anonymous_request;
 pub mod control_plane_authorization;
 pub mod custom_domain_socket;
 pub mod invoke;
+pub mod management_events;
 pub mod mapping_template;
 pub mod query_coercion;
 pub mod rendered_templates;
@@ -148,6 +152,7 @@ mod validation;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::SerdeError;
+use service_common::audited_operation::CallKind;
 use aws_smithy_schema_server::constraints::ViolationKind;
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
@@ -208,29 +213,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// [`OperationContext`] — the in-process transport an `AWS` integration's call to
     /// another service is made over.
     data_plane: StageDataPlane<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`StatedPerOperation`] so a refused request names the violated member by its path
-    /// from THAT operation's input shape. Keyed by the routing key the protocol resolves
-    /// — the key the generated table uses — and built from the SAME shared engine, so a
-    /// wrapped operation reads and writes the one store.
+    /// The same modelled operations the generated table holds, each served AUDITED — so the
+    /// call is recorded as a management event of this service
+    /// ([`management_events::audited_table`]) — and each wrapped in [`StatedPerOperation`]
+    /// so a refused request names the violated member by its path from THAT operation's
+    /// input shape. Keyed by the routing key the protocol resolves — the key the generated
+    /// table uses — and built from the SAME shared engine, so a wrapped operation reads and
+    /// writes the one store, and the record lands in the one log CloudTrail reports.
     stated: OperationRoutingTable,
-}
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`StatedPerOperation`] and keyed by its operation shape name — the routing key
-/// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(StatedPerOperation::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                    ::std::sync::Arc::clone(&$engine),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -238,141 +228,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut stated = OperationRoutingTable::new();
-        // EVERY modelled operation (124 of them, one per file in `src/ops/`), because the
-        // rule is the service's and not one operation's: an operation whose input
-        // declares no constraint simply never has a violation to state, which the wrapper
-        // reads off that operation's own input schema. An operation added later is added
-        // here too, or it answers a refusal in the framework's wording rather than this
-        // service's.
-        wrap_operations!(
-            stated,
-            engine,
-            create_api_key::CreateApiKey,
-            create_authorizer::CreateAuthorizer,
-            create_base_path_mapping::CreateBasePathMapping,
-            create_deployment::CreateDeployment,
-            create_documentation_part::CreateDocumentationPart,
-            create_documentation_version::CreateDocumentationVersion,
-            create_domain_name::CreateDomainName,
-            create_domain_name_access_association::CreateDomainNameAccessAssociation,
-            create_model::CreateModel,
-            create_request_validator::CreateRequestValidator,
-            create_resource::CreateResource,
-            create_rest_api::CreateRestApi,
-            create_stage::CreateStage,
-            create_usage_plan::CreateUsagePlan,
-            create_usage_plan_key::CreateUsagePlanKey,
-            create_vpc_link::CreateVpcLink,
-            delete_api_key::DeleteApiKey,
-            delete_authorizer::DeleteAuthorizer,
-            delete_base_path_mapping::DeleteBasePathMapping,
-            delete_client_certificate::DeleteClientCertificate,
-            delete_deployment::DeleteDeployment,
-            delete_documentation_part::DeleteDocumentationPart,
-            delete_documentation_version::DeleteDocumentationVersion,
-            delete_domain_name::DeleteDomainName,
-            delete_domain_name_access_association::DeleteDomainNameAccessAssociation,
-            delete_gateway_response::DeleteGatewayResponse,
-            delete_integration::DeleteIntegration,
-            delete_integration_response::DeleteIntegrationResponse,
-            delete_method::DeleteMethod,
-            delete_method_response::DeleteMethodResponse,
-            delete_model::DeleteModel,
-            delete_request_validator::DeleteRequestValidator,
-            delete_resource::DeleteResource,
-            delete_rest_api::DeleteRestApi,
-            delete_stage::DeleteStage,
-            delete_usage_plan::DeleteUsagePlan,
-            delete_usage_plan_key::DeleteUsagePlanKey,
-            delete_vpc_link::DeleteVpcLink,
-            flush_stage_authorizers_cache::FlushStageAuthorizersCache,
-            flush_stage_cache::FlushStageCache,
-            generate_client_certificate::GenerateClientCertificate,
-            get_account::GetAccount,
-            get_api_key::GetApiKey,
-            get_api_keys::GetApiKeys,
-            get_authorizer::GetAuthorizer,
-            get_authorizers::GetAuthorizers,
-            get_base_path_mapping::GetBasePathMapping,
-            get_base_path_mappings::GetBasePathMappings,
-            get_client_certificate::GetClientCertificate,
-            get_client_certificates::GetClientCertificates,
-            get_deployment::GetDeployment,
-            get_deployments::GetDeployments,
-            get_documentation_part::GetDocumentationPart,
-            get_documentation_parts::GetDocumentationParts,
-            get_documentation_version::GetDocumentationVersion,
-            get_documentation_versions::GetDocumentationVersions,
-            get_domain_name::GetDomainName,
-            get_domain_name_access_associations::GetDomainNameAccessAssociations,
-            get_domain_names::GetDomainNames,
-            get_export::GetExport,
-            get_gateway_response::GetGatewayResponse,
-            get_gateway_responses::GetGatewayResponses,
-            get_integration::GetIntegration,
-            get_integration_response::GetIntegrationResponse,
-            get_method::GetMethod,
-            get_method_response::GetMethodResponse,
-            get_model::GetModel,
-            get_model_template::GetModelTemplate,
-            get_models::GetModels,
-            get_request_validator::GetRequestValidator,
-            get_request_validators::GetRequestValidators,
-            get_resource::GetResource,
-            get_resources::GetResources,
-            get_rest_api::GetRestApi,
-            get_rest_apis::GetRestApis,
-            get_sdk::GetSdk,
-            get_sdk_type::GetSdkType,
-            get_sdk_types::GetSdkTypes,
-            get_stage::GetStage,
-            get_stages::GetStages,
-            get_tags::GetTags,
-            get_usage::GetUsage,
-            get_usage_plan::GetUsagePlan,
-            get_usage_plan_key::GetUsagePlanKey,
-            get_usage_plan_keys::GetUsagePlanKeys,
-            get_usage_plans::GetUsagePlans,
-            get_vpc_link::GetVpcLink,
-            get_vpc_links::GetVpcLinks,
-            import_api_keys::ImportApiKeys,
-            import_documentation_parts::ImportDocumentationParts,
-            import_rest_api::ImportRestApi,
-            put_gateway_response::PutGatewayResponse,
-            put_integration::PutIntegration,
-            put_integration_response::PutIntegrationResponse,
-            put_method::PutMethod,
-            put_method_response::PutMethodResponse,
-            put_rest_api::PutRestApi,
-            reject_domain_name_access_association::RejectDomainNameAccessAssociation,
-            tag_resource::TagResource,
-            test_invoke_authorizer::TestInvokeAuthorizer,
-            test_invoke_method::TestInvokeMethod,
-            untag_resource::UntagResource,
-            update_account::UpdateAccount,
-            update_api_key::UpdateApiKey,
-            update_authorizer::UpdateAuthorizer,
-            update_base_path_mapping::UpdateBasePathMapping,
-            update_client_certificate::UpdateClientCertificate,
-            update_deployment::UpdateDeployment,
-            update_documentation_part::UpdateDocumentationPart,
-            update_documentation_version::UpdateDocumentationVersion,
-            update_domain_name::UpdateDomainName,
-            update_gateway_response::UpdateGatewayResponse,
-            update_integration::UpdateIntegration,
-            update_integration_response::UpdateIntegrationResponse,
-            update_method::UpdateMethod,
-            update_method_response::UpdateMethodResponse,
-            update_model::UpdateModel,
-            update_request_validator::UpdateRequestValidator,
-            update_resource::UpdateResource,
-            update_rest_api::UpdateRestApi,
-            update_stage::UpdateStage,
-            update_usage::UpdateUsage,
-            update_usage_plan::UpdateUsagePlan,
-            update_vpc_link::UpdateVpcLink,
-        );
+        // EVERY modelled operation (124 of them, one per file in `src/ops/`), each served
+        // AUDITED and wrapped in `StatedPerOperation`, because both rules are the
+        // service's and not one operation's: every control-plane call of the account is a
+        // management event whatever it answered, and an operation whose input declares no
+        // constraint simply never has a violation to state, which the wrapper reads off
+        // that operation's own input schema. The list lives beside the read/write kind
+        // each row states ([`management_events::audited_table`]), so an operation added
+        // later is added in one place rather than two.
+        let stated = management_events::audited_table(&engine);
         Self {
             entry: anonymous_request::MissingCredentialDefinition::new(
                 crate::ServiceDefinition::new(Arc::clone(&engine)),
@@ -489,21 +353,61 @@ fn with_rendered_templates(mut resp: RtResponse) -> RtResponse {
 /// operation's own sequence, because the framework hands no already-built input to an
 /// operation.
 ///
-/// It carries the SAME shared engine the wrapped operation was built from, which is what
-/// the authorization decision reads the caller's identity and its policies through
-/// ([`control_plane_authorization`]): the gate belongs to the SERVICE rather than to one
-/// operation — IAM decides every control-plane call ahead of API Gateway — so it is taken
-/// here once rather than in each of the modelled operations.
-struct StatedPerOperation<O, Eng> {
-    operation: O,
-    engine: Arc<Eng>,
+/// It carries this service's own RECORDER, which holds the SAME shared engine the wrapped
+/// operation was built from, and that is what the authorization decision reads the caller's
+/// identity and its policies through ([`control_plane_authorization`]): the gate belongs to
+/// the SERVICE rather than to one operation — IAM decides every control-plane call ahead of
+/// API Gateway — so it is taken here once rather than in each of the modelled operations.
+///
+/// The recorder is here for a second reason: a call this wrapper refuses AHEAD of the
+/// operation reaches no handler, so the audited layer inside it never sees that call — and
+/// it is still a control-plane call the account's API answered, which is what a management
+/// event records. So each refusal below records the call itself
+/// ([`management_events::record_refused_before_dispatch`]), as a call of this operation's
+/// own [`CallKind`]: a refused read is recorded as a read.
+///
+/// It names no operation TYPE: what only the operation's own type can answer is read off it
+/// once, where one is wrapped ([`Self::new`]), and held as data plus the one walk that has to
+/// know the input's type. So this service contributes ONE copy of the layer rather than one
+/// per operation, which is what keeps the code a binary linking every service of this
+/// workspace holds a count of its SERVICES rather than of their operations.
+struct StatedPerOperation<Eng> {
+    /// The operation's modelled name — `O::NAME`, which every table and every refusal
+    /// sentence of this service is keyed by.
+    name: &'static str,
+    /// Its input schema: what says which members are convertible scalars bound to the query
+    /// string, and what a refusal's member paths are rooted at.
+    input_schema: &'static aws_smithy_schema::Schema,
+    /// [`violations_of`] for this operation.
+    violations: ViolationWalk,
+    /// What serves a request this wrapper does not refuse: the audited operation, reached as
+    /// [`ErasedOperation`], which is the one thing this layer asks of it.
+    served: Box<dyn ErasedOperation>,
+    recorder: Arc<management_events::ApiGatewayAudit<Eng>>,
+    kind: CallKind,
 }
 
-impl<O, Eng> StatedPerOperation<O, Eng> {
-    /// Wrap one operation, already constructed from the shared engine, and keep a handle
-    /// on that same engine for the authorization decision.
-    fn new(operation: O, engine: Arc<Eng>) -> Self {
-        Self { operation, engine }
+impl<Eng> StatedPerOperation<Eng> {
+    /// Wrap one operation, already constructed from the shared engine, keeping the
+    /// recorder built from that same engine — the authorization decision reads the caller
+    /// through it, and a call refused ahead of the operation is recorded through it — and
+    /// the read/write kind that operation's own semantics make of a call.
+    ///
+    /// This is the one place the operation's own TYPE is read: everything the layer needs of
+    /// it is taken here, so serving a request names no type at all.
+    fn new<O: Operation + ErasedOperation + 'static>(
+        operation: O,
+        recorder: Arc<management_events::ApiGatewayAudit<Eng>>,
+        kind: CallKind,
+    ) -> Self {
+        Self {
+            name: O::NAME,
+            input_schema: O::INPUT_SCHEMA,
+            violations: violations_of::<O>,
+            served: Box::new(operation),
+            recorder,
+            kind,
+        }
     }
 }
 
@@ -529,22 +433,16 @@ impl<O, Eng> StatedPerOperation<O, Eng> {
 fn violations_of<O: Operation>(
     protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
     req: &RtRequest,
-) -> (Vec<Violation>, HashMap<String, String>) {
+) -> WalkedRequest {
     let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
         return (Vec::new(), HashMap::new());
     };
     let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
     drop(deserializer);
+    // What is left of this walk names no operation TYPE and is compiled once for the whole
+    // service rather than once per operation: only the READING above is the operation's own.
     match read {
-        Ok(input) => (
-            aws_smithy_schema_server::constraints::validate(&input, O::INPUT_SCHEMA),
-            // The LISTS the request carried, keyed by the member path the walk reports a
-            // list at: a clause stated at a COLLECTION member quotes the value that member
-            // held, which no violation carries and only the request can answer. Collected
-            // by the one walk in this tree that collects it
-            // (`service_common::validation::submitted_lists`), under bounds of its own.
-            ::service_common::validation::submitted_lists(&input, O::INPUT_SCHEMA),
-        ),
+        Ok(input) => walked_violations(&input, O::INPUT_SCHEMA),
         // `member_name` is already a violation path in the spelling the constraint walk
         // uses (`aws_smithy_schema_server::missing_member` applies `path::member`, and
         // each enclosing member prepends its own segment), so it places the same way a
@@ -562,66 +460,168 @@ fn violations_of<O: Operation>(
     }
 }
 
-impl<O, Eng> ErasedOperation for StatedPerOperation<O, Eng>
-where
-    O: Operation + ErasedOperation,
-    Eng: Send + Sync + 'static,
-{
+/// Every modelled constraint the request this `input` was read from breaks, and the LISTS it
+/// carried, both walked against `schema`.
+///
+/// The lists are keyed by the member path the walk reports a list at: a clause stated at a
+/// COLLECTION member quotes the value that member held, which no violation carries and only
+/// the request can answer. Collected by the one walk in this tree that collects it
+/// (`service_common::validation::submitted_lists`), under bounds of its own.
+fn walked_violations(
+    input: &dyn aws_smithy_schema::serde::SerializableStruct,
+    schema: &'static aws_smithy_schema::Schema,
+) -> WalkedRequest {
+    (
+        aws_smithy_schema_server::constraints::validate(input, schema),
+        ::service_common::validation::submitted_lists(input, schema),
+    )
+}
+
+impl<Eng: Send + Sync + 'static> ErasedOperation for StatedPerOperation<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // IAM's decision, taken before anything of the request is read or written: a
-            // caller whose policies allow none of this service's actions on the resource
-            // the request names is told it is not authorized, and the answer says nothing
-            // about whether that resource exists here.
-            if let Some(denial) = control_plane_authorization::denial(&*self.engine, ctx, req) {
-                // The protocol is read, used and dropped inside this one statement:
-                // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across an
-                // await would make this future non-`Send`.
-                return control_plane_authorization::refusal_response(
-                    svc.definition().protocol(),
-                    &denial,
-                );
-            }
-            // The definition is read, used and dropped inside each statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
-            // await below would make this future non-`Send`.
-            //
-            // A query value that cannot be CONVERTED to the modelled type of its member
-            // is refused ahead of the constraint walk, because deserialization precedes
-            // constraint validation:
-            // such a value never becomes a value at all, so there are no violations to
-            // state and no handler to run. The framework would otherwise report that
-            // conversion failure as a constraint violation (`ValidationException`,
-            // lowercase `message`), which is a different error class, a different
-            // remediation for the caller and a different SDK error type — see
-            // [`query_coercion`] for the whole argument and for the refusal this answers
-            // instead. The operation's own `O::INPUT_SCHEMA` is what says which of its
-            // members are convertible scalars bound to the query string.
-            if let Some(message) = query_coercion::refusal_for(O::INPUT_SCHEMA, req) {
-                return query_coercion::serialization_exception(&message);
-            }
-            let (refused, carried_lists) = violations_of::<O>(svc.definition().protocol(), req);
-            if let Some(stated) =
-                validation::refusal(O::NAME, O::INPUT_SCHEMA, &refused, &carried_lists)
-            {
-                return svc
-                    .definition()
-                    .refusal_response(ProtocolError::Invalid(refused), Some(stated), req);
-            }
-            with_rendered_templates(self.operation.run(svc, req, ctx).await)
-        })
+        // Everything this wrapper does is in [`stated_run`], which names no operation TYPE
+        // either: what depends on the operation was read off it when it was wrapped
+        // ([`StatedPerOperation::new`]) and is handed over as data and one function pointer.
+        stated_run(
+            StatedOperation {
+                name: self.name,
+                input_schema: self.input_schema,
+                violations: self.violations,
+                served: &*self.served,
+            },
+            &self.recorder,
+            self.kind,
+            svc,
+            req,
+            ctx,
+        )
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not
     /// change which schemes sign it.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        self.operation.auth_schemes()
+        self.served.auth_schemes()
     }
+}
+
+/// The violations and the submitted lists one walk over a request reports, as
+/// [`violations_of`] answers them: the pair every refusal of this service is stated from.
+type WalkedRequest = (Vec<Violation>, HashMap<String, String>);
+
+/// [`violations_of`] for one operation, as a function pointer: the one step of serving a
+/// request that has to know the operation's own input TYPE, so it is handed to the body that
+/// knows none ([`stated_run`]) rather than called from it.
+type ViolationWalk = fn(&dyn smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> WalkedRequest;
+
+/// One modelled operation as the body that serves it needs it: what only the operation's own
+/// TYPE can answer, read off that type by [`StatedPerOperation::run`] and handed over as
+/// plain data plus the one walk that has to know the input's type.
+struct StatedOperation<'a> {
+    /// The operation's modelled name — `O::NAME`, which every table and every refusal
+    /// sentence of this service is keyed by.
+    name: &'static str,
+    /// Its input schema: what says which members are convertible scalars bound to the query
+    /// string, and what a refusal's member paths are rooted at.
+    input_schema: &'static aws_smithy_schema::Schema,
+    /// [`violations_of`] for this operation.
+    violations: ViolationWalk,
+    /// What serves a request this wrapper does not refuse: the audited operation, reached as
+    /// [`ErasedOperation`], which is the one thing this body asks of it.
+    served: &'a dyn ErasedOperation,
+}
+
+/// Serve one request through the per-operation layer, as [`StatedPerOperation`] does it:
+/// refused if IAM does not permit it, refused if a query value cannot be converted to its
+/// member's modelled type, refused if a member is outside a modelled constraint — each
+/// refusal recorded as a management event of this service — and otherwise handed to the
+/// operation and answered with this service's own rendering.
+fn stated_run<'r, Eng: Send + Sync + 'static>(
+    operation: StatedOperation<'r>,
+    recorder: &'r management_events::ApiGatewayAudit<Eng>,
+    kind: CallKind,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        // IAM's decision, taken before anything of the request is read or written: a
+        // caller whose policies allow none of this service's actions on the resource
+        // the request names is told it is not authorized, and the answer says nothing
+        // about whether that resource exists here.
+        if let Some(denial) = control_plane_authorization::denial(recorder.engine(), ctx, req) {
+            // The protocol is read, used and dropped inside this one statement:
+            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across an
+            // await would make this future non-`Send`.
+            let refusal =
+                control_plane_authorization::refusal_response(svc.definition().protocol(), &denial);
+            // Recorded as the LAST thing before the refusal is answered, with nothing
+            // awaited in between, which is what the hand-off to the layer that writes
+            // the record rests on.
+            management_events::record_refused_before_dispatch(
+                recorder,
+                ctx,
+                operation.name,
+                kind,
+                control_plane_authorization::ACCESS_DENIED_EXCEPTION,
+                denial.message.as_deref().unwrap_or_default(),
+            );
+            return refusal;
+        }
+        // The definition is read, used and dropped inside each statement:
+        // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
+        // await below would make this future non-`Send`.
+        //
+        // A query value that cannot be CONVERTED to the modelled type of its member
+        // is refused ahead of the constraint walk, because deserialization precedes
+        // constraint validation:
+        // such a value never becomes a value at all, so there are no violations to
+        // state and no handler to run. The framework would otherwise report that
+        // conversion failure as a constraint violation (`ValidationException`,
+        // lowercase `message`), which is a different error class, a different
+        // remediation for the caller and a different SDK error type — see
+        // [`query_coercion`] for the whole argument and for the refusal this answers
+        // instead. The operation's own input schema is what says which of its
+        // members are convertible scalars bound to the query string.
+        if let Some(message) = query_coercion::refusal_for(operation.input_schema, req) {
+            let refusal = query_coercion::serialization_exception(&message);
+            management_events::record_refused_before_dispatch(
+                recorder,
+                ctx,
+                operation.name,
+                kind,
+                query_coercion::SERIALIZATION_EXCEPTION,
+                &message,
+            );
+            return refusal;
+        }
+        let (refused, carried_lists) = (operation.violations)(svc.definition().protocol(), req);
+        if let Some(stated) = validation::refusal(
+            operation.name,
+            operation.input_schema,
+            &refused,
+            &carried_lists,
+        ) {
+            let (code, message) = (stated.code.clone(), stated.message.clone());
+            let refusal =
+                svc.definition()
+                    .refusal_response(ProtocolError::Invalid(refused), Some(stated), req);
+            management_events::record_refused_before_dispatch(
+                recorder,
+                ctx,
+                operation.name,
+                kind,
+                &code,
+                &message,
+            );
+            return refusal;
+        }
+        with_rendered_templates(operation.served.run(svc, req, ctx).await)
+    })
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -764,15 +764,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // browser makes of such a resource, so it is served from those records here, over the
         // transport that resource's own declaration allows ([`invoke::browser_invoke`]).
         //
-        // WHAT IS NOT SKIPPED by arriving here: the SERVING is the same `invoke::serve` the
-        // named `StageDataPlane` operation performs, so every decision a named invoke is
+        // WHAT IS NOT SKIPPED by arriving here: `invoke::serve_without_transport` is a
+        // wrapper that builds the context this synchronous seam is handed none of and then
+        // awaits `invoke::serve` — the SAME function the named `StageDataPlane` operation
+        // calls (`service/invoke/browser_invoke.rs`, where that call is the last statement of
+        // the served future) — so every decision a named invoke is
         // subject to is taken for this one too — the method's own `authorizationType` among
         // them. A method that authenticates its caller (`AWS_IAM`) still requires a SigV4
         // credential of this request and still AUTHENTICATES it inside the serving
         // ([`invoke::carries_sigv4_credential`], [`invoke::sigv4_authentication`]) and is
         // still decided against the caller's own policies and the api's document
         // ([`invoke::execute_api_authorization`], [`invoke::resource_policy`]); a request
-        // carrying no credential is refused there, with no integration performed. So the
+        // carrying no credential is refused there, with no integration performed — which the
+        // `stage_cross_origin_invoke` suite drives over this very path, for an `AWS_IAM`
+        // method reached by a cross-site request carrying no credential at all. So the
         // admission above decides only WHETHER a cross-origin request is served at all, never
         // what its method requires of the caller: the one class it admits with no credential
         // is a method that authenticates nobody (`authorizationType` `NONE`), which AWS
@@ -806,8 +811,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     //! What a wire test cannot see about the wiring above: that the hand-maintained
-    //! `wrap_operations!` list is the WHOLE surface, and the model facts a handler's
-    //! refusal rests on.
+    //! `management_events::audited_table` list is the WHOLE surface, and the model facts a
+    //! handler's refusal rests on.
 
     use super::*;
 
@@ -819,12 +824,13 @@ mod tests {
     );
 
     /// RULE applied to the whole surface: every operation the model declares is served
-    /// behind [`StatedPerOperation`], under the same key the generated routing table is
-    /// keyed by.
+    /// AUDITED and behind [`StatedPerOperation`], under the same key the generated routing
+    /// table is keyed by.
     ///
     /// The names come from the MODEL rather than from a second hand list, so an
-    /// operation added to the model and not to `wrap_operations!` fails here instead of
-    /// silently answering a refusal in the framework's wording — and a key spelled
+    /// operation added to the model and not to [`management_events::audited_table`] fails
+    /// here instead of silently answering a refusal in the framework's wording and
+    /// recording no management event — and a key spelled
     /// differently from the generated table's fails here instead of silently never being
     /// reached by `override_operation`.
     #[test]
@@ -857,8 +863,10 @@ mod tests {
             assert!(
                 service.stated.get(operation).is_some(),
                 "case {operation}: every modelled operation is served behind \
-                 StatedPerOperation; this one is missing from wrap_operations!, so it \
-                 answers a refusal in the framework's wording instead of this service's"
+                 StatedPerOperation and audited; this one is missing from \
+                 management_events::audited_table, so it answers a refusal in the \
+                 framework's wording instead of this service's and records no \
+                 management event"
             );
         }
     }

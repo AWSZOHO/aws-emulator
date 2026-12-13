@@ -74,8 +74,10 @@ pub const ACTION_PREFIX: &str = "apigateway";
 
 /// The error shape a refused control-plane request is answered as, as the wire names it:
 /// the shape IAM's own refusal carries, which every AWS SDK unmarshals as an
-/// authorization failure.
-const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+/// authorization failure. Also the code the RECORD of such a refused call carries
+/// (`crate::service::management_events`), so a reader of the account's audit trail reads the
+/// same classification the caller was answered with.
+pub const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 
 /// The HTTP status that refusal carries, the status AWS answers an unauthorized request
 /// with.
