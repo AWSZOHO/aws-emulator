@@ -86,12 +86,14 @@
 //! A deployed branch is VISITED, at the default domain the control plane reports for it:
 //! `Branch$displayName` "is used as the default domain prefix" and `App$defaultDomain`
 //! is "the default domain for the Amplify app", so the site of a branch answers at
-//! `<displayName>.<defaultDomain>`. Every app's default domain is the ADDRESS this emulator
-//! answered the create at (`crate::state::announced_default_domain`), so such a site is
+//! `<displayName>.<defaultDomain>`. Every app's default domain is a DNS NAME this service
+//! announces in the zone of the endpoint it answered the create at
+//! (`crate::state::announced_default_domain`), published for resolution by the register the
+//! resolvers of this emulator read (`crate::state::published_names`), so such a site is
 //! addressed by a HOST whose
 //! first label names a branch rather than a service, and the framework resolves no
-//! service from it, so nothing would claim the request; the same site is addressed on that
-//! very endpoint by the PATH this plane serves its
+//! service from it, so nothing would claim the request; the same site is addressed on this
+//! emulator's own endpoint by the PATH this plane serves its
 //! sites under, which names the app and the branch and binds no modelled operation
 //! (`crate::state::hosted_site_path`) — the addressing a client composes from the announced
 //! domain, the app's id and the branch's label, all three reported by the control plane.
@@ -243,7 +245,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// Mounting this service also records it as the publisher of its apps' HOSTING NAMES
+    /// ([`crate::state::register_published_names`]): the host a client composes from
+    /// `App$defaultDomain` and a branch's `displayName` is a name it RESOLVES, and which
+    /// addresses that name stands for is this service's own fact, so a resolver of this emulator
+    /// reads it out of that register rather than holding a copy of the apps.
     pub fn new(engine: Arc<Eng>) -> Self {
+        crate::state::register_published_names(&*engine);
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             engine,

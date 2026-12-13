@@ -334,13 +334,21 @@ fn answered(
 
 /// The AUTHORITY section a negative answer for `asked` carries: the `SOA` of the zone that
 /// states the name does not exist, where a service of this emulator publishes names in such a
-/// zone ([`AuthoritativeDnsPlane::published_name_authority`]), and empty otherwise — a name this
-/// resolver simply could not establish anything about has no authority to cite.
+/// zone ([`AuthoritativeDnsPlane::published_name_authority`]) or where a public hosted zone of
+/// this account establishes the absence itself ([`AuthoritativeDnsPlane::zone_answer`]), and
+/// empty otherwise — a name this resolver simply could not establish anything about has no
+/// authority to cite.
 fn authority_of(
     served: Option<&AuthoritativeDnsPlane>,
     asked: &str,
 ) -> Vec<ResourceRecord<'static>> {
-    let Some(authority) = served.and_then(|served| served.published_name_authority(asked)) else {
+    let Some(authority) = served.and_then(|served| {
+        served.published_name_authority(asked).or_else(|| {
+            served
+                .zone_answer(asked, &::service_common::authoritative_dns::Querier::nowhere())
+                .and_then(|answered| answered.authority)
+        })
+    }) else {
         return Vec::new();
     };
     resource_record(

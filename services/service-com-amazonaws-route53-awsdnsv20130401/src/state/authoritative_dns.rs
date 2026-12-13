@@ -18,7 +18,10 @@
 //!   `TestDNSAnswer` answers a simulated query from
 //!   ([`crate::ops::test_dns_answer::answer`]) — which record set of a routing group answers,
 //!   and what an alias resolves to — so the checking tool and the name servers cannot disagree
-//!   about what the zone holds.
+//!   about what the zone holds;
+//! * which servers the zone a NAME lies in is delegated to
+//!   ([`AuthoritativeZones::delegated_name_server_addresses`]), which is what a resolver that
+//!   RECURSES for that name follows to reach them.
 //!
 //! It is recorded in the register the components that CARRY such a query ask
 //! ([`::service_common::authoritative_dns`]), so a client running inside this emulator reaches
@@ -237,6 +240,28 @@ impl AuthoritativeDns for AuthoritativeZones {
         }
         let store = self.zones.lock();
         publishes_a_name_server(&store, |host| name_server_address(host) == server)
+    }
+
+    fn delegated_name_server_addresses(&self, name: &str) -> Vec<IpAddr> {
+        let asked = canonical_dns_name(name);
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let store = self.zones.lock();
+        // The zone a name is DELEGATED to is the one this service's own name servers answer it
+        // out of ([`super::service_record_publication::authoritative_public_zone`], the reading
+        // every publisher of a record into this account's DNS shares), and the servers that zone
+        // is delegated to are the ones its own delegation set publishes — so a resolver handed
+        // these addresses asks the very servers a client following the published delegation
+        // would.
+        let Some(zone) = super::service_record_publication::authoritative_public_zone(&store, &asked)
+        else {
+            return Vec::new();
+        };
+        zone.name_servers
+            .iter()
+            .map(|host| name_server_address(host))
+            .collect()
     }
 
     fn reply(

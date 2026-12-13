@@ -62,6 +62,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one `mod <name>;` per suite under `tests/all/`, so the one integration-test target
+# (`tests/all/main.rs`) picks up every suite with nothing to declare by hand.
+automod = { workspace = true }
 hex = { workspace = true }
 # Percent-encodes an ARN into the single `@httpLabel` path segment the tagging
 # operations bind it to, the way an AWS SDK client does (tests/all/resource_tags.rs).

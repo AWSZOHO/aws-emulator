@@ -231,6 +231,12 @@ fn itself(named: String, address: IpAddr) -> Resolution {
 /// then to the names a DNS standard fixes an address for, out of the one reading of them
 /// this tree holds (`service_common::public_dns_standard`): a function attached to a VPC is
 /// answered those by that VPC's own resolver, which reads the same table.
+///
+/// Between the two, a name under a public hosted zone of this ACCOUNT is answered by recursing
+/// for it — the zone's delegation followed to one of its own name servers and the reply read off
+/// the wire (`AuthoritativeDnsPlane::zone_answer`) — which is how a name another service of this
+/// emulator published into the account's DNS is answered, aliases and all, out of the single copy
+/// of the record that zone holds.
 fn answered_name(
     inside: Option<&VpcAttachment>,
     served: Option<&AuthoritativeDnsPlane>,
@@ -258,6 +264,21 @@ fn answered_name(
         return super::vpc_network::AnsweredName {
             chain: Vec::new(),
             addresses: resources,
+        };
+    }
+    // A name under a public hosted zone of THIS ACCOUNT is answered by RECURSING for it: the
+    // delegation of that zone is followed to one of its own name servers and the reply read off
+    // the wire (`service_common::authoritative_dns`, the record of the service that holds the
+    // zones), which is what a resolver out on the network does with such a name — so a record
+    // another service of this emulator published into the account's DNS is answered here out of
+    // that one copy of it, aliases included.
+    let in_a_zone = served
+        .and_then(|served| served.zone_answer(name, &::service_common::authoritative_dns::Querier::nowhere()))
+        .unwrap_or_default();
+    if !in_a_zone.chain.is_empty() || !in_a_zone.addresses.is_empty() {
+        return super::vpc_network::AnsweredName {
+            chain: in_a_zone.chain,
+            addresses: in_a_zone.addresses,
         };
     }
     super::vpc_network::AnsweredName {

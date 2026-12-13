@@ -97,6 +97,7 @@ use ::service_common::vpc_private_dns::{
     CLASS_INTERNET, PROTOCOL_UDP, SOURCE_ID_INSTANCE,
 };
 use ::service_common::vpc_resource_names::VpcResourceNameRegister;
+use ::service_common::dns_record_wire::AnsweredSection;
 use ::simple_dns::rdata::{RData, A, AAAA, CNAME, MX, NS, PTR};
 use ::simple_dns::{
     Name, Packet, PacketFlag, QCLASS, Question, ResourceRecord, CLASS, QTYPE, RCODE, TYPE,
@@ -166,40 +167,10 @@ pub struct AnsweredName {
     pub addresses: Vec<IpAddr>,
 }
 
-/// The reply to ONE question, read apart ([`VpcAttachment::answered_of_type`]).
-#[derive(Debug, Clone, Default)]
-struct AnsweredRecords {
-    /// The addresses the answer section carried.
-    addresses: Vec<IpAddr>,
-    /// Its alias records: the name each was held under, and the name it stands for.
-    aliases: Vec<(String, String)>,
-}
-
-/// The names a reply chains a question about `name` on to, walked off its alias records: each
-/// alias stands for a name, and the name it stands for may itself stand at one.
-///
-/// Bounded by the records the reply carried, so a chain that comes back to a name it already
-/// passed through — which is what a zone holding a loop of aliases answers — ends there instead
-/// of being walked for ever.
-fn chained_names(name: &str, aliases: &[(String, String)]) -> Vec<String> {
-    let mut walked: Vec<String> = Vec::new();
-    let mut current = normalized_name(name);
-    while let Some((_, stands_for)) = aliases
-        .iter()
-        .find(|(held, _)| normalized_name(held) == current)
-    {
-        let next = normalized_name(stands_for);
-        if next == current || walked.contains(&next) {
-            break;
-        }
-        walked.push(next.clone());
-        current = next;
-        if walked.len() >= aliases.len() {
-            break;
-        }
-    }
-    walked
-}
+// The reply to ONE question is read apart ([`VpcAttachment::answered_of_type`]) through the
+// tree's one reading of an answer section, so this server's answers and the answers a RECURSING
+// resolver reads off a zone of the account are read the same way
+// (`service_common::dns_record_wire::read_answer_section`).
 
 /// `name` as names are compared: without the trailing dot that spells the root explicitly, and
 /// case-folded — a name is compared without regard to case (RFC 4343).
@@ -682,20 +653,17 @@ impl VpcAttachment {
     #[must_use]
     pub fn answered_name(&self, name: &str) -> AnsweredName {
         let mut addresses: Vec<IpAddr> = Vec::new();
-        let mut aliases: Vec<(String, String)> = Vec::new();
+        let mut chain: Vec<String> = Vec::new();
         for kind in [TYPE::A, TYPE::AAAA] {
             let answered = self.answered_of_type(name, kind);
             addresses.extend(answered.addresses);
-            for alias in answered.aliases {
-                if !aliases.contains(&alias) {
-                    aliases.push(alias);
-                }
+            // An alias stands at a name whatever type was asked about, so both replies carry the
+            // same chain: the first one that carried any is the chain this answer followed.
+            if chain.is_empty() {
+                chain = answered.chain;
             }
         }
-        AnsweredName {
-            chain: chained_names(name, &aliases),
-            addresses,
-        }
+        AnsweredName { chain, addresses }
     }
 
     /// The addresses of ONE family the server answers for `name`: the records of the reply to a
@@ -704,11 +672,12 @@ impl VpcAttachment {
         self.answered_of_type(name, kind).addresses
     }
 
-    /// The reply to a question of ONE type, read apart: the addresses it carried and the alias
-    /// records it answered with, each as the name it was held under and the name it stands for.
-    fn answered_of_type(&self, name: &str, kind: TYPE) -> AnsweredRecords {
+    /// The reply to a question of ONE type, read apart through the tree's one reading of an
+    /// answer section ([`::service_common::dns_record_wire::read_answer_section`]): the alias
+    /// chain it chained the question on to and the addresses it carried.
+    fn answered_of_type(&self, name: &str, kind: TYPE) -> AnsweredSection {
         let Ok(asked) = Name::new(name) else {
-            return AnsweredRecords::default();
+            return AnsweredSection::default();
         };
         let mut query = Packet::new_query(LOOKUP_QUERY_ID);
         query.set_flags(PacketFlag::RECURSION_DESIRED);
@@ -719,33 +688,18 @@ impl VpcAttachment {
             false,
         ));
         let Ok(bytes) = query.build_bytes_vec() else {
-            return AnsweredRecords::default();
+            return AnsweredSection::default();
         };
         let Some(reply) = self.resolved(&bytes) else {
-            return AnsweredRecords::default();
+            return AnsweredSection::default();
         };
         let Ok(answered) = Packet::parse(&reply) else {
-            return AnsweredRecords::default();
+            return AnsweredSection::default();
         };
         if answered.rcode() != RCODE::NoError {
-            return AnsweredRecords::default();
+            return AnsweredSection::default();
         }
-        let mut read = AnsweredRecords::default();
-        for record in &answered.answers {
-            match &record.rdata {
-                RData::A(A { address }) => {
-                    read.addresses.push(IpAddr::V4(Ipv4Addr::from(*address)));
-                }
-                RData::AAAA(AAAA { address }) => read
-                    .addresses
-                    .push(IpAddr::V6(::std::net::Ipv6Addr::from(*address))),
-                RData::CNAME(CNAME(stands_for)) => read
-                    .aliases
-                    .push((record.name.to_string(), stands_for.to_string())),
-                _other => {}
-            }
-        }
-        read
+        ::service_common::dns_record_wire::read_answer_section(name, &answered.answers)
     }
 
     /// What the Resolver rules in force in this VPC do with one question, and `None` for a

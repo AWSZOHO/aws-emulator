@@ -1096,7 +1096,10 @@ fn xml_values(body: &str, element: &str) -> Vec<String> {
 
 /// Create a PUBLIC hosted zone for `apex` and return the bare (`Z…`) id it was minted with,
 /// the way a client that owns the domain does.
-async fn create_public_zone(emulator: &Emulator, case: &str, apex: &str) -> String {
+///
+/// `pub(crate)` so the sibling suite that drives a RECURSING resolver over the same records
+/// stands a zone up the same way rather than writing a second spelling of this call.
+pub(crate) async fn create_public_zone(emulator: &Emulator, case: &str, apex: &str) -> String {
     let body = format!(
         "<CreateHostedZoneRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
          <Name>{apex}</Name><CallerReference>{case}</CallerReference>\

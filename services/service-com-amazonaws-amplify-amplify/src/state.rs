@@ -46,6 +46,8 @@ pub mod hosting_address;
 /// The execution steps a settled job reports, and the output each of them publishes a URL
 /// for.
 pub mod job_steps;
+/// The DNS names an app publishes for its hosted sites, and the addresses each one resolves to.
+pub mod published_names;
 /// The WAF firewall in front of a hosted app: the web ACL WAFv2 has in front of it, as
 /// `App$wafConfiguration` reports it.
 pub mod web_acl;
@@ -78,10 +80,12 @@ pub use job_steps::{
 };
 
 pub use hosting_address::{
-    addressed_hosted_site, announced_default_domain, default_domain_prefix, hosted_branch_host,
-    hosted_site_host, hosted_site_path, hosting_plane_prefix, HostedSiteAddress,
-    HOSTING_PLANE_LABEL,
+    addressed_hosted_site, announced_default_domain, announced_hosting_addresses,
+    default_domain_prefix, hosted_branch_host, hosted_site_host, hosted_site_path,
+    hosting_plane_prefix, HostedSiteAddress, HOSTING_DOMAIN_LABEL, HOSTING_PLANE_LABEL,
 };
+
+pub use published_names::register_published_names;
 
 pub use web_acl::{
     reported_waf_configuration, waf_configuration, ASSOCIATION_SETTLES_AFTER_MILLIS,
@@ -139,24 +143,32 @@ pub struct AmplifyApp {
     /// visit can take the list out of the store's critical section without copying a rule
     /// and match it against the request path with the lock released.
     pub custom_header_rules: Arc<[CustomHeaderRule]>,
+    /// The addresses this emulator serves this app's sites at, which is what the host composed
+    /// from its announced domain and a branch's label RESOLVES to ([`published_names`]).
+    ///
+    /// Read off the endpoint this emulator answered the CREATE at
+    /// ([`announced_hosting_addresses`]) and held here, because the resolver that answers a name
+    /// of this app is asked outside any request and so has no endpoint of its own to read.
+    pub hosting_addresses: Vec<::std::net::IpAddr>,
 }
 
 impl AmplifyApp {
     /// A newly created app with no branches, webhooks, domains or backend environments.
     pub fn new(app: App) -> Self {
-        Self::created(app, None, Vec::new())
+        Self::created(app, None, Vec::new(), Vec::new())
     }
 
     /// A newly created app carrying what its create INGESTED: the verifier for the
-    /// basic-authorization credentials the request supplied, and the rules its
-    /// custom-header document declared.
+    /// basic-authorization credentials the request supplied, the rules its
+    /// custom-header document declared, and the addresses this emulator serves its sites at.
     ///
-    /// The record and the two parsed halves are set in ONE place, so an app cannot end up
+    /// The record and the parsed halves are set in ONE place, so an app cannot end up
     /// reporting a credential or a header rule it does not hold.
     pub fn created(
         app: App,
         basic_auth: Option<BasicAuthCredentials>,
         custom_header_rules: Vec<CustomHeaderRule>,
+        hosting_addresses: Vec<::std::net::IpAddr>,
     ) -> Self {
         Self {
             app,
@@ -166,6 +178,7 @@ impl AmplifyApp {
             backend_environments: BTreeMap::new(),
             basic_auth,
             custom_header_rules: custom_header_rules.into(),
+            hosting_addresses,
         }
     }
 }
@@ -1673,11 +1686,10 @@ impl ComAmazonawsAmplifyAmplifyState {
     ///   composition addresses that branch's site. The match is case-insensitive and ignores
     ///   any port, because a host is; and the composition always carries the branch's own
     ///   label ahead of the domain, so a request addressed to the domain ITSELF is no site's
-    ///   address and reaches the control plane as it always did. The announced domain is the
-    ///   ADDRESS this emulator answers on (`announced_default_domain`), which the apps of one
-    ///   emulator share, so such a host names a branch LABEL and no app: it addresses a site
-    ///   only where exactly ONE branch of one app answers at it, and a label two apps both
-    ///   hold a branch under addresses no single site, so none is served for it;
+    ///   address and reaches the control plane as it always did. The announced domain carries
+    ///   the app's own id (`announced_default_domain`), so such a host names one app's branch
+    ///   and no other's; a label the same app holds no branch under addresses no site, and none
+    ///   is served for it;
     /// * by PATH, where the app is named by its id and the branch by that same display name
     ///   ([`hosted_site_path`]) — compared case-insensitively too, because it is the same
     ///   label. This is the addressing that names the APP, so it is how a client reaches one

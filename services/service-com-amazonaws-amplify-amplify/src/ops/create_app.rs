@@ -287,13 +287,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let app = App {
             app_arn: ::emulator_server::emulator_arn("amplify", &region, &format!("apps/{app_id}")),
             // `defaultDomain` is the domain the app's hosting is published under — a
-            // client composes the site's address from it and a branch's display name — and
-            // it is an address the client DIALS, so what is announced is the endpoint this
-            // emulator answered this request at (`crate::state::announced_default_domain`,
-            // beside which the path that names the app and the branch on that same endpoint
-            // is spelled). Resolved once here and reported unchanged by every later read.
-            // The member is @required and never empty.
-            default_domain: crate::state::announced_default_domain(ctx),
+            // client RESOLVES it and composes the site's address from it and a branch's
+            // display name — so what is announced is a DNS name of the shape the member
+            // carries, the app's own id under this service's hosting label in the zone this
+            // emulator announces its names in
+            // (`crate::state::announced_default_domain`, beside which the path that names
+            // the app and the branch on this emulator's own endpoint is spelled). Resolved
+            // once here and reported unchanged by every later read. The member is @required
+            // and never empty.
+            default_domain: crate::state::announced_default_domain(ctx, &app_id),
             app_id,
             name: input.name,
             // `tags` is echoed exactly as the request set it: the create response
@@ -351,9 +353,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `accessToken` / `oauthToken` are deliberately NOT persisted: both members
         // document "The token is not stored.", and neither appears on `App`.
+        //
+        // The app is stored with the ADDRESSES its announced domain resolves to beside it: the
+        // endpoint this emulator answered this create at, which is where this emulator serves
+        // that app's sites, read once here because the resolver that answers a name of the app
+        // is asked outside any request (`crate::state::published_names`).
         store.apps.insert(
             app.app_id.clone(),
-            crate::state::AmplifyApp::created(app.clone(), kept_credentials, header_rules),
+            crate::state::AmplifyApp::created(
+                app.clone(),
+                kept_credentials,
+                header_rules,
+                crate::state::announced_hosting_addresses(ctx),
+            ),
         );
 
         Ok(CreateAppOutput {

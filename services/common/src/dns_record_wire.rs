@@ -501,9 +501,290 @@ fn character_string_octets(value: &str) -> Option<Vec<u8>> {
     Some(octets)
 }
 
+/// What one reply's ANSWER SECTION holds for a question about a name ([`read_answer_section`]):
+/// the names it chained the question on to, and the addresses it carried.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnsweredSection {
+    /// The names the reply chained the question on to, in the order it chained them — walked off
+    /// its `CNAME` records — and empty for a name it answered without an alias.
+    pub chain: Vec<String>,
+    /// The addresses the answer section carried, in the order the server answered them.
+    pub addresses: Vec<::std::net::IpAddr>,
+}
+
+/// The ANSWER SECTION of a reply to a question about `name`, read apart: the alias chain it
+/// chained that question on to and the addresses it carried.
+///
+/// The reading of a reply a carrier of a query is handed, beside the writing of one
+/// ([`resource_record`]): an `A` or `AAAA` record carries an address, and a `CNAME` record carries
+/// the name its owner stands for, so a reply is read as the chain of names it followed and the
+/// addresses held under the name that chain ended at. A record of any other type says nothing
+/// about either and is left where it is.
+#[must_use]
+pub fn read_answer_section(name: &str, answers: &[ResourceRecord<'_>]) -> AnsweredSection {
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    let mut addresses: Vec<::std::net::IpAddr> = Vec::new();
+    for record in answers {
+        match &record.rdata {
+            RData::A(A { address }) => {
+                addresses.push(::std::net::IpAddr::V4(Ipv4Addr::from(*address)));
+            }
+            RData::AAAA(AAAA { address }) => {
+                addresses.push(::std::net::IpAddr::V6(Ipv6Addr::from(*address)));
+            }
+            RData::CNAME(CNAME(stands_for)) => {
+                aliases.push((record.name.to_string(), stands_for.to_string()));
+            }
+            _other => {}
+        }
+    }
+    AnsweredSection {
+        chain: chained_names(name, &aliases),
+        addresses,
+    }
+}
+
+/// The names a reply chains a question about `name` on to, walked off its alias records: each
+/// alias stands for a name, and the name it stands for may itself stand at one.
+///
+/// Bounded by the records the reply carried, so a chain that comes back to a name it already
+/// passed through — which is what a zone holding a loop of aliases answers — ends there instead of
+/// being walked for ever.
+fn chained_names(name: &str, aliases: &[(String, String)]) -> Vec<String> {
+    let mut walked: Vec<String> = Vec::new();
+    let mut current = compared_name(name);
+    while let Some((_held, stands_for)) = aliases
+        .iter()
+        .find(|(held, _)| compared_name(held) == current)
+    {
+        let next = compared_name(stands_for);
+        if next == current || walked.contains(&next) {
+            break;
+        }
+        walked.push(next.clone());
+        current = next;
+        if walked.len() >= aliases.len() {
+            break;
+        }
+    }
+    walked
+}
+
+/// The AUTHORITY a negative answer carried: the `SOA` of the zone that established the name does
+/// not exist, which is the record a resolver reads the negative-caching TTL off (RFC 2308 §3).
+///
+/// `None` for an authority section carrying no `SOA` — a positive answer's, which carries none.
+#[must_use]
+pub fn read_zone_authority(
+    name_servers: &[ResourceRecord<'_>],
+) -> Option<crate::published_resource_names::ZoneAuthority> {
+    name_servers.iter().find_map(|record| {
+        let RData::SOA(authority) = &record.rdata else {
+            return None;
+        };
+        Some(crate::published_resource_names::ZoneAuthority {
+            zone: record.name.to_string(),
+            // The one form an `SOA` value is written in, which is the form [`record_data`] reads
+            // back: "<primary name server> <responsible mailbox> <serial> <refresh> <retry>
+            // <expire> <minimum>" (RFC 1035 §3.3.13).
+            start_of_authority: format!(
+                "{} {} {} {} {} {} {}",
+                authority.mname,
+                authority.rname,
+                authority.serial,
+                authority.refresh,
+                authority.retry,
+                authority.expire,
+                authority.minimum
+            ),
+            ttl: i64::from(record.ttl),
+        })
+    })
+}
+
+/// `name` as names are compared: without the trailing dot that spells the root explicitly, and
+/// case-folded — a name is compared without regard to case (RFC 4343).
+fn compared_name(name: &str) -> String {
+    let named = name.trim();
+    named
+        .strip_suffix('.')
+        .unwrap_or(named)
+        .to_ascii_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One row of [`an_answer_section_reads_as_its_chain_and_its_addresses`]: the records of a
+    /// reply's answer section, the name asked about, and what the reading of it comes to.
+    struct AnswerRow {
+        /// What the row is, named in every assertion it makes.
+        case: &'static str,
+        /// The records of the answer section, as `(owner, type, value)`.
+        held: &'static [(&'static str, &'static str, &'static str)],
+        /// The name the question asked about.
+        asked: &'static str,
+        /// The names the reply chained that question on to.
+        chain: &'static [&'static str],
+        /// The addresses it carried.
+        addresses: &'static [&'static str],
+    }
+
+    /// RULE: a reply's ANSWER section is read as the alias chain it chained the question on to
+    /// and the addresses held under the name that chain ended at, and a NEGATIVE answer's
+    /// authority section as the `SOA` of the zone that established the absence.
+    ///
+    /// The rows span what the reading generalises over: a name answered with addresses of each
+    /// family, one answered through an alias, one behind two aliases, a chain that loops, a
+    /// record of a type the reading says nothing about, and an empty answer section.
+    #[test]
+    fn an_answer_section_reads_as_its_chain_and_its_addresses() {
+        let rows: &[AnswerRow] = &[
+            AnswerRow {
+                case: "a name answered with an address",
+                held: &[("site.example.net", "A", "192.0.2.10")],
+                asked: "site.example.net",
+                chain: &[],
+                addresses: &["192.0.2.10"],
+            },
+            AnswerRow {
+                case: "a name answered with an address of each family",
+                held: &[
+                    ("site.example.net", "A", "192.0.2.10"),
+                    ("site.example.net", "AAAA", "2001:db8::5"),
+                ],
+                asked: "site.example.net",
+                chain: &[],
+                addresses: &["192.0.2.10", "2001:db8::5"],
+            },
+            AnswerRow {
+                case: "a name answered through an alias",
+                held: &[
+                    ("www.example.net", "CNAME", "site.example.net"),
+                    ("site.example.net", "A", "192.0.2.10"),
+                ],
+                asked: "www.example.net",
+                chain: &["site.example.net"],
+                addresses: &["192.0.2.10"],
+            },
+            AnswerRow {
+                case: "a name behind two aliases, asked about with the root",
+                held: &[
+                    ("a.example.net", "CNAME", "b.example.net"),
+                    ("b.example.net", "CNAME", "site.example.net"),
+                    ("site.example.net", "A", "192.0.2.10"),
+                ],
+                asked: "a.example.net.",
+                chain: &["b.example.net", "site.example.net"],
+                addresses: &["192.0.2.10"],
+            },
+            AnswerRow {
+                case: "a chain that comes back to a name it passed through",
+                held: &[
+                    ("loop-a.example.net", "CNAME", "loop-b.example.net"),
+                    ("loop-b.example.net", "CNAME", "loop-a.example.net"),
+                ],
+                asked: "loop-a.example.net",
+                // Bounded by the records the reply carried: the walk ends once it has passed
+                // as many names as the reply holds aliases, so a loop costs one pass and no
+                // more, and nothing resolves out of it.
+                chain: &["loop-b.example.net", "loop-a.example.net"],
+                addresses: &[],
+            },
+            AnswerRow {
+                case: "a record of a type this reading says nothing about",
+                held: &[("site.example.net", "TXT", "\"v=spf1\"")],
+                asked: "site.example.net",
+                chain: &[],
+                addresses: &[],
+            },
+            AnswerRow {
+                case: "an empty answer section",
+                held: &[],
+                asked: "site.example.net",
+                chain: &[],
+                addresses: &[],
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let records: Vec<ResourceRecord<'static>> = row
+                .held
+                .iter()
+                .filter_map(|(owner, kind, value)| resource_record(owner, kind, 60, value))
+                .collect();
+            assert_eq!(
+                records.len(),
+                row.held.len(),
+                "case {case:?}: every row's records must encode, got {records:?}"
+            );
+            let read = read_answer_section(row.asked, &records);
+            assert_eq!(
+                read.chain,
+                row.chain
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<String>>(),
+                "case {case:?}: expected the chain {:?}, got {read:?}",
+                row.chain
+            );
+            assert_eq!(
+                read.addresses,
+                row.addresses
+                    .iter()
+                    .map(|address| address.parse::<::std::net::IpAddr>().expect("an address"))
+                    .collect::<Vec<::std::net::IpAddr>>(),
+                "case {case:?}: expected the addresses {:?}, got {read:?}",
+                row.addresses
+            );
+            // A positive answer carries no authority, which is what the same reading of an
+            // EMPTY authority section answers.
+            assert_eq!(
+                read_zone_authority(&[]),
+                None,
+                "case {case:?}: an answer carrying no SOA states no authority"
+            );
+        }
+
+        // The AUTHORITY a negative answer carries: the zone's own `SOA`, read back as the three
+        // things a resolver needs of it — the zone it stands at, its own fields, and the TTL the
+        // absence may be remembered for. The names in it are read as the message carries them,
+        // which spells the root by position rather than with a trailing dot.
+        let soa = "ns-1.awsdns-00.com. hostmaster.example.net. 1 7200 900 1209600 86400";
+        let authority = read_zone_authority(&[
+            resource_record("site.example.net", "A", 60, "192.0.2.10").expect("an address record"),
+            resource_record("example.net", "SOA", ZONE_SOA_TTL, soa).expect("an authority record"),
+        ])
+        .expect("the authority section carries an SOA");
+        assert_eq!(
+            (
+                authority.zone.as_str(),
+                authority.start_of_authority.as_str(),
+                authority.ttl
+            ),
+            (
+                "example.net",
+                "ns-1.awsdns-00.com hostmaster.example.net 1 7200 900 1209600 86400",
+                ZONE_SOA_TTL
+            ),
+            "case \"a negative answer's authority\": expected the zone's own SOA, got \
+             {authority:?}"
+        );
+        // And what it reads back is a value the same reading carries in a record again, so an
+        // authority a resolver states is the authority the zone stated.
+        assert!(
+            resource_record(
+                &authority.zone,
+                "SOA",
+                authority.ttl,
+                &authority.start_of_authority
+            )
+            .is_some(),
+            "case \"a negative answer's authority\": the fields read back must carry as a record \
+             again, got {authority:?}"
+        );
+    }
 
     /// RULE: one value of a record set is carried in its own type's binary form, and a value
     /// that is not of its type carries no record at all.

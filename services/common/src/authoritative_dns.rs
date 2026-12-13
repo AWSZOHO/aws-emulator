@@ -14,7 +14,10 @@
 //!   addresses this emulator itself serves that zone's DNS at, so a name it published resolves
 //!   to a server that really answers for the zone;
 //! * WHAT that server answers one DNS message with, which is the zone's own record sets read at
-//!   the instant the query is carried.
+//!   the instant the query is carried;
+//! * which servers the zone a NAME lies in is delegated to, so a resolver that recurses for that
+//!   name can follow the delegation and ask one of them
+//!   ([`AuthoritativeDnsPlane::zone_answer`]) instead of holding a copy of the zone.
 //!
 //! Beside those it carries the register of the names a SERVICE published for its own resources
 //! ([`crate::published_resource_names`], read through [`AuthoritativeDnsPlane::published_resource_addresses`]):
@@ -44,6 +47,14 @@ use std::sync::Arc;
 
 /// The port a name server answers at, which is the port DNS is served at (`domain`, 53).
 pub const DNS_PORT: u16 = 53;
+
+/// The transaction id the lookup a RECURSING resolver makes carries
+/// ([`AuthoritativeDnsPlane::zone_answer`]).
+///
+/// The exchange is in process — one call in, one reply out, nothing else on the way — so the id
+/// matches nothing up and is the same on every lookup; a client's own queries carry ids of their
+/// own.
+const ZONE_LOOKUP_QUERY_ID: u16 = 1;
 
 /// WHERE the client that carried one query to a name server of this emulator sits, as the
 /// component that carried it knows.
@@ -111,6 +122,33 @@ pub trait AuthoritativeDns: Send + Sync + 'static {
     /// `from` is where the client that carried this query sits ([`Querier`]), which is what a
     /// routing policy that answers by the origin of a query is read against.
     fn reply(&self, server: IpAddr, port: u16, query: &[u8], from: &Querier) -> Option<Vec<u8>>;
+
+    /// The addresses the name servers of the zone `name` is DELEGATED to answer at — the public
+    /// hosted zone of this account that covers the name — and EMPTY for a name under no such
+    /// zone.
+    ///
+    /// This is what a RECURSING resolver needs: it follows the delegation of the name it was
+    /// asked about, which means finding the zone that holds it and asking a server of that zone
+    /// ([`AuthoritativeDnsPlane::zone_answer`]). A plane that publishes no zones answers none,
+    /// which is the position every name is in before one exists.
+    fn delegated_name_server_addresses(&self, _name: &str) -> Vec<IpAddr> {
+        Vec::new()
+    }
+}
+
+/// What the authoritative DNS of this account answers a RECURSING resolver about one name
+/// ([`AuthoritativeDnsPlane::zone_answer`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZoneAnswer {
+    /// The names the zone chained the question on to, in the order it chained them — its own
+    /// `CNAME` records — and empty for a name it answered without an alias.
+    pub chain: Vec<String>,
+    /// The addresses the answer carried.
+    pub addresses: Vec<IpAddr>,
+    /// The AUTHORITY a NEGATIVE answer carried: the `SOA` of the zone that established the name
+    /// does not exist, which is what a resolver reads the negative-caching TTL off (RFC 2308 §3).
+    /// `None` for every answer that carried none.
+    pub authority: Option<crate::published_resource_names::ZoneAuthority>,
 }
 
 /// One engine's registered plane.
@@ -250,6 +288,57 @@ impl AuthoritativeDnsPlane {
     ) -> Option<Vec<u8>> {
         let plane = self.zones.lock().plane.clone()?;
         plane.reply(server, port, query, from)
+    }
+
+    /// What the public hosted zone of this account that is DELEGATED `name` answers about it, and
+    /// `None` for a name under no such zone — which is a name this account's own DNS says nothing
+    /// about, and for one its servers would not answer at all.
+    ///
+    /// This is the step a RECURSING resolver takes for a name it cannot answer out of its own
+    /// sources: it follows the delegation and asks a name server of the zone that holds the name
+    /// ([`AuthoritativeDns::delegated_name_server_addresses`]), reading the reply off the wire
+    /// exactly as a resolver out on the network reads one — so what a client of this emulator is
+    /// told about such a name is what that zone's own record sets hold at the instant it asked,
+    /// and no second copy of them is kept anywhere.
+    ///
+    /// A positive answer comes back as the alias chain it followed and the addresses held under
+    /// the name that chain ended at; a NEGATIVE one as the zone's own `SOA`
+    /// ([`ZoneAnswer::authority`]), which is what lets the resolver that asked state the absence
+    /// the way the zone stated it.
+    ///
+    /// `from` is where the client that asked sits ([`Querier`]), carried through so a record set
+    /// that answers by the origin of a query is answered for the client that really asked.
+    #[must_use]
+    pub fn zone_answer(&self, name: &str, from: &Querier) -> Option<ZoneAnswer> {
+        let plane = self.zones.lock().plane.clone()?;
+        let server = *plane.delegated_name_server_addresses(name).first()?;
+        let asked = ::simple_dns::Name::new(name).ok()?.into_owned();
+        let mut query = ::simple_dns::Packet::new_query(ZONE_LOOKUP_QUERY_ID);
+        // Both address families in ONE message, because the resolver that asked answers a name
+        // with the addresses it holds of either: "the question section … usually contains exactly
+        // one entry" (RFC 1035 §4.1.2), and a name server answers each entry of one it carries.
+        for kind in [::simple_dns::TYPE::A, ::simple_dns::TYPE::AAAA] {
+            query.questions.push(::simple_dns::Question::new(
+                asked.clone(),
+                ::simple_dns::QTYPE::TYPE(kind),
+                ::simple_dns::QCLASS::CLASS(::simple_dns::CLASS::IN),
+                false,
+            ));
+        }
+        let bytes = query.build_bytes_vec().ok()?;
+        let answered = plane.reply(server, DNS_PORT, &bytes, from)?;
+        let reply = ::simple_dns::Packet::parse(&answered).ok()?;
+        // A server that will not answer the query at all says nothing about the name, so neither
+        // does this: the resolver that asked goes on with its own reading of it.
+        if reply.rcode() == ::simple_dns::RCODE::Refused {
+            return None;
+        }
+        let answers = crate::dns_record_wire::read_answer_section(name, &reply.answers);
+        Some(ZoneAnswer {
+            chain: answers.chain,
+            addresses: answers.addresses,
+            authority: crate::dns_record_wire::read_zone_authority(&reply.name_servers),
+        })
     }
 
     /// Answer DNS on `wire` for as long as the client holds it open: the queries a client carries

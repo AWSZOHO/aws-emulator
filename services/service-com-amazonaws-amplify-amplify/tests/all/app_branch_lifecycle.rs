@@ -37,21 +37,38 @@ const SIGNED_FOR_AMPLIFY: &str = "AWS4-HMAC-SHA256 \
 pub(crate) const ACCOUNT_ID: &str = "000000000000";
 pub(crate) const REGION: &str = "us-east-1";
 
-/// The address this emulator ANNOUNCES an app's hosting at, for a create addressed at
-/// `endpoint` — which is what `App$defaultDomain` carries.
+/// The DOMAIN this emulator ANNOUNCES an app's hosting under, for an app whose id is `app_id`
+/// created through a client addressed at `endpoint` — which is what `App$defaultDomain` carries.
 ///
-/// Written here independently of the service, so a suite pins the announced address and not
-/// the code that reads it: a client configured with this emulator's OWN address is announced
-/// that very address, port included, because it is the one address such a client can dial;
-/// and a request that addressed a host naming some SERVICE — a caller that resolves AWS's own
-/// hostnames — is announced the address this process is served at, which for this in-process
+/// Written here independently of the service, so a suite pins the announced domain and not
+/// the code that reads it: the member is a DNS NAME a client RESOLVES, so it is the app's own
+/// id under the hosting label Amplify publishes its apps' sites under, written in the ZONE of
+/// the endpoint this emulator answered the create at — that endpoint's own host where it is a
+/// name, and the name RFC 6761 reserves for the loopback interface where it is an address
+/// literal, which is the interface everything this emulator serves is bound on; and a request
+/// that addressed a host naming some SERVICE — a caller that resolves AWS's own hostnames — is
+/// answered at the address this process is served at, which for this in-process
 /// harness, serving no port at all, is the host of the base an unserved emulator publishes
 /// (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves so nothing resolves
 /// it).
 ///
-/// `pub(crate)` so the sibling suites that assert the announced address and compose a site's
+/// `pub(crate)` so the sibling suites that assert the announced domain and compose a site's
 /// address from it read the one spelling rather than each writing it.
-pub(crate) fn announced_domain(endpoint: &str) -> String {
+pub(crate) fn announced_domain(endpoint: &str, app_id: &str) -> String {
+    format!("{app_id}.{HOSTING_LABEL}.{}", announced_zone(endpoint))
+}
+
+/// The label every app's hosting domain is written under: the label Amplify publishes its
+/// apps' sites under (`<appId>.amplifyapp.com`).
+pub(crate) const HOSTING_LABEL: &str = "amplifyapp";
+
+/// The name RFC 6761 reserves for the loopback interface, which is the zone an emulator
+/// reached at an ADDRESS announces its own names in.
+pub(crate) const LOOPBACK_ZONE: &str = "localhost";
+
+/// The ZONE an app created through a client addressed at `endpoint` is announced in; see
+/// [`announced_domain`].
+pub(crate) fn announced_zone(endpoint: &str) -> String {
     let host = endpoint.rsplit('@').next().unwrap_or(endpoint);
     let bare = match host.find(']') {
         Some(end) => &host[1..end],
@@ -61,11 +78,15 @@ pub(crate) fn announced_domain(endpoint: &str) -> String {
     let names_an_aws_endpoint = [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"]
         .iter()
         .any(|suffix| bare.ends_with(suffix));
-    match names_an_aws_endpoint {
+    let served = match names_an_aws_endpoint {
         true => smithy_server_runtime::UNSERVED_URL_BASE
             .trim_start_matches("https://")
             .to_string(),
-        false => endpoint.to_ascii_lowercase(),
+        false => bare,
+    };
+    match served.is_empty() || served.parse::<std::net::IpAddr>().is_ok() {
+        true => LOOPBACK_ZONE.to_string(),
+        false => served,
     }
 }
 
@@ -594,8 +615,8 @@ async fn create_app_mints_and_persists_a_record_get_app_reads_back_field_for_fie
         );
         assert_eq!(
             string_member(&app, "defaultDomain"),
-            announced_domain(&format!("amplify.{REGION}.amazonaws.com")),
-            "case {label:?}: defaultDomain must be the hosting address this app announces, \
+            announced_domain(&format!("amplify.{REGION}.amazonaws.com"), &app_id),
+            "case {label:?}: defaultDomain must be the hosting domain this app announces, \
              got {:?}",
             app.get("defaultDomain")
         );
