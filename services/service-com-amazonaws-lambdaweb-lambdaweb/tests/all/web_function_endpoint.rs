@@ -3658,7 +3658,7 @@ async fn a_next_token_of_the_endpoint_listing_has_to_be_one_this_service_minted(
 /// (`^arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[a-zA-Z0-9_-]+:[0-9]+$`,
 /// source: `smithy_query(query="shape", shape="ServiceConfig")`) — including the
 /// version segment, which is what "pins the revision to that version".
-fn connector_arn(name: &str, version: u32) -> String {
+pub(crate) fn connector_arn(name: &str, version: u32) -> String {
     format!(
         "arn:aws:lambda:{REGION}:{account}:network-connector:{name}:{version}",
         account = engine::EMULATOR_ACCOUNT_ID
@@ -3667,7 +3667,7 @@ fn connector_arn(name: &str, version: u32) -> String {
 
 /// A `revisionConfig` whose `serviceConfig` names `connector`, or names no connector at
 /// all when none is given.
-fn revision_with_connector(case: &str, connector: Option<&str>) -> Value {
+pub(crate) fn revision_with_connector(case: &str, connector: Option<&str>) -> Value {
     let mut config = initial_revision(case);
     if let Some(connector) = connector {
         config["serviceConfig"]["egressNetworkConnectorArn"] = json!(connector);
@@ -3677,7 +3677,7 @@ fn revision_with_connector(case: &str, connector: Option<&str>) -> Value {
 
 /// The sentence this service refuses the unsupported pairing with, worded once here so
 /// every path below is held to the same message.
-fn connector_refusal(endpoint_type: &str, connector: &str) -> String {
+pub(crate) fn connector_refusal(endpoint_type: &str, connector: &str) -> String {
     format!(
         "An endpoint of type {endpoint_type} can't serve a revision that specifies the network \
          connector {connector}: revisions that specify a network connector support only \
@@ -3687,7 +3687,11 @@ fn connector_refusal(endpoint_type: &str, connector: &str) -> String {
 
 /// `PUT /web-functions` with a function whose only revision is `revision_config`, and
 /// that revision's `revisionId`.
-async fn function_with(emulator: &Emulator, function_name: &str, revision_config: Value) -> String {
+pub(crate) async fn function_with(
+    emulator: &Emulator,
+    function_name: &str,
+    revision_config: Value,
+) -> String {
     let created = emulator
         .send(
             "PUT",
@@ -3714,7 +3718,11 @@ async fn function_with(emulator: &Emulator, function_name: &str, revision_config
 
 /// `POST /web-functions/{functionName}/revisions` with `revision_config`, and the
 /// `revisionId` it minted.
-async fn add_revision(emulator: &Emulator, function_name: &str, revision_config: Value) -> String {
+pub(crate) async fn add_revision(
+    emulator: &Emulator,
+    function_name: &str,
+    revision_config: Value,
+) -> String {
     let created = emulator
         .send(
             "POST",
@@ -3746,7 +3754,7 @@ async fn get_revision(emulator: &Emulator, function_name: &str, revision_id: &st
 }
 
 /// The revisions an endpoint object reports it serves, in the order it reported them.
-fn served_revision_ids(endpoint: &Value) -> Vec<String> {
+pub(crate) fn served_revision_ids(endpoint: &Value) -> Vec<String> {
     member(endpoint, "revisionWeights")
         .as_array()
         .map(|weights| {
@@ -3764,7 +3772,7 @@ fn served_revision_ids(endpoint: &Value) -> Vec<String> {
 }
 
 /// The `endpointConfig` / `CreateWebFunctionEndpoint` members a row asks for.
-fn connector_endpoint_body(
+pub(crate) fn connector_endpoint_body(
     endpoint_name: &str,
     endpoint_type: &str,
     regions: Option<&[&str]>,

@@ -15,8 +15,10 @@
 //! the endpoint onto that revision — the switch that mode owes is taken where the mode
 //! is written, exactly as a create in that mode takes it. Routing an endpoint onto a
 //! revision its TYPE cannot serve is refused
-//! ([`crate::state::connector_endpoint_type_violation`]). An update that leaves the mode
-//! as it stands stores the `revisionWeights` it names instead, whichever mode the
+//! ([`crate::state::connector_endpoint_type_violation`]), decided on the revisions THIS
+//! write routes the endpoint onto rather than on weights the write discards. An update
+//! that leaves the mode as it stands stores the `revisionWeights` it names instead,
+//! whichever mode the
 //! endpoint is in — and those weights are held to the same rule the switch is, so a
 //! weight naming a revision whose build failed is refused with the same conflict
 //! ([`crate::state::undeployable_weight_conflict`]). The change itself is
@@ -294,27 +296,36 @@ fn refuse_requested_weights(
 /// Why `endpoint` cannot be routed onto the revisions this request would have it serve,
 /// or `None` when it can: the rule pairing an endpoint's TYPE with the network connector
 /// a revision it serves is pinned to
-/// ([`crate::state::connector_endpoint_type_violation`]), applied to the revisions the
-/// request NAMES and, when it switches the endpoint into the auto-deployment mode, to the
-/// revision that mode would move it onto — the newest one that has BUILT
-/// ([`crate::state::WebFunction::newest_built_revision`]), which is the same revision the
-/// write itself routes the endpoint onto.
+/// ([`crate::state::connector_endpoint_type_violation`]), applied to the revisions THIS
+/// WRITE routes the endpoint onto.
+///
+/// Which revisions those are is answered once, by the helper every rule about an
+/// endpoint's routing shares ([`crate::state::routing_follows_the_mode`], which the
+/// sibling create path asks too): a write that switches the endpoint into the
+/// auto-deployment mode routes it onto the newest revision that has BUILT
+/// ([`crate::state::WebFunction::newest_built_revision`]) and DISCARDS the
+/// `revisionWeights` it names ([`crate::state::ComAmazonawsLambdawebLambdawebState::update_endpoint`]),
+/// so those weights are not the routing this rule is decided on. Every other write leaves
+/// the named weights standing — and a write naming none leaves the stored routing, which
+/// was held to this same rule where it was written.
 fn refuse_unservable_revisions(
     function: &crate::state::WebFunction,
     endpoint: &crate::state::Endpoint,
     input: &UpdateWebFunctionEndpointInput,
 ) -> Result<(), UpdateWebFunctionEndpointError> {
-    let mut connector = input
-        .revision_weights
-        .as_deref()
-        .and_then(|requested| crate::state::served_network_connector(function, requested));
-    if connector.is_none()
-        && switches_to_latest_revision(endpoint, input.auto_deployment_mode.as_deref())
+    let requested_mode = input.auto_deployment_mode.as_deref();
+    let connector = if switches_to_latest_revision(endpoint, requested_mode)
+        && crate::state::routing_follows_the_mode(function, requested_mode.unwrap_or_default())
     {
-        connector = function
+        function
             .newest_built_revision()
-            .and_then(crate::state::revision_network_connector);
-    }
+            .and_then(crate::state::revision_network_connector)
+    } else {
+        input
+            .revision_weights
+            .as_deref()
+            .and_then(|requested| crate::state::served_network_connector(function, requested))
+    };
     match crate::state::connector_endpoint_type_violation(&endpoint.endpoint_type, connector) {
         Some(message) => Err(validation(message)),
         None => Ok(()),
