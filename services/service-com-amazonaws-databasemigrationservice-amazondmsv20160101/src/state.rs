@@ -18,6 +18,11 @@
 /// that names no replication task are answered with.
 pub mod arn_members;
 
+/// The `ExtraConnectionAttributes` guard every DMS operation that accepts an attribute bag
+/// shares: which setting names an endpoint's engine publishes, and the one refusal a name
+/// outside that set is answered with.
+pub mod connection_attributes;
+
 /// The `Filters` guard every DMS `Describe*` that takes a `FilterList` shares: which
 /// filter names a report accepts, and the one refusal an unrecognized name is answered
 /// with.
@@ -92,11 +97,16 @@ pub use arn_members::{
 };
 pub use assessment_runs::{
     assessment_run_name_in_use_message, no_individual_assessments_message,
-    result_bucket_not_found_message, result_location_inaccessible_message, AssessmentRunRecord,
-    IndividualAssessmentRecord, ASSESSABLE_TASK_STATUSES, ASSESSMENT_RUN_RESOURCE_TYPE,
-    ASSESSMENT_RUN_STARTING, ASSESSMENT_RUN_WARNING, INDIVIDUAL_ASSESSMENT_PENDING,
-    INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE, INDIVIDUAL_ASSESSMENT_SKIPPED, MAX_ASSESSMENT_RUNS,
-    RESULT_ENCRYPTION_MODES, RESULT_ENCRYPTION_SSE_KMS,
+    result_bucket_not_found_message, result_location_inaccessible_message,
+    unsupported_result_encryption_mode_message, AssessmentRunRecord, IndividualAssessmentRecord,
+    ASSESSABLE_TASK_STATUSES, ASSESSMENT_RUN_RESOURCE_TYPE, ASSESSMENT_RUN_STARTING,
+    ASSESSMENT_RUN_WARNING, INDIVIDUAL_ASSESSMENT_PENDING, INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE,
+    INDIVIDUAL_ASSESSMENT_SKIPPED, MAX_ASSESSMENT_RUNS, RESULT_ENCRYPTION_MODES,
+    RESULT_ENCRYPTION_SSE_KMS,
+};
+pub use connection_attributes::{
+    check_connection_attributes, connection_attribute_names, endpoint_setting_names,
+    unsupported_connection_attribute_message,
 };
 pub use data_migrations::{
     data_migration_name_in_use_message, DataMigrationRecord, DATA_MIGRATION_NAME_MAX_LEN,

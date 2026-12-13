@@ -214,25 +214,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.replication_task_arn,
         )?;
 
-        // "You can't set a value for Exclude if you also set a value for IncludeOnly"
-        // (`Exclude` doc), and the other way round (`IncludeOnly` doc).
+        // The two selection members are read here, but the rule that holds BETWEEN them is
+        // evaluated only once the task they select assessments OF has been resolved (below):
+        // a request that names no task is answered about the task, not about how it asked.
         let include_only = input.include_only.unwrap_or_default();
         let excluded = input.exclude.unwrap_or_default();
-        if !include_only.is_empty() && !excluded.is_empty() {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                "IncludeOnly and Exclude must not both be specified",
-            ));
-        }
 
         // "You can specify one of the options following: SSE_S3 ... SSE_KMS"
         // (`ResultEncryptionMode` doc), which the model's plain `String` does not express.
+        // A mode outside that set asks the run to store its results in a way DMS does not
+        // offer, so it is refused with the parameter-COMBINATION code and the service's own
+        // sentence for it.
         if let Some(mode) = &input.result_encryption_mode {
             if !crate::state::RESULT_ENCRYPTION_MODES.contains(&mode.as_str()) {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                    format!(
-                        "Invalid value {mode} for ResultEncryptionMode, which must be one of {}",
-                        crate::state::RESULT_ENCRYPTION_MODES.join(", ")
-                    ),
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+                    crate::state::unsupported_result_encryption_mode_message(mode),
                 ));
             }
         }
@@ -350,6 +346,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 task.status,
                 crate::state::ASSESSABLE_TASK_STATUSES.join(", ")
             )));
+        }
+
+        // "You can't set a value for Exclude if you also set a value for IncludeOnly"
+        // (`Exclude` doc), and the other way round (`IncludeOnly` doc). The rule is over
+        // two members of the REQUEST, so it is read only now: the task the two members
+        // select assessments of is resolved first, and an ARN that names no task of the
+        // account is answered as the absent resource it is however the selection is
+        // written.
+        if !include_only.is_empty() && !excluded.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "IncludeOnly and Exclude must not both be specified",
+            ));
         }
 
         // A run PERFORMS individual assessments, and the ones it performs are the ones the

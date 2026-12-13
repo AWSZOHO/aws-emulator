@@ -2,8 +2,10 @@
 
 //! @op CreateEndpoint
 //! IMPLEMENTED: mints an endpoint and persists it in [`crate::state`], so
-//! `DescribeEndpoints` and `CreateReplicationTask` read the same record. The notes
-//! below are the scaffold's, kept for the next reader.
+//! `DescribeEndpoints` and `CreateReplicationTask` read the same record. Every attribute
+//! of the `ExtraConnectionAttributes` bag has to name a setting the endpoint's engine
+//! publishes, so an unsupported attribute name is refused before anything is persisted.
+//! The notes below are the scaffold's, kept for the next reader.
 //!
 //! The request's `Password` is NOT persisted, and neither is any password inside an
 //! engine-specific settings structure: the settings structures are stored sanitized,
@@ -290,6 +292,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::scaffolded::Scaffolded::validation(refusal));
             }
         }
+
+        // Every attribute of the bag names a SETTING of the endpoint's engine, so a name
+        // the engine publishes no setting under is refused before anything is persisted:
+        // an endpoint DMS could not place an attribute on is not an endpoint DMS creates.
+        crate::state::check_connection_attributes(
+            &input.engine_name,
+            input.extra_connection_attributes.as_deref(),
+        )?;
 
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();

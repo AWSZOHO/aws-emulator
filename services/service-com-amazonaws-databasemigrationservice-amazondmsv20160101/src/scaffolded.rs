@@ -240,6 +240,70 @@ impl SerializableStruct for InvalidParameterValueException {
     }
 }
 
+/// The `message` member of the synthetic `InvalidParameterCombinationException` error
+/// shape.
+static INVALID_PARAMETER_COMBINATION_EXCEPTION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterCombinationException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `InvalidParameterCombinationException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as `NotImplemented`: the shape
+/// is not in this service's model at all. DMS nevertheless answers a value that cannot be
+/// combined with the operation it was sent to with this error code, so an operation that
+/// has to refuse one has no modeled error to reach for.
+pub static INVALID_PARAMETER_COMBINATION_EXCEPTION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterCombinationException",
+        "smithy.framework",
+        "InvalidParameterCombinationException",
+    ),
+    ShapeType::Structure,
+    &[&INVALID_PARAMETER_COMBINATION_EXCEPTION_MESSAGE],
+);
+
+/// The payload of an `InvalidParameterCombinationException`: which value the operation
+/// cannot be asked for.
+#[derive(Debug, Clone)]
+pub struct InvalidParameterCombinationException {
+    pub message: String,
+}
+
+impl InvalidParameterCombinationException {
+    /// An `InvalidParameterCombinationException` carrying `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for InvalidParameterCombinationException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "InvalidParameterCombinationException: {}", self.message)
+    }
+}
+
+impl std::error::Error for InvalidParameterCombinationException {}
+
+impl SerializableStruct for InvalidParameterCombinationException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(
+            &INVALID_PARAMETER_COMBINATION_EXCEPTION_MESSAGE,
+            self.message.as_str(),
+        )?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -264,6 +328,10 @@ pub enum Scaffolded<E> {
     /// `InvalidParameterValueException`, which is the code DMS answers for it even
     /// though its model declares the shape nowhere.
     InvalidParameterValueException(InvalidParameterValueException),
+    /// A parameter carried a value the operation cannot be asked for at all. Renders as
+    /// HTTP 400 with the error code `InvalidParameterCombinationException`, which is the
+    /// code DMS answers for it even though its model declares the shape nowhere.
+    InvalidParameterCombinationException(InvalidParameterCombinationException),
 }
 
 impl<E> Scaffolded<E> {
@@ -301,6 +369,20 @@ impl<E> Scaffolded<E> {
     pub fn invalid_parameter_value(message: impl Into<String>) -> Self {
         Self::InvalidParameterValueException(InvalidParameterValueException::new(message))
     }
+
+    /// Refuse the request because a parameter's value is not one that can be combined with
+    /// the operation it was sent to, with HTTP 400
+    /// `InvalidParameterCombinationException`.
+    ///
+    /// Reach for this where the member is well formed and names nothing — so neither the
+    /// model's constraints nor [`Self::invalid_parameter_value`]'s reading applies — but
+    /// the value asks the operation for a mode of working it does not have. `message` must
+    /// carry the service's own wording for that refusal.
+    pub fn invalid_parameter_combination(message: impl Into<String>) -> Self {
+        Self::InvalidParameterCombinationException(InvalidParameterCombinationException::new(
+            message,
+        ))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -310,6 +392,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
             Self::InvalidParameterValueException(e) => write!(f, "{e}"),
+            Self::InvalidParameterCombinationException(e) => write!(f, "{e}"),
         }
     }
 }
@@ -323,6 +406,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
             Self::InvalidParameterValueException(e) => e.source(),
+            Self::InvalidParameterCombinationException(e) => e.source(),
         }
     }
 }
@@ -338,6 +422,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
             Self::InvalidParameterValueException(e) => e,
+            Self::InvalidParameterCombinationException(e) => e,
         }
     }
 
@@ -347,6 +432,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::InvalidParameterValueException(_) => &INVALID_PARAMETER_VALUE_EXCEPTION_SCHEMA,
+            Self::InvalidParameterCombinationException(_) => {
+                &INVALID_PARAMETER_COMBINATION_EXCEPTION_SCHEMA
+            }
         }
     }
 
@@ -360,6 +448,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::InvalidParameterValueException(_) => "InvalidParameterValueException",
+            Self::InvalidParameterCombinationException(_) => "InvalidParameterCombinationException",
         }
     }
 
@@ -373,6 +462,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
             Self::InvalidParameterValueException(_) => 400,
+            Self::InvalidParameterCombinationException(_) => 400,
         }
     }
 
@@ -387,6 +477,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => None,
             // Same again.
             Self::InvalidParameterValueException(_) => None,
+            // Same again.
+            Self::InvalidParameterCombinationException(_) => None,
         }
     }
 }

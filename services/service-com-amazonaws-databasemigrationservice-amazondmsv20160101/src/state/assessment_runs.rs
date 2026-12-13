@@ -266,6 +266,21 @@ pub fn result_location_inaccessible_message(role_arn: &str, bucket: &str) -> Str
     format!("Role '{role_arn}' does not have permission to call PutObject on bucket '{bucket}'")
 }
 
+/// What DMS answers a `ResultEncryptionMode` that is not one of the modes the member
+/// publishes.
+///
+/// The verdict is about a value that cannot be COMBINED with this operation at all, so DMS
+/// answers it with the parameter-combination code and its own sentence: fixed text "Only ",
+/// the modes it does support joined by " or " ([`RESULT_ENCRYPTION_MODES`], the set the
+/// member's doc publishes), " encryption mode supported. '", the value the request carried,
+/// "' is not supported". The only variable part is that value, taken from the request.
+pub fn unsupported_result_encryption_mode_message(mode: &str) -> String {
+    format!(
+        "Only {} encryption mode supported. '{mode}' is not supported",
+        RESULT_ENCRYPTION_MODES.join(" or ")
+    )
+}
+
 /// What DMS answers a start whose individual assessments resolve to NONE.
 ///
 /// A premigration assessment run exists to perform individual assessments, so a request that

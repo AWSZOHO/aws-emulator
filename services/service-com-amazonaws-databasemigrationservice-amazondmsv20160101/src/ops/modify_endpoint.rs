@@ -3,6 +3,10 @@
 //! @op ModifyEndpoint
 //! Implement it here — this is the ONLY file to touch for this operation.
 //!
+//! Every attribute of an `ExtraConnectionAttributes` bag this call carries has to name a
+//! setting the engine the endpoint runs AFTER the call publishes, so an unsupported
+//! attribute name is refused before anything is written.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -279,13 +283,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the resolution below, which reaches another service and so cannot be
         // awaited while the store is held; the endpoint is resolved again under the lock
         // that writes it.
-        {
+        let stored_engine_name = {
             let mut store = state.lock();
             store.settle(now);
-            if !store.endpoints.contains_key(&input.endpoint_arn) {
+            let Some(stored) = store.endpoints.get(&input.endpoint_arn) else {
                 return Err(endpoint_does_not_exist(&input.endpoint_arn));
-            }
-        }
+            };
+            stored.engine_name.clone()
+        };
+
+        // Every attribute of the bag names a SETTING of the engine the endpoint runs after
+        // this call — the one the request names, or the one it already held — so a name
+        // that engine publishes no setting under is refused before anything is written, the
+        // way the create path refuses one.
+        crate::state::check_connection_attributes(
+            input.engine_name.as_deref().unwrap_or(&stored_engine_name),
+            input.extra_connection_attributes.as_deref(),
+        )?;
 
         // An endpoint RUNS AS the service access role the request names — "The role must
         // allow the iam:PassRole action" — so a role THIS call supplies is resolved

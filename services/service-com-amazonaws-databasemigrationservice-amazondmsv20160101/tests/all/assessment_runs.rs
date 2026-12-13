@@ -1111,7 +1111,7 @@ async fn a_start_that_cannot_be_served_is_refused_and_persists_nothing() {
                 "AssessmentRunName": "bad-mode",
                 "ResultEncryptionMode": "SSE_C",
             }),
-            "InvalidParameterValueException",
+            "InvalidParameterCombinationException",
         ),
         (
             "an AssessmentRunName the task already holds a run under",
@@ -1830,4 +1830,169 @@ async fn a_start_refused_before_the_probe_writes_nothing_into_the_location() {
         "case {case:?}: expected Amazon S3 to hold no such bucket after the refused start, \
          got {refused:?}"
     );
+}
+
+/// The error code DMS answers a `ResultEncryptionMode` the operation cannot be asked for.
+const INVALID_COMBINATION: &str = "InvalidParameterCombinationException";
+
+/// The error code DMS answers a request whose two selection members conflict.
+const VALIDATION: &str = "ValidationException";
+
+#[tokio::test]
+async fn the_task_is_resolved_before_the_rule_between_the_selection_members() {
+    let harness = Harness::new();
+    let case = "setup";
+    let role = harness.role("dms-selection-order").await;
+    let bucket = harness.bucket(case, "dms-selection-order").await;
+    let task = harness.task(case, "selection-order-task", "full-load").await;
+    // Two well-formed task ARNs of this account the store holds nothing under, so the
+    // refusal is read for more than one value and its variable part is shown to come from
+    // the request.
+    let absent_tasks = [
+        format!("arn:aws:dms:{REGION}:{ACCOUNT}:task:{}", "Y".repeat(26)),
+        format!("arn:aws:dms:{REGION}:{ACCOUNT}:task:{}", "X".repeat(26)),
+    ];
+
+    // Each row is one selection the request writes: both members, each one alone, and
+    // neither. Whatever the selection, a request naming no task of the account is answered
+    // about the TASK; the rule between the two members is only reached by a request whose
+    // task DMS holds.
+    let selections: Vec<(&str, Value)> = vec![
+        (
+            "both selection members",
+            json!({
+                "IncludeOnly": ["validate-source-schema"],
+                "Exclude": ["validate-target-storage"],
+            }),
+        ),
+        (
+            "IncludeOnly alone",
+            json!({ "IncludeOnly": SELECTED_ASSESSMENTS }),
+        ),
+        (
+            "Exclude alone",
+            json!({ "Exclude": ["validate-target-storage"] }),
+        ),
+        ("neither selection member", json!({})),
+    ];
+
+    for (index, (selection_case, selection)) in selections.iter().enumerate() {
+        let absent_task = &absent_tasks[index % absent_tasks.len()];
+        let mut request = json!({
+            "ReplicationTaskArn": absent_task,
+            "ServiceAccessRoleArn": role,
+            "ResultLocationBucket": bucket,
+            "AssessmentRunName": format!("absent-task-{index}"),
+        });
+        for (member, value) in selection.as_object().expect("the selection is an object") {
+            request[member] = value.clone();
+        }
+
+        let (status, response) = harness
+            .dms("StartReplicationTaskAssessmentRun", &request)
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, RESOURCE_NOT_FOUND),
+            "case {selection_case:?}: expected the absent task to be what refused the start, \
+             got {status} {response}"
+        );
+        assert_eq!(
+            text(&response, "/message"),
+            format!("Replication Task with ARN {absent_task} could not be found."),
+            "case {selection_case:?}: expected the fault's own sentence naming the ARN the \
+             request carried, got {response}"
+        );
+    }
+
+    // With a task the account HOLDS, the rule between the two members is reached and
+    // refuses the pair.
+    let case = "both selection members on a task of the account";
+    let (status, response) = harness
+        .dms(
+            "StartReplicationTaskAssessmentRun",
+            &json!({
+                "ReplicationTaskArn": task,
+                "ServiceAccessRoleArn": role,
+                "ResultLocationBucket": bucket,
+                "AssessmentRunName": "held-task-both-lists",
+                "IncludeOnly": ["validate-source-schema"],
+                "Exclude": ["validate-target-storage"],
+            }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, VALIDATION),
+        "case {case:?}: expected the conflicting selection to refuse the start, got {status} \
+         {response}"
+    );
+}
+
+#[tokio::test]
+async fn a_result_encryption_mode_outside_the_published_set_is_refused_in_dms_wording() {
+    let harness = Harness::new();
+    let case = "setup";
+    let role = harness.role("dms-encryption-mode").await;
+    let bucket = harness.bucket(case, "dms-encryption-mode").await;
+    let task = harness.task(case, "encryption-mode-task", "full-load").await;
+
+    // The published set is "SSE_S3" and "SSE_KMS" (`ResultEncryptionMode` doc). The refused
+    // rows span what the rule generalises over: another object-store encryption algorithm,
+    // a mode of another service, the empty value, and a published mode in the wrong case —
+    // the member's values are exact.
+    for mode in ["AES256", "SSE_C", "aws:kms", "", "sse_s3"] {
+        let (status, response) = harness
+            .dms(
+                "StartReplicationTaskAssessmentRun",
+                &json!({
+                    "ReplicationTaskArn": task,
+                    "ServiceAccessRoleArn": role,
+                    "ResultLocationBucket": bucket,
+                    "AssessmentRunName": format!("mode-{mode}"),
+                    "ResultEncryptionMode": mode,
+                    "IncludeOnly": SELECTED_ASSESSMENTS,
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, INVALID_COMBINATION),
+            "case {mode:?}: expected the unsupported mode to refuse the start, got {status} \
+             {response}"
+        );
+        assert_eq!(
+            text(&response, "/message"),
+            format!("Only SSE_S3 or SSE_KMS encryption mode supported. '{mode}' is not supported"),
+            "case {mode:?}: expected DMS's own sentence for the mode, got {response}"
+        );
+    }
+
+    // Both published modes are served, so the refusal above is about the VALUE and not
+    // about the member being supplied at all.
+    for mode in ["SSE_S3", "SSE_KMS"] {
+        let started = harness
+            .dms_ok(
+                mode,
+                "StartReplicationTaskAssessmentRun",
+                &json!({
+                    "ReplicationTaskArn": task,
+                    "ServiceAccessRoleArn": role,
+                    "ResultLocationBucket": bucket,
+                    "AssessmentRunName": format!("served-{mode}"),
+                    "ResultEncryptionMode": mode,
+                    "IncludeOnly": SELECTED_ASSESSMENTS,
+                }),
+            )
+            .await;
+        assert_eq!(
+            text(
+                &started,
+                "/ReplicationTaskAssessmentRun/ResultEncryptionMode"
+            ),
+            mode,
+            "case {mode:?}: expected the run to report the mode it was started with, got \
+             {started}"
+        );
+    }
 }
