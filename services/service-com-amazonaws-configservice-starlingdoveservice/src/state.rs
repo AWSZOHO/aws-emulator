@@ -2804,6 +2804,13 @@ pub use change_notification::*;
 pub mod remediation_target;
 pub use remediation_target::*;
 
+// Whether `PutRemediationConfigurations` can TAKE the configurations it was sent — a rule
+// this account holds for each of them, and a value for every parameter their automation
+// document requires — and how it words the refusal of a batch it cannot, lives in
+// `state/remediation_admission.rs`, re-exported here like the modules above.
+pub mod remediation_admission;
+pub use remediation_admission::*;
+
 // The CLAIM an in-process pump holds while it runs the work this store owes — the lease
 // that keeps a pump which is no longer running from wedging that work — lives in
 // `state/pump_lease.rs`, re-exported here like the modules above so a handler reaches its
@@ -3912,8 +3919,42 @@ pub fn unplaceable_timestamp_message(member: &str, at: ::aws_smithy_types::DateT
 /// `NextToken`, with the base64 codec the framework already carries. Every paged read
 /// of this service pages over its store's own key ordering, so one codec serves them
 /// all.
+///
+/// The key travels inside an ENVELOPE this service can recognise again: the tag
+/// [`PAGE_TOKEN_TAG`] and a check value over the key ([`page_token_check`]). A page token
+/// is opaque, and the only thing that makes a value one is that this service ISSUED it, so
+/// a token has to carry the evidence of that with it — a key wrapped in nothing would make
+/// every base64 string a page of every paged read.
 pub fn encode_page_token(resume_at: &str) -> String {
-    ::aws_smithy_types::base64::encode(resume_at)
+    ::aws_smithy_types::base64::encode(format!(
+        "{PAGE_TOKEN_TAG}{:016x}{PAGE_TOKEN_SEPARATOR}{resume_at}",
+        page_token_check(resume_at)
+    ))
+}
+
+/// What the envelope of a token this service issued opens with, so a value of any other
+/// form is not one of ours whatever it decodes to.
+const PAGE_TOKEN_TAG: &str = "config-page-1:";
+
+/// What separates the envelope's check value from the key it is taken over. The check is
+/// written as a fixed run of hexadecimal characters, so the first occurrence ends it and a
+/// key carrying this byte still splits unambiguously.
+const PAGE_TOKEN_SEPARATOR: char = ':';
+
+/// The check value the envelope of `resume_at` carries: a digest of the key under the
+/// tag, so a value that was not built by [`encode_page_token`] cannot carry the one that
+/// belongs to the key it claims.
+///
+/// It makes the token UNFORGEABLE-ENOUGH for the one question a paged read asks of it —
+/// did this service issue it — and nothing else: a token is a position in a listing, not a
+/// credential, so the digest is the standard library's own hasher rather than a keyed
+/// cryptographic one.
+fn page_token_check(resume_at: &str) -> u64 {
+    use ::std::hash::{Hash as _, Hasher as _};
+    let mut hasher = ::std::collections::hash_map::DefaultHasher::new();
+    PAGE_TOKEN_TAG.hash(&mut hasher);
+    resume_at.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// How Config words `InvalidNextTokenException` for a `NextToken` it did not issue.
@@ -3928,11 +3969,16 @@ pub fn encode_page_token(resume_at: &str) -> String {
 /// populates no message rather than reaching for this sentence.
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The nextToken provided is invalid";
 
-/// The key a `NextToken` resumes at, or `None` when the token is malformed — i.e.
-/// not something [`encode_page_token`] produced.
+/// The key a `NextToken` resumes at, or `None` when the token is not one
+/// [`encode_page_token`] produced — which covers a value that is not base64, one that
+/// decodes to no text, one carrying no envelope of this service's, and one whose envelope
+/// does not account for the key it carries.
 pub fn decode_page_token(token: &str) -> Option<String> {
     let bytes = ::aws_smithy_types::base64::decode(token).ok()?;
-    String::from_utf8(bytes).ok()
+    let decoded = String::from_utf8(bytes).ok()?;
+    let envelope = decoded.strip_prefix(PAGE_TOKEN_TAG)?;
+    let (check, resume_at) = envelope.split_once(PAGE_TOKEN_SEPARATOR)?;
+    (check == format!("{:016x}", page_token_check(resume_at))).then(|| resume_at.to_string())
 }
 
 /// The separator inside the page token of a read that reports COUNTS per group, which
@@ -4506,6 +4552,44 @@ pub fn unfilterable_compliance_type_message(member: &str, value: &str) -> String
     unaccepted_value_message(member, value, &FILTERABLE_COMPLIANCE_TYPES)
 }
 
+/// How Config words `InvalidParameterValueException` for a CONFORMANCE PACK compliance
+/// filter that named a `ComplianceType` the filter does not support
+/// ([`CONFORMANCE_PACK_EVALUATION_FILTER_COMPLIANCE_TYPES`] being the ones it does).
+///
+/// The two filter members that carry one — `ConformancePackComplianceFilters$
+/// ComplianceType` and `ConformancePackEvaluationFilters$ComplianceType` — state the same
+/// rule in the same words ("The allowed values are COMPLIANT and NON_COMPLIANT.
+/// INSUFFICIENT_DATA is not supported"), so one sentence answers both.
+///
+/// The message is BUILT FROM THE REQUEST — the value the caller sent is its one variable
+/// part — and it names that value the way the API spells an enumerated value in prose,
+/// with the underscores dropped and each word capitalised ([`in_words`]).
+pub fn unsupported_filter_compliance_type_message(value: &str) -> String {
+    format!(
+        "{} is not a supported ComplianceType in the filters",
+        in_words(value)
+    )
+}
+
+/// An enumerated value as the API spells it in PROSE: the `SCREAMING_SNAKE_CASE` value
+/// with its underscores dropped and each word capitalised (`INSUFFICIENT_DATA` ->
+/// `InsufficientData`), which is how a refusal that names such a value states it.
+fn in_words(value: &str) -> String {
+    value
+        .split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut characters = word.chars();
+            let first = characters.next().map(char::to_uppercase);
+            first
+                .into_iter()
+                .flatten()
+                .chain(characters.flat_map(char::to_lowercase))
+                .collect::<String>()
+        })
+        .collect()
+}
+
 /// How a resource-scoped evaluation-details read words `InvalidParameterValueException`
 /// for a request that did not say WHICH resource it is about.
 ///
@@ -4867,6 +4951,10 @@ mod connector;
 // ONE remediation execution record — the run of a rule's remediation action against one
 // resource, and the state a status read reports it at.
 mod remediation_execution;
+// Which Amazon Web Services Region a request may name as one data is aggregated from or
+// for, and how Config words the refusal of a value outside that set.
+mod aggregation_region;
+pub use aggregation_region::*;
 pub use aggregator::*;
 pub use config_rule::*;
 pub use conformance_pack::*;

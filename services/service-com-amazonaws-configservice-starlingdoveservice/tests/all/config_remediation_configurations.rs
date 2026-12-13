@@ -15,8 +15,9 @@
 //!    value, and an AUTOMATIC one that does not provide the role the remediation runs
 //!    as — while a MANUAL one needs no role parameter from this API, because the SSM
 //!    document's own parameters carry it;
-//! 3. a configuration naming a Config rule this account does not hold is a failed
-//!    item of the batch, and costs the other items of the same batch nothing.
+//! 3. a configuration naming a Config rule this account does not hold refuses the WHOLE
+//!    batch, which persists nothing — not even the items of the same batch that name a
+//!    rule it does hold.
 //!
 //! Every case drives the emulator the way a client does, through the
 //! `MultiServiceRouter`, reusing the harness `config_setup_and_rule_loop` builds. The
@@ -560,13 +561,14 @@ async fn a_second_put_updates_the_configuration_and_keeps_its_arn() {
 }
 
 #[tokio::test]
-async fn a_configuration_for_a_rule_that_does_not_exist_is_a_failed_batch() {
+async fn a_configuration_for_a_rule_that_does_not_exist_refuses_the_whole_batch() {
     let emulator = Emulator::new();
     let existing = "remediation-existing-rule";
     with_rules(&emulator, &[existing]).await;
 
     // Rows differ along how many absent rules the batch names and where they sit in
-    // it, so a failed item never costs a valid one its write.
+    // it: the refusal is about the REQUEST rather than one item of it, so nothing of
+    // the batch is written whichever item named the absent rule.
     let absent_names: [(&str, &[&str]); 3] = [
         ("one absent rule alone", &["remediation-no-rule"]),
         (
@@ -585,49 +587,42 @@ async fn a_configuration_for_a_rule_that_does_not_exist_is_a_failed_batch() {
         // The existing rule's configuration sits in the middle of the batch.
         configurations.insert(configurations.len() / 2, configuration_for(existing));
 
-        let response = emulator
-            .ok(
+        let (status, response) = emulator
+            .call(
                 "PutRemediationConfigurations",
                 &json!({ "RemediationConfigurations": configurations }),
             )
             .await;
-        let batches = response["FailedBatches"]
-            .as_array()
-            .unwrap_or_else(|| panic!("case {case:?}: FailedBatches must be a list, {response}"));
-        let failed: Vec<&str> = batches
-            .iter()
-            .flat_map(|batch| {
-                batch["FailedItems"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-            })
-            .map(|item| item["ConfigRuleName"].as_str().unwrap_or("<none>"))
-            .collect();
+        let code = response["__type"]
+            .as_str()
+            .map(|wire| wire.rsplit('#').next().unwrap_or(wire))
+            .unwrap_or("<none>");
         assert_eq!(
-            failed, absent,
-            "case {case:?}: expected the items naming {absent:?} to fail, got {response}"
+            (status, code),
+            (400, "InvalidParameterValueException"),
+            "case {case:?}: expected 400 InvalidParameterValueException, got {status} {response}"
         );
-        for batch in batches {
-            let message = batch["FailureMessage"].as_str().unwrap_or("");
-            assert!(
-                !message.is_empty(),
-                "case {case:?}: every failed batch states its reason, got {batch}"
-            );
-        }
+        assert_eq!(
+            response["message"].as_str(),
+            Some(
+                format!(
+                    "No AWS Config rule found with name {}. Specify an appropriate AWS \
+                     Config rule for RemediationConfiguration and try again.",
+                    absent.join(", ")
+                )
+                .as_str()
+            ),
+            "case {case:?}: expected the refusal to name every absent rule, got {response}"
+        );
 
-        // Nothing was persisted for the absent rules, and the valid item was.
+        // Nothing was persisted — not for the absent rules, and not for the valid item
+        // of the same batch.
         let mut asked: Vec<&str> = absent.to_vec();
         asked.push(existing);
         let reported = described(&emulator, &asked).await;
-        let names: Vec<&str> = reported
-            .iter()
-            .map(|configuration| configuration["ConfigRuleName"].as_str().unwrap_or("<none>"))
-            .collect();
-        assert_eq!(
-            names,
-            vec![existing],
-            "case {case:?}: only the existing rule's configuration is persisted, got {names:?}"
+        assert!(
+            reported.is_empty(),
+            "case {case:?}: a refused batch persists nothing, got {reported:?}"
         );
     }
 }

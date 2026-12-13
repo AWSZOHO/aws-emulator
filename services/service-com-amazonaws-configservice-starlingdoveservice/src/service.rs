@@ -43,6 +43,13 @@
 //!
 //! ## This service's edited seam: how a broken constraint is stated
 //!
+//! Two layers refuse a request before any handler runs, and they are not the same error
+//! class: a body value the modelled member it is bound to cannot be READ from never became
+//! a value at all, so it is the PROTOCOL's own marshalling failure
+//! ([`unreadable_values`], asked first for every modelled operation), while a value that
+//! WAS read and then broke a rule the model declares is the constraint refusal the rest of
+//! this file words.
+//!
 //! A request-validation refusal is BUILT FROM THE REQUEST — it names the member that
 //! failed and the constraint it failed — so its rendering is part of the contract, and
 //! Config's differs from the framework's conventional one in four ways, each a
@@ -128,10 +135,13 @@ use smithy_server_runtime::{
     Refusal, Refused, Service, Violation, ViolationKind,
 };
 use std::collections::{HashMap, HashSet};
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 mod enum_value_sets;
+// This service's request-DESERIALIZATION layer: a body value the modelled member it is
+// bound to cannot be read from is the PROTOCOL's own marshalling failure rather than a
+// constraint break, and is answered under its own error class.
+pub mod unreadable_values;
 
 /// The error code this service answers a request-validation failure with.
 ///
@@ -953,7 +963,7 @@ macro_rules! wrap_operations {
             $table.add_operation(
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 ::std::boxed::Box::new(
-                    WithSubmittedValues::<crate::ops::$module::$operation<Eng>>::new(),
+                    WithSubmittedValues::of::<crate::ops::$module::$operation<Eng>>(),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -1102,11 +1112,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// alone, never the request they came from — so the restoring step happens here, per
 /// operation, where the input can be re-read.
 ///
-/// Zero-sized: the wrapper holds no engine and no operation instance. It carries the
-/// operation TYPE, which is all it needs — the input shape to read the request into and the
-/// input `Schema` to read it against — and hands a request it does not refuse to the one
-/// instance the generated routing table built from the shared engine, so there is no second
-/// instance of any operation and no second store.
+/// Zero-sized per operation: the wrapper holds no engine and no operation instance, only
+/// what the walk needs of the operation — its routing key, its input schema, and the walk
+/// over that input ([`CollectingWalk`]). It is ONE type for the whole service rather than
+/// one per operation, so the walk below is compiled once however many operations the model
+/// declares; a request it does not refuse is handed to the one instance the generated
+/// routing table built from the shared engine, so there is no second instance of any
+/// operation and no second store.
 ///
 /// Nothing else is re-implemented and no check is repeated with different words: the
 /// violations come from the framework's own machinery (the protocol's deserializer and
@@ -1117,80 +1129,39 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// channel. The cost is DELIBERATE: a request this wrapper does not refuse is read twice,
 /// once here and once in the operation's own sequence, because the framework hands no
 /// already-built input to an operation.
-struct WithSubmittedValues<Op> {
-    operation: PhantomData<fn() -> Op>,
+struct WithSubmittedValues {
+    /// The operation's own modelled name, which is the routing key the generated table
+    /// registered it under.
+    name: &'static str,
+    /// The schema the framework reads a request of this operation into.
+    input: &'static aws_smithy_schema::Schema,
+    /// The collecting walk over that input ([`CollectingWalk`]).
+    collect: CollectingWalk,
 }
 
-impl<Op> WithSubmittedValues<Op> {
-    /// The wrapper for one operation type. Const because it holds nothing.
-    const fn new() -> Self {
+impl WithSubmittedValues {
+    /// The wrapper for one operation type, read off that type rather than typed again.
+    fn of<Op: Operation>() -> Self {
         Self {
-            operation: PhantomData,
+            name: Op::NAME,
+            input: Op::INPUT_SCHEMA,
+            collect: collecting_walk::<Op>,
         }
     }
 }
 
-impl<Op: Operation> ErasedOperation for WithSubmittedValues<Op> {
+impl ErasedOperation for WithSubmittedValues {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            let started = std::time::Instant::now();
-            // The definition is read, used and dropped inside this one block:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
-            // await below would make this future non-`Send`.
-            let refused = {
-                let definition = svc.definition();
-                let (violations, lists) =
-                    ::service_common::validation::refusing_violations_with_lists_quoting_up_to::<
-                        Op,
-                    >(definition.protocol(), req, MAX_QUOTED_VALUE);
-                // A clause stated at a LIST member quotes the list the request carried,
-                // which the walk has no rendering of: it stores the size of the
-                // collection instead ([`quoting_the_submitted_list`]).
-                let violations: Vec<Violation> = violations
-                    .into_iter()
-                    .map(|violation| quoting_the_submitted_list(violation, Op::INPUT_SCHEMA))
-                    .collect();
-                // A violation set this service has no wording for leaves the request to
-                // the layers behind this wrapper, which refuse it in the framework's own
-                // envelope: the fail-safe direction.
-                constraint_envelope(&violations, &lists, Some(Op::INPUT_SCHEMA)).map(|message| {
-                    definition.refusal_response(
-                        ProtocolError::Invalid(violations),
-                        Some(Refused {
-                            code: VALIDATION_EXCEPTION.to_string(),
-                            message,
-                        }),
-                        req,
-                    )
-                })
-            };
-            if let Some(response) = refused {
-                // The row the framework's own sequence would have recorded for this
-                // request, so a refusal answered here is not a hole in the telemetry
-                // series.
-                record_refusal::<Op>(ctx, started.elapsed());
-                return response;
-            }
-            // Nothing to state: the request is served by the generated operation, which
-            // runs the whole framework sequence (deserialize, validate, handle, serialize)
-            // plus its telemetry over the same bytes. Reached through the routing table
-            // rather than through `override_operation`, which would route straight back
-            // here. Bound in its own statement so nothing borrowed from the definition is
-            // held across the await.
-            let served = svc.definition().routing_table().get(Op::NAME);
-            match served {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key
-                // the generated table registered. Answer the framework's own
-                // no-such-operation response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
-        })
+        // Only the per-operation HALF of the walk is compiled per operation, and it is
+        // reached through a function pointer ([`CollectingWalk`]): this service declares
+        // over a hundred operations and the rest of the walk is the same for all of them,
+        // so [`serving_one_operation`] is compiled ONCE rather than once per operation.
+        serving_one_operation(svc, req, ctx, self.name, self.input, self.collect)
     }
 
     /// `None` — the framework reads the schemes off the MODELLED operation the request's
@@ -1201,24 +1172,144 @@ impl<Op: Operation> ErasedOperation for WithSubmittedValues<Op> {
     }
 }
 
+/// The framework's own collecting walk over ONE operation's input, as the only part of the
+/// wrapper above that depends on the operation type.
+type CollectingWalk = fn(&dyn Service, &RtRequest) -> (Vec<Violation>, HashMap<String, String>);
+
+/// [`CollectingWalk`] for the operation `Op`: the protocol's own deserializer and the
+/// framework's own constraint walk, quoting a value up to [`MAX_QUOTED_VALUE`].
+fn collecting_walk<Op: Operation>(
+    svc: &dyn Service,
+    req: &RtRequest,
+) -> (Vec<Violation>, HashMap<String, String>) {
+    ::service_common::validation::refusing_violations_with_lists_quoting_up_to::<Op>(
+        svc.definition().protocol(),
+        req,
+        MAX_QUOTED_VALUE,
+    )
+}
+
+/// Serve one modelled operation through the two refusals this file owns, then through the
+/// generated operation itself.
+///
+/// `name` and `input` are the operation's own routing key and input schema, and `collect` is
+/// the walk over that input ([`CollectingWalk`]) — passed in rather than read off a type
+/// parameter, so this body is ONE compiled walk for the whole service.
+fn serving_one_operation<'r>(
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+    name: &'static str,
+    input: &'static aws_smithy_schema::Schema,
+    collect: CollectingWalk,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        let started = std::time::Instant::now();
+        // The definition is read, used and dropped inside this one block:
+        // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
+        // await below would make this future non-`Send`.
+        let refused = {
+            let definition = svc.definition();
+            // The DESERIALIZATION layer runs FIRST: a value the modelled member it is
+            // bound to cannot be READ from never became a value at all, so it broke no
+            // rule the model declares and is answered under the protocol's own error
+            // rather than through the constraint wording below ([`unreadable_values`]).
+            if let Some(sentence) = unreadable_values::unreadable_value(
+                input,
+                req.body().bytes().unwrap_or_default(),
+            ) {
+                let response = unreadable_values::refusal_response(definition, req, &sentence);
+                record_refusal_under(
+                    ctx,
+                    name,
+                    started.elapsed(),
+                    unreadable_values::SERIALIZATION_EXCEPTION_STATUS,
+                    unreadable_values::SERIALIZATION_EXCEPTION,
+                );
+                return response;
+            }
+            let (violations, lists) = collect(svc, req);
+            // A clause stated at a LIST member quotes the list the request carried,
+            // which the walk has no rendering of: it stores the size of the
+            // collection instead ([`quoting_the_submitted_list`]).
+            let violations: Vec<Violation> = violations
+                .into_iter()
+                .map(|violation| quoting_the_submitted_list(violation, input))
+                .collect();
+            // A violation set this service has no wording for leaves the request to
+            // the layers behind this wrapper, which refuse it in the framework's own
+            // envelope: the fail-safe direction.
+            constraint_envelope(&violations, &lists, Some(input)).map(|message| {
+                definition.refusal_response(
+                    ProtocolError::Invalid(violations),
+                    Some(Refused {
+                        code: VALIDATION_EXCEPTION.to_string(),
+                        message,
+                    }),
+                    req,
+                )
+            })
+        };
+        if let Some(response) = refused {
+            // The row the framework's own sequence would have recorded for this
+            // request, so a refusal answered here is not a hole in the telemetry
+            // series.
+            record_refusal(ctx, name, started.elapsed());
+            return response;
+        }
+        // Nothing to state: the request is served by the generated operation, which
+        // runs the whole framework sequence (deserialize, validate, handle, serialize)
+        // plus its telemetry over the same bytes. Reached through the routing table
+        // rather than through `override_operation`, which would route straight back
+        // here. Bound in its own statement so nothing borrowed from the definition is
+        // held across the await.
+        let served = svc.definition().routing_table().get(name);
+        match served {
+            Some(operation) => operation.run(svc, req, ctx).await,
+            // Unreachable in practice: this wrapper is only reachable under the key
+            // the generated table registered. Answer the framework's own
+            // no-such-operation response rather than inventing one.
+            None => svc.definition().routing_error_response(req),
+        }
+    })
+}
+
 /// Record the refusal answered above as the operation row the framework's sequence would
 /// have recorded: the same classification (the status and error code of this service's
 /// constraint refusal), the same folded handle (this service's signing name and the
 /// operation's own name), and the same already-sanitized request metadata. Gated on a
 /// client collecting, exactly as the framework gates it.
-fn record_refusal<Op: Operation>(ctx: &OperationContext<'_>, latency: std::time::Duration) {
+fn record_refusal(ctx: &OperationContext<'_>, operation: &str, latency: std::time::Duration) {
+    record_refusal_under(
+        ctx,
+        operation,
+        latency,
+        VALIDATION_EXCEPTION_STATUS,
+        VALIDATION_EXCEPTION,
+    );
+}
+
+/// [`record_refusal`] for a refusal answered under another layer's status and code — the
+/// deserialization layer's ([`unreadable_values`]), whose refusal is a different error class
+/// from a constraint one and must not be classified as one.
+fn record_refusal_under(
+    ctx: &OperationContext<'_>,
+    operation: &str,
+    latency: std::time::Duration,
+    status: u16,
+    code: &str,
+) {
     if !emulator_telemetry::recording_active() {
         return;
     }
-    let handle =
-        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), Op::NAME);
+    let handle = emulator_telemetry::OperationHandle::folded(
+        ctx.identity().signing_name_static(),
+        operation,
+    );
     emulator_telemetry::record_generated_operation_with_handle(
         &handle,
         latency,
-        Some(emulator_telemetry::OperationFailure::classify(
-            VALIDATION_EXCEPTION_STATUS,
-            VALIDATION_EXCEPTION,
-        )),
+        Some(emulator_telemetry::OperationFailure::classify(status, code)),
         smithy_server_runtime::RequestTelemetry::from_headers(&ctx.parts().headers).into_metadata(),
     );
 }

@@ -18,7 +18,9 @@
 //! three statements the policy carries, whether one grant covers several actions at once,
 //! which principal the grant names, which resource the delivery statement covers (the whole
 //! bucket, the account's own Config path, another account's), whether the channel configures
-//! a key prefix, and whether the bucket carries a policy at all.
+//! a key prefix, and whether the bucket carries a policy at all. A channel naming a bucket S3
+//! does not hold is the other requirement — `NoSuchBucketException`, raised before any policy
+//! is read — which the last case pins.
 
 use serde_json::{json, Value};
 
@@ -384,38 +386,59 @@ async fn the_refusal_names_the_prefix_the_channel_asked_for() {
     }
 }
 
-/// What this decision reads from S3 is the POLICY in force, so a read that establishes no
-/// policy grounds no refusal of this call: a channel naming a bucket S3 does not hold, and
-/// one naming no bucket at all, are both taken — whether such a channel is refused for the
-/// BUCKET's sake is `NoSuchBucketException`'s own requirement, which this decision does not
-/// take on. The rows differ along what the channel names.
+/// What this decision reads from S3 is the POLICY in force, so a channel naming NO bucket at
+/// all is taken: there is no bucket for a policy to be in force on. A channel naming a bucket
+/// S3 does not hold is refused for the BUCKET's own sake —
+/// `NoSuchBucketException`, which this decision does not take on — before any policy is read.
 #[tokio::test]
-async fn a_channel_no_policy_can_be_read_for_is_taken() {
-    let cases: [(&str, bool, bool); 2] = [
-        ("a bucket S3 does not hold", false, true),
-        ("no bucket at all", true, false),
-    ];
+async fn a_channel_naming_no_bucket_is_taken_and_one_naming_an_absent_bucket_is_refused() {
+    let emulator = Emulator::new();
+    setup_with_bucket(&emulator, false, None).await;
+    emulator
+        .config(
+            "PutDeliveryChannel",
+            &json!({ "DeliveryChannel": { "name": CHANNEL_NAME } }),
+        )
+        .await;
+    let held = held_channels(&emulator).await;
+    assert_eq!(
+        held.len(),
+        1,
+        "case \"no bucket at all\": the channel no policy was established for is held, got \
+         {held:?}"
+    );
+    assert_eq!(
+        held[0]["name"],
+        json!(CHANNEL_NAME),
+        "case \"no bucket at all\": the held channel is the one the call named, got {:?}",
+        held[0]
+    );
 
-    for (case, bucket, names_bucket) in cases {
-        let emulator = Emulator::new();
-        setup_with_bucket(&emulator, bucket, None).await;
-        let request = if names_bucket {
-            channel_request(None)
-        } else {
-            json!({ "DeliveryChannel": { "name": CHANNEL_NAME } })
-        };
-        emulator.config("PutDeliveryChannel", &request).await;
-        let held = held_channels(&emulator).await;
-        assert_eq!(
-            held.len(),
-            1,
-            "case {case:?}: the channel no policy was established for is held, got {held:?}"
-        );
-        assert_eq!(
-            held[0]["name"],
-            json!(CHANNEL_NAME),
-            "case {case:?}: the held channel is the one the call named, got {:?}",
-            held[0]
-        );
-    }
+    let emulator = Emulator::new();
+    setup_with_bucket(&emulator, false, None).await;
+    let (status, body) = emulator
+        .call(
+            "config",
+            "StarlingDoveService",
+            "1.1",
+            "PutDeliveryChannel",
+            &channel_request(None),
+        )
+        .await;
+    let code = body["__type"]
+        .as_str()
+        .map(|wire| wire.rsplit('#').next().unwrap_or(wire))
+        .unwrap_or("<no __type>");
+    let expected = format!("No such s3 bucket with name '{DELIVERY_BUCKET}'.");
+    assert_eq!(
+        (status, code, body["message"].as_str()),
+        (400, "NoSuchBucketException", Some(expected.as_str())),
+        "case \"a bucket S3 does not hold\": expected HTTP 400 NoSuchBucketException and \
+         {expected:?}, got {status} with {body}"
+    );
+    let held = held_channels(&emulator).await;
+    assert!(
+        held.is_empty(),
+        "case \"a bucket S3 does not hold\": a refused put persists no channel, got {held:?}"
+    );
 }

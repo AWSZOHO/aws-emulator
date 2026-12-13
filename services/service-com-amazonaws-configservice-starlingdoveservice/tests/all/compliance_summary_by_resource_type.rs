@@ -3,14 +3,16 @@
 //! `GetComplianceSummaryByResourceType`: how many of the account's resources are
 //! compliant and how many are noncompliant, by resource type.
 //!
-//! The rule pinned here: the operation reports, for every resource type the request
-//! names — and in a SINGLE summary carrying no resource type at all when it names none
-//! — how many distinct resources of that type the account's Config rules have placed at
-//! `COMPLIANT` and how many at `NON_COMPLIANT`, rolling the verdicts of every rule that
+//! The rule pinned here: the operation reports, for every ENTRY of the resource types the
+//! request names — and in a SINGLE summary carrying no resource type at all when it names
+//! none — how many distinct resources of that type the account's Config rules have placed
+//! at `COMPLIANT` and how many at `NON_COMPLIANT`, rolling the verdicts of every rule that
 //! evaluated a resource into one verdict per resource, counting each resource once,
 //! counting neither for a resource no verdict places either way, and reporting each
 //! count up to the hundred-resource cap a `ComplianceSummary` reports contributors up
-//! to with `CapExceeded` set exactly past it.
+//! to with `CapExceeded` set exactly past it. A type the account tracks nothing of is
+//! summarised with zero-valued counts rather than left out, and a type named twice is
+//! summarised once per entry.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds, using the
@@ -268,8 +270,8 @@ fn seeded_rules() -> Vec<Seeded> {
 async fn every_resource_type_the_request_names_is_summarised_over_its_own_resources() {
     // Rows differ along which resource types the request names: none at all, one, one
     // the account has nothing of, several in the order they were named, the same one
-    // twice, every placed type beside an unplaced one, and the modelled maximum of
-    // twenty.
+    // twice — which is summarised twice, one entry per entry named — every placed type
+    // beside an unplaced one, and the modelled maximum of twenty.
     struct Case {
         case: &'static str,
         resource_types: Option<&'static [&'static str]>,
@@ -315,9 +317,10 @@ async fn every_resource_type_the_request_names_is_summarised_over_its_own_resour
             None => json!({}),
         };
 
-        // What the row owes: one summary per resource type it named, once each and in
-        // the order it named them, or — where it named none — the single summary over
-        // every resource type, which belongs to no one type and carries none.
+        // What the row owes: one summary per ENTRY of the resource types it named, in
+        // the order it named them — so a type named twice is summarised twice — or, where
+        // it named none, the single summary over every resource type, which belongs to no
+        // one type and carries none.
         let expected: Vec<Summary> = match row.resource_types {
             None => vec![Summary {
                 resource_type: None,
@@ -333,15 +336,7 @@ async fn every_resource_type_the_request_names_is_summarised_over_its_own_resour
                     false,
                 ),
             }],
-            Some(resource_types) => {
-                let mut named: Vec<&str> = Vec::new();
-                for resource_type in resource_types {
-                    if !named.contains(resource_type) {
-                        named.push(resource_type);
-                    }
-                }
-                named.into_iter().map(expected_for).collect()
-            }
+            Some(resource_types) => resource_types.iter().copied().map(expected_for).collect(),
         };
 
         let actual = summaries(case, &emulator, &request).await;

@@ -317,8 +317,29 @@ impl Emulator {
             });
     }
 
+    /// Remove `bucket` through Amazon S3's own API.
+    ///
+    /// What a suite uses once a delivery channel has been PUT against the bucket: the
+    /// channel names a bucket that has to exist when it is put, and removing it again
+    /// afterwards keeps the resources the recorder admits to the ones each case creates.
+    pub(crate) async fn delete_bucket(&self, bucket: &str) {
+        self.s3()
+            .delete_bucket()
+            .bucket(bucket)
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("removing {bucket} must succeed, got {error:?}"));
+    }
+
     /// Put the recorder and the delivery channel a rule needs, and start recording.
+    ///
+    /// The delivery bucket is CREATED first, through Amazon S3's own API, because a delivery
+    /// channel names a bucket that has to exist and `PutDeliveryChannel` refuses one S3 does
+    /// not hold — and is REMOVED again before recording starts, so the only resources the
+    /// recorder admits are the ones each case creates for itself. Config re-reads the bucket
+    /// only when it delivers, so the channel stays exactly as it was put.
     pub(crate) async fn recording(&self) {
+        self.create_delivery_bucket("config-delivery").await;
         self.config(
             "PutConfigurationRecorder",
             &json!({
@@ -335,6 +356,7 @@ impl Emulator {
             &json!({ "DeliveryChannel": { "s3BucketName": "config-delivery" } }),
         )
         .await;
+        self.delete_bucket("config-delivery").await;
         self.config(
             "StartConfigurationRecorder",
             &json!({ "ConfigurationRecorderName": "the-recorder" }),

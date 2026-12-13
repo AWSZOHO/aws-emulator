@@ -174,11 +174,42 @@ impl Emulator {
     /// invoked by a recorded configuration item.
     async fn recording(&self) {
         self.given_recorder().await;
+        // The delivery bucket has to exist for the channel to be taken ("No such s3
+        // bucket" otherwise), carrying the policy a delivery needs, and is removed again
+        // before recording starts, so the only resources the recorder admits are the ones
+        // each case creates.
+        self.s3()
+            .create_bucket()
+            .bucket("config-delivery")
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("creating the delivery bucket must succeed, got {error:?}")
+            });
+        self.s3()
+            .put_bucket_policy()
+            .bucket("config-delivery")
+            .policy(crate::config_recorded_resource_compliance::config_delivery_bucket_policy(
+                "config-delivery",
+            ))
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("policying the delivery bucket must succeed, got {error:?}")
+            });
         self.ok(
             "PutDeliveryChannel",
             &json!({ "DeliveryChannel": { "s3BucketName": "config-delivery" } }),
         )
         .await;
+        self.s3()
+            .delete_bucket()
+            .bucket("config-delivery")
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("removing the delivery bucket again must succeed, got {error:?}")
+            });
         self.ok(
             "StartConfigurationRecorder",
             &json!({ "ConfigurationRecorderName": "the-recorder" }),

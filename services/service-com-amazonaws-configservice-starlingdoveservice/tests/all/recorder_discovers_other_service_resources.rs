@@ -139,12 +139,17 @@ async fn recorder_with_group(emulator: &Emulator, group: &Value, start: bool) {
             }),
         )
         .await;
+    // The delivery bucket has to exist for the channel to be taken ("No such s3 bucket"
+    // otherwise) and is removed again, so the only resources the recorder admits are the
+    // ones each case creates.
+    emulator.create_delivery_bucket("config-delivery").await;
     emulator
         .config(
             "PutDeliveryChannel",
             &json!({ "DeliveryChannel": { "s3BucketName": "config-delivery" } }),
         )
         .await;
+    emulator.delete_bucket("config-delivery").await;
     if start {
         emulator
             .config(

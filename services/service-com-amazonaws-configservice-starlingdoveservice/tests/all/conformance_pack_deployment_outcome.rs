@@ -325,7 +325,12 @@ async fn the_longest_name_the_pack_compliance_read_accepts_is_readable_through_i
         .await;
     assert_eq!(
         compliance["ConformancePackRuleComplianceList"],
-        json!([{ "ConfigRuleName": &deployed, "ComplianceType": NON_COMPLIANT }]),
+        json!([{
+            "ConfigRuleName": &deployed,
+            "ComplianceType": NON_COMPLIANT,
+            // The template declares no control, so the modelled list is served empty.
+            "Controls": [],
+        }]),
         "case {case:?}: expected the pack's compliance read to report {deployed:?}, got \
          {compliance}"
     );

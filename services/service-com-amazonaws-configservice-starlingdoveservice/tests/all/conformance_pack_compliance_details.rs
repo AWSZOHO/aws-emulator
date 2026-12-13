@@ -534,16 +534,13 @@ async fn a_request_the_report_cannot_serve_is_refused() {
             )),
         ),
         (
-            "a compliance type no filter may name",
+            "a compliance type the filter does not support",
             request(
                 "mine",
                 &json!({ "Filters": { "ComplianceType": INSUFFICIENT_DATA } }),
             ),
             "InvalidParameterValueException",
-            Some(format!(
-                "'{INSUFFICIENT_DATA}' is not a valid value for ComplianceType; the valid \
-                 values are {COMPLIANT}, {NON_COMPLIANT}."
-            )),
+            Some("InsufficientData is not a supported ComplianceType in the filters".to_string()),
         ),
         (
             "resource ids without the resource type that completes them",

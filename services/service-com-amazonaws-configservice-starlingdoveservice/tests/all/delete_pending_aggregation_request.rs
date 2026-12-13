@@ -9,7 +9,10 @@
 //! declares only `InvalidParameterValueException`), so a pair holding no pending
 //! request succeeds and changes nothing, which makes the delete idempotent; a pair
 //! outside the modelled constraints on `RequesterAccountId` (`^\d{12}$`) and
-//! `RequesterAwsRegion` (length 1..64) is refused and persists nothing.
+//! `RequesterAwsRegion` (length 1..64) is refused and persists nothing; and a
+//! `RequesterAwsRegion` that satisfies that length while naming no Region Config
+//! aggregation runs in is refused `InvalidParameterValueException` and persists nothing
+//! either.
 //!
 //! No operation of this API mints a pending aggregation request — the requester is
 //! another account's aggregator, whose `PutConfigurationAggregator` reaches that
@@ -38,6 +41,13 @@ const ACCOUNT_C: &str = "999988887777";
 /// length 1..64).
 const AWS_REGION_MAX_LENGTH: usize = 64;
 
+/// A Region of the published catalogue
+/// (`service_..::state::aggregation_supports_region`, which reads
+/// `emulator_telemetry::policy::KNOWN_REGIONS`) that the issue this suite covers did not
+/// cite, used where a case needs a Region the service admits but the other rows do not
+/// name.
+const ANOTHER_REGION: &str = "ap-southeast-4";
+
 /// One pending aggregation request, as a (account, Region) pair.
 fn pair(account: &str, region: &str) -> (String, String) {
     (account.to_string(), region.to_string())
@@ -45,8 +55,7 @@ fn pair(account: &str, region: &str) -> (String, String) {
 
 /// The pending requests the seeded store holds before any delete: several accounts in
 /// several Regions, inserted out of ascending order, one account asking from two
-/// Regions, one Region asked for by two accounts, and the longest Region the model
-/// allows.
+/// Regions, one Region asked for by two accounts, and a Region of another partition.
 fn seeded() -> Vec<(String, String)> {
     vec![
         pair(ACCOUNT_C, "us-east-2"),
@@ -54,7 +63,7 @@ fn seeded() -> Vec<(String, String)> {
         pair(ACCOUNT_B, "eu-west-3"),
         pair(ACCOUNT_A, "ap-southeast-2"),
         pair(ACCOUNT_B, "us-east-1"),
-        pair(ACCOUNT_C, &"r".repeat(AWS_REGION_MAX_LENGTH)),
+        pair(ACCOUNT_C, "us-gov-west-1"),
     ]
 }
 
@@ -112,8 +121,8 @@ async fn a_delete_removes_exactly_the_pair_it_names() {
     let targets: Vec<(&str, (String, String))> = vec![
         ("the first pair in key order", pair(ACCOUNT_A, "ap-southeast-2")),
         (
-            "the last pair in key order",
-            pair(ACCOUNT_C, &"r".repeat(AWS_REGION_MAX_LENGTH)),
+            "a pair in another partition",
+            pair(ACCOUNT_C, "us-gov-west-1"),
         ),
         (
             "one Region of an account that asks from two",
@@ -280,19 +289,83 @@ async fn a_delete_outside_the_modelled_constraints_is_refused_and_persists_nothi
 }
 
 #[tokio::test]
-async fn the_published_region_length_bounds_are_accepted() {
-    // The published bound itself, on both members: an account id of exactly twelve
-    // digits with a Region of exactly one character and one of exactly 64.
-    for region in ["r".to_string(), "r".repeat(AWS_REGION_MAX_LENGTH)] {
-        let case = format!("a Region of {} characters", region.len());
+async fn a_region_config_aggregation_does_not_run_in_is_refused_and_persists_nothing() {
+    // Rows differ along HOW the Region names none of the published catalogue while still
+    // satisfying the member's modelled 1..64 length: a word, a Region-looking name nothing
+    // publishes, a published code in capitals, one with surrounding space, the shortest
+    // value the member admits and the longest.
+    let cases: Vec<(&str, String)> = vec![
+        ("a word that is no Region", "nowhere".to_string()),
+        (
+            "a Region-looking name nothing publishes",
+            "us-east-9".to_string(),
+        ),
+        ("a published code in capitals", "US-EAST-1".to_string()),
+        (
+            "a published code with surrounding space",
+            " us-east-1 ".to_string(),
+        ),
+        (
+            "the shortest value the member admits",
+            "r".to_string(),
+        ),
+        (
+            "the longest value the member admits",
+            "r".repeat(AWS_REGION_MAX_LENGTH),
+        ),
+    ];
+
+    let requests = seeded();
+    for (case, region) in cases {
         let emulator = Emulator::new();
-        let requests = vec![pair(ACCOUNT_A, &region), pair(ACCOUNT_B, "us-east-1")];
+        seed(&emulator, &requests);
+
+        let (status, code, message) = refusal(&emulator, &delete_request(ACCOUNT_A, &region)).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidParameterValueException"),
+            "case {case:?}: a Region Config aggregation does not run in must be refused \
+             400 InvalidParameterValueException, got {status} {code} {message:?}"
+        );
+        assert_eq!(
+            message,
+            format!(
+                "Your request contains unsupported region '{region}'. Specify a region \
+                 where AWS Config aggregation is supported."
+            ),
+            "case {case:?}: expected the Region quoted into the fixed sentence, got \
+             {message:?}"
+        );
+
+        let got = reported(case, &emulator).await;
+        assert_eq!(
+            got,
+            in_key_order(&requests),
+            "case {case:?}: a refused delete must leave every seeded request reported, \
+             got {got:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_region_of_the_published_catalogue_is_accepted() {
+    // Rows differ along the partition the Region belongs to: commercial, GovCloud, China
+    // and isolated, none of them the Region the issue cited.
+    for region in [
+        ANOTHER_REGION,
+        "us-gov-east-1",
+        "cn-northwest-1",
+        "us-iso-west-1",
+    ] {
+        let case = format!("the Region {region}");
+        let emulator = Emulator::new();
+        let requests = vec![pair(ACCOUNT_A, region), pair(ACCOUNT_B, "us-east-1")];
         seed(&emulator, &requests);
 
         emulator
             .ok(
                 "DeletePendingAggregationRequest",
-                &delete_request(ACCOUNT_A, &region),
+                &delete_request(ACCOUNT_A, region),
             )
             .await;
         let got = reported(&case, &emulator).await;
@@ -302,4 +375,19 @@ async fn the_published_region_length_bounds_are_accepted() {
             "case {case:?}: expected only the named pair removed, got {got:?}"
         );
     }
+}
+
+/// The `(status, __type, message)` of a refused delete.
+async fn refusal(emulator: &Emulator, request: &Value) -> (u16, String, String) {
+    let (status, body) = emulator
+        .call("DeletePendingAggregationRequest", request)
+        .await;
+    (
+        status,
+        body["__type"]
+            .as_str()
+            .map(|wire| wire.rsplit('#').next().unwrap_or(wire).to_string())
+            .unwrap_or_default(),
+        body["message"].as_str().unwrap_or_default().to_string(),
+    )
 }

@@ -145,6 +145,10 @@ impl Subscriber {
                 }),
             )
             .await;
+        // The delivery bucket has to exist for the channel to be taken ("No such s3 bucket"
+        // otherwise) and is removed again before recording starts, so the only resources
+        // this suite's recorder admits are the ones each case creates.
+        emulator.create_delivery_bucket("config-delivery").await;
         emulator
             .config(
                 "PutDeliveryChannel",
@@ -156,6 +160,7 @@ impl Subscriber {
                 }),
             )
             .await;
+        emulator.delete_bucket("config-delivery").await;
         emulator
             .config(
                 "StartConfigurationRecorder",

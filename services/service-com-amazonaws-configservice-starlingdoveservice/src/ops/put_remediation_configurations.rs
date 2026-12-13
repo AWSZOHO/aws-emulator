@@ -6,19 +6,23 @@
 //! for a rule and keeping it across later ones. `DescribeRemediationConfigurations`
 //! reads them back.
 //!
-//! Two failure classes, deliberately answered through different channels:
+//! A configuration the account cannot hold AS ASKED FOR refuses the WHOLE request with the
+//! modelled `InvalidParameterValueException`, and nothing of the batch is written:
 //!
-//! * a configuration that is not a usable remediation AS ASKED FOR — a parameter that
-//!   selects neither or both of its two value kinds, an AUTOMATIC remediation with no
-//!   value for the role it runs as, or a target Systems Manager holds no automation
-//!   document for ("The target (SSM document) must exist") — refuses the WHOLE request
-//!   with the modelled `InvalidParameterValueException`, because nothing about the
-//!   account's state could have made that item succeed and a caller has to resend it
-//!   either way;
-//! * a configuration that is well formed but names a Config rule this account does not
-//!   hold is a FAILED ITEM of the batch, reported in `FailedBatches` with its reason
-//!   and persisted nowhere, because it depends on state the caller can fix for that one
-//!   item (create the rule) and its siblings' writes are unaffected.
+//! * a parameter that selects neither or both of its two value kinds, an AUTOMATIC
+//!   remediation with no value for the role it runs as, or a target Systems Manager holds
+//!   no automation document for ("The target (SSM document) must exist");
+//! * a configuration that leaves a parameter its automation document REQUIRES unset, or one
+//!   naming a Config rule this account does not hold ("The Config rule must already exist
+//!   for you to add a remediation configuration") — the two findings judged over the whole
+//!   batch and stated in ONE message
+//!   ([`crate::state::unusable_remediation_configurations_message`]), so a caller that got
+//!   both wrong learns about both at once.
+//!
+//! Nothing about such a request could have been written, so `FailedBatches` reports no item
+//! of it: a batch that reaches the write is one every item of which this account can hold.
+//! The batch's own size is held to the twenty-five entries the model admits before anything
+//! is asked of another service, so the work one request drives is bounded by that count.
 //!
 //! ## Shape of an operation
 //!
@@ -182,6 +186,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
+        // "A list of remediation configuration objects" carries at most twenty-five
+        // (`RemediationConfigurations`, `@length(min: 0, max: 25)`), which the request
+        // boundary enforces; the check stands so a longer list answers this operation's own
+        // modelled `InvalidParameterValueException` either way, with a message BUILT FROM
+        // THE REQUEST — and it runs FIRST, so this count bounds every per-configuration
+        // question the admission below puts to another service.
+        if input.remediation_configurations.len() > crate::state::REMEDIATION_CONFIGURATIONS_MAX {
+            return Err(
+                PutRemediationConfigurationsErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(format!(
+                            "Value at 'remediationConfigurations' failed to satisfy constraint: \
+                             Member must have length less than or equal to {}, and {} \
+                             configurations were sent",
+                            crate::state::REMEDIATION_CONFIGURATIONS_MAX,
+                            input.remediation_configurations.len(),
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // An AUTOMATIC remediation needs the role the remediation runs as, and a
         // parameter Config cannot resolve at remediation time is no parameter at all.
         // Both refuse the whole request: this is the configuration being unusable as
@@ -265,24 +292,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "The Config rule must already exist for you to add a remediation
+        // configuration", and a configuration has to carry a value for every parameter
+        // its document requires — both judged over the WHOLE batch and BEFORE anything is
+        // written, because a configuration that breaks either could never run as asked
+        // for: the refusal states every finding of the batch at once
+        // ([`crate::state::unusable_remediation_configurations_message`]).
+        let mut missing_parameters: Vec<String> = Vec::new();
+        for requested in &input.remediation_configurations {
+            let name = requested.config_rule_name.trim().to_string();
+            if !missing_parameters.contains(&name)
+                && crate::state::misses_required_document_parameters(
+                    ctx.callback(),
+                    &region,
+                    requested,
+                )
+                .await
+            {
+                missing_parameters.push(name);
+            }
+        }
+        let unknown_rules: Vec<String> = {
+            let store = state.lock();
+            let mut unknown: Vec<String> = Vec::new();
+            for requested in &input.remediation_configurations {
+                let name = requested.config_rule_name.trim().to_string();
+                if !store.config_rules.contains_key(&name) && !unknown.contains(&name) {
+                    unknown.push(name);
+                }
+            }
+            unknown
+        };
+        if let Some(message) = crate::state::unusable_remediation_configurations_message(
+            &missing_parameters,
+            &unknown_rules,
+        ) {
+            return Err(
+                PutRemediationConfigurationsErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let mut store = state.lock();
 
-        // Each configuration is written on its own, so one failed item does not cost
-        // the others their write; the failures come back as the batch's
-        // `FailedBatches`, each with the reason that item failed.
-        let mut failed_batches: Vec<FailedRemediationBatch> = Vec::new();
+        // Every configuration of the batch is written: the request is refused as a whole
+        // where it cannot be taken (above), so an item that reaches here is one this
+        // account can hold. `FailedBatches` is the empty list for exactly that reason —
+        // nothing is left to report per item.
+        let failed_batches: Vec<FailedRemediationBatch> = Vec::new();
         for requested in &input.remediation_configurations {
             let name = requested.config_rule_name.trim();
-
-            // "The Config rule must already exist for you to add a remediation
-            // configuration."
-            if !store.config_rules.contains_key(name) {
-                failed_batches.push(FailedRemediationBatch {
-                    failure_message: Some(crate::state::no_such_config_rule_message(name)),
-                    failed_items: Some(vec![requested.clone()]),
-                });
-                continue;
-            }
 
             if let Some(existing) = store.remediation_configurations.get_mut(name) {
                 // An update keeps the id and ARN the configuration was created with.

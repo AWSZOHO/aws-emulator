@@ -10,6 +10,11 @@
 //! not-found error, so deleting a pair that holds no pending request succeeds and
 //! leaves state as it was.
 //!
+//! The Region of that pair has to be one Config aggregation runs in
+//! ([`crate::state::aggregation_supports_region`]): the model admits any text of 1..64
+//! characters there, the service admits only a Region, and a value naming none is refused
+//! with the only error this operation models before anything is removed.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -160,6 +165,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `RequesterAccountId`'s `^\d{12}$` pattern and `RequesterAwsRegion`'s 1..64
         // length are modelled, so a request that reaches here already satisfies them.
+        // The Region itself is not: the model admits any text of that length, while the
+        // service aggregates only in a Region its aggregation runs in
+        // ([`crate::state::aggregation_supports_region`]), and refuses any other value
+        // with the only error this operation models — BEFORE anything is removed, so a
+        // mistyped Region leaves the pending request this account really holds alone.
+        if !crate::state::aggregation_supports_region(&input.requester_aws_region) {
+            return Err(
+                DeletePendingAggregationRequestErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::unsupported_aggregation_region_message(
+                            &input.requester_aws_region,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The requesting pair is the key one pending request is held under, so it names
         // exactly the one to remove and no other.
         let key = crate::state::PendingAggregationRequestEntry::new(

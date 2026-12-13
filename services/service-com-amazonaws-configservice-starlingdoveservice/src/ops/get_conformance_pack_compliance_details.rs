@@ -287,7 +287,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A filter may name only a compliance type it is allowed to select on, so one
         // that names another — including a value this report CAN carry but the filter
-        // excludes — is a bad request rather than a filter that matches nothing.
+        // excludes ("The allowed values are COMPLIANT and NON_COMPLIANT.
+        // INSUFFICIENT_DATA is not supported") — is a bad parameter rather than a filter
+        // that matches nothing. The sentence is the one the API states for either filter
+        // member that carries a conformance-pack `ComplianceType`.
         let filtered_compliance = filters
             .compliance_type
             .as_deref()
@@ -296,11 +299,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             !crate::state::CONFORMANCE_PACK_EVALUATION_FILTER_COMPLIANCE_TYPES
                 .contains(compliance_type)
         }) {
-            return Err(invalid_parameter(crate::state::unaccepted_value_message(
-                "ComplianceType",
-                rejected,
-                &crate::state::CONFORMANCE_PACK_EVALUATION_FILTER_COMPLIANCE_TYPES,
-            )));
+            return Err(invalid_parameter(
+                crate::state::unsupported_filter_compliance_type_message(rejected),
+            ));
         }
 
         let store = state.lock();

@@ -9,7 +9,9 @@
 //! one is compliant and none is not, `INSUFFICIENT_DATA` when no result places it either
 //! way) — narrowed, never changed, by the filter the request carries, paged over the
 //! rules' name ordering, and refusing a pack this account holds none of, a filtered rule
-//! name the pack deployed no rule for, a compliance type the report does not hold and a
+//! name the pack deployed no rule for, a `ComplianceType` the FILTER does not support
+//! ("The allowed values are COMPLIANT and NON_COMPLIANT. INSUFFICIENT_DATA is not
+//! supported" — refused for the filter before the pack is looked up) and a
 //! token the operation did not issue.
 //!
 //! The report is about the pack's RULES, so it carries one entry per rule the pack
@@ -226,14 +228,17 @@ async fn every_rule_of_the_pack_reports_the_compliance_its_results_roll_up_to() 
             "case {case:?}: expected {rows:?} — one entry per rule the pack deployed — got \
              {body}"
         );
-        // "Controls for the conformance pack": this template declares none, so none is
-        // reported rather than one being invented.
+        // "Controls for the conformance pack": this template declares none, so the rule
+        // maps to no control — which the modelled list carries as the EMPTY list rather
+        // than as an absent member, so a client iterating it iterates zero times.
         assert!(
             body["ConformancePackRuleComplianceList"]
                 .as_array()
-                .is_some_and(|entries| entries.iter().all(|entry| entry["Controls"].is_null())),
-            "case {case:?}: a pack deployed from a template declaring no control reports none, \
-             got {body}"
+                .is_some_and(|entries| entries
+                    .iter()
+                    .all(|entry| entry["Controls"].as_array().is_some_and(Vec::is_empty))),
+            "case {case:?}: a pack deployed from a template declaring no control reports the \
+             empty control list, got {body}"
         );
 
         // The pack's report of a rule is the SAME roll-up the rule's own compliance read
@@ -407,11 +412,11 @@ async fn the_filter_narrows_the_rules_the_report_carries() {
             "a name and the compliance type that name holds",
             json!({
                 "Filters": {
-                    "ConfigRuleNames": [rules[2].clone()],
-                    "ComplianceType": INSUFFICIENT_DATA,
+                    "ConfigRuleNames": [rules[0].clone()],
+                    "ComplianceType": COMPLIANT,
                 },
             }),
-            vec![placed[2].clone()],
+            vec![placed[0].clone()],
         ),
         (
             "a name and a compliance type it does not hold",
@@ -460,16 +465,36 @@ async fn a_request_the_pack_cannot_answer_is_refused() {
     record_results(&emulator, &mine[1], &[NON_COMPLIANT]);
 
     // Rows differ along what the request asks for that the pack cannot answer: a pack
-    // this account holds none of, a rule name nothing holds, a rule name another pack
-    // holds, two unknown names (the refusal names the first of them the request carried),
-    // a name differing from a deployed one only in case, a compliance type this report
-    // does not hold, and tokens outside the opaque form this operation issues.
-    let cases: [(&str, Value, &str, Option<String>); 9] = [
+    // this account holds none of, a `ComplianceType` the filter does not support — both
+    // on a pack this account holds and on one it does not, which is where the filter's
+    // precedence over the pack lookup shows — a rule name nothing holds, a rule name
+    // another pack holds, two unknown names (the refusal names the first of them the
+    // request carried), a name differing from a deployed one only in case, and tokens
+    // outside the opaque form this operation issues.
+    let cases: [(&str, Value, &str, Option<String>); 11] = [
         (
             "a pack this account holds none of",
             request("ghost", json!({})),
             "NoSuchConformancePackException",
             Some("No such conformance pack exists. Conformance Pack(s): ghost".to_string()),
+        ),
+        (
+            "the compliance type the filter does not support",
+            request(
+                "mine",
+                json!({ "Filters": { "ComplianceType": INSUFFICIENT_DATA } }),
+            ),
+            "InvalidParameterValueException",
+            Some("InsufficientData is not a supported ComplianceType in the filters".to_string()),
+        ),
+        (
+            "that same unsupported type on a pack this account holds none of",
+            request(
+                "ghost",
+                json!({ "Filters": { "ComplianceType": INSUFFICIENT_DATA } }),
+            ),
+            "InvalidParameterValueException",
+            Some("InsufficientData is not a supported ComplianceType in the filters".to_string()),
         ),
         (
             "a rule name nothing holds",
@@ -568,7 +593,7 @@ async fn a_request_the_pack_cannot_answer_is_refused() {
     // filtered name list past its length.
     for (case, extras) in [
         (
-            "a compliance type no result places a pack's rule at",
+            "a compliance type the modelled enum does not carry",
             json!({ "Filters": { "ComplianceType": NOT_APPLICABLE } }),
         ),
         (

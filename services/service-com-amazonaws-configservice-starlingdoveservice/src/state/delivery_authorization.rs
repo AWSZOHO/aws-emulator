@@ -491,6 +491,34 @@ pub async fn delivered_object_authorization(
     DeliveryAuthorization::Permitted
 }
 
+/// How Config words `NoSuchBucketException` ("The specified Amazon S3 bucket does not
+/// exist") for a delivery channel naming a bucket S3 does not hold.
+///
+/// The message is BUILT FROM THE REQUEST: the bucket name the channel carried is its one
+/// variable part, quoted as the caller sent it.
+pub fn no_such_bucket_message(bucket: &str) -> String {
+    format!("No such s3 bucket with name '{bucket}'.")
+}
+
+/// Whether Amazon S3 answers that it holds NO bucket of the name `bucket` — the separate
+/// requirement `NoSuchBucketException` carries, beside what the bucket's policy allows.
+///
+/// A bucket is another service's resource, so the only thing that can say whether it exists
+/// is that service's own answer, and which answer means "not there" is the workspace's one
+/// classification of that question (`service_common::s3_client::bucket_is_absent_over`,
+/// over the same in-process callback this module reads the bucket's policy through): an
+/// emulator with no Amazon S3 to ask, and an answer that could not be read, establish
+/// nothing and so refuse no channel.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn delivery_bucket_is_absent(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    bucket: &str,
+) -> bool {
+    ::service_common::s3_client::bucket_is_absent_over(callback, region, bucket).await
+}
+
 /// What S3 says the bucket's policy is, over the in-process callback.
 enum PolicyInForce {
     /// The policy document in force on the bucket.

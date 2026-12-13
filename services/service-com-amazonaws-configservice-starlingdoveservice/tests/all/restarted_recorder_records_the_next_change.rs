@@ -360,12 +360,17 @@ async fn a_restart_does_not_take_back_the_status_of_the_event_the_recorder_proce
             }),
         )
         .await;
+    // The delivery bucket has to exist for the channel to be taken ("No such s3 bucket"
+    // otherwise) and is removed again before recording starts, so the only resources the
+    // recorder admits are the ones this case creates.
+    emulator.create_delivery_bucket("config-delivery").await;
     emulator
         .config(
             "PutDeliveryChannel",
             &json!({ "DeliveryChannel": { "s3BucketName": "config-delivery" } }),
         )
         .await;
+    emulator.delete_bucket("config-delivery").await;
     let never_started = recorder_status(&emulator).await;
     assert_eq!(
         never_started["recording"],

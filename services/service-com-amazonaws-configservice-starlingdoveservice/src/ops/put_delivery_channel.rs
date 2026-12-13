@@ -3,8 +3,12 @@
 //! @op PutDeliveryChannel
 //! Creates or updates THE delivery channel of this account and Region, persisting it
 //! in [`crate::state`] so `DescribeDeliveryChannels` reads the same record back — once the
-//! delivery it configures is one Config could make: under the configuration recorder's own
-//! IAM role, into the bucket the channel names.
+//! delivery it configures is one Config could make: into a bucket Amazon S3 holds, under
+//! the configuration recorder's own IAM role.
+//!
+//! Every precondition is judged BEFORE the store is written, so a put Config refuses
+//! leaves the channel this account already holds exactly as it was: a failed
+//! configuration change cannot replace a working delivery channel.
 //!
 //! ## Shape of an operation
 //!
@@ -250,10 +254,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that role's own policies permit each S3 call the delivery needs — the refusal this
         // operation models for a delivery neither document permits.
         if let Some(bucket) = requested.s3_bucket_name.as_deref() {
+            let region = crate::state::request_region(ctx);
+
+            // The bucket has to EXIST before anything about it can be permitted, and it is
+            // Amazon S3's resource, so S3 itself is asked
+            // ([`crate::state::delivery_bucket_is_absent`]). A bucket S3 answers it does
+            // not hold is the `NoSuchBucketException` this operation models, raised here —
+            // BEFORE the store is written — so a channel this account already holds
+            // survives a put Config refuses.
+            if crate::state::delivery_bucket_is_absent(ctx.callback(), &region, bucket).await {
+                return Err(PutDeliveryChannelErrorModeled::NoSuchBucketException(
+                    NoSuchBucketException {
+                        message: Some(crate::state::no_such_bucket_message(bucket)),
+                    },
+                )
+                .into());
+            }
+
             let prefix = requested.s3_key_prefix.as_deref();
             let authorization = crate::state::delivery_authorization(
                 ctx.callback(),
-                &crate::state::request_region(ctx),
+                &region,
                 bucket,
                 prefix,
                 source_arn.as_deref(),

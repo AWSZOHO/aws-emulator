@@ -372,7 +372,7 @@ async fn a_remediation_execution_runs_the_runbook_its_configuration_names() {
     // default is `AES256`). `AWS-EnableS3BucketEncryption` is the entry this issue did not
     // cite, and `AWS-UpdateSSMAgent` is a published document that is a COMMAND document
     // rather than a runbook, so no automation execution of it can be started at all.
-    let cases: [Case; 5] = [
+    let cases: [Case; 4] = [
         Case {
             case: "the versioning runbook, left to its default state",
             target_id: "AWS-ConfigureS3BucketVersioning",
@@ -421,21 +421,11 @@ async fn a_remediation_execution_runs_the_runbook_its_configuration_names() {
             encryption: Some(DEFAULT_ENCRYPTION),
             verdict_after: NON_COMPLIANT,
         },
-        Case {
-            // The runbook declares `BucketName` with no default, so a configuration that
-            // resolves no value for it states no bucket to act on and Systems Manager will
-            // not run the document at all.
-            case: "a configuration that leaves out a parameter the runbook requires",
-            target_id: "AWS-ConfigureS3BucketVersioning",
-            statics: &[],
-            bucket_by_resource_value: false,
-            settles_at: FAILED,
-            refused_with: Some("InvalidAutomationExecutionParametersException"),
-            versioning: None,
-            encryption: Some(DEFAULT_ENCRYPTION),
-            verdict_after: NON_COMPLIANT,
-        },
     ];
+    // A configuration that leaves out a parameter its runbook REQUIRES is no row of this
+    // table: `PutRemediationConfigurations` refuses such a configuration outright ("are
+    // missing required document parameters"), so no execution of one can be observed.
+    // `remediation_document_parameters` pins that refusal.
 
     for case in cases {
         let emulator = Emulator::new();

@@ -21,8 +21,10 @@
 //!   than left out: that is the value `ConformancePackComplianceType` carries beside
 //!   `COMPLIANT` and `NON_COMPLIANT`;
 //! * `Controls` is "controls for the conformance pack", which a template declares beside
-//!   its rules: a pack deployed from a template that declares none has no control to
-//!   report, so the member is absent rather than invented;
+//!   its rules: a pack deployed from a template that declares none maps to no control, so
+//!   the member is the EMPTY LIST its `@length(min: 0)` allows rather than absent — a
+//!   modelled list with nothing in it is a value, and a client iterating it iterates zero
+//!   times, where an absent member is no value at all;
 //! * `NoSuchConformancePackException` ("You specified one or more conformance packs that
 //!   do not exist") for a name this account and Region holds no pack for, and
 //!   `NoSuchConfigRuleInConformancePackException` ("Config rule that you passed in the
@@ -30,9 +32,11 @@
 //!   both refusals name what the request carried;
 //! * the filter narrows rather than changes what is reported: a rule outside
 //!   `Filters.ConfigRuleNames`, or whose roll-up is not the `Filters.ComplianceType`
-//!   asked for, is left out, and a `ComplianceType` outside the modelled enum
-//!   (`CONFORMANCE_PACK_COMPLIANCE_TYPE_VALUES`, generated from
-//!   `ConformancePackComplianceType`) is `InvalidParameterValueException`;
+//!   asked for, is left out, and a `ComplianceType` the FILTER does not support
+//!   ([`crate::state::CONFORMANCE_PACK_EVALUATION_FILTER_COMPLIANCE_TYPES`], the two the
+//!   member's own doc admits) is `InvalidParameterValueException` — judged before the pack
+//!   the request names is looked up, so a request that got the filter wrong is told about
+//!   the filter whatever else it named;
 //! * `Limit` is the page size, with the modelled default of 0 meaning the maximum
 //!   ([`crate::state::DESCRIBE_CONFORMANCE_PACK_COMPLIANCE_PAGE_SIZE`]), and a limit
 //!   outside the modelled range is `InvalidLimitException`; `NextToken` resumes at the
@@ -260,24 +264,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // A filter may name only a compliance type this report holds, so one that names
-        // another is a bad request rather than a filter that matches nothing. The
-        // modelled enum is refused at the request boundary where the boundary enforces
-        // it; the check stands so a value outside it answers this operation's own
-        // modelled `InvalidParameterValueException` either way, with a message BUILT FROM
-        // THE REQUEST.
+        // A filter may name only a compliance type it is allowed to select on, so one
+        // that names another — including a value this report CAN carry but the filter
+        // excludes ("The allowed values are COMPLIANT and NON_COMPLIANT.
+        // INSUFFICIENT_DATA is not supported") — is a bad parameter rather than a filter
+        // that matches nothing. It is judged HERE, before the pack is looked up: the
+        // filter is part of the request rather than of the account's state, so a request
+        // whose filter cannot be served is refused for the filter whatever pack it named.
         let filtered_compliance = filters
             .compliance_type
             .as_deref()
             .filter(|compliance_type| !compliance_type.is_empty());
         if let Some(rejected) = filtered_compliance.filter(|compliance_type| {
-            !CONFORMANCE_PACK_COMPLIANCE_TYPE_VALUES.contains(compliance_type)
+            !crate::state::CONFORMANCE_PACK_EVALUATION_FILTER_COMPLIANCE_TYPES
+                .contains(compliance_type)
         }) {
-            return Err(invalid_parameter(crate::state::unaccepted_value_message(
-                "ComplianceType",
-                rejected,
-                CONFORMANCE_PACK_COMPLIANCE_TYPE_VALUES,
-            )));
+            return Err(invalid_parameter(
+                crate::state::unsupported_filter_compliance_type_message(rejected),
+            ));
         }
 
         let store = state.lock();
@@ -368,8 +372,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 config_rule_name: Some(name.clone()),
                 compliance_type: Some(compliance.to_string()),
                 // "Controls for the conformance pack": the template this pack was
-                // deployed from declares none, so there is no control to report.
-                controls: None,
+                // deployed from declares none, so the rule maps to no control — which
+                // `ControlsList`'s own `@length(min: 0)` makes a value, the empty list,
+                // rather than an absent member.
+                controls: Some(Vec::new()),
             });
         }
 

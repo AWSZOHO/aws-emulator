@@ -374,12 +374,26 @@ async fn a_discovered_resource_listing_is_asked_about_a_resource_type_name() {
 
 /// The `PutRemediationConfigurations` body for one configuration of `rule` targeting the
 /// document `target_id`.
+///
+/// It carries a value for every parameter the documents these rows name DECLARE WITHOUT A
+/// DEFAULT — `AutomationAssumeRole` and `BucketName` for the runbook this suite creates,
+/// `TopicArn` and `Message` for the published notification runbook, `BucketName` for the
+/// published versioning one — because a configuration that leaves one of them unset is
+/// refused for that ("are missing required document parameters") rather than for its target.
 fn remediation(rule: &str, target_id: &str) -> Value {
+    let static_value = |value: &str| json!({ "StaticValue": { "Values": [value] } });
     json!({
         "RemediationConfigurations": [{
             "ConfigRuleName": rule,
             "TargetType": SSM_DOCUMENT,
             "TargetId": target_id,
+            "Parameters": {
+                "AutomationAssumeRole":
+                    static_value("arn:aws:iam::000000000000:role/config-remediation"),
+                "BucketName": static_value("a-bucket"),
+                "TopicArn": static_value("arn:aws:sns:us-east-1:000000000000:a-topic"),
+                "Message": static_value("a remediation ran"),
+            },
         }],
     })
 }

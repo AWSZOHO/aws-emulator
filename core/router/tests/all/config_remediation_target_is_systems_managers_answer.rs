@@ -198,12 +198,31 @@ fn automation_content() -> String {
 
 /// The `PutRemediationConfigurations` body for one configuration of `rule` targeting
 /// `target_id`.
-fn remediation(rule: &str, target_id: &str) -> Value {
+///
+/// It carries a value for every parameter that document REQUIRES — the ones Systems Manager
+/// reports with no `DefaultValue` in `described`, read off that answer rather than listed
+/// here — because a configuration that leaves one of them unset is refused for that ("are
+/// missing required document parameters") rather than for its target.
+fn remediation(rule: &str, target_id: &str, described: &Value) -> Value {
+    let declared = described["Document"]["Parameters"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut parameters = json!({});
+    for parameter in declared {
+        if parameter.get("DefaultValue").is_some() {
+            continue;
+        }
+        if let Some(name) = parameter["Name"].as_str() {
+            parameters[name] = json!({ "StaticValue": { "Values": ["a-value"] } });
+        }
+    }
     json!({
         "RemediationConfigurations": [{
             "ConfigRuleName": rule,
             "TargetType": SSM_DOCUMENT,
             "TargetId": target_id,
+            "Parameters": parameters,
         }],
     })
 }
@@ -399,7 +418,7 @@ async fn a_remediation_target_is_accepted_exactly_when_systems_manager_resolves_
         let (status, parsed) = config(
             &router,
             "PutRemediationConfigurations",
-            &remediation(&rule, case.target_id),
+            &remediation(&rule, case.target_id, &described),
         )
         .await;
 

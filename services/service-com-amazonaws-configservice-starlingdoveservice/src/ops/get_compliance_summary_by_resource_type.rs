@@ -3,8 +3,10 @@
 //! @op GetComplianceSummaryByResourceType
 //! Reports how many of this account's RESOURCES are compliant and how many are
 //! noncompliant, computed from the evaluation results the rules in [`crate::state`]
-//! recorded against each resource: one summary per resource type the request names,
-//! and a single summary over every resource type when it names none.
+//! recorded against each resource: one summary per ENTRY of the resource types the
+//! request names — so a type named twice is summarised twice, and a type the account
+//! tracks nothing of is summarised with zero-valued counts rather than left out — and a
+//! single summary over every resource type when the request names none.
 //!
 //! ## Shape of an operation
 //!
@@ -170,9 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You can specify one or more resource types to get these numbers for each
         // resource type": a request that names resource types is answered with one
-        // summary per type it named, each carrying that `ResourceType`, while one that
-        // names none is answered with a SINGLE summary over every resource type, which
-        // belongs to no one type and so carries no `ResourceType` at all.
+        // summary per type IT NAMED — one entry per entry of `ResourceTypes`, in that
+        // order, each carrying that `ResourceType` and the counts of the resources the
+        // account holds of it, which are zero-valued for a type nothing it tracks is of.
+        // A request that names none is answered with a SINGLE summary over every resource
+        // type, which belongs to no one type and so carries no `ResourceType` at all.
         let requested = input.resource_types.unwrap_or_default();
         let summaries = if requested.is_empty() {
             vec![ComplianceSummaryByResourceType {
@@ -183,13 +187,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut summaries: Vec<ComplianceSummaryByResourceType> =
                 Vec::with_capacity(requested.len());
             for resource_type in &requested {
-                // A type the request names twice is one resource type: it is reported
-                // once, where it was first named.
-                if summaries.iter().any(|summary| {
-                    summary.resource_type.as_deref() == Some(resource_type.as_str())
-                }) {
-                    continue;
-                }
                 let verdicts: Vec<&str> = placed
                     .iter()
                     .filter(|((placed_type, _), _)| placed_type == resource_type)

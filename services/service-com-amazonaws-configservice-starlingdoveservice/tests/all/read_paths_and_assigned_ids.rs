@@ -340,15 +340,14 @@ fn groups(case: &str, body: &Value, list: &str, counts: [&str; 2]) -> Vec<(Strin
 }
 
 #[tokio::test]
-async fn a_conformance_pack_summary_reports_a_zero_valued_row_for_a_group_that_holds_no_pack() {
+async fn a_conformance_pack_summary_reports_no_group_for_an_account_that_holds_no_pack() {
     // Rows differ along what the aggregated account holds and along the request's own
-    // Filters: a group the aggregator takes in and the filters admit is REPORTED
-    // whatever it holds, with zero counts when it holds no conformance pack, while a
-    // group the filters exclude is no group at all.
+    // Filters: a group is what a conformance pack is counted UNDER, so a source holding no
+    // pack is no group of this summary — whether the filters admit that source or not.
     struct Case {
         case: &'static str,
         /// Whether the account holds one Config rule — a resource the summary does not
-        /// count, so the row stays zero-valued.
+        /// count, so it makes no group either.
         holds_a_rule: bool,
         /// The `Filters` the request carries, if any.
         filters: Option<Value>,
@@ -362,19 +361,19 @@ async fn a_conformance_pack_summary_reports_a_zero_valued_row_for_a_group_that_h
             case: "nothing in the account",
             holds_a_rule: false,
             filters: None,
-            reported: true,
+            reported: false,
         },
         Case {
             case: "a Config rule but no conformance pack",
             holds_a_rule: true,
             filters: None,
-            reported: true,
+            reported: false,
         },
         Case {
             case: "a filter naming this account",
             holds_a_rule: false,
             filters: Some(json!({ "AccountId": account_id })),
-            reported: true,
+            reported: false,
         },
         Case {
             case: "a filter naming another account",
