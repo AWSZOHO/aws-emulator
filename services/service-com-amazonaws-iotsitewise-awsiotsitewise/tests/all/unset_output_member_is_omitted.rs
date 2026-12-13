@@ -7,7 +7,7 @@
 //! for such a member is reported by leaving the member out, never as the empty string.**
 //! The rule and the walk that applies it at every nesting level are stated once, for every
 //! service of that class, in `service_common::unset_string_members`; a service takes them at
-//! its own wire protocol.
+//! its own wire protocol, which is what this suite observes.
 //!
 //! The rows drive that one shared path through the two kinds of member it covers, each
 //! reached by a different operation of the IoT SiteWise surface:
@@ -31,9 +31,10 @@
 //! `service-common` module that owns the rule is a dependency of this crate, so both sides of
 //! the invariant — the rule and the protocol that takes it — are observable from here.
 //! It was moved out of `core/router/tests/all/` for that reason: that target links every
-//! service crate and its compiled code has to stay inside the link budget.
+//! service crate and its compiled code has to stay inside the link budget. The wire harness
+//! it drives the emulator through is this crate's own ([`crate::asset_lifecycle`]), so the
+//! suite carries no second copy of a router or a caller.
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
@@ -41,10 +42,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::ops::types::{ActionPayload, TargetResource};
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{service_state, ActionRecord};
-use service_com_amazonaws_iotsitewise_awsiotsitewise::EmulatedService;
 
-/// The Region every request below signs for; the credential scope is what routes it.
-const REGION: &str = "us-west-2";
+use crate::asset_lifecycle::{call, router_with_engine};
 
 /// Where `ListActions` is bound: `GET /actions`
 /// (`smithy_query(query="operation", operation="ListActions")`).
@@ -68,53 +67,6 @@ const DEFINITION_ID: &str = "deadbeef-1111-4111-8111-111111111111";
 /// (`smithy_query(query="shape", shape="Description")` — min 1, max 2048).
 const DESCRIPTION_MAX_LENGTH: usize = 2048;
 
-/// A router with just this service mounted, keeping the shared engine so a test can record
-/// an action the way the operation that takes one records it.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // Authentication off, so the suite is independent of the process-wide switch.
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    (router, engine)
-}
-
-/// Dispatch one request and answer `(status, parsed body)`.
-async fn call(
-    router: &MultiServiceRouter,
-    method: &str,
-    uri: &str,
-    body: Option<Value>,
-) -> (u16, Value) {
-    let payload = body
-        .map(|value| bytes::Bytes::from(serde_json::to_vec(&value).expect("a serializable body")))
-        .unwrap_or_default();
-    let request = http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("content-type", "application/json")
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/iotsitewise/aws4_request, \
-                 SignedHeaders=host, Signature=abc"
-            ),
-        )
-        .body(payload)
-        .expect("a well-formed test request");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let raw = response.into_body();
-    let parsed = if raw.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&raw)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(raw.as_ref()).into_owned()))
-    };
-    (status, parsed)
-}
-
 /// `GET uri`, which must answer 200.
 async fn read(router: &MultiServiceRouter, uri: &str) -> Value {
     let (status, body) = call(router, "GET", uri, None).await;
@@ -123,6 +75,10 @@ async fn read(router: &MultiServiceRouter, uri: &str) -> Value {
 }
 
 /// Create an asset model, with `description` when the row supplies one, and answer its id.
+///
+/// The crate's harness creates a model with its PROPERTIES
+/// ([`crate::asset_lifecycle::create_model`]); what these rows vary is the description,
+/// which is the member under test, so the create is made here over that member alone.
 async fn create_model(
     router: &MultiServiceRouter,
     name: &str,
@@ -166,7 +122,7 @@ async fn create_asset(router: &MultiServiceRouter, name: &str, model_id: &str) -
 /// Record the actions of [`ACTION_IDS`] against `asset_id` in the shared store, as the
 /// operation that takes an action records them: ascending execution times, so the listing's
 /// order is the order they are declared in.
-fn record_actions(engine: &Arc<engine::InMemoryEngine>, asset_id: &str) {
+fn record_actions(engine: &std::sync::Arc<engine::InMemoryEngine>, asset_id: &str) {
     let state = service_state(&**engine).expect("the iotsitewise store");
     let mut store = state.lock();
     for (at, id) in ACTION_IDS.iter().enumerate() {
@@ -220,7 +176,7 @@ fn page_ids(case: &str, body: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn the_last_page_of_a_listing_reports_no_pagination_token_member() {
-    let (router, engine) = emulator();
+    let (router, engine) = router_with_engine();
     let model_id = create_model(&router, "Boiler", None).await;
     let asset_id = create_asset(&router, "Boiler-A", &model_id).await;
     record_actions(&engine, &asset_id);
@@ -294,7 +250,7 @@ async fn the_last_page_of_a_listing_reports_no_pagination_token_member() {
 
 #[tokio::test]
 async fn a_read_reports_a_description_only_for_a_resource_that_has_one() {
-    let (router, _engine) = emulator();
+    let (router, _engine) = router_with_engine();
 
     // One row per form the description may be created in: absent, both published `@length`
     // bounds, and an ordinary sentence. The rule is the same one the token rows drive, over

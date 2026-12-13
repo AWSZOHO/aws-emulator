@@ -405,37 +405,57 @@ async fn served(
     );
 }
 
-/// Ask the metric read until it is served AND reports a datapoint for the combination whose
-/// `instanceType` is `instance_type`, or the same deadline passes.
+/// [`served`], looked at again until the answer HOLDS what the case is about (`holds`), or the
+/// same generous [`POLL_DEADLINE`] passes.
+///
+/// Capacity measures a period only once it has been held for a whole second OF that period, and
+/// each read measures the account against the instant it is made, so the first answer a read is
+/// served can still be missing capacity the case created an instant before it — which would
+/// leave the case decided by how fast the host ran the setup. The wait is therefore on the
+/// CONDITION rather than on a span: a loaded host only looks more times, and a measurement that
+/// never comes to hold it fails naming what the last answer carried.
+async fn served_holding(
+    router: &MultiServiceRouter,
+    case: &str,
+    params: &[(String, String)],
+    holds: impl Fn(&[Point]) -> bool,
+) -> (Vec<Point>, Option<String>) {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let answered = served(router, case, params).await;
+        if holds(&answered.0) {
+            return answered;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the measurement must come to hold the capacity the case created, \
+             last answer carried {:?}",
+            answered.0
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// [`served_holding`] for the commonest form of that condition: the answer reports a datapoint
+/// for the combination whose `instanceType` is `instance_type`.
 ///
 /// A datapoint measures the capacity a period HELD, counted in whole seconds, so capacity
 /// created in the same second as the read has been held for none of the period yet and is
 /// measured from the next second on. The read is served as soon as ANY of the account's
 /// capacity has been held for a second, which need not be the YOUNGEST resource — so a case
 /// about the youngest polls for ITS datapoint rather than for the first served answer.
-///
-/// A poll, not a wait: it returns as soon as that datapoint is reported.
 async fn served_measuring(
     router: &MultiServiceRouter,
     case: &str,
     params: &[(String, String)],
     instance_type: &str,
 ) -> (Vec<Point>, Option<String>) {
-    let deadline = Instant::now() + POLL_DEADLINE;
-    loop {
-        let (points, token) = served(router, case, params).await;
-        if points.iter().any(|point| {
+    served_holding(router, case, params, |points| {
+        points.iter().any(|point| {
             point.dimensions.get("instanceType").map(String::as_str) == Some(instance_type)
-        }) {
-            return (points, token);
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected a datapoint for {instance_type} once its capacity had been \
-             held for a second of the period, got {points:?}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+        })
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -464,7 +484,10 @@ async fn each_metric_value_is_a_measurement_of_the_capacity_the_combination_hold
     let mut params = query(&metrics, &window);
     params.extend(indexed("GroupBy", &["instance-type"]));
 
-    let (points, next_token) = served(&router, case, &params).await;
+    // Every reserved combination measures the period before the rows below are read: the
+    // reservations were created an instant apart, so what is waited for is all three measuring.
+    let (points, next_token) =
+        served_holding(&router, case, &params, |points| points.len() == RESERVED.len()).await;
     assert_eq!(
         next_token, None,
         "case {case:?}: a page holding every datapoint must carry no token, got {next_token:?}"
@@ -644,7 +667,16 @@ async fn the_grouping_decides_which_combinations_are_measured() {
     let router = account_with_reservations(case).await;
     let window = window(SystemTime::now());
     let params = query(&[metric("reservation-total-count")], &window);
-    let (points, _) = served(&router, case, &params).await;
+    // Every reservation of the account measures the period before the count is read: they were
+    // created an instant apart, so what is waited for is the account's own count holding them.
+    let (points, _) = served_holding(&router, case, &params, |points| {
+        points
+            .iter()
+            .filter_map(|point| point.value("reservation-total-count"))
+            .sum::<f64>()
+            >= RESERVED.len() as f64
+    })
+    .await;
     assert_eq!(
         points.len(),
         1,

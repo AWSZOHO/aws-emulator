@@ -1987,6 +1987,21 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "DescribeClientVpnAuthorizationRules",
         SdkDiagnostic::Attempts,
     ),
+    // The VPC FLOW LOG of Amazon EC2 ([`super::ec2_flow_log`]) is provisioned by a provider that
+    // words the ATTEMPT-counting shape as well, where that service's entry above carries the
+    // semicolon-separated one its launch template's provider words. Read from the recorded
+    // `ResourceStatusReason` of an `AWS::EC2::FlowLog` declared for a `cloud-watch-logs`
+    // destination without the `DeliverLogsPermissionArn` such a destination's delivery requires
+    // (in the behavioral corpus `simparity-behavioral-aws-v1`, check `cloudformation__ec2__iam__\
+    // logs.deploy-ec2-flow-log-missing-deliver-logs-permission-arn-rejected-and-rolled-back`,
+    // whose reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // Ec2, Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)`). The DELETE beside the create is the same provider's
+    // other call on the flow log — no other type this emulator provisions makes either — while
+    // the tag calls a flow log's tags become are NOT rows here, because every other provider of
+    // that service makes the same calls and no reason of one is recorded.
+    ("ec2", "CreateFlowLogs", SdkDiagnostic::Attempts),
+    ("ec2", "DeleteFlowLogs", SdkDiagnostic::Attempts),
     // The SECURITY GROUP of Amazon EC2 ([`crate::state::provisioner::create_ec2_security_group`])
     // is provisioned by a provider that words the ATTEMPT-counting shape as well, where that
     // service's entry above carries the semicolon-separated one its launch template's provider

@@ -23,21 +23,22 @@
 //! between, how many custom locations the store holds (none, three, two after a delete),
 //! and whether the sequence is read whole, re-read, or walked page by page.
 //!
-//! Every call goes through a router with this service mounted on one shared engine, exactly
-//! as the production router mounts it, so each assertion exercises the real wire path (route
-//! matching, model constraint validation, serialization) rather than calling a handler
-//! directly. Only this service is mounted, which is why the suite lives in the owning crate
-//! rather than beside the cross-service suites of the assembled emulator.
+//! Every call goes through the crate's own harness ([`crate::hosting_loop::GameLift`]),
+//! which mounts this service on one shared engine exactly as the production router mounts
+//! it — so each assertion exercises the real wire path (route matching, model constraint
+//! validation, serialization) rather than calling a handler directly. The suite needs this
+//! one service and nothing else, so it lives in this crate's own test target rather than in
+//! the router's, which links every service crate of the workspace at once.
+//!
+//! `locations.rs` beside it owns the CREATE half of the custom-location contract (what a
+//! create persists, refuses and stores nothing for); this suite owns the sequence the
+//! listing reports.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use bytes::Bytes;
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every call below is signed for, and so the Region the store serves them in.
-const REGION: &str = "us-west-2";
+use crate::hosting_loop::GameLift;
 
 /// The page sizes the walks below read the sequence at: both bounds of the modelled
 /// `ListLocationsLimit` range (1..200) and several sizes in between, so a page boundary
@@ -73,49 +74,9 @@ const MOST_PAGES: usize = 1024;
 /// `LocationStringModel`: len 1..64, pattern `^[A-Za-z0-9\-]+$`).
 const NAME_LENGTH: (usize, usize) = (1, 64);
 
-/// The emulator under test: the Amazon GameLift Servers service mounted on one engine, the
-/// way `core/router/src/lib.rs` mounts it.
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // These calls exercise handler behaviour, not signature verification: the credential
-    // below is what routes the request and names the Region.
-    router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_gamelift_gamelift::EmulatedService::new(
-        engine,
-    ));
-    router
-}
-
-/// Call one Amazon GameLift Servers operation over the awsJson1_1 wire its model declares,
-/// answering the status and the parsed document.
-async fn gamelift(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let credential = format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/gamelift/aws4_request, \
-         SignedHeaders=host, Signature=00"
-    );
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("gamelift.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("GameLift.{operation}"))
-        .header("authorization", credential)
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// The body of a call that must be served.
-async fn served(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
-    let (status, parsed) = gamelift(router, operation, &body).await;
+/// The body of a call that must be served, named by the case that made it.
+async fn served(gamelift: &GameLift, case: &str, operation: &str, body: Value) -> Value {
+    let (status, parsed) = gamelift.call(operation, &body).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected {operation} {body} to be served with HTTP 200, got {status} \
@@ -142,9 +103,9 @@ fn list_request(filters: &[&str], limit: Option<usize>, token: Option<&str>) -> 
 
 /// The locations `ListLocations` reports for one request, whole: no `Limit`, so the answer
 /// is the one sequence rather than a page of it.
-async fn whole_list(router: &MultiServiceRouter, case: &str, filters: &[&str]) -> Vec<Value> {
+async fn whole_list(gamelift: &GameLift, case: &str, filters: &[&str]) -> Vec<Value> {
     let listed = served(
-        router,
+        gamelift,
         case,
         "ListLocations",
         list_request(filters, None, None),
@@ -177,14 +138,14 @@ fn names_of(case: &str, locations: &[Value]) -> Vec<String> {
 }
 
 /// The `LocationName`s `ListLocations` reports for one filter form, whole.
-async fn whole_names(router: &MultiServiceRouter, case: &str, filters: &[&str]) -> Vec<String> {
-    let locations = whole_list(router, case, filters).await;
+async fn whole_names(gamelift: &GameLift, case: &str, filters: &[&str]) -> Vec<String> {
+    let locations = whole_list(gamelift, case, filters).await;
     names_of(case, &locations)
 }
 
 /// Walk the whole sequence `Limit` by `Limit`, answering the pages as they were served.
 async fn walk(
-    router: &MultiServiceRouter,
+    gamelift: &GameLift,
     case: &str,
     filters: &[&str],
     page_size: usize,
@@ -193,7 +154,7 @@ async fn walk(
     let mut token: Option<String> = None;
     loop {
         let listed = served(
-            router,
+            gamelift,
             case,
             "ListLocations",
             list_request(filters, Some(page_size), token.as_deref()),
@@ -228,10 +189,10 @@ fn is_subsequence(part: &[String], whole: &[String]) -> bool {
 }
 
 /// Add the custom locations `CUSTOM_LOCATIONS` names to the store, in order.
-async fn create_custom_locations(router: &MultiServiceRouter, case: &str) {
+async fn create_custom_locations(gamelift: &GameLift, case: &str) {
     for name in CUSTOM_LOCATIONS {
         served(
-            router,
+            gamelift,
             case,
             "CreateLocation",
             json!({"LocationName": name}),
@@ -244,16 +205,16 @@ async fn create_custom_locations(router: &MultiServiceRouter, case: &str) {
 /// set, whichever kinds it holds and however many custom locations the store carries.
 #[tokio::test]
 async fn every_location_is_reported_once_under_a_modelled_name() {
-    let router = build_router();
+    let gamelift = GameLift::new();
     let (minimum, maximum) = NAME_LENGTH;
 
     for (stage, prepare) in [("an empty store", false), ("three custom locations", true)] {
         if prepare {
-            create_custom_locations(&router, stage).await;
+            create_custom_locations(&gamelift, stage).await;
         }
         for (label, filters) in FILTER_FORMS {
             let case = format!("{stage}, {label}");
-            let names = whole_names(&router, &case, filters).await;
+            let names = whole_names(&gamelift, &case, filters).await;
             let distinct: BTreeSet<&String> = names.iter().collect();
             assert_eq!(
                 distinct.len(),
@@ -279,8 +240,8 @@ async fn every_location_is_reported_once_under_a_modelled_name() {
 /// position of the published catalog where it was.
 #[tokio::test]
 async fn the_sequence_a_caller_reads_is_stable_across_calls_and_unrelated_writes() {
-    let router = build_router();
-    let published = whole_names(&router, "an empty store", &["AWS"]).await;
+    let gamelift = GameLift::new();
+    let published = whole_names(&gamelift, "an empty store", &["AWS"]).await;
     assert!(
         published.len() > PAGE_SIZES[0],
         "the published catalog must be long enough for a page boundary to fall inside it, \
@@ -291,7 +252,7 @@ async fn the_sequence_a_caller_reads_is_stable_across_calls_and_unrelated_writes
     // nothing a later caller sees.
     for attempt in 1..=3 {
         let case = format!("re-read {attempt}");
-        let again = whole_names(&router, &case, &["AWS"]).await;
+        let again = whole_names(&gamelift, &case, &["AWS"]).await;
         assert_eq!(
             again, published,
             "case {case:?}: expected the sequence the first read reported, got {again:?}"
@@ -300,13 +261,13 @@ async fn the_sequence_a_caller_reads_is_stable_across_calls_and_unrelated_writes
 
     // A write that adds locations of the OTHER kind moves none of the published ones, and
     // the custom ones are appended in the order they were created.
-    create_custom_locations(&router, "three custom locations").await;
-    let after_create = whole_names(&router, "after the creates", &["AWS"]).await;
+    create_custom_locations(&gamelift, "three custom locations").await;
+    let after_create = whole_names(&gamelift, "after the creates", &["AWS"]).await;
     assert_eq!(
         after_create, published,
         "case \"after the creates\": the published catalog must be unmoved, got {after_create:?}"
     );
-    let custom = whole_names(&router, "after the creates", &["CUSTOM"]).await;
+    let custom = whole_names(&gamelift, "after the creates", &["CUSTOM"]).await;
     assert_eq!(
         custom,
         CUSTOM_LOCATIONS.map(String::from).to_vec(),
@@ -316,18 +277,18 @@ async fn the_sequence_a_caller_reads_is_stable_across_calls_and_unrelated_writes
     // And a write that removes one of them moves neither the published catalog nor the
     // custom locations around it.
     served(
-        &router,
+        &gamelift,
         "after the delete",
         "DeleteLocation",
         json!({"LocationName": CUSTOM_LOCATIONS[1]}),
     )
     .await;
-    let after_delete = whole_names(&router, "after the delete", &["AWS"]).await;
+    let after_delete = whole_names(&gamelift, "after the delete", &["AWS"]).await;
     assert_eq!(
         after_delete, published,
         "case \"after the delete\": the published catalog must be unmoved, got {after_delete:?}"
     );
-    let custom = whole_names(&router, "after the delete", &["CUSTOM"]).await;
+    let custom = whole_names(&gamelift, "after the delete", &["CUSTOM"]).await;
     assert_eq!(
         custom,
         vec![
@@ -345,13 +306,13 @@ async fn the_sequence_a_caller_reads_is_stable_across_calls_and_unrelated_writes
 /// after the walks as before them.
 #[tokio::test]
 async fn paging_reads_the_one_sequence_and_consumes_nothing() {
-    let router = build_router();
-    create_custom_locations(&router, "a walked store").await;
-    let whole = whole_list(&router, "a walked store", &[]).await;
+    let gamelift = GameLift::new();
+    create_custom_locations(&gamelift, "a walked store").await;
+    let whole = whole_list(&gamelift, "a walked store", &[]).await;
 
     for page_size in PAGE_SIZES {
         let case = format!("page size {page_size}");
-        let pages = walk(&router, &case, &[], page_size).await;
+        let pages = walk(&gamelift, &case, &[], page_size).await;
         let walked: Vec<Value> = pages.iter().flatten().cloned().collect();
         assert_eq!(
             walked, whole,
@@ -374,7 +335,7 @@ async fn paging_reads_the_one_sequence_and_consumes_nothing() {
     for page_size in [1_usize, 3, 17] {
         let case = format!("replayed token at page size {page_size}");
         let first = served(
-            &router,
+            &gamelift,
             &case,
             "ListLocations",
             list_request(&[], Some(page_size), None),
@@ -389,7 +350,7 @@ async fn paging_reads_the_one_sequence_and_consumes_nothing() {
         let mut replayed: Vec<Value> = Vec::new();
         for attempt in 1..=3 {
             let page = served(
-                &router,
+                &gamelift,
                 &case,
                 "ListLocations",
                 list_request(&[], Some(page_size), Some(&token)),
@@ -415,7 +376,7 @@ async fn paging_reads_the_one_sequence_and_consumes_nothing() {
     }
 
     // After every walk and every replay, the sequence reads exactly as it did before them.
-    let after = whole_list(&router, "after the walks", &[]).await;
+    let after = whole_list(&gamelift, "after the walks", &[]).await;
     assert_eq!(
         after, whole,
         "case \"after the walks\": a paged read changes nothing a later caller sees, got {:?}",
@@ -428,14 +389,14 @@ async fn paging_reads_the_one_sequence_and_consumes_nothing() {
 /// the same locations as naming it once.
 #[tokio::test]
 async fn a_filter_narrows_the_sequence_without_reordering_it() {
-    let router = build_router();
-    create_custom_locations(&router, "a filtered store").await;
+    let gamelift = GameLift::new();
+    create_custom_locations(&gamelift, "a filtered store").await;
 
-    let unfiltered = whole_names(&router, "no Filters member at all", &[]).await;
+    let unfiltered = whole_names(&gamelift, "no Filters member at all", &[]).await;
     let mut by_form: Vec<(String, Vec<String>)> = Vec::new();
     for (label, filters) in FILTER_FORMS {
         let case = (*label).to_string();
-        let names = whole_names(&router, &case, filters).await;
+        let names = whole_names(&gamelift, &case, filters).await;
         assert!(
             is_subsequence(&names, &unfiltered),
             "case {case:?}: a filter narrows the sequence without reordering it, got {names:?} \
