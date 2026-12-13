@@ -384,14 +384,20 @@ async fn topic_method(
     template: Option<&str>,
     parameters: &[(&str, String)],
 ) {
-    put_method(
-        gateway,
-        api,
-        resource,
-        verb,
-        json!({ "authorizationType": "NONE" }),
-    )
-    .await;
+    let mut declaration = json!({ "authorizationType": "NONE" });
+    // A mapping SOURCE has to be a request parameter the method declares, so the method
+    // declares every method request parameter the integration below maps from.
+    let declared: serde_json::Map<String, Value> = parameters
+        .iter()
+        .filter(|(_, value)| {
+            value.starts_with("method.request.") && !value.starts_with("method.request.path.")
+        })
+        .map(|(_, value)| (value.clone(), json!(false)))
+        .collect();
+    if !declared.is_empty() {
+        declaration["requestParameters"] = Value::Object(declared);
+    }
+    put_method(gateway, api, resource, verb, declaration).await;
     let mut integration = json!({
         "type": "AWS",
         // `integrationHttpMethod` travels under its `jsonName`, which is what

@@ -355,12 +355,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::bound_policy_principals(&*self.engine, updated.policy.as_deref());
         }
 
-        // The PATCHED record is held to the pairing its own members publish:
-        // `endpointAccessMode` is only available on an api whose `securityPolicy` admits
-        // one, so a list that would leave the record carrying a mode without such a policy
-        // — whichever of the two members it wrote — is refused with the create's own
-        // sentence. Checked on the copy, with nothing written yet, so a refused list leaves
-        // the stored api untouched.
+        // The PATCHED record is held to the rules its own members publish. The policy it
+        // ends up under is one the REST surface OFFERS — the modelled enum is shared with the
+        // custom domain names, so a value declared for them is still one a REST API cannot be
+        // configured with — and `endpointAccessMode` is only available on an api whose
+        // `securityPolicy` admits one, so a list that would leave the record carrying a mode
+        // without such a policy — whichever of the two members it wrote — is refused with the
+        // create's own sentence. Checked on the copy, with nothing written yet, so a refused
+        // list leaves the stored api untouched.
+        if let Some(policy) = updated.security_policy.as_deref() {
+            crate::state::require_rest_api_security_policy(policy)
+                .map_err(|message| patch_failure(PatchFailure::BadRequest(message)))?;
+        }
         crate::state::require_endpoint_access_mode_policy(
             updated.endpoint_access_mode.as_deref(),
             updated.security_policy.as_deref(),

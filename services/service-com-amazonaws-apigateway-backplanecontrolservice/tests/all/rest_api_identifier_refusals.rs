@@ -251,6 +251,59 @@ async fn an_unresolvable_api_identifier_in_a_body_member_is_stated_the_same_way(
 }
 
 #[tokio::test]
+async fn a_delete_resolves_the_identifier_before_it_accepts_the_removal() {
+    let gateway = Gateway::new();
+    // The rows span the ways an identifier names no API this account holds at the moment the
+    // delete arrives: one it never minted (over the shapes of [`UNKNOWN_IDS`]), one whose API
+    // this very call removed (so the removal it accepted is still in flight), and one whose
+    // API was removed while ANOTHER API of the account stands under its own id.
+    let (kept, _root) = create_api(&gateway, "delete-identifier-kept").await;
+    let (doomed, _root) = create_api(&gateway, "delete-identifier-doomed").await;
+
+    // The identifier the account holds is ACCEPTED, which is what makes the refusals below
+    // about the identifier rather than about the call.
+    let accepted = gateway
+        .call("DELETE", &format!("/restapis/{doomed}"), None)
+        .await;
+    assert_eq!(
+        accepted.status, 202,
+        "case DeleteRestApi(a stored api): expected the modelled 202, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+
+    // Every identifier that names no API of the account, including the one just removed —
+    // and the SAME delete issued again, which is the teardown shape a client drives.
+    let mut unresolvable: Vec<String> = UNKNOWN_IDS.iter().map(|id| (*id).to_string()).collect();
+    unresolvable.push(doomed.clone());
+    unresolvable.push(doomed.clone());
+    for missing in &unresolvable {
+        let answer = gateway
+            .call("DELETE", &format!("/restapis/{missing}"), None)
+            .await;
+        assert_stated(
+            &answer,
+            &format!("DeleteRestApi({missing})"),
+            404,
+            "NotFoundException",
+            &no_such_api(missing),
+        );
+    }
+
+    // ...and the API the account still holds is untouched by every refused delete, so a
+    // refusal removed nothing of its own.
+    let listed = gateway.call("GET", "/restapis?limit=500", None).await;
+    let names: Vec<String> = crate::rest_api_lifecycle::page_items(&listed.body, "GetRestApis")
+        .iter()
+        .map(|item| string_member(item, "id", "GetRestApis"))
+        .collect();
+    assert_eq!(
+        names,
+        vec![kept.clone()],
+        "case GetRestApis after the deletes: expected only the kept api {kept:?}, got {names:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_unresolvable_api_identifier_is_stated_the_same_way_by_an_import() {
     let gateway = Gateway::new();
     let definition = "{\"openapi\": \"3.0.1\", \"info\": {\"title\": \"t\", \"version\": \"1\"}, \

@@ -643,6 +643,7 @@ fn integration_of(
     input: &PutIntegrationInput,
     method: &MethodEntry,
     resource_id: &str,
+    resource_path: &str,
 ) -> Result<GetIntegrationOutput, String> {
     // `type`, `connectionType`, `contentHandling` and `responseTransferMode` are modelled
     // enums, so the boundary validator has already refused anything outside their value
@@ -692,7 +693,7 @@ fn integration_of(
         integration_target: input.integration_target.clone(),
     };
     complete_integration(&mut integration);
-    validate_integration(&integration, method)?;
+    validate_integration(&integration, method, resource_path)?;
     Ok(integration)
 }
 
@@ -701,15 +702,20 @@ fn integration_of(
 /// families take, the `connectionId` that belongs only to a `VPC_LINK`, the
 /// `passthroughBehavior` value set, the documented `timeoutInMillis` range, the
 /// `credentials` forms the member admits — including the backends that take the CALLER's own
-/// identity ([`CALLER_CREDENTIALS_SERVICES`]) — and a `cacheKeyParameters` entry that is not
-/// also a request parameter of the `method` the integration hangs off.
+/// identity ([`CALLER_CREDENTIALS_SERVICES`]) — the `requestParameters` mappings, each of
+/// which names a parameter of the integration request and maps it from one the `method` has,
+/// and a `cacheKeyParameters` entry that is not also a request parameter of that `method`.
 ///
 /// Every rule is stated over the RECORD, so the same check serves the operation that
-/// creates an integration and the one that patches it; `method` is the owning method,
-/// which only `cacheKeyParameters` reaches.
+/// creates an integration and the one that patches it; `method` is the owning method, which
+/// `cacheKeyParameters` and the request-parameter mappings read, and `resource_path` is the
+/// path template of the resource that method hangs off, which is what a mapping from a
+/// method request PATH parameter resolves against
+/// ([`super::put_method::method_request_path_parameter`]).
 pub fn validate_integration(
     integration: &GetIntegrationOutput,
     method: &MethodEntry,
+    resource_path: &str,
 ) -> Result<(), String> {
     let integration_type = integration.r#type.as_deref().unwrap_or_default();
     let is_mock = integration_type == MOCK_INTEGRATION_TYPE;
@@ -849,6 +855,42 @@ pub fn validate_integration(
         }
     }
 
+    // `requestParameters`: "The key is an integration request parameter name and the value
+    // is a method request parameter value or static value that must be enclosed within
+    // single quotes … The method request parameter value must match the pattern of
+    // method.request.{location}.{name} … and name must be a valid and unique method request
+    // parameter name" (`Integration$requestParameters`) — so a mapping whose SOURCE is a
+    // method request parameter maps FROM a parameter of the method: a source the method has
+    // no parameter for is populated by nothing, so it is refused here rather than deployed
+    // to pass an empty value on at every invocation. A value that is no method request
+    // parameter expression at all — a static value in single quotes, a stage variable, a
+    // context value — names nothing of the method's and is not resolved against it.
+    //
+    // Read in key order, so a record carrying several such sources is refused with the same
+    // one every time.
+    let mut mapped: Vec<(&String, &String)> = integration
+        .request_parameters
+        .iter()
+        .flatten()
+        .collect();
+    mapped.sort_unstable_by_key(|(destination, _)| *destination);
+    for (destination, source) in mapped {
+        // ...and the KEY names a parameter of the integration request itself: a key naming
+        // no location a request parameter travels in addresses nothing the integration
+        // request carries, so there is nothing to map a value onto
+        // ([`is_integration_request_parameter`]).
+        if !is_integration_request_parameter(destination) {
+            return Err(super::put_method::invalid_mapping_expression(destination));
+        }
+        if super::put_method::is_method_request_parameter(source)
+            && !declares_method_request_parameter(method, resource_path, source)
+        {
+            return Err(super::put_method::invalid_mapping_expression_parameter(
+                source,
+            ));
+        }
+    }
+
     // `cacheKeyParameters`: "To be valid values for cacheKeyParameters, these parameters
     // must also be specified for Method requestParameters."
     for parameter in integration.cache_key_parameters.iter().flatten() {
@@ -862,6 +904,47 @@ pub fn validate_integration(
     }
 
     Ok(())
+}
+
+/// The prefix of an integration request parameter name: "the key is an integration request
+/// parameter name" (`Integration$requestParameters`), written
+/// `integration.request.{location}.{name}` over the same three locations a METHOD request
+/// parameter travels in.
+///
+/// Hand-written because the model types the map key as a bare `String` and declares no
+/// pattern for it; the form is the one that member's own documentation publishes, and it is
+/// the form the data plane reads the same key with
+/// (`crate::service::invoke::integration_mapping`).
+pub const INTEGRATION_REQUEST_PARAMETER_PREFIX: &str = "integration.request.";
+
+/// Whether `key` names a parameter of the INTEGRATION request: the prefix above, one of the
+/// three locations and a non-empty parameter name — the one reading of a request parameter
+/// mapping expression this crate has
+/// ([`super::put_method::names_a_request_parameter`]), with this side's prefix.
+pub fn is_integration_request_parameter(key: &str) -> bool {
+    super::put_method::names_a_request_parameter(key, INTEGRATION_REQUEST_PARAMETER_PREFIX)
+}
+
+/// Whether the mapping expression `source` names a method request parameter the method at
+/// `resource_path` HAS: one its own `requestParameters` declare ("a key defines a method
+/// request parameter name", `Method$requestParameters`), or a PATH parameter of the
+/// resource's own path template, which every method on that resource carries by
+/// construction — the same reading an import gives a declared path parameter, which it
+/// records as required whether the document says so or not.
+fn declares_method_request_parameter(
+    method: &MethodEntry,
+    resource_path: &str,
+    source: &str,
+) -> bool {
+    if method.request_parameters.contains_key(source) {
+        return true;
+    }
+    let Some(name) = super::put_method::method_request_path_parameter(source) else {
+        return false;
+    };
+    super::get_export::path_parameters(resource_path)
+        .iter()
+        .any(|declared| declared == name)
 }
 
 /// The stored `Integration` as THIS operation's output shape. Both are the model's
@@ -994,6 +1077,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
         let resource_id = resource.id.clone();
+        // The resource's own path template, which is what a mapping from a method request
+        // PATH parameter resolves against ([`validate_integration`]).
+        let resource_path = resource.path.clone();
         // An integration belongs to a METHOD: the verb in the URI must already name one
         // on the resource, or there is nothing to attach it to, and the refusal names that
         // METHOD — the record this write has to find before it can write anything.
@@ -1002,7 +1088,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get_mut(&method_key(&input.http_method))
             .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
 
-        let integration = integration_of(&input, method, &resource_id).map_err(bad_request)?;
+        let integration =
+            integration_of(&input, method, &resource_id, &resource_path).map_err(bad_request)?;
         // A PUT replaces whatever integration the method had, so the stored record is
         // exactly what this request asks for.
         method.integration = Some(integration.clone());

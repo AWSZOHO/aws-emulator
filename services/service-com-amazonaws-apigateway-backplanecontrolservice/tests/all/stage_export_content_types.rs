@@ -290,12 +290,16 @@ async fn an_exported_operation_states_the_media_types_its_records_name() {
 #[tokio::test]
 async fn an_export_states_the_tls_security_policy_its_api_carries() {
     // Rows span the create that sets no policy (the service picks one) and each value
-    // `RestApi$securityPolicy` declares, read back from the record itself rather than
-    // compared against a literal: the exported document states what the API carries.
+    // `RestApi$securityPolicy` declares that the REST surface offers, read back from the
+    // record itself rather than compared against a literal: the exported document states
+    // what the API carries.
     let cases: [(&str, Option<&str>); 3] = [
         ("a create that sets no security policy", None),
         ("a create that sets TLS_1_0", Some("TLS_1_0")),
-        ("a create that sets TLS_1_2", Some("TLS_1_2")),
+        (
+            "a create that sets SecurityPolicy_TLS13_1_2_2021_06",
+            Some("SecurityPolicy_TLS13_1_2_2021_06"),
+        ),
     ];
     /// The document key API Gateway exports the API's TLS policy under.
     const EXTENSION: &str = "x-amazon-apigateway-security-policy";

@@ -151,12 +151,27 @@ async fn renamed_method(
     mapped: &[(&str, &str)],
 ) {
     let case = format!("{verb} {uri} {mapped:?}");
+    let mut declaration = json!({ "authorizationType": "NONE" });
+    // A mapping SOURCE has to be a request parameter the method declares, unless it is a
+    // path parameter of the resource's own template, which every method on it carries by
+    // construction: so the method declares each sourced header and query parameter the rows
+    // map from.
+    let declared: serde_json::Map<String, Value> = mapped
+        .iter()
+        .filter(|(_, source)| {
+            source.starts_with("method.request.") && !source.starts_with("method.request.path.")
+        })
+        .map(|(_, source)| ((*source).to_string(), json!(true)))
+        .collect();
+    if !declared.is_empty() {
+        declaration["requestParameters"] = Value::Object(declared);
+    }
     apigw_ok(
         router,
         &case,
         "PUT",
         &format!("/restapis/{api}/resources/{resource_id}/methods/{verb}"),
-        Some(json!({ "authorizationType": "NONE" })),
+        Some(declaration),
         201,
     )
     .await;

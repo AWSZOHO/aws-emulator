@@ -520,6 +520,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
+        // The resource's own path template, which is what a mapping from a method request
+        // PATH parameter is resolved against
+        // ([`crate::ops::put_integration::validate_integration`]).
+        let resource_path = resource.path.clone();
         // ... and the integration it patches is ONE record of that resource, keyed by the
         // verb in the URI, so the identifier this call has to resolve is the integration
         // (`crate::state::NO_SUCH_INTEGRATION`): a verb the resource holds no method under
@@ -547,7 +551,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The rules an `Integration`'s members publish hold of the record however it came
         // to be, so the patched record is checked against the same ones `PutIntegration`
         // checks a created one against, before anything is written.
-        validate_integration(&updated, method).map_err(bad_request)?;
+        validate_integration(&updated, method, &resource_path).map_err(bad_request)?;
 
         method.integration = Some(updated.clone());
 

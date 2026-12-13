@@ -4900,6 +4900,13 @@ pub mod jwt_authorizer;
 mod endpoint_access_mode;
 pub use endpoint_access_mode::*;
 
+/// WHICH TLS security policies a REST API may be configured with — the modelled enum is
+/// shared with the custom domain names, whose legacy minimum-TLS values the REST surface does
+/// not offer — and the refusal for a request asking for another; re-exported whole, so a
+/// handler still reaches each name as `crate::state::…`.
+mod rest_api_security_policy;
+pub use rest_api_security_policy::*;
+
 /// How long work this service PERFORMED took, in the whole milliseconds the members that
 /// report a measured duration are modelled in; re-exported whole, so a handler still reaches
 /// each name as `crate::state::…`.

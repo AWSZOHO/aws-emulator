@@ -196,9 +196,32 @@ pub fn invalid_http_method() -> String {
 /// by it, whichever operation wrote it, so there is one wording for the class rather than
 /// one per member.
 pub fn invalid_mapping_expression(expression: &str) -> String {
+    mapping_validation_result(&format!(
+        "Invalid mapping expression specified: {expression}"
+    ))
+}
+
+/// The same envelope for a mapping expression that IS of the documented form and whose
+/// PARAMETER — the method request parameter it names as its source — is not one the method
+/// has: the finding inside the frame is the validator's other one, that the parameter the
+/// expression specifies is not there to map from.
+///
+/// `pub` for the same reason [`invalid_mapping_expression`] is: every member of this service
+/// that maps FROM a method request parameter is refused by it, whichever operation wrote it.
+pub fn invalid_mapping_expression_parameter(expression: &str) -> String {
+    mapping_validation_result(&format!(
+        "Invalid mapping expression parameter specified: {expression}"
+    ))
+}
+
+/// The `Validation Result` frame both findings above are stated in: API Gateway reports its
+/// mapping validator's own result — no warnings and the one error — inside the sentence that
+/// says a mapping expression was refused, so the frame is written once and each finding fills
+/// it in.
+fn mapping_validation_result(finding: &str) -> String {
     format!(
         "Invalid mapping expression specified: Validation Result: warnings : [], errors : \
-         [Invalid mapping expression specified: {expression}]"
+         [{finding}]"
     )
 }
 
@@ -246,9 +269,16 @@ pub const AUTHORIZATION_BY_AUTHORIZER: &[&str] = &["CUSTOM", "COGNITO_USER_POOLS
 /// pattern for it; the form is the one that member's own documentation publishes.
 pub const METHOD_REQUEST_PARAMETER_PREFIX: &str = "method.request.";
 
+/// The `{location}` of that pattern whose parameter a RESOURCE's own path declares: a
+/// `{name}` segment of the path template is a path parameter of every method on the
+/// resource by construction, because no request can address the resource without carrying
+/// it.
+pub const METHOD_REQUEST_PATH_LOCATION: &str = "path";
+
 /// The `{location}`s that pattern admits: "where location is querystring, path, or header"
 /// (`Method$requestParameters`).
-pub const METHOD_REQUEST_PARAMETER_LOCATIONS: &[&str] = &["querystring", "path", "header"];
+pub const METHOD_REQUEST_PARAMETER_LOCATIONS: &[&str] =
+    &["querystring", METHOD_REQUEST_PATH_LOCATION, "header"];
 
 /// Whether `key` is a `method.request.{location}.{name}` mapping expression naming a
 /// parameter: the documented prefix, one of the documented locations, and a non-empty
@@ -260,7 +290,23 @@ pub const METHOD_REQUEST_PARAMETER_LOCATIONS: &[&str] = &["querystring", "path",
 /// name" admits for a header, and a query-string or path parameter travels in a URI, where
 /// the same token is safe unencoded.
 pub fn is_method_request_parameter(key: &str) -> bool {
-    let Some(rest) = key.strip_prefix(METHOD_REQUEST_PARAMETER_PREFIX) else {
+    names_a_request_parameter(key, METHOD_REQUEST_PARAMETER_PREFIX)
+}
+
+/// Whether `key` names a request parameter under `prefix`: that prefix, one of the three
+/// locations a request parameter travels in ([`METHOD_REQUEST_PARAMETER_LOCATIONS`]), and a
+/// non-empty parameter name of the character set above.
+///
+/// The two SIDES of a mapping are written the same way — a method request parameter is
+/// `method.request.{location}.{name}` and the integration request parameter it is mapped onto
+/// is `integration.request.{location}.{name}` over the same locations
+/// (`Integration$requestParameters`) — so the form is read in one place and each side names
+/// its own prefix.
+///
+/// `pub` for the integration side's own reading of it
+/// ([`super::put_integration::is_integration_request_parameter`]).
+pub fn names_a_request_parameter(key: &str, prefix: &str) -> bool {
+    let Some(rest) = key.strip_prefix(prefix) else {
         return false;
     };
     let Some((location, name)) = rest.split_once('.') else {
@@ -271,6 +317,24 @@ pub fn is_method_request_parameter(key: &str) -> bool {
         && name
             .chars()
             .all(super::put_method_response::is_field_name_char)
+}
+
+/// The NAME of the method request PATH parameter `expression` names — the `{name}` of
+/// `method.request.path.{name}` — or `None` for an expression that names a parameter of
+/// another location, or no method request parameter at all
+/// ([`is_method_request_parameter`]).
+///
+/// `pub` because what a PATH source resolves against is the resource's own path template,
+/// which is read by every call that maps from one
+/// ([`super::put_integration::validate_integration`]).
+pub fn method_request_path_parameter(expression: &str) -> Option<&str> {
+    if !is_method_request_parameter(expression) {
+        return None;
+    }
+    expression
+        .strip_prefix(METHOD_REQUEST_PARAMETER_PREFIX)?
+        .strip_prefix(METHOD_REQUEST_PATH_LOCATION)?
+        .strip_prefix('.')
 }
 
 /// The `BadRequestException` message for a `requestParameters` key that is not a

@@ -371,12 +371,26 @@ async fn queue_method(
     parameters: &[(&str, &str)],
 ) {
     let case = format!("{verb} {uri}");
+    let mut declaration = json!({ "authorizationType": "NONE" });
+    // A mapping SOURCE has to be a request parameter the method declares (a path parameter
+    // of the resource's own template is declared by construction), so the method declares
+    // every header and query parameter the integration below maps from.
+    let declared: serde_json::Map<String, Value> = parameters
+        .iter()
+        .filter(|(_, value)| {
+            value.starts_with("method.request.") && !value.starts_with("method.request.path.")
+        })
+        .map(|(_, value)| ((*value).to_string(), json!(true)))
+        .collect();
+    if !declared.is_empty() {
+        declaration["requestParameters"] = Value::Object(declared);
+    }
     apigw_ok(
         router,
         &case,
         "PUT",
         &format!("/restapis/{api}/resources/{resource_id}/methods/{verb}"),
-        Some(json!({ "authorizationType": "NONE" })),
+        Some(declaration),
         201,
     )
     .await;

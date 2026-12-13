@@ -460,6 +460,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .security_policy
             .clone()
             .unwrap_or_else(|| crate::state::DEFAULT_SECURITY_POLICY.to_string());
+        // ...and the policy itself is one the REST surface OFFERS: the modelled enum is
+        // shared with the custom domain names, so a value it declares for them is still a
+        // policy a REST API cannot be configured with
+        // (`crate::state::require_rest_api_security_policy`).
+        crate::state::require_rest_api_security_policy(&security_policy).map_err(|message| {
+            CreateRestApiErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+            })
+        })?;
         crate::state::require_endpoint_access_mode_policy(
             input.endpoint_access_mode.as_deref(),
             Some(security_policy.as_str()),

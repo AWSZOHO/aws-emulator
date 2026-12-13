@@ -345,8 +345,18 @@ async fn an_integration_put_on_a_method_is_persisted_and_read_back_member_for_me
     let (api, root) = create_api(&gateway, "integration-round-trip").await;
 
     for (case, path_part, verb, request, expected) in &cases {
-        let resource =
-            resource_with_a_method(&gateway, &api, &root, path_part, verb, json!({})).await;
+        let resource = resource_with_a_method(
+            &gateway,
+            &api,
+            &root,
+            path_part,
+            verb,
+            // The method request parameter the mapped row's integration maps FROM: a
+            // mapping source has to be a request parameter the method declares, so the
+            // method every row hangs off declares it whether that row maps it or not.
+            json!({ "method.request.querystring.breed": true }),
+        )
+        .await;
         let created = put_integration(&gateway, &api, &resource, verb, request.clone()).await;
         assert_eq!(
             created.status, 201,

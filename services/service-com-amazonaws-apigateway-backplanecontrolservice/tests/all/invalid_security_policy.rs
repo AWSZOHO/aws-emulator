@@ -21,13 +21,17 @@
 //! patchable resources (`UpdateDomainName` and `UpdateRestApi`), both ops that set a
 //! single-valued member, out-of-set values derived from EVERY declared policy (case
 //! changed, padded, suffixed) plus values in none of those forms, a list whose refused op
-//! is not the first, and the whole declared value set on the accepting side.
+//! is not the first, and the whole declared value set on the accepting side — of which a
+//! REST API takes the policies its own surface offers (the sibling
+//! `rest_api_security_policy_support` suite states the refusal for the rest).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::{
     IP_ADDRESS_TYPE_VALUES, ROUTING_MODE_VALUES, SECURITY_POLICY_VALUES,
 };
-use service_com_amazonaws_apigateway_backplanecontrolservice::state::INVALID_SECURITY_POLICY;
+use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
+    rest_api_supports_security_policy, unsupported_security_policy, INVALID_SECURITY_POLICY,
+};
 
 use crate::domain_name_collection::created_domain;
 use crate::patch_updates::{patch, replace};
@@ -45,6 +49,10 @@ const DOMAIN_POLICY: &str = "TLS_1_2";
 /// different from [`DOMAIN_POLICY`] so neither resource's expectation can satisfy the
 /// other's.
 const API_POLICY: &str = "SecurityPolicy_TLS13_1_2_2021_06";
+
+/// The resource whose `securityPolicy` is read onto the REST surface's own supported set,
+/// as [`Resource::kind`] names it.
+const REST_API: &str = "rest api";
 
 /// One `patchOperations` entry, as a client spells it on the wire.
 fn op(kind: &str, path: &str, value: &str) -> Value {
@@ -112,7 +120,7 @@ async fn resources(gateway: &Gateway) -> Vec<Resource> {
             policy: DOMAIN_POLICY,
         },
         Resource {
-            kind: "rest api",
+            kind: REST_API,
             uri: format!("/restapis/{api}"),
             policy: API_POLICY,
         },
@@ -232,7 +240,7 @@ async fn a_member_with_no_sentence_of_its_own_keeps_the_generic_refusal() {
             ROUTING_MODE_VALUES,
         ),
         (
-            "rest api",
+            REST_API,
             "/endpointConfiguration/ipAddressType",
             "IPV8",
             IP_ADDRESS_TYPE_VALUES,
@@ -267,12 +275,35 @@ async fn every_declared_security_policy_is_still_accepted_and_read_back() {
     for resource in &under_test {
         for declared in SECURITY_POLICY_VALUES {
             let case = format!("{} replace /securityPolicy {declared:?}", resource.kind);
+            // What the record carries as this row starts: the rows before it have moved the
+            // policy, so a refused row is checked against the policy a patch last stored.
+            let carried = stored_policy(&gateway, &resource.uri, &case).await;
             let answer = patch(
                 &gateway,
                 &resource.uri,
                 vec![replace("/securityPolicy", declared)],
             )
             .await;
+            // A REST API is configured with the policies its OWN surface offers: the
+            // modelled enum is shared with the custom domain names, so a value declared for
+            // their minimum TLS version is refused on an api with the sentence that names it
+            // (stated in full by the `rest_api_security_policy_support` suite), and the
+            // stored policy stands.
+            if resource.kind == REST_API && !rest_api_supports_security_policy(declared) {
+                assert_refusal(
+                    &answer,
+                    BAD_REQUEST,
+                    &unsupported_security_policy(declared),
+                    &case,
+                );
+                let stored = stored_policy(&gateway, &resource.uri, &case).await;
+                assert_eq!(
+                    stored, carried,
+                    "case {case}: the refused patch must leave the stored policy at \
+                     {carried:?}, got {stored:?}"
+                );
+                continue;
+            }
             assert_eq!(
                 answer.status, 200,
                 "case {case}: expected the modelled 200, got {} with {:?}",

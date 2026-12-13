@@ -28,7 +28,9 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::{
 // crate's own constant so a second definition cannot drift from it. The VALUES this
 // suite expects stay literal below, so no assertion can be satisfied by the
 // implementation's own constants.
-use service_com_amazonaws_apigateway_backplanecontrolservice::state::PRIVATE_ENDPOINT_TYPE;
+use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
+    rest_api_supports_security_policy, PRIVATE_ENDPOINT_TYPE,
+};
 
 use crate::rest_api_lifecycle::{page_items, string_member, Answer, Gateway};
 
@@ -175,7 +177,7 @@ fn default_cases() -> Vec<Expectation> {
             request: json!({
                 "name": "defaults-none-needed",
                 "apiKeySource": "AUTHORIZER",
-                "securityPolicy": "TLS_1_2",
+                "securityPolicy": "SecurityPolicy_TLS13_2025_EDGE",
                 "endpointConfiguration": {
                     "types": ["REGIONAL", "EDGE"],
                     "ipAddressType": "dualstack",
@@ -186,7 +188,7 @@ fn default_cases() -> Vec<Expectation> {
             endpoint_types: vec!["REGIONAL", "EDGE"],
             ip_address_type: "dualstack",
             vpc_endpoint_ids: None,
-            security_policy: "TLS_1_2",
+            security_policy: "SecurityPolicy_TLS13_2025_EDGE",
             tags: vec![("owner", "platform")],
         },
     ]
@@ -399,7 +401,14 @@ async fn every_modelled_enum_value_a_request_sets_is_stored_and_reported_unchang
             fetched["apiKeySource"]
         );
     }
-    for (index, policy) in SECURITY_POLICY_VALUES.iter().enumerate() {
+    // Every declared policy the REST surface offers: the modelled enum is shared with the
+    // custom domain names, whose legacy minimum-TLS value a REST API cannot be configured
+    // with at all (the `rest_api_security_policy_support` suite pins that refusal).
+    for (index, policy) in SECURITY_POLICY_VALUES
+        .iter()
+        .filter(|policy| rest_api_supports_security_policy(policy))
+        .enumerate()
+    {
         let case = format!("securityPolicy {policy}");
         let created = create(
             &gateway,

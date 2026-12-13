@@ -14,7 +14,7 @@
 //! `uri`'s host, or the `x-apigw-api-id` header the integration maps onto the request), which
 //! stage and resource, and that api's resource policy — so a front api in front of a private
 //! one is gated on the interface endpoint its `uri` names. A `uri` naming anything else, a
-//! mapping outside the forms `requestParameters` documents, and a private connection that
+//! mapping whose source the request does not carry, and a private connection that
 //! carries no traffic are each answered through the api's `API_CONFIGURATION_ERROR` gateway
 //! response with no request carried at all.
 //!
@@ -142,7 +142,29 @@ async fn mock_integration(gateway: &Gateway, api: &str, resource: &str) {
 /// id. The method authorizes nobody, so the call under test is the anonymous one.
 async fn front(gateway: &Gateway, name: &str, integration: Value) -> String {
     let (api, root) = create_api(gateway, name).await;
-    put_method(gateway, &api, &root, "GET", json!({ "authorizationType": "NONE" })).await;
+    // A mapping SOURCE has to be a request parameter the method HAS (a path parameter of the
+    // resource's own template is one by construction), so the method declares every method
+    // request parameter this integration maps from — as OPTIONAL, because what a row carries
+    // is the call's business rather than the configuration's.
+    let mut declaration = json!({ "authorizationType": "NONE" });
+    let declared: serde_json::Map<String, Value> = integration["requestParameters"]
+        .as_object()
+        .map(|parameters| {
+            parameters
+                .values()
+                .filter_map(|value| value.as_str())
+                .filter(|source| {
+                    source.starts_with("method.request.")
+                        && !source.starts_with("method.request.path.")
+                })
+                .map(|source| (source.to_string(), json!(false)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !declared.is_empty() {
+        declaration["requestParameters"] = Value::Object(declared);
+    }
+    put_method(gateway, &api, &root, "GET", declaration).await;
     put_integration(gateway, &api, &root, "GET", integration).await;
     deploy(gateway, &api, FRONT_STAGE).await;
     api
@@ -388,23 +410,10 @@ async fn an_integration_naming_an_endpoint_of_this_emulator_passes_the_request_t
             Expect::NotPerformed,
         ),
         (
-            // `integration.request.{location}.{name}` names a header, a path parameter or a
-            // query-string parameter of the integration request; a key naming any other
-            // location is a mapping this emulator does not apply, and the request is not
-            // passed on with it dropped.
-            "a proxy mapping something that is no parameter of the integration request",
-            json!({
-                "type": "HTTP_PROXY",
-                "httpMethod": "GET",
-                "uri": format!("https://{host}{onward_path}", host = api_host(&api)),
-                "requestParameters": {
-                    "integration.request.body.who": "'nobody'",
-                },
-            }),
-            Vec::new(),
-            Expect::NotPerformed,
-        ),
-        (
+            // A mapping whose SOURCE is a value this emulator does not read maps nothing, so
+            // the request is passed on naming no api — the endpoint's own refusal. (A KEY
+            // naming no parameter of the integration request cannot be stored at all: the
+            // sibling `integration_request_parameter_sources` suite pins that refusal.)
             "a proxy mapping a header from a value this emulator does not read",
             json!({
                 "type": "HTTP_PROXY",

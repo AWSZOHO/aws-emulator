@@ -30,8 +30,8 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::{
     ENDPOINT_ACCESS_MODE_VALUES, SECURITY_POLICY_VALUES,
 };
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
-    admits_endpoint_access_mode, DEFAULT_SECURITY_POLICY, ENDPOINT_ACCESS_MODE_UNSUPPORTED,
-    NO_SUCH_DOMAIN_NAME,
+    admits_endpoint_access_mode, rest_api_supports_security_policy, unsupported_security_policy,
+    DEFAULT_SECURITY_POLICY, ENDPOINT_ACCESS_MODE_UNSUPPORTED, NO_SUCH_DOMAIN_NAME,
 };
 
 use crate::domain_name_collection::create_request;
@@ -236,6 +236,26 @@ async fn a_rest_api_takes_an_endpoint_access_mode_only_under_a_policy_that_admit
             request["endpointAccessMode"] = json!(mode);
         }
         let answer = create_api_with(&gateway, request).await;
+
+        // A policy the REST surface does not OFFER is refused on its own sentence whatever
+        // mode the request names — the modelled catalog is shared with the custom domain
+        // names, whose legacy minimum-TLS value an api cannot be configured with — so such a
+        // row asserts that refusal and that nothing was created; the sibling
+        // `rest_api_security_policy_support` suite is where that rule is stated in full.
+        if let Some(policy) = policy.filter(|policy| !rest_api_supports_security_policy(policy)) {
+            assert_refusal(
+                &answer,
+                400,
+                BAD_REQUEST,
+                &unsupported_security_policy(policy),
+                case,
+            );
+            assert!(
+                !an_api_is_named(&gateway, &name).await,
+                "case {case}: a refused create must leave no api named {name:?}"
+            );
+            continue;
+        }
 
         if !accepted {
             assert_refusal(

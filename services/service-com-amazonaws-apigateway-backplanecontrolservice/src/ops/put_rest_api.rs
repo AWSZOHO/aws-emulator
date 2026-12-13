@@ -2390,6 +2390,22 @@ fn imported_method_responses(
     responses
 }
 
+/// The warning an import reports for an [`INTEGRATION_EXTENSION`] whose declared `type` is
+/// none of the integration types the service offers.
+///
+/// API Gateway states one fixed sentence for it and names what the document declared: the
+/// TYPE exactly as the document spells it, and the method the extension hangs off as
+/// `'<verb> <path>'`, the verb and the resource path the definition declares it for. It
+/// ends in the outcome, `Ignoring.`, as every diagnostic about a declaration the import
+/// could not carry over does: the rest of the definition is imported, and the method is
+/// imported WITHOUT an integration.
+///
+/// `pub` because `failOnWarnings` states the same sentence inside its refusal
+/// ([`warnings_refusal`]), and both importing operations earn it from the same reader.
+pub fn unknown_integration_type(declared: &str, verb: &str, path: &str) -> String {
+    format!("Unknown integration type '{declared}' for '{verb} {path}'. Ignoring.")
+}
+
 /// The `Integration` an operation's [`INTEGRATION_EXTENSION`] becomes, with every pseudo
 /// parameter of its ARNs resolved against `scope`.
 ///
@@ -2411,6 +2427,22 @@ fn imported_integration(
     };
 
     let declared = operation.member(INTEGRATION_EXTENSION)?;
+    // The `type` the extension declares names ONE of the integration types API Gateway
+    // offers (`smithy_query(query="shape", shape="IntegrationType")`, carried by this crate
+    // as [`INTEGRATION_TYPE_VALUES`]): a document naming any other type declares an
+    // integration the service has no kind for, so there is nothing to create and the import
+    // reports the type it did not recognise and leaves the method without an integration.
+    // The value is read case-insensitively, as every enumerated value of this extension is,
+    // and the diagnostic quotes the type back exactly as the DOCUMENT spells it.
+    if let Some(kind) = declared.string_member("type") {
+        if !INTEGRATION_TYPE_VALUES.contains(&kind.to_ascii_uppercase().as_str()) {
+            warn(
+                warnings,
+                unknown_integration_type(&kind, &method.http_method, path),
+            );
+            return None;
+        }
+    }
     let mut integration = GetIntegrationOutput {
         // The extension writes the enumerated values in either case (`aws_proxy`,
         // `AWS_PROXY`), and the stored record carries the modelled spelling.
@@ -2472,7 +2504,7 @@ fn imported_integration(
         integration_target: declared.string_member("integrationTarget"),
     };
     complete_integration(&mut integration);
-    if let Err(reason) = validate_integration(&integration, method) {
+    if let Err(reason) = validate_integration(&integration, method, path) {
         warn(
             warnings,
             format!(
