@@ -2232,6 +2232,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-lexruntimev2"
+version = "1.126.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9f26f5d7153e5bea8c720454754f4a9347fd93dc36d916ff3b932bbf416c61f"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-sigv4",
+ "aws-smithy-async",
+ "aws-smithy-eventstream 0.61.6",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.2",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.3.1",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http",
+ "http-body-util",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-lightsail"
 version = "1.143.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18957,6 +18985,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-lexruntimev2",
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
@@ -18967,6 +18996,7 @@ dependencies = [
  "http",
  "percent-encoding",
  "serde_json",
+ "service-com-amazonaws-lexruntimev2-awsdeepsenseruntimeserviceapi2-0",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
  "sha2 0.10.9",

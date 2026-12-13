@@ -7,10 +7,10 @@
 //! are exercised exactly as a client sees them. The harness is the other suites', reused
 //! rather than copied.
 //!
-//! The executions a listing reports are the records the store holds. The operation that
-//! STARTS one is still a scaffold, so the records this suite lists are written into the
-//! store directly — the same way the export suite ages a stored record — which is what makes
-//! these assertions about the LISTING rather than about a create.
+//! The executions a listing reports are the records the store holds. `StartTestExecution`
+//! writes them and the run of an execution moves them; this suite seeds them into the store
+//! directly — the same way the export suite ages a stored record — which is what makes these
+//! assertions about the LISTING rather than about a start.
 //!
 //! The rules under test, each asserted over a TABLE of inputs rather than one case:
 //!
@@ -167,6 +167,8 @@ async fn seeded() -> (MultiServiceRouter, SystemTime) {
                     api_mode: row.api_mode.to_string(),
                     test_execution_modality: row.modality.map(str::to_string),
                     test_execution_status: row.status.to_string(),
+                    failure_reasons: Vec::new(),
+                    results: Vec::new(),
                     creation_date_time: created,
                     last_updated_date_time: created + Duration::from_secs(30),
                 },

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTestExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTestExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTestExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "The action to start test set execution": the execution this operation records is RUN —
+//! the turns of the test set are taken against the target bot through the Amazon Lex V2
+//! runtime of this emulator ([`crate::state::test_execution_run`]), which is what moves the
+//! recorded execution's status and writes what each turn came to onto it. This operation
+//! itself resolves the resources the request names, records the execution and answers HTTP
+//! 202 with it, the way AWS answers a start that has not finished.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +167,192 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTestExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTestExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTestExecution"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartTestExecutionErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // "The target bot for the test set execution", whose modelled shape carries one
+        // optional member — the bot alias a conversation is addressed to
+        // (`smithy_query(query="shape",shape="TestExecutionTarget")`). A target naming no bot
+        // names nothing to run the set against, which the boundary validator cannot express.
+        let Some(target) = input.target.bot_alias_target.clone() else {
+            return Err(invalid(
+                "target must carry botAliasTarget: a test set execution names the bot alias it \
+                 is run against"
+                    .to_string(),
+            ));
+        };
+        // `apiMode` and `testExecutionModality` are modelled enums, which the wire renders as
+        // plain strings: a value outside the enum is refused rather than recorded, the way
+        // the sibling operations of this service refuse one.
+        if !TEST_EXECUTION_API_MODE_VALUES.contains(&input.api_mode.as_str()) {
+            return Err(invalid(format!(
+                "apiMode must be one of [{}]; received {}",
+                TEST_EXECUTION_API_MODE_VALUES.join(", "),
+                input.api_mode
+            )));
+        }
+        if let Some(modality) = &input.test_execution_modality {
+            if !TEST_EXECUTION_MODALITY_VALUES.contains(&modality.as_str()) {
+                return Err(invalid(format!(
+                    "testExecutionModality must be one of [{}]; received {modality}",
+                    TEST_EXECUTION_MODALITY_VALUES.join(", ")
+                )));
+            }
+        }
+
+        // Every resource the request names is resolved, and the execution recorded, under ONE
+        // hold of the store: a start either records an execution against resources this
+        // control plane holds or records nothing at all.
+        let (answer, records, run_id) = {
+            let mut store = state.lock();
+
+            // The test set the execution runs, with any status transition the clock had
+            // already made due applied first — so a set whose import has completed is not
+            // reported as one still being imported.
+            let Some(test_set) = store.settled_test_set(&input.test_set_id) else {
+                return Err(not_found());
+            };
+            let test_set_name = test_set.test_set_name.clone();
+            let test_set_status = test_set.status.clone();
+            let records = test_set.records.clone();
+            // A test set execution runs a test set that can be used: one Amazon Lex is still
+            // importing, or that it could not read, is a resource in a conflicting state.
+            if test_set_status != crate::state::TEST_SET_STATUS_READY {
+                return Err(StartTestExecutionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(format!(
+                            "Test set {} is {test_set_status}; a test set execution runs a \
+                             test set that is {}",
+                            input.test_set_id,
+                            crate::state::TEST_SET_STATUS_READY
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            // The bot alias the target addresses, and the locale of the version that alias
+            // points at: a conversation is served against ONE locale of the version an alias
+            // points at, so all three of the target's identifiers have to resolve to records
+            // this control plane holds. A target that does not resolve is an input PARAMETER
+            // that is not valid rather than a resource a read could not find
+            // ([`target_not_valid`]), and is reported with the identifiers the request sent.
+            let Some(alias) = store
+                .bot_aliases
+                .get(&crate::state::bot_alias_key(
+                    &target.bot_id,
+                    &target.bot_alias_id,
+                ))
+                .cloned()
+            else {
+                return Err(target_not_valid(&target));
+            };
+            if !store.bot_locale_exists(&target.bot_id, &alias.bot_version, &target.locale_id) {
+                return Err(target_not_valid(&target));
+            }
+
+            let now = ::std::time::SystemTime::now();
+            // The quota that bounds the executions RUNNING at once, charged where the store
+            // would grow: past it the service answers its modelled quota error rather than
+            // recording an execution, so a start can never put more runs in flight than that.
+            // The same call bounds the history this map holds, since nothing in this model
+            // deletes a test execution.
+            if !store.room_for_test_execution() {
+                return Err(
+                    StartTestExecutionErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: Some(format!(
+                                "You have reached the quota of {} test set executions running \
+                                 for this account; wait for an execution to finish or request a \
+                                 quota increase",
+                                crate::state::TEST_EXECUTIONS_RUNNING_QUOTA
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            let test_execution_id = store.mint_test_execution_id();
+            let execution = crate::state::TestExecution::started(
+                test_execution_id.clone(),
+                input.test_set_id.clone(),
+                test_set_name,
+                input.target.clone(),
+                input.api_mode.clone(),
+                input.test_execution_modality.clone(),
+                now,
+            );
+            // The response is read off the record this call stores, so what it reports is
+            // what a later read of the execution reports.
+            let answer = StartTestExecutionOutput {
+                test_execution_id: Some(execution.test_execution_id.clone()),
+                creation_date_time: Some(crate::state::to_date_time(execution.creation_date_time)),
+                test_set_id: Some(execution.test_set_id.clone()),
+                target: Some(execution.target.clone()),
+                api_mode: Some(execution.api_mode.clone()),
+                test_execution_modality: execution.test_execution_modality.clone(),
+            };
+            store.test_executions.insert(test_execution_id.clone(), execution);
+            (answer, records, test_execution_id)
+        };
+
+        // The execution RUNS, and this start does not wait for it: AWS answers the start with
+        // the execution it recorded, and a client polls `DescribeTestExecution` for where the
+        // run got to. So the turns are taken by a TASK of this process, which takes them one
+        // at a time against the Amazon Lex V2 runtime of this emulator over the in-process
+        // callback transport — no connection is opened — and reports what each came to on the
+        // stored execution. The run is bounded by
+        // [`crate::state::TEST_EXECUTION_RUN_CEILING`], past which the execution reports the
+        // failure of a run that did not get through its set.
+        let client = crate::state::runtime_client(ctx, &crate::state::request_region(ctx.parts()));
+        ::tokio::spawn(crate::state::run_test_execution(
+            state.clone(),
+            client,
+            run_id,
+            target,
+            records,
+        ));
+
+        Ok(answer)
     }
+}
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404), stating the
+/// one sentence this service gives a request that names a resource it does not hold — the test
+/// set this execution's path names.
+fn not_found() -> StartTestExecutionError {
+    StartTestExecutionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The refusal for a TARGET this control plane does not hold.
+///
+/// The target is a request PARAMETER rather than the resource the request path names: the
+/// recorded response classifies a `target` that resolves to no bot alias as an input
+/// parameter that is not valid (the modelled `ValidationException`, HTTP 400) rather than as
+/// a resource a read could not find. The sentence states the three identifiers the target
+/// carried, each named as the modelled shape names it and carrying the value the REQUEST sent,
+/// so a caller reading it sees which of them it has to fix.
+fn target_not_valid(target: &BotAliasTestExecutionTarget) -> StartTestExecutionError {
+    invalid(crate::state::named_resource_missing(
+        crate::state::TEST_EXECUTION_TARGET_LABEL,
+        &[
+            ("botId", &target.bot_id),
+            ("botAliasId", &target.bot_alias_id),
+            ("localeId", &target.locale_id),
+        ],
+    ))
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> StartTestExecutionError {
+    StartTestExecutionErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

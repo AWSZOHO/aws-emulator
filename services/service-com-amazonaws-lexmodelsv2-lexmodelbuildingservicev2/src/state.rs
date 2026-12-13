@@ -65,7 +65,11 @@
 //! [`test_set_records`].
 //!
 //! The test execution slice is served out of `test_executions`: one record per test set
-//! execution, which is what `ListTestExecutions` reports back — see [`test_executions`].
+//! execution, written by `StartTestExecution` and read back by `DescribeTestExecution` and
+//! `ListTestExecutions` — see [`test_executions`]. What such an execution DOES is take the
+//! turns of its test set against the target bot through the Amazon Lex V2 runtime of this
+//! emulator, which is [`test_execution_run`]: the status the execution reaches and the result
+//! it holds for each turn are that run's.
 //!
 //! The bot recommendation slice is served out of `bot_recommendations`:
 //! `StartBotRecommendation` reads the transcripts its request points at
@@ -89,6 +93,7 @@ mod imported_resources;
 mod imports;
 mod prompt_defaults;
 mod resource_policies;
+mod test_execution_run;
 mod test_executions;
 mod test_set_records;
 mod test_sets;
@@ -103,6 +108,7 @@ pub use import_archive::*;
 pub use imported_resources::*;
 pub use imports::*;
 pub use resource_policies::*;
+pub use test_execution_run::*;
 pub use test_executions::*;
 pub use test_set_records::*;
 pub use test_sets::*;
@@ -1041,15 +1047,41 @@ pub fn resource_in_use_in_locale(resource: &str, resource_id: &str, used_by: &st
 /// carried)`, in the order the sentence states them. Every value is copied from the
 /// request verbatim, so a caller reading the message sees which identifier it has to fix.
 pub fn request_path_resource_missing(resource: &str, clauses: &[(&str, &str)]) -> String {
-    let stated: Vec<String> = clauses
-        .iter()
-        .map(|(name, value)| format!("{name} {value}"))
-        .collect();
     format!(
         "{resource} with {} in the request path does not exist.",
-        stated.join(" and ")
+        stated_clauses(clauses)
     )
 }
+
+/// The same, for a resource a request names in its BODY rather than in its path — the bot
+/// alias a test set execution's `target` addresses.
+///
+/// The sibling of [`request_path_resource_missing`] with the clause that places the resource
+/// in the request path left off, because the identifiers are the target's own members: `Bot
+/// alias with botId <botId> and botAliasId <botAliasId> and localeId <localeId> does not
+/// exist.` Each identifier is named as the modelled shape names it and carries the value the
+/// REQUEST sent for it, in the order the shape declares them, so a caller reading the message
+/// sees which of them it has to fix — unlike the fixed sentence [`RESOURCE_NOT_FOUND_MESSAGE`],
+/// which a read identifying its resource by one id states.
+pub fn named_resource_missing(resource: &str, clauses: &[(&str, &str)]) -> String {
+    format!("{resource} with {} does not exist.", stated_clauses(clauses))
+}
+
+/// The identifiers a sentence about a missing resource states, as the two sentences above
+/// render them: `<name> <value>` per clause, in the order they were given, joined with `and`.
+/// Both read it from here, so they cannot drift apart in how they state a pair.
+fn stated_clauses(clauses: &[(&str, &str)]) -> String {
+    clauses
+        .iter()
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect::<Vec<String>>()
+        .join(" and ")
+}
+
+/// How Amazon Lex V2 names the resource a test set execution's `target` addresses: the bot
+/// ALIAS, which is what a conversation of the execution is held with. See
+/// [`named_resource_missing`].
+pub const TEST_EXECUTION_TARGET_LABEL: &str = "Bot alias";
 
 /// The prefix the modelled `BuiltInOrCustomSlotTypeId` shape gives a reference to a slot
 /// type Amazon Lex supplies rather than one defined in the bot: its pattern

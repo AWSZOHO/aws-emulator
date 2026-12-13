@@ -35,6 +35,12 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # `csv`: the test set an import creates IS the delimited file its `importInputLocation`
 # names, so the turns are read with a real CSV reader rather than split by hand.
 csv = "1"
+# `aws-sdk-lexruntimev2`: a test set execution TAKES the turns of its test set against the
+# target bot, and interpreting an utterance is the Amazon Lex V2 runtime's work, so
+# `state::test_execution_run` asks that service over the in-process callback rather than
+# interpreting an utterance here. Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-lexruntimev2 = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -55,6 +61,11 @@ tokio = { workspace = true, features = ["time"] }
 # an import reads is written to the pre-signed address `CreateUploadUrl` hands out, which is
 # an address of that store.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The Amazon Lex V2 RUNTIME is mounted beside this service on ONE engine by the test-execution
+# suite: a test set execution takes its turns against the bot through that service, so the
+# suite that drives a run end to end needs it answering. A dev-dependency only — nothing in
+# `src/` names that crate, the run reaches it over the in-process callback transport.
+service-com-amazonaws-lexruntimev2-awsdeepsenseruntimeserviceapi2-0 = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeTestExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeTestExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeTestExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Gets metadata information about the test execution": every member this read reports is
+//! held on the record `StartTestExecution` wrote and the run of that execution moved
+//! ([`crate::state::TestExecution`]), so it states what the store holds and changes nothing a
+//! later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +163,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeTestExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeTestExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeTestExecution"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeTestExecutionErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let store = state.lock();
+        let Some(execution) = store.test_executions.get(&input.test_execution_id) else {
+            return Err(DescribeTestExecutionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    // The sentence this service states for a request naming a resource it
+                    // does not hold, whatever the resource and whatever identified it; the
+                    // id is not interpolated.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+        Ok(DescribeTestExecutionOutput {
+            test_execution_id: Some(execution.test_execution_id.clone()),
+            creation_date_time: Some(crate::state::to_date_time(execution.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                execution.last_updated_date_time,
+            )),
+            test_execution_status: Some(execution.test_execution_status.clone()),
+            test_set_id: Some(execution.test_set_id.clone()),
+            test_set_name: Some(execution.test_set_name.clone()),
+            target: Some(execution.target.clone()),
+            api_mode: Some(execution.api_mode.clone()),
+            test_execution_modality: execution.test_execution_modality.clone(),
+            // "Reasons for the failure of the test set execution" — an execution with none
+            // to report reports none at all rather than an empty list.
+            failure_reasons: (!execution.failure_reasons.is_empty())
+                .then(|| execution.failure_reasons.clone()),
+        })
     }
 }
