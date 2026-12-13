@@ -72,12 +72,13 @@ async fn list(emulator: &Emulator, query: &str) -> Answer {
 }
 
 /// The ARN a data source of this account is addressed by, composed here from the
-/// partition, this service's namespace, the Region the request was signed for, the
-/// account this emulator serves and the name the add carried — so the assertion does
-/// not ask the service to confirm its own answer.
+/// partition, the OpenSearch Service namespace a direct query data source is addressed
+/// under, the Region the request was signed for, the account this emulator serves and the
+/// name the add carried — so the assertion does not ask the service to confirm its own
+/// answer.
 fn expected_arn(name: &str) -> String {
     format!(
-        "arn:aws:es:{REGION}:{}:datasource/{name}",
+        "arn:aws:opensearch:{REGION}:{}:datasource/{name}",
         engine::emulator_account_id()
     )
 }

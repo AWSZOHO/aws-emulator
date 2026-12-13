@@ -105,13 +105,13 @@ pub fn account_domain_resource(ctx: &::smithy_server_runtime::OperationContext<'
 /// account and Region the request was signed for.
 ///
 /// The application plane carries its own service token in an ARN
-/// ([`super::APPLICATION_ARN_NAMESPACE`]), so the resource an authorization decision about
+/// ([`super::OPENSEARCH_ARN_NAMESPACE`]), so the resource an authorization decision about
 /// an application is taken on is an `application/` ARN under that token rather than a
 /// domain one — which is what the recorded refusal of a migration read names. Built from
 /// the request, so the decision does not depend on which applications the account holds.
 pub fn account_application_resource(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
     ::engine::emulator_arn(
-        super::APPLICATION_ARN_NAMESPACE,
+        super::OPENSEARCH_ARN_NAMESPACE,
         &super::request_region(ctx.parts()),
         &format!("application/{EVERY_RESOURCE}"),
     )

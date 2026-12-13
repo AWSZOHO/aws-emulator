@@ -719,7 +719,7 @@ async fn an_attach_of_a_data_source_this_account_does_not_hold_is_accepted_then_
         ),
         (
             "a direct query data source this account holds none of",
-            format!("arn:aws:es:us-east-1:{account}:datasource/absent-src-datasource"),
+            format!("arn:aws:opensearch:us-east-1:{account}:datasource/absent-src-datasource"),
         ),
         (
             "the longest value the length constraint allows",
@@ -1271,7 +1271,7 @@ async fn an_arn_of_another_account_is_refused_naming_both_accounts() {
         ),
         (
             "a direct query data source of another account",
-            format!("arn:aws:es:{region}:{OTHER_ACCOUNT}:datasource/elsewhere_source"),
+            format!("arn:aws:opensearch:{region}:{OTHER_ACCOUNT}:datasource/elsewhere_source"),
             OTHER_ACCOUNT,
         ),
         (

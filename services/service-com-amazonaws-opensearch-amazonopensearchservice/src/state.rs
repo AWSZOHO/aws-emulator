@@ -713,14 +713,15 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// `aws.api#service` trait (`arnNamespace`/`endpointPrefix`: `es`).
 pub const ARN_NAMESPACE: &str = "es";
 
-/// The service token an OpenSearch UI APPLICATION's ARN carries.
+/// The service token this service's OpenSearch-plane resources are addressed under: an
+/// APPLICATION and a DIRECT QUERY DATA SOURCE.
 ///
-/// It is NOT the token a DOMAIN's ARN carries ([`ARN_NAMESPACE`], the service's own
-/// `arnNamespace`): an application is a resource of the OpenSearch user-interface plane,
-/// and the recorded wire answer for a create addresses it under that plane's name — so
-/// the two resource kinds of one service are addressed under two tokens, stated once
-/// here for every path that builds or decides against an application ARN.
-pub const APPLICATION_ARN_NAMESPACE: &str = "opensearch";
+/// It is NOT the token a DOMAIN's ARN carries ([`ARN_NAMESPACE`], the service's own legacy
+/// `arnNamespace`): those resources belong to the OpenSearch Service plane the service is
+/// named after, and the recorded wire answers that publish their ARNs address them under
+/// that plane's name — so the resource kinds of one service are addressed under two tokens,
+/// stated once here for every path that builds or decides against one of those ARNs.
+pub const OPENSEARCH_ARN_NAMESPACE: &str = "opensearch";
 
 /// `IPAddressType`'s `dualstack` value — the other being `ipv4`
 /// (`smithy_query(query="shape",shape="IPAddressType")`). A domain set to it is
@@ -1333,14 +1334,18 @@ pub fn requires_open_search_arns(data_source_type: &DirectQueryDataSourceType) -
 }
 
 /// A direct query data source's ARN:
-/// `arn:aws:es:<region>:<account-id>:datasource/<data-source-name>`.
+/// `arn:aws:opensearch:<region>:<account-id>:datasource/<data-source-name>`.
 ///
 /// Built through the same shared helper as [`domain_arn`], so it carries the
 /// partition, Region and account id every other ARN this service hands out does, under
-/// the `datasource` resource type that names a data source of this service.
+/// the `datasource` resource type that names a data source of this service. The service
+/// token is the OpenSearch Service plane's ([`OPENSEARCH_ARN_NAMESPACE`]) rather than the
+/// domain plane's legacy one, the way an application's ARN carries it — a direct query
+/// data source is a resource of that plane, and the ARN is the handle a caller writes IAM
+/// policies and tagging requests against.
 pub fn direct_query_data_source_arn(data_source_name: &str, region: &str) -> String {
     ::engine::emulator_arn(
-        ARN_NAMESPACE,
+        OPENSEARCH_ARN_NAMESPACE,
         region,
         &format!("datasource/{data_source_name}"),
     )
@@ -1361,13 +1366,16 @@ pub fn direct_query_data_source_absent() -> ValidationException {
 }
 
 /// The `ValidationException` payload for an add naming a direct query data source the
-/// account already holds — the mirror of [`data_source_exists`], so one refusal reads
-/// like the other.
-pub fn direct_query_data_source_exists(data_source_name: &str) -> ValidationException {
+/// account already holds.
+///
+/// Its wording is this service's own constant for that condition — a fixed sentence every
+/// caller that hits it gets, carrying no value of the request, the way
+/// [`direct_query_data_source_absent`] states the condition on the reading side. The
+/// DOMAIN data source surface names the value in its own sentence
+/// ([`data_source_exists`]), so the two are stated apart rather than shared.
+pub fn direct_query_data_source_exists() -> ValidationException {
     ValidationException {
-        message: Some(format!(
-            "DirectQueryDataSource with name {data_source_name} already exists."
-        )),
+        message: Some("Datasource already exists.".to_string()),
     }
 }
 
@@ -1755,12 +1763,12 @@ impl Application {
 /// An application's ARN: `arn:aws:opensearch:<region>:<account-id>:application/<id>`.
 ///
 /// Built over the engine's one ARN builder, so only the service token
-/// ([`APPLICATION_ARN_NAMESPACE`], the user-interface plane's rather than the domain
+/// ([`OPENSEARCH_ARN_NAMESPACE`], the OpenSearch Service plane's rather than the domain
 /// plane's) and the resource are stated here: the Region is the one the request was
 /// signed for and the account is this emulator's.
 pub fn application_arn(id: &str, region: &str) -> String {
     ::engine::emulator_arn(
-        APPLICATION_ARN_NAMESPACE,
+        OPENSEARCH_ARN_NAMESPACE,
         region,
         &format!("application/{id}"),
     )

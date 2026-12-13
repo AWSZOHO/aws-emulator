@@ -561,7 +561,7 @@ async fn an_attach_resolves_the_kind_and_the_owner_of_the_arn_it_is_given() {
         ),
         row(
             "a direct query data source of this account",
-            format!("arn:aws:es:{REGION}:{account}:datasource/attach_rules_source"),
+            format!("arn:aws:opensearch:{REGION}:{account}:datasource/attach_rules_source"),
             true,
         ),
         row(

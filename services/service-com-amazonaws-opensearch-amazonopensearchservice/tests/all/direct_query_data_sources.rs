@@ -27,7 +27,8 @@
 //!   and nothing at all (a document carrying a LINE TERMINATOR is outside the member's
 //!   modelled pattern and is refused, which `direct_query_data_source_updates` pins);
 //! * the name is unique within the account, so a second add of one it already holds is
-//!   refused and the first record stands;
+//!   refused in the words the service states that condition in, and the first record
+//!   stands;
 //! * a name the account holds no data source under is refused as the value it is: the
 //!   modelled `ValidationException`, in the words the service states that condition in;
 //! * `OpenSearchArns` is required for exactly the two union members the model says it
@@ -72,12 +73,13 @@ async fn get(emulator: &Emulator, name: &str) -> Answer {
 }
 
 /// The ARN a data source of this account is addressed by, composed here from the
-/// partition, this service's namespace, the Region the request was signed for, the
-/// account this emulator serves and the name the add carried — so the assertion does
-/// not ask the service to confirm its own answer.
+/// partition, the OpenSearch Service namespace a direct query data source is addressed
+/// under, the Region the request was signed for, the account this emulator serves and the
+/// name the add carried — so the assertion does not ask the service to confirm its own
+/// answer.
 fn expected_arn(name: &str) -> String {
     format!(
-        "arn:aws:es:{REGION}:{}:datasource/{name}",
+        "arn:aws:opensearch:{REGION}:{}:datasource/{name}",
         engine::emulator_account_id()
     )
 }
@@ -86,7 +88,7 @@ fn expected_arn(name: &str) -> String {
 /// `DirectQueryDataSourceRoleArn`'s `@length(min: 32, max: 200)` and its pattern
 /// `^arn:aws[a-zA-Z-]*:iam::\d{12}:role(\/service-role)?\/[A-Za-z0-9+=,.@\-_]{1,64}$`
 /// (`smithy_query(query="shape",shape="CloudWatchDirectQueryDataSource")`).
-const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/OpenSearchDirectQueryRole";
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/OpenSearchDirectQueryRole";
 
 /// The same shape of role ARN through the `service-role` path the pattern also allows.
 const SERVICE_ROLE_ARN: &str =
@@ -95,12 +97,12 @@ const SERVICE_ROLE_ARN: &str =
 /// An Amazon Managed Prometheus workspace, inside `AMPWorkspaceArn`'s pattern
 /// `^arn:aws[a-zA-Z-]*:aps:[a-z0-9-]+:[0-9]{12}:workspace\/ws-[a-z0-9-]*$`
 /// (`smithy_query(query="shape",shape="PrometheusDirectQueryDataSource")`).
-const WORKSPACE_ARN: &str =
+pub(crate) const WORKSPACE_ARN: &str =
     "arn:aws:aps:us-east-1:123456789012:workspace/ws-0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
 
 /// One OpenSearch collection a data source may be associated with: an `ARN`, which is
 /// `@length(min: 20, max: 2048)` with pattern `.*`.
-const COLLECTION_ARN: &str = "arn:aws:es:us-east-1:123456789012:domain/search-logs";
+pub(crate) const COLLECTION_ARN: &str = "arn:aws:es:us-east-1:123456789012:domain/search-logs";
 
 /// A second collection, so a row can name more than one.
 const SECOND_COLLECTION_ARN: &str = "arn:aws:es:us-east-1:123456789012:domain/search-events";
@@ -151,17 +153,17 @@ impl Row {
 }
 
 /// The CloudWatch Logs union member, which names an IAM role only.
-fn cloud_watch(role_arn: &str) -> Value {
+pub(crate) fn cloud_watch(role_arn: &str) -> Value {
     json!({ "CloudWatchLog": { "RoleArn": role_arn } })
 }
 
 /// The Security Lake union member, the same shape as [`cloud_watch`]'s.
-fn security_lake(role_arn: &str) -> Value {
+pub(crate) fn security_lake(role_arn: &str) -> Value {
     json!({ "SecurityLake": { "RoleArn": role_arn } })
 }
 
 /// The Prometheus union member, which names an IAM role and a workspace.
-fn prometheus(role_arn: &str, workspace_arn: &str) -> Value {
+pub(crate) fn prometheus(role_arn: &str, workspace_arn: &str) -> Value {
     json!({ "Prometheus": { "RoleArn": role_arn, "WorkspaceArn": workspace_arn } })
 }
 
@@ -546,6 +548,10 @@ async fn a_policy_document_that_is_not_json_is_refused() {
     }
 }
 
+/// The sentence this service refuses an add of a name the account already holds with: a
+/// fixed sentence with no variable part, the words the service states that condition in.
+const DUPLICATE_NAME_REFUSAL: &str = "Datasource already exists.";
+
 /// RULE: the name identifies the data source within the account, so a second add of a
 /// name it already holds is refused and the record the first add made stands.
 #[tokio::test]
@@ -578,6 +584,21 @@ async fn a_second_add_of_a_held_name_is_refused_and_the_first_record_stands() {
             "case {:?}: expected the modelled refusal, got {:?}",
             row.case,
             error_code(&again)
+        );
+        // The refusal's wording is the service's own sentence for this condition: fixed
+        // text with no variable part, so every row is refused in the same words and the
+        // name the request carried is not echoed back.
+        let stated = error_message(&again);
+        assert_eq!(
+            stated, DUPLICATE_NAME_REFUSAL,
+            "case {:?}: expected the refusal the service words for this condition, got \
+             {stated:?}",
+            row.case
+        );
+        assert!(
+            !stated.contains(row.name.as_str()),
+            "case {:?}: the sentence has no variable part, got {stated:?}",
+            row.case
         );
 
         let after = get(&emulator, &row.name).await;

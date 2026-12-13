@@ -27,18 +27,24 @@ use ::service_common::arn;
 
 use crate::ops::types::ValidationException;
 
-/// The resource types of THIS SERVICE an application can attach as a data source: a
-/// DOMAIN, whose indexes hold the data, and a DIRECT QUERY data source, which reaches data
-/// held elsewhere. An OpenSearch Serverless collection is a data source too, and is
-/// recognised by the reading that resolves it in the store holding it
-/// ([`super::serverless_collections`]).
+/// The resource types of THIS SERVICE an application can attach as a data source, each with
+/// the service namespace the ARN addressing it carries: a DOMAIN, whose indexes hold the
+/// data, under the domain plane's token ([`super::ARN_NAMESPACE`]), and a DIRECT QUERY data
+/// source, which reaches data held elsewhere, under the OpenSearch Service plane's
+/// ([`super::OPENSEARCH_ARN_NAMESPACE`]) — the namespace each of them is minted under
+/// ([`super::domain_arn`], [`super::direct_query_data_source_arn`]). An OpenSearch
+/// Serverless collection is a data source too, and is recognised by the reading that
+/// resolves it in the store holding it ([`super::serverless_collections`]).
 ///
 /// `AttachDataSource` documents "the data source must be an Amazon OpenSearch Service
 /// domain", and the account's own data sources of this service are the two resources the
 /// attachment resolution knows about
 /// ([`super::ComAmazonawsOpensearchAmazonopensearchserviceState::data_source_activation`]),
 /// so the kinds this rule admits and the kinds that resolution can resolve are one set.
-const DATA_SOURCE_RESOURCE_TYPES: [&str; 2] = ["domain", "datasource"];
+const DATA_SOURCE_RESOURCE_TYPES: [(&str, &str); 2] = [
+    (super::ARN_NAMESPACE, "domain"),
+    (super::OPENSEARCH_ARN_NAMESPACE, "datasource"),
+];
 
 /// Whether `arn` names a kind of resource this service attaches to an application at all.
 ///
@@ -59,8 +65,11 @@ pub fn names_a_data_source(arn: &str) -> bool {
         return true;
     }
     arn::parse(arn).is_some_and(|parsed| {
-        let of_this_service = parsed.vendor == super::ARN_NAMESPACE
-            && DATA_SOURCE_RESOURCE_TYPES.contains(&parsed.resource_type());
+        let of_this_service = DATA_SOURCE_RESOURCE_TYPES
+            .iter()
+            .any(|(vendor, resource_type)| {
+                *vendor == parsed.vendor && *resource_type == parsed.resource_type()
+            });
         // A catalog ARN naming no Region names no catalog: an account holds one catalog
         // per Region, so the Region is part of what addresses it.
         let data_catalog = parsed.vendor == super::GLUE_ARN_NAMESPACE

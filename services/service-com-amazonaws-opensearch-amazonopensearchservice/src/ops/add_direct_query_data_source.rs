@@ -253,7 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .entry(input.data_source_name.clone())
         else {
             return Err(AddDirectQueryDataSourceErrorModeled::ValidationException(
-                direct_query_data_source_exists(&input.data_source_name),
+                direct_query_data_source_exists(),
             )
             .into());
         };

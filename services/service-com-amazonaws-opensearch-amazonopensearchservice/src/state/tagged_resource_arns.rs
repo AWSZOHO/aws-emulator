@@ -35,11 +35,12 @@ const TAGGED_RESOURCE_TYPES: [&str; 3] = ["domain", "application", "datasource"]
 /// Whether `value` can be read as the ARN of a resource this service tags.
 ///
 /// Every such ARN is minted by this service ([`::engine::emulator_arn`]), so the form is
-/// the one it mints: the six ARN fields, this service's own namespace in the vendor field
-/// — the domain plane's for a domain and a data source, the application plane's for an
-/// application ([`super::ARN_NAMESPACE`], [`super::APPLICATION_ARN_NAMESPACE`]) — a Region
-/// LABEL, an account id, and a resource field naming one of the types this service tags
-/// ([`TAGGED_RESOURCE_TYPES`]) with a non-empty id after it.
+/// the one it mints: the six ARN fields, one of this service's two namespaces in the vendor
+/// field — the domain plane's for a domain, the OpenSearch Service plane's for an
+/// application and for a direct query data source ([`super::ARN_NAMESPACE`],
+/// [`super::OPENSEARCH_ARN_NAMESPACE`]) — a Region LABEL, an account id, and a resource
+/// field naming one of the types this service tags ([`TAGGED_RESOURCE_TYPES`]) with a
+/// non-empty id after it.
 ///
 /// The Region and the account are not compared against this emulator's: an ARN of another
 /// Region or another account is a well-formed ARN that names a resource this account does
@@ -50,7 +51,7 @@ pub fn names_a_tagged_resource(value: &str) -> bool {
         return false;
     };
     let of_this_service =
-        parsed.vendor == super::ARN_NAMESPACE || parsed.vendor == super::APPLICATION_ARN_NAMESPACE;
+        parsed.vendor == super::ARN_NAMESPACE || parsed.vendor == super::OPENSEARCH_ARN_NAMESPACE;
     let addressable =
         arn::region_label(parsed.region).is_some() && arn::is_account_id(parsed.account);
     let names_a_resource = TAGGED_RESOURCE_TYPES.contains(&parsed.resource_type())

@@ -13,8 +13,8 @@
 //! rather than minting another.
 //!
 //! The application is addressed by the id the store mints for it and by the ARN built
-//! over that id under the OpenSearch user-interface plane's own service token
-//! ([`crate::state::APPLICATION_ARN_NAMESPACE`]), which is not the token a domain's ARN
+//! over that id under the OpenSearch Service plane's own service token
+//! ([`crate::state::OPENSEARCH_ARN_NAMESPACE`]), which is not the token a domain's ARN
 //! carries.
 //!
 //! The application is minted in a transient status: it is `CREATING` the instant the
