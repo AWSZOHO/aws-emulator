@@ -86,10 +86,15 @@ pub mod identity_authorization;
 /// integration's, and how each is reported.
 mod job_records;
 mod declaration_defaults;
+/// Which gate of the pipeline's stage chain a stage-transition call addresses.
+mod stage_transitions;
+/// The blocker declarations a stage carries, and the one law stated over them.
+mod blocker_declarations;
 /// What one ACTION EXECUTION reports: the record `ListActionExecutions` pages through,
 /// and the status an action carries while its own run has reported no outcome.
 mod action_executions;
 pub use action_executions::*;
+pub use blocker_declarations::*;
 pub use declaration_defaults::*;
 pub use job_records::*;
 // Named rather than a glob, so what `crate::state` publishes stays explicit — the same
@@ -378,6 +383,11 @@ pub const STAGE_TRANSITION_TYPES: [&str; 2] = ["Inbound", "Outbound"];
 /// the only one `StageState` models a reporting member for
 /// (`StageState$inboundTransitionState`).
 pub const TRANSITION_TYPE_INBOUND: &str = STAGE_TRANSITION_TYPES[0];
+
+/// The `StageTransitionType` naming the transition artifacts cross OUT of a stage,
+/// the other value of the same enum — the same crossing the NEXT stage's inbound
+/// transition names ([`stage_transitions`]).
+pub const TRANSITION_TYPE_OUTBOUND: &str = STAGE_TRANSITION_TYPES[1];
 
 /// The refusal message for a `transitionType` the `StageTransitionType` enum does
 /// not declare, or `None` when the value is one of them.
@@ -2384,8 +2394,9 @@ pub struct Pipeline {
     pub tags: TagSet,
     /// Every version of the declaration, keyed by version number.
     pub versions: BTreeMap<i32, PipelineDeclaration>,
-    /// The transitions a caller has changed the state of, keyed by
-    /// `(stage name, StageTransitionType)`. A transition with no entry has never
+    /// The transitions a caller has changed the state of, keyed by the GATE the
+    /// change addressed — `(stage name, StageTransitionType)` as
+    /// [`Pipeline::transition_gate`] resolves it. A gate with no entry has never
     /// been changed, which is the enabled state — so the map holds exactly the
     /// changes `DisableStageTransition` / `EnableStageTransition` persisted.
     pub transitions: BTreeMap<(String, String), StageTransition>,
@@ -2401,6 +2412,9 @@ pub struct StageTransition {
     pub disabled_reason: Option<String>,
     /// When the transition's state was last changed.
     pub last_changed_at: SystemTime,
+    /// The ARN of the principal whose call last changed it, which is what
+    /// `TransitionState$lastChangedBy` reports.
+    pub last_changed_by: String,
 }
 
 impl Pipeline {
@@ -2543,34 +2557,38 @@ impl Pipeline {
         transition_type: &str,
         enabled: bool,
         disabled_reason: Option<String>,
+        changed_by: String,
         now: SystemTime,
     ) {
+        // Keyed by the GATE the call addresses rather than by the address it used, so a
+        // hold taken from one side of a stage boundary is the hold a reader looking from
+        // the other side sees ([`stage_transitions`]).
+        let gate = self.transition_gate(stage_name, transition_type);
         self.transitions.insert(
-            (stage_name.to_string(), transition_type.to_string()),
+            gate,
             StageTransition {
                 enabled,
                 disabled_reason,
                 last_changed_at: now,
+                last_changed_by: changed_by,
             },
         );
     }
 
-    /// The `TransitionState` of `transition_type` of `stage_name`, as stored.
+    /// The `TransitionState` of the gate `transition_type` of `stage_name` addresses,
+    /// as stored.
     ///
-    /// A transition no call has changed is enabled and carries neither a change
-    /// instant nor a reason, so the members stay absent rather than carrying an
-    /// invented instant.
+    /// A gate no call has changed is enabled and carries neither a change
+    /// instant, nor a changing principal, nor a reason, so the members stay absent
+    /// rather than carrying an invented value.
     pub fn transition_state(&self, stage_name: &str, transition_type: &str) -> TransitionState {
-        match self
-            .transitions
-            .get(&(stage_name.to_string(), transition_type.to_string()))
-        {
+        match self.transitions.get(&self.transition_gate(stage_name, transition_type)) {
             Some(transition) => TransitionState {
                 enabled: transition.enabled,
-                // `TransitionState$lastChangedBy` carries the ID of the user who
-                // changed the transition; this emulator does not resolve a caller
-                // identity, so the member is absent rather than invented.
-                last_changed_by: None,
+                // `TransitionState$lastChangedBy` is "the ID of the user who last changed
+                // the transition state": the identity of the principal whose
+                // Disable/EnableStageTransition call wrote this record.
+                last_changed_by: Some(transition.last_changed_by.clone()),
                 last_changed_at: Some(to_date_time(transition.last_changed_at)),
                 disabled_reason: transition.disabled_reason.clone(),
             },
@@ -3780,6 +3798,10 @@ pub enum DeclarationProblem {
     /// Refused as `ValidationException`: an input the service states a requirement for
     /// in its own words rather than a defect of the pipeline's structure.
     Validation(String),
+    /// Refused as `InvalidBlockerDeclarationException`: one stage's blocker
+    /// declarations are malformed — a defect of what that stage declares as a blocker
+    /// rather than of the stage's own structure (see [`blocker_declarations`]).
+    Blocker(String),
 }
 
 impl DeclarationProblem {
@@ -3791,7 +3813,8 @@ impl DeclarationProblem {
             | Self::Stage(message)
             | Self::Action(message)
             | Self::Limit(message)
-            | Self::Validation(message) => message,
+            | Self::Validation(message)
+            | Self::Blocker(message) => message,
         }
     }
 }
@@ -4574,6 +4597,10 @@ pub fn validate_declaration(
             }
         }
     }
+
+    // One stage cannot declare two blockers under one name either, by the same
+    // addressing law and stated in the same template ([`blocker_declarations`]).
+    validate_blockers(declaration)?;
 
     // Every action's own `actionTypeId` is resolved IN THE REGION the request was signed
     // for, and what that resolution publishes about the action's artifacts is held to: a

@@ -964,14 +964,15 @@ async fn an_artifact_archive_past_the_extraction_bounds_is_refused() {
 
 #[tokio::test]
 async fn a_disabled_stage_transition_holds_the_execution_at_that_transition() {
-    // The rule generalises over the `StageTransitionType`: an Inbound hold keeps the
-    // execution OUT of the stage it names, an Outbound hold keeps it from LEAVING that
-    // stage; each is reported, and each is released by enabling that same transition.
-    // `StageState$inboundTransitionState` is the only transition member the model binds,
-    // so only an Inbound hold is reported there.
-    for (case, transition_type, held_stage, reported_on_deploy) in [
-        ("Inbound on the deploy stage", "Inbound", "Deploy", true),
-        ("Outbound on the source stage", "Outbound", "Source", false),
+    // The rule generalises over the `StageTransitionType`: the boundary between two
+    // consecutive stages is ONE crossing, addressed either as the upstream stage's
+    // Outbound transition or as the downstream stage's Inbound one, so each row below
+    // holds the execution at the same boundary and each is released by enabling that
+    // same transition. `StageState$inboundTransitionState` is the only transition member
+    // the model binds, so the boundary is reported under the stage it leads INTO.
+    for (case, transition_type, held_stage) in [
+        ("Inbound on the deploy stage", "Inbound", "Deploy"),
+        ("Outbound on the source stage", "Outbound", "Source"),
     ] {
         let emulator = Emulator::new();
         let pipeline = format!("transition-{}", case.replace(' ', "-"));
@@ -1011,18 +1012,23 @@ async fn a_disabled_stage_transition_holds_the_execution_at_that_transition() {
             .await;
         let execution = started["pipelineExecutionId"].as_str().unwrap().to_string();
 
-        // Long enough for every step this pipeline owes, had the transition been enabled.
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
-        assert_eq!(
-            status_of(&emulator, &pipeline, &execution).await,
-            "InProgress",
-            "case {case:?}: a held execution does not finish"
-        );
-        let (status, _) = emulator.get_object("deploy-bucket", "held.zip").await;
-        assert_eq!(
-            status, 404,
-            "case {case:?}: a held execution delivers nothing, got {status}"
-        );
+        // Both facts are re-read until the window closes, so every step this pipeline
+        // owes had the transition been enabled would have been materialised by the time
+        // the loop ends.
+        let watch = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < watch {
+            assert_eq!(
+                status_of(&emulator, &pipeline, &execution).await,
+                "InProgress",
+                "case {case:?}: a held execution does not finish"
+            );
+            let (status, _) = emulator.get_object("deploy-bucket", "held.zip").await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: a held execution delivers nothing, got {status}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
         let state = emulator.ok("GetPipelineState", &json!({"name": pipeline})).await;
         let deploy = state["stageStates"]
@@ -1034,18 +1040,19 @@ async fn a_disabled_stage_transition_holds_the_execution_at_that_transition() {
             .expect("the Deploy stage is reported");
         assert_eq!(
             deploy["inboundTransitionState"]["enabled"],
-            json!(!reported_on_deploy),
-            "case {case:?}: only an Inbound hold is reported on inboundTransitionState, \
-             got {deploy}"
+            json!(false),
+            "case {case:?}: the held boundary is reported as the inbound transition of \
+             the stage it leads into, got {deploy}"
         );
-        assert_eq!(
+        assert!(
             deploy["inboundTransitionState"]["disabledReason"].is_string(),
-            reported_on_deploy,
             "case {case:?}: the reason is reported with the hold it belongs to, got \
              {deploy}"
         );
 
-        // Enabling the OTHER transition type releases nothing: the two are independent.
+        // The OTHER transition type of the SAME stage names a different boundary — the
+        // one at the other end of that stage, which here is an end of the pipeline — so
+        // enabling it releases nothing.
         let other = if transition_type == "Inbound" {
             "Outbound"
         } else {
@@ -1061,12 +1068,15 @@ async fn a_disabled_stage_transition_holds_the_execution_at_that_transition() {
                 }),
             )
             .await;
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(
-            status_of(&emulator, &pipeline, &execution).await,
-            "InProgress",
-            "case {case:?}: enabling the other transition type releases nothing"
-        );
+        let watch = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < watch {
+            assert_eq!(
+                status_of(&emulator, &pipeline, &execution).await,
+                "InProgress",
+                "case {case:?}: enabling the other transition type releases nothing"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
         emulator
             .ok(

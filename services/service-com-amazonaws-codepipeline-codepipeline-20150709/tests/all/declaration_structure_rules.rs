@@ -16,6 +16,10 @@
 //! * an action is addressed by its name within a stage, so a stage declaring two actions
 //!   under one name is refused as a malformed ACTION declaration, naming the repeated
 //!   action and its stage — while the same name in two different stages is accepted;
+//! * a blocker is addressed the same way, so a stage declaring two blockers under one
+//!   name is refused as a malformed BLOCKER declaration naming the repeated blocker and
+//!   its stage, before any state is written — so the refused update consumes no pipeline
+//!   version and the next accepted one steps it by exactly one;
 //! * a declaration that names no artifact store at all is refused over the INPUT, with
 //!   the fixed sentence that requirement carries, rather than as a structure defect;
 //! * a `@pattern` is not evaluated against an EMPTY value that already violated a
@@ -31,9 +35,9 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_codepipeline_codepipeline_20150709::state::{
-    duplicate_action_name_message, too_few_stages_message, APPROVAL_TOKEN_MIN_LENGTH,
-    MIN_STAGES_PER_PIPELINE, MISSING_ARTIFACT_STORE_MESSAGE, NO_NON_SOURCE_ACTION_MESSAGE,
-    RESOURCE_ARN_MIN_LENGTH,
+    duplicate_action_name_message, duplicate_blocker_name_message, too_few_stages_message,
+    APPROVAL_TOKEN_MIN_LENGTH, MIN_STAGES_PER_PIPELINE, MISSING_ARTIFACT_STORE_MESSAGE,
+    NO_NON_SOURCE_ACTION_MESSAGE, RESOURCE_ARN_MIN_LENGTH,
 };
 
 use crate::pipeline_lifecycle::{build_stage, source_stage, Emulator, ROLE_ARN};
@@ -81,6 +85,24 @@ fn pipeline(name: &str, stages: Value) -> Value {
 /// `@required`, which an empty list satisfies.
 fn stage(name: &str, actions: Vec<Value>) -> Value {
     json!({"name": name, "actions": actions})
+}
+
+/// The only value `BlockerType` declares
+/// (`smithy_query(query="shape", shape="BlockerType")` -> `Schedule`).
+const BLOCKER_TYPE: &str = "Schedule";
+
+/// One stage carrying `actions` and one `BlockerDeclaration` per name in `blockers`
+/// (`smithy_query(query="shape", shape="BlockerDeclaration")`: `{name, type}`, both
+/// `@required`).
+fn stage_with_blockers(name: &str, actions: Vec<Value>, blockers: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "actions": actions,
+        "blockers": blockers
+            .iter()
+            .map(|blocker| json!({"name": blocker, "type": BLOCKER_TYPE}))
+            .collect::<Vec<Value>>(),
+    })
 }
 
 /// One action of `category`, with the `runOrder` it declares.
@@ -147,6 +169,14 @@ async fn emulator_with_fixture() -> Emulator {
 /// changed nothing.
 async fn stored_stages(emulator: &Emulator) -> Value {
     emulator.ok("GetPipeline", &json!({"name": FIXTURE})).await["pipeline"]["stages"].clone()
+}
+
+/// The version the stored fixture carries, as the read path reports it.
+async fn stored_version(emulator: &Emulator) -> i64 {
+    let read = emulator.ok("GetPipeline", &json!({"name": FIXTURE})).await;
+    read["pipeline"]["version"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("the stored pipeline carries a version, got {read}"))
 }
 
 /// RULE: a declaration carrying fewer than [`MIN_STAGES_PER_PIPELINE`] stages describes
@@ -552,6 +582,211 @@ async fn a_stage_declaring_one_action_name_twice_is_refused() {
             names, declared,
             "case {case:?}: every declared action is stored under the name it declared, \
              got {read}"
+        );
+    }
+}
+
+/// RULE: a blocker is addressed by its name WITHIN a stage, so one stage cannot declare
+/// two blockers under one name — refused as a malformed BLOCKER declaration naming the
+/// repeated blocker and the stage that repeats it, before any state is written, so the
+/// refused update leaves the stored declaration and its version untouched — while the
+/// same name in two different stages is unambiguous and accepted.
+#[tokio::test]
+async fn a_stage_declaring_one_blocker_name_twice_is_refused() {
+    // The rows differ along what the rule generalises over: WHICH stage repeats a name,
+    // how many blockers the stage declares, WHERE in the list the repeat sits, the
+    // name's own alphabet and its modelled 100-character maximum
+    // (`smithy_query(query="shape", shape="BlockerDeclaration")`: `name` targets
+    // `BlockerName`, `length 1..100`), and what else the stage declares.
+    let long_name = "b".repeat(100);
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
+        (
+            "the source stage repeats its only blocker name",
+            json!([
+                stage_with_blockers(
+                    "Source",
+                    vec![source_action("Src", 1)],
+                    &["weekend-freeze", "weekend-freeze"],
+                ),
+                stage("Build", vec![action("Compile", "Build", 1)]),
+            ]),
+            "weekend-freeze",
+            "Source",
+        ),
+        (
+            "a later stage repeats a name with another between the two",
+            json!([
+                source_stage("Source"),
+                stage_with_blockers(
+                    "Build",
+                    vec![action("Compile", "Build", 1)],
+                    &["hold", "other", "hold"],
+                ),
+            ]),
+            "hold",
+            "Build",
+        ),
+        (
+            "the repeat is the last of a longer list in the third stage",
+            json!([
+                source_stage("Source"),
+                stage("Build", vec![action("Compile", "Build", 1)]),
+                stage_with_blockers(
+                    "Ship.It@once",
+                    vec![action("Push", "Deploy", 1), action("Verify", "Test", 2)],
+                    &["one", "two", "three", "two"],
+                ),
+            ]),
+            "two",
+            "Ship.It@once",
+        ),
+        (
+            "a repeated name at the modelled length maximum",
+            json!([
+                source_stage("Source"),
+                stage_with_blockers(
+                    "Build",
+                    vec![action("Compile", "Build", 1)],
+                    &[&long_name, &long_name],
+                ),
+            ]),
+            &long_name,
+            "Build",
+        ),
+        (
+            "one name declared three times",
+            json!([
+                source_stage("Source"),
+                stage_with_blockers(
+                    "Build",
+                    vec![action("Compile", "Build", 1)],
+                    &["nightly", "nightly", "nightly"],
+                ),
+            ]),
+            "nightly",
+            "Build",
+        ),
+    ];
+
+    for operation in DECLARATION_OPERATIONS {
+        for (case, stages, blocker_name, stage_name) in &rows {
+            let emulator = emulator_with_fixture().await;
+            let before = stored_stages(&emulator).await;
+            let version_before = stored_version(&emulator).await;
+            let name = if operation == "UpdatePipeline" {
+                FIXTURE
+            } else {
+                "fresh"
+            };
+            let (status, code, message) = refusal(
+                &emulator,
+                operation,
+                &json!({"pipeline": pipeline(name, stages.clone())}),
+            )
+            .await;
+            assert_eq!(
+                (status, code.as_str(), message.as_str()),
+                (
+                    400,
+                    "InvalidBlockerDeclarationException",
+                    duplicate_blocker_name_message(blocker_name, stage_name).as_str()
+                ),
+                "case {case:?} on {operation}: expected the repeated-blocker refusal, got \
+                 {status} {code} {message:?}"
+            );
+            assert_eq!(
+                stored_stages(&emulator).await,
+                before,
+                "case {case:?} on {operation}: a refused declaration changes nothing"
+            );
+            // The version counter is the handle a client pins and compares, and a
+            // refused update consumes none of it: the next ACCEPTED update is the one
+            // that steps it.
+            assert_eq!(
+                stored_version(&emulator).await,
+                version_before,
+                "case {case:?} on {operation}: a refused declaration consumes no version"
+            );
+            let accepted = emulator
+                .ok(
+                    "UpdatePipeline",
+                    &json!({"pipeline": pipeline(
+                        FIXTURE,
+                        json!([source_stage("Source"), build_stage("Later", 1)]),
+                    )}),
+                )
+                .await;
+            assert_eq!(
+                accepted["pipeline"]["version"],
+                json!(version_before + 1),
+                "case {case:?} on {operation}: the accepted update steps the version by \
+                 one, got {accepted}"
+            );
+            assert_eq!(
+                stored_version(&emulator).await,
+                version_before + 1,
+                "case {case:?} on {operation}: the read path reports the version the \
+                 accepted update returned"
+            );
+        }
+    }
+
+    // The controls: distinct names in one stage are accepted, and the SAME name in two
+    // different stages is accepted too — the rule is a stage's own. Read back through
+    // `GetPipeline`, so what is asserted is the stored structure.
+    for (case, stages) in [
+        (
+            "distinct names in one stage",
+            json!([
+                source_stage("Source"),
+                stage_with_blockers(
+                    "Build",
+                    vec![action("Compile", "Build", 1)],
+                    &["weekday", "weekend"],
+                ),
+            ]),
+        ),
+        (
+            "one name used once in each of two stages",
+            json!([
+                stage_with_blockers("Source", vec![source_action("Src", 1)], &["hold"]),
+                stage_with_blockers(
+                    "Build",
+                    vec![action("Compile", "Build", 1)],
+                    &["hold"],
+                ),
+            ]),
+        ),
+    ] {
+        let emulator = Emulator::new();
+        let answered = emulator
+            .ok(
+                "CreatePipeline",
+                &json!({"pipeline": pipeline("accepted", stages.clone())}),
+            )
+            .await;
+        let read = emulator
+            .ok("GetPipeline", &json!({"name": "accepted"}))
+            .await;
+        assert_eq!(
+            read["pipeline"]["stages"], answered["pipeline"]["stages"],
+            "case {case:?}: the accepted structure is the stored one, got {read}"
+        );
+        let stored: Vec<Value> = read["pipeline"]["stages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|stage| stage["blockers"].clone())
+            .collect();
+        let declared: Vec<Value> = stages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|stage| stage["blockers"].clone())
+            .collect();
+        assert_eq!(
+            stored, declared,
+            "case {case:?}: every declared blocker is stored as declared, got {read}"
         );
     }
 }

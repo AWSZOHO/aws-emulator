@@ -10,6 +10,11 @@
 //! the pipeline untouched — and a call naming a pipeline or a stage the store does
 //! not hold is refused with the modelled not-found error and persists nothing.
 //!
+//! The boundary between two consecutive stages is ONE crossing, so the upstream
+//! stage's `Outbound` transition and the downstream stage's `Inbound` one are two
+//! addresses of the same state, reported once under the stage the crossing leads into
+//! (`StageState$inboundTransitionState`).
+//!
 //! Every assertion goes through the router, so nothing here can pass by reading a
 //! handler's internals.
 
@@ -194,13 +199,33 @@ fn inbound_enablement(state: &Value, stages: &[&str]) -> Vec<Option<bool>> {
         .collect()
 }
 
-/// Disabling ONE transition is reported as the disabled state of exactly that
-/// transition, over every (stage, transitionType) pair of pipelines of different
+/// The stage whose `inboundTransitionState` reports the boundary `transitionType` of
+/// `target` addresses, or `None` when that boundary has no stage it leads into.
+///
+/// The boundary between two consecutive stages is one crossing: an `Outbound`
+/// transition names the boundary into the stage declared AFTER the one it addresses,
+/// and the last stage's `Outbound` transition — the way out of the pipeline — leads
+/// into no stage, so `StageState` binds no member reporting it.
+fn reporting_stage<'a>(
+    stages: &'a [&'a str],
+    target: &'a str,
+    transition_type: &str,
+) -> Option<&'a str> {
+    if transition_type == "Inbound" {
+        return Some(target);
+    }
+    let index = stages.iter().position(|stage| *stage == target)?;
+    stages.get(index + 1).copied()
+}
+
+/// Disabling ONE transition is reported as the disabled state of exactly the boundary
+/// it addresses, over every (stage, transitionType) pair of pipelines of different
 /// stage counts; enabling it again restores the enabled state.
 ///
-/// `StageState` models an `inboundTransitionState` and no outbound counterpart, so
-/// an `Outbound` transition is persisted but has no member to report: the case
-/// asserts it changes no stage's inbound state rather than inventing one.
+/// `StageState` models an `inboundTransitionState` and no outbound counterpart, and the
+/// boundary between two stages is one crossing, so an `Outbound` transition is reported
+/// as the inbound transition of the stage it leads into — and the last stage's, which
+/// leads into no stage, changes no reported state rather than inventing one.
 #[tokio::test]
 async fn disabling_one_transition_changes_only_that_transitions_reported_state() {
     let shapes: Vec<Vec<&str>> = vec![
@@ -218,6 +243,7 @@ async fn disabling_one_transition_changes_only_that_transitions_reported_state()
                 );
                 let emulator = Emulator::new();
                 emulator.create("demo", &stages).await;
+                let changed = reporting_stage(&stages, target, transition_type);
 
                 emulator
                     .ok(
@@ -233,8 +259,7 @@ async fn disabling_one_transition_changes_only_that_transitions_reported_state()
 
                 let state = emulator.pipeline_state("demo").await;
                 for stage in &stages {
-                    let disabled_here =
-                        transition_type == "Inbound" && stage == target;
+                    let disabled_here = changed == Some(*stage);
                     let reported = inbound_transition(&state, stage);
                     // EVERY stage reports its inbound transition state, the first
                     // stage's included: the member states whether the transition into
@@ -262,6 +287,17 @@ async fn disabling_one_transition_changes_only_that_transitions_reported_state()
                         "case {case:?}: stage {stage} lastChangedAt is reported only \
                          for a transition a call changed, got {reported}"
                     );
+                    // The identity that changed it is reported with the change, and
+                    // only with it: the principal the call was signed for.
+                    assert_eq!(
+                        reported
+                            .get("lastChangedBy")
+                            .and_then(Value::as_str)
+                            .is_some_and(|changed_by| changed_by.starts_with("arn:")),
+                        disabled_here,
+                        "case {case:?}: stage {stage} lastChangedBy is the ARN of the \
+                         caller that changed it, got {reported}"
+                    );
                 }
 
                 emulator
@@ -282,8 +318,8 @@ async fn disabling_one_transition_changes_only_that_transitions_reported_state()
                         .all(|reported| reported.is_none_or(|enabled| enabled)),
                     "case {case:?}: enabling restores every transition, got {state}"
                 );
-                if transition_type == "Inbound" {
-                    let reported = inbound_transition(&state, target).unwrap_or_else(|| {
+                if let Some(changed) = changed {
+                    let reported = inbound_transition(&state, changed).unwrap_or_else(|| {
                         panic!("case {case:?}: a changed transition stays reported: {state}")
                     });
                     assert_eq!(
@@ -294,6 +330,13 @@ async fn disabling_one_transition_changes_only_that_transitions_reported_state()
                     assert!(
                         reported.get("lastChangedAt").is_some(),
                         "case {case:?}: the enable is itself a change, got {reported}"
+                    );
+                    assert!(
+                        reported
+                            .get("lastChangedBy")
+                            .and_then(Value::as_str)
+                            .is_some_and(|changed_by| changed_by.starts_with("arn:")),
+                        "case {case:?}: the enable records who made it, got {reported}"
                     );
                 }
             }
@@ -656,4 +699,202 @@ async fn deleting_a_pipeline_forgets_its_transitions() {
         None,
         "nor the reason it was disabled with, got {state}"
     );
+}
+
+/// One row of the two-address table: the pipeline's stages, the address a hold is taken
+/// through, the address it is released through, and the stage the boundary is reported
+/// under.
+struct BoundaryRow {
+    case: &'static str,
+    stages: Vec<&'static str>,
+    held_stage: &'static str,
+    held_type: &'static str,
+    release_stage: &'static str,
+    release_type: &'static str,
+    reported_on: &'static str,
+}
+
+/// The boundary between two consecutive stages is ONE transition, addressable from
+/// either side: the upstream stage's `Outbound` transition and the downstream stage's
+/// `Inbound` one are two names for the same state, so a hold taken through one is
+/// reported — and released — through the other.
+#[tokio::test]
+async fn a_boundary_addressed_from_either_side_is_one_transition_state() {
+    // The rows differ in which side each call uses, in where the boundary sits in the
+    // chain, and in how many stages the pipeline has.
+    let cases: Vec<BoundaryRow> = vec![
+        BoundaryRow {
+            case: "held from upstream, released from downstream",
+            stages: vec!["Source", "Build"],
+            held_stage: "Source",
+            held_type: "Outbound",
+            release_stage: "Build",
+            release_type: "Inbound",
+            reported_on: "Build",
+        },
+        BoundaryRow {
+            case: "held from downstream, released from upstream",
+            stages: vec!["Source", "Build"],
+            held_stage: "Build",
+            held_type: "Inbound",
+            release_stage: "Source",
+            release_type: "Outbound",
+            reported_on: "Build",
+        },
+        BoundaryRow {
+            case: "a boundary in the middle of a longer chain",
+            stages: vec!["Source", "Build", "Test", "Deploy"],
+            held_stage: "Build",
+            held_type: "Outbound",
+            release_stage: "Test",
+            release_type: "Inbound",
+            reported_on: "Test",
+        },
+        BoundaryRow {
+            case: "the last boundary of a longer chain",
+            stages: vec!["Source", "Build", "Test", "Deploy"],
+            held_stage: "Deploy",
+            held_type: "Inbound",
+            release_stage: "Test",
+            release_type: "Outbound",
+            reported_on: "Deploy",
+        },
+    ];
+    let reason = "Held for the change window";
+
+    for row in cases {
+        let BoundaryRow {
+            case,
+            stages,
+            held_stage,
+            held_type,
+            release_stage,
+            release_type,
+            reported_on,
+        } = row;
+        let emulator = Emulator::new();
+        emulator.create("demo", &stages).await;
+
+        emulator
+            .ok(
+                "DisableStageTransition",
+                &json!({
+                    "pipelineName": "demo",
+                    "stageName": held_stage,
+                    "transitionType": held_type,
+                    "reason": reason,
+                }),
+            )
+            .await;
+
+        let state = emulator.pipeline_state("demo").await;
+        let expected: Vec<Option<bool>> = stages
+            .iter()
+            .map(|stage| Some(*stage != reported_on))
+            .collect();
+        assert_eq!(
+            inbound_enablement(&state, &stages),
+            expected,
+            "case {case:?}: the held boundary is the one reported disabled, got {state}"
+        );
+        let reported = inbound_transition(&state, reported_on)
+            .unwrap_or_else(|| panic!("case {case:?}: {reported_on} reports no state: {state}"));
+        assert_eq!(
+            reported.get("disabledReason").and_then(Value::as_str),
+            Some(reason),
+            "case {case:?}: the reason the holding call gave, got {reported}"
+        );
+        assert!(
+            reported.get("lastChangedAt").is_some(),
+            "case {case:?}: the change is timestamped, got {reported}"
+        );
+
+        emulator
+            .ok(
+                "EnableStageTransition",
+                &json!({
+                    "pipelineName": "demo",
+                    "stageName": release_stage,
+                    "transitionType": release_type,
+                }),
+            )
+            .await;
+
+        let state = emulator.pipeline_state("demo").await;
+        assert_eq!(
+            inbound_enablement(&state, &stages),
+            stages.iter().map(|_| Some(true)).collect::<Vec<Option<bool>>>(),
+            "case {case:?}: enabling the other side of the boundary releases the hold \
+             it took, got {state}"
+        );
+        let reported = inbound_transition(&state, reported_on)
+            .unwrap_or_else(|| panic!("case {case:?}: {reported_on} reports no state: {state}"));
+        assert_eq!(
+            reported.get("disabledReason"),
+            None,
+            "case {case:?}: an enabled transition carries no reason, got {reported}"
+        );
+    }
+}
+
+/// `TransitionState$lastChangedBy` is the identity that changed the transition: the
+/// principal the Disable/Enable call was signed for — the SAME identity this service
+/// attributes every other principal-stamped record to.
+#[tokio::test]
+async fn a_transition_change_is_attributed_to_the_calling_principal() {
+    let emulator = Emulator::new();
+    let stages = ["Source", "Build"];
+    emulator.create("demo", &stages).await;
+
+    // What this service attributes to this caller elsewhere: the trigger of an
+    // execution this same caller started.
+    let started = emulator
+        .ok("StartPipelineExecution", &json!({"name": "demo"}))
+        .await;
+    let execution = started["pipelineExecutionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the start must report an id, got {started}"))
+        .to_string();
+    let answer = emulator
+        .ok(
+            "GetPipelineExecution",
+            &json!({"pipelineName": "demo", "pipelineExecutionId": execution}),
+        )
+        .await;
+    let principal = answer["pipelineExecution"]["trigger"]["triggerDetail"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the execution names who started it, got {answer}"))
+        .to_string();
+
+    // (case, operation, the body it takes) — both calls that change a transition.
+    let calls: [(&str, Value); 2] = [
+        (
+            "DisableStageTransition",
+            json!({
+                "pipelineName": "demo",
+                "stageName": "Build",
+                "transitionType": "Inbound",
+                "reason": "Held pending review",
+            }),
+        ),
+        (
+            "EnableStageTransition",
+            json!({
+                "pipelineName": "demo",
+                "stageName": "Build",
+                "transitionType": "Inbound",
+            }),
+        ),
+    ];
+    for (operation, body) in calls {
+        emulator.ok(operation, &body).await;
+        let state = emulator.pipeline_state("demo").await;
+        let reported = inbound_transition(&state, "Build")
+            .unwrap_or_else(|| panic!("case {operation:?}: Build reports no state: {state}"));
+        assert_eq!(
+            reported.get("lastChangedBy").and_then(Value::as_str),
+            Some(principal.as_str()),
+            "case {operation:?}: lastChangedBy is the calling principal, got {reported}"
+        );
+    }
 }

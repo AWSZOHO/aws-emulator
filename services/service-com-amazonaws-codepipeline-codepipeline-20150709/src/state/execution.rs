@@ -178,15 +178,13 @@ pub const TRANSITION_OUTBOUND: &str = "Outbound";
 ///
 /// The transitions a caller changed live on the stored pipeline
 /// ([`super::Pipeline::set_transition`]); a transition no call has changed is enabled,
-/// which is the state every stage starts in. Taken as an owned set so the driver can
-/// consult it while it writes to the executions of that same store.
+/// which is the state every stage starts in. A disabled gate answers to BOTH of the
+/// addresses that name it — the boundary between two stages is one crossing — so both
+/// are in the set ([`super::Pipeline::disabled_transition_addresses`]). Taken as an
+/// owned set so the driver can consult it while it writes to the executions of that
+/// same store.
 pub fn disabled_transitions(pipeline: &super::Pipeline) -> BTreeSet<(String, String)> {
-    pipeline
-        .transitions
-        .iter()
-        .filter(|(_, transition)| !transition.enabled)
-        .map(|((stage, kind), _)| (stage.clone(), kind.clone()))
-        .collect()
+    pipeline.disabled_transition_addresses()
 }
 
 /// Whether the `kind` transition of `stage` is held (disabled).

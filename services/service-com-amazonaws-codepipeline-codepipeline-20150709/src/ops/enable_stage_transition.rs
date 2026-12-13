@@ -196,6 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let state = crate::state::require_state(&*self.engine)?;
+        // `TransitionState$lastChangedBy` is the identity that changed the transition, so
+        // it is this request's own principal, resolved the way `sts:GetCallerIdentity`
+        // answers it — before the store is locked, because resolving it reads the STS and
+        // IAM stores.
+        let caller = crate::state::caller_identity_arn(&*self.engine, ctx);
         {
             let mut state = state.lock();
             let pipeline = state
@@ -234,6 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.transition_type,
                 true,
                 None,
+                caller,
                 ::std::time::SystemTime::now(),
             );
         }

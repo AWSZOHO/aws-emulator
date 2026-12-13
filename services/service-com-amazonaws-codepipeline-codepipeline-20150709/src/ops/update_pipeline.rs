@@ -236,6 +236,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message,
                     })
                 }
+                // A stage's blocker declarations are a part of the declaration the
+                // model gives its own error shape.
+                crate::state::DeclarationProblem::Blocker(_) => {
+                    UpdatePipelineErrorModeled::InvalidBlockerDeclarationException(
+                        InvalidBlockerDeclarationException { message },
+                    )
+                }
             }
             .into());
         }
