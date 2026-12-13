@@ -4,9 +4,10 @@
 //! neither half resolves, driven through the router exactly as an SDK drives it (`POST /`
 //! with `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
-//! One rule: the `UserPoolId` is resolved FIRST, so a value inside the form
+//! One rule: the `UserPoolId` is resolved FIRST, so a value Amazon Cognito could have
+//! ISSUED as a pool id — a Region label, an `_` and a nine-character suffix, inside the form
 //! `UserPoolIdType` declares (`^[\w-]+_[0-9a-zA-Z]+$`, length 1..55, from
-//! `smithy_query(query="shape",shape="UserPoolIdType")`) that names no stored pool is the
+//! `smithy_query(query="shape",shape="UserPoolIdType")`) — that names no stored pool is the
 //! missing resource the request failed on — reported as that absent pool, with the pool id
 //! the REQUEST carried, whichever `ClientId` it was paired with and whether that id names a
 //! live app client of another pool or none at all. Only inside a pool this emulator DOES
@@ -16,14 +17,14 @@
 //!
 //! The rows differ along what the rule generalises over: the OPERATION asking (an app
 //! client's read, update and delete, its three secret operations, the branding create and
-//! read and the two UI-customization operations), the FORM of the absent pool id (two
-//! Regions, a numeric suffix, an upper-case one, the shortest id the expression admits and
-//! one at the declared maximum length of 55), and whether the `ClientId` beside it names a
-//! live app client of another pool or nothing at all.
+//! read and the two UI-customization operations), the FORM of the absent pool id (three
+//! Regions, a lower-case suffix, a numeric one, an upper-case one and the shortest Region
+//! label the expression admits), and whether the `ClientId` beside it names a live app
+//! client of another pool or nothing at all.
 //!
-//! The boundary — a pool id OUTSIDE the declared form, which names no pool to report at all
-//! — is `identifier_resolved_rather_than_refused.rs`, where the rows for that reading of a
-//! pool id live.
+//! The boundary — a value the model admits that is NO issued pool id, which names no pool to
+//! report at all — is `issued_user_pool_id_is_the_pool_a_pair_reports.rs`, beside
+//! `identifier_resolved_rather_than_refused.rs` for a pool id outside the declared form.
 //!
 //! The harness is the one `error_wire.rs` builds for this service, reached through the test
 //! crate root rather than copied.
@@ -49,17 +50,17 @@ const UNMINTED_SECRET: &str = "notastoredclientsecretid";
 /// identifiers rather than by an absent body member.
 const STYLESHEET: &str = ".label { color: #111111; }";
 
-/// `UserPoolId` values INSIDE the form `UserPoolIdType` declares that no create minted:
-/// two Regions, a numeric suffix, an upper-case one, the shortest value the expression
-/// admits, and one of the declared maximum length, 55.
+/// `UserPoolId` values of the form Amazon Cognito ISSUES that no create minted: three
+/// Regions, a lower-case suffix, a numeric one, an upper-case one and the shortest Region
+/// label the expression admits — each carrying the nine-character suffix every issued pool
+/// id has.
 fn absent_pool_ids() -> Vec<String> {
     vec![
-        "us-east-1_absentpool".to_string(),
-        "eu-west-2_0000000000".to_string(),
+        "us-east-1_absent001".to_string(),
+        "eu-west-2_000000000".to_string(),
         "us-west-2_ZZZZZZZZZ".to_string(),
-        "a_b".to_string(),
-        // `us-east-1_` is ten characters, so 45 more reach the declared maximum of 55.
-        format!("us-east-1_{}", "p".repeat(45)),
+        "a_bcdefghij".to_string(),
+        "ap-southeast-4_9aAbB8xYz".to_string(),
     ]
 }
 

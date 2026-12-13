@@ -160,20 +160,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let guard = state.lock();
-        let pool = guard
-            .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
-
         // "The ID of the app client that you want to query for branding
         // settings" (this operation's `ClientId`): an app client the pool does
         // not hold has no branding settings to query. The pool-level default,
-        // which a request names with a `ClientId` of ALL, is a level of the
-        // pool itself rather than an app client.
-        if let Some(client_id) = input
+        // which a request names with a `ClientId` of ALL or with no `ClientId`
+        // at all, is a level of the pool itself rather than an app client, so
+        // such a request names the POOL alone and an absent pool is all it can
+        // report.
+        //
+        // A request that DOES name an app client is addressed by the pair, and
+        // the pair is ONE lookup: the shared refusal
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`])
+        // words the absent pool for a `UserPoolId` Amazon Cognito could have
+        // issued and the app client of the pool asked for when the value is no
+        // issued pool id at all.
+        let client_level = input
             .client_id
             .as_deref()
-            .filter(|id| *id != crate::state::UI_CUSTOMIZATION_ALL_CLIENTS)
-        {
+            .filter(|id| *id != crate::state::UI_CUSTOMIZATION_ALL_CLIENTS);
+        let Some(pool) = guard.pool(&input.user_pool_id) else {
+            return Err(match client_level {
+                Some(client_id) => client_not_found(guard.app_client_lookup_refusal(
+                    &input.user_pool_id,
+                    client_id,
+                    &crate::state::app_client_not_found_message(client_id),
+                )),
+                None => user_pool_not_found(&input.user_pool_id),
+            });
+        };
+
+        if let Some(client_id) = client_level {
             if !pool.clients.contains_key(client_id) {
                 return Err(client_not_found(guard.app_client_lookup_refusal(
                     &input.user_pool_id,

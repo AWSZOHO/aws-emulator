@@ -493,13 +493,14 @@ async fn a_delete_that_names_no_stored_app_client_is_refused() {
     // (case, the request, the refusal message it owes)
     for (label, body, expected) in [
         (
-            // The `UserPoolId` is resolved first, so a pool this emulator does not hold is
-            // the missing resource the request failed on and is reported as the absent pool
-            // it is, whatever `ClientId` it was paired with
-            // (`identifier_resolved_rather_than_refused.rs` holds that rule's rows).
+            // The `UserPoolId` is resolved first, so a pool id this service could have
+            // ISSUED that this emulator does not hold is the missing resource the request
+            // failed on and is reported as the absent pool it is, whatever `ClientId` it
+            // was paired with (`identifier_resolved_rather_than_refused.rs` and
+            // `issued_user_pool_id_before_the_app_client.rs` hold that rule's rows).
             "a client on a user pool that does not exist",
-            json!({ "UserPoolId": "us-east-1_absent", "ClientId": client_id }),
-            "User pool us-east-1_absent does not exist.".to_string(),
+            json!({ "UserPoolId": "us-east-1_absent001", "ClientId": client_id }),
+            "User pool us-east-1_absent001 does not exist.".to_string(),
         ),
         (
             "a client id the named pool never held",

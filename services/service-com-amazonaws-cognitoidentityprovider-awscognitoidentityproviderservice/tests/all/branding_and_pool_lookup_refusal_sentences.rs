@@ -13,12 +13,16 @@
 //!   `CreateUserPoolDomain` and `CreateUserPoolReplica` join `UserPool with ID: `
 //!   to `does not exist.` with no separator at all, while
 //!   `CreateManagedLoginBranding` words the same lookup `User pool <UserPoolId>
-//!   does not exist.` A `UserPoolId` past the modelled length names no pool
-//!   either, and which refusal answers that belongs to the operation as well: the
-//!   two operations that ask a pool FOR something report the modelled constraint,
-//!   while the branding create resolves the app client its request is addressed by
-//!   and reports THAT lookup
-//!   (`identifier_resolved_rather_than_refused.rs` holds that rule's rows).
+//!   does not exist.` for a pool id Amazon Cognito could have ISSUED. That
+//!   operation is addressed by the PAIR `UserPoolId` + `ClientId`, so a value the
+//!   model admits that is no issued pool id names no pool for it to report and it
+//!   reports the app client asked for in that pool instead. A `UserPoolId` past
+//!   the modelled length names no pool either, and which refusal answers that
+//!   belongs to the operation as well: the two operations that ask a pool FOR
+//!   something report the modelled constraint, while the branding create resolves
+//!   the app client its request is addressed by and reports THAT lookup
+//!   (`identifier_resolved_rather_than_refused.rs` and
+//!   `issued_user_pool_id_is_the_pool_a_pair_reports.rs` hold that rule's rows).
 //! * A `CreateManagedLoginBranding` that asks for the service-managed default
 //!   style and supplies customizations as well is refused with ONE sentence that
 //!   is fixed text in full: it interpolates nothing, whatever the request names
@@ -71,37 +75,79 @@ enum Sentence {
     /// `UserPool with ID: ` + the requested id + `does not exist.`, joined with
     /// no separator before `does`.
     WithIdUnspaced,
-    /// `User pool ` + the requested id + ` does not exist.`
-    WithId,
+    /// The wording an operation addressed by the PAIR `UserPoolId` + `ClientId`
+    /// answers: the absent POOL, `User pool ` + the requested id + ` does not
+    /// exist.`, for a pool id Amazon Cognito could have ISSUED, and the app
+    /// client asked for in that pool for a value the model admits that is no
+    /// issued pool id at all.
+    PairAddressed,
 }
 
 impl Sentence {
-    /// The whole sentence this wording gives for `user_pool_id`.
-    fn rendered(self, user_pool_id: &str) -> String {
+    /// The whole sentence this wording gives for `user_pool_id`, which `issued`
+    /// says is one Amazon Cognito could have handed out.
+    fn rendered(self, user_pool_id: &str, issued: bool) -> String {
         match self {
             Self::WithIdUnspaced => format!("UserPool with ID: {user_pool_id}does not exist."),
-            Self::WithId => format!("User pool {user_pool_id} does not exist."),
+            Self::PairAddressed if !issued => format!(
+                "User pool client {SOME_CLIENT_ID} does not exist in user pool {user_pool_id}."
+            ),
+            Self::PairAddressed => {
+                format!("User pool {user_pool_id} does not exist.")
+            }
         }
     }
 }
 
 /// `UserPoolId`s satisfying `UserPoolIdType`'s pattern that no create minted, so
-/// a LOOKUP is what fails rather than a modelled constraint. They differ along
-/// the form and the length of the id: the shortest the pattern admits, a
-/// lower-case suffix, a numeric one, an upper-case one, an id whose prefix itself
-/// carries underscores, and one at the published length maximum.
-fn absent_pool_ids() -> Vec<(&'static str, String)> {
+/// a LOOKUP is what fails rather than a modelled constraint, each with whether it
+/// is of the form Amazon Cognito ISSUES: a Region label, an `_` and a
+/// nine-character suffix. They differ along the form and the length of the id:
+/// the shortest the pattern admits, a lower-case suffix, a numeric one, an
+/// upper-case one, an id whose prefix itself carries underscores, one at the
+/// published length maximum, and two of the issued form.
+fn absent_pool_ids() -> Vec<(&'static str, String, bool)> {
     let longest = format!(
         "us-west-2_{}",
         "a".repeat(MAX_USER_POOL_ID_LENGTH - "us-west-2_".len())
     );
     vec![
-        ("the shortest id the pattern admits", "a_b".to_string()),
-        ("a lower-case suffix", "us-east-1_absentpool".to_string()),
-        ("a numeric suffix", "eu-west-2_0000000000".to_string()),
-        ("an upper-case suffix", "us-west-2_ZZZZZZZZZZ".to_string()),
-        ("an underscored prefix", "my_own_pool_Abc123".to_string()),
-        ("an id at the modelled 55-character maximum", longest),
+        ("the shortest id the pattern admits", "a_b".to_string(), false),
+        (
+            "a lower-case suffix",
+            "us-east-1_absentpool".to_string(),
+            false,
+        ),
+        (
+            "a numeric suffix",
+            "eu-west-2_0000000000".to_string(),
+            false,
+        ),
+        (
+            "an upper-case suffix",
+            "us-west-2_ZZZZZZZZZZ".to_string(),
+            false,
+        ),
+        (
+            "an underscored prefix",
+            "my_own_pool_Abc123".to_string(),
+            false,
+        ),
+        (
+            "an id at the modelled 55-character maximum",
+            longest,
+            false,
+        ),
+        (
+            "an issued id with a lower-case suffix",
+            "us-east-1_absent001".to_string(),
+            true,
+        ),
+        (
+            "an issued id with an upper-case suffix",
+            "us-west-2_ZZZZZZZZZ".to_string(),
+            true,
+        ),
     ]
 }
 
@@ -137,7 +183,7 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
         ),
         (
             BRANDING_CREATE,
-            Sentence::WithId,
+            Sentence::PairAddressed,
             json!({ "ClientId": SOME_CLIENT_ID, "UseCognitoProvidedValues": true }),
             Some(SOME_CLIENT_ID),
         ),
@@ -147,7 +193,7 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
     // One pool that DOES exist, so a refusal cannot be the store being empty.
     let live_pool = pool(&router, "pool-lookup-sentence-live").await;
 
-    for (way, absent) in absent_pool_ids() {
+    for (way, absent, issued) in absent_pool_ids() {
         for (operation, sentence, beside, forbidden) in operations {
             let case = format!("{operation} asked for {way}, {absent}");
             let (status, payload) = call(&router, operation, &request(&absent, beside)).await;
@@ -158,7 +204,7 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
                  with {payload}"
             );
             let message = error_message(&payload);
-            let expected = sentence.rendered(&absent);
+            let expected = sentence.rendered(&absent, issued);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"
@@ -170,7 +216,11 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
                 1,
                 "case {case:?}: the pool id must appear once, got {message:?}"
             );
-            if let Some(forbidden) = forbidden {
+            // The app client is named only where the pair itself is what the
+            // request failed to resolve, which is a value that is no issued pool
+            // id at all.
+            let names_the_client = matches!(sentence, Sentence::PairAddressed) && !issued;
+            if let (Some(forbidden), false) = (forbidden, names_the_client) {
                 assert!(
                     !message.contains(forbidden),
                     "case {case:?}: the sentence must not name {forbidden:?}, got {message:?}"
@@ -185,7 +235,14 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
                     !message.contains(&spaced),
                     "case {case:?}: no separator precedes `does`, got {message:?}"
                 ),
-                Sentence::WithId => assert!(
+                // The pair sentence states the pool the app client was asked for
+                // in, so the id it carries closes the sentence instead.
+                _ if names_the_client => assert!(
+                    message.contains(&format!("in user pool {absent}.")),
+                    "case {case:?}: the pool the client was asked for in closes the \
+                     sentence, got {message:?}"
+                ),
+                _ => assert!(
                     message.contains(&spaced),
                     "case {case:?}: a space precedes `does`, got {message:?}"
                 ),

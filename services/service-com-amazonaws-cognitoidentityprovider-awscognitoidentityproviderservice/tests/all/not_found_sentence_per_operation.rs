@@ -65,13 +65,15 @@ const CSV_FILE: &str = "cognito:username,email\nalice,alice@example.com\n";
 /// Long enough that the clock has made a stopping job's stop due.
 const PAST_THE_STOP: Duration = state::JOB_STOP_SPAN.saturating_add(Duration::from_millis(250));
 
-/// Ids satisfying `UserPoolIdType`'s pattern `^[\w-]+_[0-9a-zA-Z]+$`
-/// (`smithy_query(query="shape",shape="UserPoolIdType")`) that no create minted,
-/// so a lookup is what fails rather than a modelled constraint: two Regions, a
+/// Ids of the form Amazon Cognito ISSUES — a Region label, an `_` and a
+/// nine-character suffix, inside `UserPoolIdType`'s pattern
+/// `^[\w-]+_[0-9a-zA-Z]+$` (`smithy_query(query="shape",shape="UserPoolIdType")`)
+/// — that no create minted, so a lookup of the POOL is what fails rather than a
+/// modelled constraint or a value that is no pool id at all: two Regions, a
 /// numeric suffix and an upper-case one.
 const ABSENT_POOLS: [&str; 3] = [
-    "us-east-1_absentpool",
-    "eu-west-2_0000000000",
+    "us-east-1_absent001",
+    "eu-west-2_000000000",
     "us-west-2_ZZZZZZZZZ",
 ];
 

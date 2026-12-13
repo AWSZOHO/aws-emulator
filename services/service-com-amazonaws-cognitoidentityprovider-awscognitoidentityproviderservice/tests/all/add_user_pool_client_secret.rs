@@ -74,8 +74,9 @@ const LONGEST_SECRET: &str =
 /// A `ClientSecretType`-shaped value no app client of the suite holds.
 const UNHELD_SECRET: &str = "nosuchclientsecret000000000";
 
-/// A `UserPoolIdType`-shaped id (pattern `^[\w-]+_[0-9a-zA-Z]+$`) no create minted.
-const UNKNOWN_POOL_ID: &str = "us-east-1_nosuchpool";
+/// A `UserPoolIdType`-shaped id (pattern `^[\w-]+_[0-9a-zA-Z]+$`) of the form Amazon
+/// Cognito ISSUES — a Region label and a nine-character suffix — that no create minted.
+const UNKNOWN_POOL_ID: &str = "us-east-1_nosuch123";
 
 /// A `ClientIdType`-shaped id (pattern `^[\w+]+$`) no create minted.
 const UNKNOWN_CLIENT_ID: &str = "nosuchappclient0000";

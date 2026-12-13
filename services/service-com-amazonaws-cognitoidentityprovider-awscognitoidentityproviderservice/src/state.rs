@@ -262,6 +262,16 @@ pub const MAX_TAGS_PER_USER_POOL: usize = 50;
 /// length of 55 (`smithy_query(query="shape",shape="UserPoolIdType")`).
 const USER_POOL_ID_MAX_LENGTH: usize = 55;
 
+/// How many characters follow the `_` in a `UserPoolId` Amazon Cognito ISSUES.
+///
+/// Every pool id the service hands out is a Region label, an `_` and a suffix of
+/// exactly this many characters — the form of every id `CreateUserPool` answers
+/// with, and the one [`new_pool_id`] mints here. `UserPoolIdType`'s own
+/// expression (`^[\w-]+_[0-9a-zA-Z]+$`, length 1..55) is far wider than that, so
+/// a request may carry a value the MODEL admits that no issued pool id could be
+/// ([`is_issued_user_pool_id`]).
+pub const USER_POOL_ID_SUFFIX_LENGTH: usize = 9;
+
 /// Amazon Cognito's default password policy for a new user pool: at least 8
 /// characters, with an uppercase letter, a lowercase letter, a number and a
 /// symbol required (Amazon Cognito Developer Guide, "Password policies"). The
@@ -1936,10 +1946,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// ([`Self::pool_of_client`]), so such a lookup fails in three different
     /// ways and Amazon Cognito words them in three.
     ///
-    /// The `UserPoolId` is resolved FIRST: a value that could name a pool and
-    /// names none is the missing resource the request failed on, reported as the
-    /// absent pool ([`absent_pool_for_app_client_message`], which also words the
-    /// one case a `UserPoolId` names no pool to report at all), whatever
+    /// The `UserPoolId` is resolved FIRST: a value Amazon Cognito could have
+    /// ISSUED as a pool id and that names none is the missing resource the
+    /// request failed on, reported as the absent pool
+    /// ([`absent_pool_for_app_client_message`], which also words the one case a
+    /// `UserPoolId` names no pool to report at all), whatever
     /// `ClientId` it was paired with — the same sentence the operations that
     /// resolve the pool of their own accord answer. Inside a pool that IS
     /// stored, an id that names an app client of ANOTHER pool is reported with
@@ -3725,10 +3736,11 @@ fn sanitize_region(region: &str) -> String {
     }
 }
 
-/// A fresh `UserPoolId`: `<region>_<9 random characters>`, which satisfies the
+/// A fresh `UserPoolId`: `<region>_<suffix>` with a suffix of
+/// [`USER_POOL_ID_SUFFIX_LENGTH`] random characters, which satisfies the
 /// modelled pattern `^[\w-]+_[0-9a-zA-Z]+$` and length 1..55.
 fn new_pool_id(region: &str) -> String {
-    format!("{region}_{}", random_token(9))
+    format!("{region}_{}", random_token(USER_POOL_ID_SUFFIX_LENGTH))
 }
 
 /// Whether `region` can stand in the Region field of an ARN, and in the `^[\w-]+`
@@ -3754,6 +3766,25 @@ pub fn is_user_pool_id_shaped(user_pool_id: &str) -> bool {
     is_region_like(region)
         && !suffix.is_empty()
         && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Whether `user_pool_id` is a value Amazon Cognito could have ISSUED: the
+/// `<region>_<suffix>` form [`is_user_pool_id_shaped`] reads, with a suffix as
+/// long as the one every id the service hands out carries
+/// ([`USER_POOL_ID_SUFFIX_LENGTH`]).
+///
+/// `UserPoolIdType`'s expression admits far more than that — any `[\w-]+` ahead
+/// of the `_` and any number of alphanumerics after it, up to 55 characters in
+/// all — so a request can name a value that is a legal `UserPoolId` and still
+/// not a pool id: one no pool of any account could ever answer to. A lookup of
+/// such a value resolves no pool to report, which is what separates the pool
+/// that is simply absent from the value that names none
+/// ([`absent_pool_for_app_client_message`]).
+pub fn is_issued_user_pool_id(user_pool_id: &str) -> bool {
+    is_user_pool_id_shaped(user_pool_id)
+        && user_pool_id
+            .rsplit_once('_')
+            .is_some_and(|(_, suffix)| suffix.len() == USER_POOL_ID_SUFFIX_LENGTH)
 }
 
 /// The Region and the `UserPoolId` the user-pool ARN `arn` names, or `None` when

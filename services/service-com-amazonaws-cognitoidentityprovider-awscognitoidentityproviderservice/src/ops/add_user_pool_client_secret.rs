@@ -166,10 +166,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // depends on the whole store, which cannot be read while this pool is
         // borrowed mutably, so the lookup is decided on a SHARED borrow and the
         // mutable one taken after it.
-        let pool = guard
+        //
+        // The pair is ONE lookup: a `UserPoolId` that resolves no pool is worded
+        // by the same shared refusal
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`]),
+        // which reports the absent pool for an id Amazon Cognito could have
+        // issued and the app client of the pool asked for when the value is no
+        // issued pool id at all.
+        if guard
             .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
-        if !pool.clients.contains_key(&input.client_id) {
+            .is_none_or(|pool| !pool.clients.contains_key(&input.client_id))
+        {
             return Err(client_not_found(guard.app_client_lookup_refusal(
                 &input.user_pool_id,
                 &input.client_id,
@@ -232,20 +239,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's `ResourceNotFoundException` for an absent user pool.
-fn user_pool_not_found(user_pool_id: &str) -> AddUserPoolClientSecretError {
-    AddUserPoolClientSecretErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!("User pool {user_pool_id} does not exist.")),
-    })
-    .into()
-}
-
 /// This operation's `ResourceNotFoundException` for a `ClientId` the named pool
 /// holds no app client for, carrying the sentence the store's shared app-client
 /// lookup refusal words for it: [`crate::state::app_client_not_found_message`]
-/// for a `ClientId` that names no app client at all, and
+/// for a `ClientId` that names no app client at all,
 /// [`crate::state::app_client_not_found_in_pool_message`] for one that names an
-/// app client of another pool.
+/// app client of another pool, and the absent-pool sentence for a `UserPoolId`
+/// Amazon Cognito could have issued that names no stored pool.
 fn client_not_found(message: String) -> AddUserPoolClientSecretError {
     AddUserPoolClientSecretErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
