@@ -867,8 +867,8 @@ fn written_literal(value: &Value) -> String {
 /// ([`RESULT_PATH_ERROR`]), while a reference path whose segments CONFLICT with the
 /// document it names a place in — a member of a value that is not an object, an index
 /// of a value that is not an array — is the conflict
-/// [`REFERENCE_PATH_CONFLICT_ERROR`] reports, which a definition's `Retry` and `Catch`
-/// answer for by that name.
+/// [`REFERENCE_PATH_CONFLICT_ERROR`] reports, which ends the execution wherever it is
+/// raised ([`errors_match`]).
 pub(super) fn set_at_reference_path(raw: &Value, path: &str, result: Value) -> Result<Value, Failure> {
     let segments = reference_segments(path).map_err(|why| named(RESULT_PATH_ERROR, why))?;
     let mut target = raw.clone();

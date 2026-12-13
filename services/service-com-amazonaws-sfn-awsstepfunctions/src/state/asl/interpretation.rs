@@ -128,6 +128,10 @@ pub(super) fn interpret(
     // is one event the preserved history already holds ([`ContinuedEntry`]); a walk
     // that is an attempt of its own records every entry it makes, so it continues
     // nothing.
+    // The `Map` state an entry the CLOCK makes is FOR, when it is one nested inside a
+    // concurrent state: the frames are the states around it, and this is where the unit
+    // they enclose carries on from ([`Interpreter::resume_entry`]).
+    let mut resumed_step: Option<(String, Value)> = None;
     let (reply, job_reply, callback_reply, resume_frames, start_at, first_input, continued_entry) =
         match entry {
             // A task of a `Parallel` BRANCH is answered one level in, exactly as a job
@@ -238,6 +242,27 @@ pub(super) fn interpret(
                 input_value.clone(),
                 None,
             ),
+            // The `Map` state whose Map Run has finished its items is entered one level in
+            // when it sits inside a concurrent state: the walk re-enters those states,
+            // outermost first, and the frames are what it picks up at each of them
+            // ([`ParkedFrame`]). The state the entry is FOR runs, exactly as
+            // [`Entry::At`] runs one.
+            Entry::AtNested(frames, state_name, state_input, entered) => {
+                let (start_at, first_input) = match frames.first() {
+                    Some(frame) => (frame.state_name.clone(), frame.state_input.clone()),
+                    None => (state_name.clone(), state_input.clone()),
+                };
+                resumed_step = Some((state_name, state_input));
+                (
+                    None,
+                    None,
+                    None,
+                    frames,
+                    start_at,
+                    first_input,
+                    entered.map(ContinuedEntry::rerun),
+                )
+            }
         };
 
     // The work this execution had ALREADY handed over before this walk, as the record
@@ -321,6 +346,8 @@ pub(super) fn interpret(
         map_runs: Vec::new(),
         map_runs_entered: 0,
         map_runs_entered_by_label: BTreeMap::new(),
+        held_runs: 0,
+        resumed_step,
         reply,
         job_reply,
         callback_reply,

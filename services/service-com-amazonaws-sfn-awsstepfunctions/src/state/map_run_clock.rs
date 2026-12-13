@@ -248,6 +248,9 @@ async fn run_on<Eng: Send + Sync + 'static>(
         state_name: parked.state_name.clone(),
         state_input: parked.state_input.clone(),
     };
+    // The concurrent states that `Map` state sits inside, which this entry re-enters on
+    // its way to it ([`super::PlannedMapRunPark::frames`]).
+    let frames = parked.frames.clone();
 
     // Phase 2, OUTSIDE the lock: the entry is interpreted, from the `Map` state itself.
     // The items it starts are child workflow executions whose own states may be service
@@ -293,6 +296,7 @@ async fn run_on<Eng: Send + Sync + 'static>(
                 now,
                 &context,
                 &from,
+                &frames,
                 entered_at,
                 previous_event_id,
                 tasks,

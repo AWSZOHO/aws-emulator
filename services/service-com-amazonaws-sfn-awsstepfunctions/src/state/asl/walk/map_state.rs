@@ -9,6 +9,34 @@
 use super::*;
 
 impl Interpreter<'_> {
+    /// Whether a Map Run THIS state starts is one the clock can hold the execution at:
+    /// the entry that carries such a run on re-enters the `Map` state itself, through the
+    /// concurrent states it sits inside ([`ParkedMapRun::frames`]).
+    ///
+    /// A state inside the ITERATION of another `Map` state is not one of those: the
+    /// iteration is a unit of this walk that the clock cannot re-enter — nothing records a
+    /// frame for it — so a run such a state starts is run to its outcome by the walk that
+    /// started it, exactly as every Map Run was before the hold existed. What a state at
+    /// the top level and a state inside a `Parallel` branch start IS held, which is what
+    /// the frames a suspended record carries re-enter.
+    fn holds_its_map_run(&self) -> bool {
+        self.map_depth == 0
+    }
+
+    /// Whether THIS entry into the `Map` state `name` is the one the CLOCK makes to carry
+    /// the Map Run that state already started on ([`ParkedMapRun`]).
+    ///
+    /// Such an entry re-enters the state the walk that suspended it entered: what it adds
+    /// to the history begins where the run's items are known, because everything up to
+    /// there is already recorded ([`Resumed`]). Every other continuation of an execution —
+    /// a worker's reply, a job that ended, a redrive — is a different entry and answers
+    /// `false`.
+    fn continues_this_map_run(&self, name: &str) -> bool {
+        self.resumed_step
+            .as_ref()
+            .is_some_and(|(state_name, _)| state_name == name)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn map_state(
         &mut self,
@@ -81,10 +109,10 @@ impl Interpreter<'_> {
         // hands each iteration a BATCH of its items rather than one item, and the
         // `ItemSelector` is applied to each item on the way into its batch.
         let batcher = state.get("ItemBatcher");
-        let concurrency = self
+        let mut concurrency = self
             .map_concurrency(state, language, &effective, context)
             .map_err(|failure| failure.at(at))?;
-        let tolerated_count = self
+        let mut tolerated_count = self
             .number_member(
                 state,
                 language,
@@ -94,7 +122,7 @@ impl Interpreter<'_> {
                 0.0,
             )
             .map_err(|failure| failure.at(at))? as u64;
-        let tolerated_percentage = self
+        let mut tolerated_percentage = self
             .number_member(
                 state,
                 language,
@@ -114,6 +142,33 @@ impl Interpreter<'_> {
         let resumed = match distributed {
             true => self.tasks.map_run(occurrence, &label),
             false => None,
+        };
+        // A Map Run a caller has RECONFIGURED goes on working under what they wrote:
+        // "updates an in-progress Map Run's configuration to include changes to the
+        // settings that control maximum concurrency and Map Run failure", so an entry that
+        // carries such a run on reads those three settings off the RECORD rather than off
+        // the definition that started it — what they govern is the items the run has still
+        // to work on and the failures it has still to weigh. The definition decides them
+        // for the entry that STARTS a run, which is the only entry no record answers.
+        if let Some(resumed) = &resumed {
+            // A figure at or below zero is `MaxConcurrency`'s own "no limit", which is how
+            // the plan carries one ([`MapPlan::concurrency`]); a state that declared none
+            // is reported as the largest value the member holds, which the ceiling the run
+            // works under bounds just the same ([`admitted_at_once`]).
+            concurrency = usize::try_from(resumed.max_concurrency).unwrap_or(0);
+            tolerated_count = u64::try_from(resumed.tolerated_failure_count).unwrap_or(0);
+            tolerated_percentage = f64::from(resumed.tolerated_failure_percentage);
+        }
+        // What the run REPORTS as its limit: the figure its own record carries for a run a
+        // caller configured — "the maximum number of child workflow executions that can be
+        // specified to run in parallel for the Map Run" is what they named, and the
+        // read-back reports that figure — and the state's own reading of `MaxConcurrency`
+        // for a run this entry starts ([`crate::state::reported_max_concurrency`]).
+        let reported_concurrency = match &resumed {
+            Some(resumed) => resumed.max_concurrency,
+            None => crate::state::reported_max_concurrency(
+                i64::try_from(concurrency).unwrap_or(i64::MAX),
+            ),
         };
         let map_run_arn = match &resumed {
             Some(resumed) => resumed.arn.clone(),
@@ -167,9 +222,7 @@ impl Interpreter<'_> {
                         status: crate::state::MAP_RUN_STATUS_FAILED,
                         started_at: at,
                         stopped_at: at,
-                        max_concurrency: crate::state::reported_max_concurrency(
-                            i64::try_from(concurrency).unwrap_or(i64::MAX),
-                        ),
+                        max_concurrency: reported_concurrency,
                         tolerated_failure_count: i64::try_from(tolerated_count)
                             .unwrap_or(i64::MAX),
                         tolerated_failure_percentage: tolerated_percentage as f32,
@@ -265,6 +318,19 @@ impl Interpreter<'_> {
                     ..crate::state::EventDetails::default()
                 },
             );
+            // An entry the CLOCK made to carry this state's own Map Run on reports only
+            // what FOLLOWS the run's items being known: the entry of this state, the start
+            // of its Map Run, the `MapStateStarted` of this attempt and the entry of every
+            // concurrent state around it are events the preserved history already holds,
+            // written by the call that suspended the state — so they are what this walk
+            // replayed on its way here rather than events of its own ([`Resumed`], which
+            // the walk continuing a worker's reply marks the same way).
+            if me.continues_this_map_run(name) && me.resumed.is_none() {
+                me.resumed = Some(Resumed {
+                    index: me.steps.len(),
+                    at,
+                });
+            }
             let resume = resume.take();
             let plan = MapPlan {
                 items: &items,
@@ -321,13 +387,22 @@ impl Interpreter<'_> {
                     child.finished_at = child.finished_at.max(spent);
                 }
             }
-            // An attempt one of whose items is waiting at an activity task has produced
-            // NO result: the state is still working on its items, so there is nothing to
+            // An attempt one of whose items has not finished has produced NO result: the
+            // state is still working on its items — a child waiting at an activity task of
+            // its own, a child whose own work the clock has still to carry it through, and
+            // the items a breached failure budget is holding back — so there is nothing to
             // write for them and the state has not succeeded. What it reached is reported
             // below, where the state suspends ([`ParkedMapRun`] for a DISTRIBUTED item's
             // child workflow execution, [`ParkedFrame`] for an INLINE iteration of this
             // execution's).
-            if tally.suspended || tally.children.iter().any(|child| child.waiting.is_some()) {
+            let holds_its_run = me.holds_its_map_run();
+            if tally.suspended
+                || (holds_its_run && tally.holding_back)
+                || tally.children.iter().any(|child| {
+                    child.waiting.is_some()
+                        || (holds_its_run && child.kept.is_none() && child.finished_at > spent)
+                })
+            {
                 written = None;
                 return (outcome, end);
             }
@@ -360,6 +435,26 @@ impl Interpreter<'_> {
             }
             (outcome, end)
         });
+        // Whether this state's Map Run is HOLDING ITEMS BACK at its failure budget while a
+        // child it already started has not reached its outcome: the budget is weighed when
+        // each failure is COUNTED, against the thresholds the run's own record carries
+        // then, and a caller may write new ones until that instant ([`UpdateMapRun`]) — so
+        // such a run has not failed, it is still working on its items, and this state has
+        // no result yet. It therefore suspends exactly as it does for a child waiting at an
+        // activity task (below), and the entry that follows those children finishing
+        // weighs the budget again: one that is still breached fails the run there, with
+        // nothing left in flight to wait for, and one a caller raised starts the items this
+        // attempt held back.
+        let spent = crate::state::now()
+            .duration_since(self.start)
+            .unwrap_or_default();
+        let holds_its_run = self.holds_its_map_run();
+        let holding_back = holds_its_run
+            && tally.holding_back
+            && tally
+                .children
+                .iter()
+                .any(|child| child.waiting.is_none() && child.finished_at > spent);
         // The state has FAILED, which it records once: here, after the last attempt its
         // `Retry` made. A document past the payload quota is not a failure of the STATE:
         // the limit is the service's own and ends the execution where it was breached
@@ -369,6 +464,7 @@ impl Interpreter<'_> {
             .err()
             .is_some_and(|failure| !failure.is_payload_quota_breach())
             && !self.suspended_since(handed_over)
+            && !holding_back
         {
             self.push(crate::state::EVENT_MAP_STATE_FAILED, name, end);
         }
@@ -387,15 +483,23 @@ impl Interpreter<'_> {
                 next: Next::Suspended,
             });
         }
-        // Or one of this state's items is waiting at an activity task of its own: the
-        // child workflow execution it runs as suspended there, so the Map Run is still
-        // working on its items and this state has no result yet. What the state has done
-        // so far is recorded — the run, the items it finished, the children it started
-        // and the task each suspended child waits at — and the walk stops here: the
-        // states after this one run when the Map Run has finished its items
-        // ([`ParkedMapRun`], [`crate::state::map_run_clock`]).
-        let suspended = tally.children.iter().any(|child| child.waiting.is_some());
-        if suspended {
+        // Or a child workflow execution this state started has not reached its outcome:
+        // one waiting at an activity task of its own, and one whose own iteration's work
+        // the clock has not carried it through yet. Either way the Map Run is still working
+        // on its items and this state has no result — "a Map Run whose items have not all
+        // finished yet" is RUNNING, and the status its items will produce is not a status
+        // it reports before they produce it. What the state has done so far is recorded —
+        // the run, the items it finished, the children it started and the task each
+        // suspended child waits at — and the walk stops here: the states after this one run
+        // when the Map Run has finished its items ([`ParkedMapRun`],
+        // [`crate::state::map_run_clock`]) — or it is holding items back at its failure
+        // budget with a child still working (`holding_back` above), which leaves the run
+        // working on its items in exactly the same way.
+        let suspended = tally.children.iter().any(|child| {
+            child.waiting.is_some()
+                || (holds_its_run && child.kept.is_none() && child.finished_at > spent)
+        });
+        if suspended || holding_back {
             let mut finished_items = std::mem::take(&mut tally.items);
             finished_items.sort_by_key(|item| item.finished_at);
             self.map_runs.push((
@@ -408,9 +512,7 @@ impl Interpreter<'_> {
                     status: crate::state::MAP_RUN_STATUS_RUNNING,
                     started_at: at,
                     stopped_at: end,
-                    max_concurrency: crate::state::reported_max_concurrency(
-                        i64::try_from(concurrency).unwrap_or(i64::MAX),
-                    ),
+                    max_concurrency: reported_concurrency,
                     tolerated_failure_count: i64::try_from(tolerated_count).unwrap_or(i64::MAX),
                     tolerated_failure_percentage: tolerated_percentage as f32,
                     total_items: i64::try_from(total_items).unwrap_or(i64::MAX),
@@ -431,6 +533,10 @@ impl Interpreter<'_> {
                 state_name: name.to_string(),
                 raw_input: raw,
                 map_run_arn,
+                // The concurrent states this one sits inside are contributed by the states
+                // that enclose it, as the walk leaves each of them
+                // ([`Interpreter::run_branches`]).
+                frames: Vec::new(),
                 at: end,
             });
             return Ok(StateStep {
@@ -472,9 +578,7 @@ impl Interpreter<'_> {
                     },
                     started_at: at,
                     stopped_at: end,
-                    max_concurrency: crate::state::reported_max_concurrency(
-                        i64::try_from(concurrency).unwrap_or(i64::MAX),
-                    ),
+                    max_concurrency: reported_concurrency,
                     tolerated_failure_count: i64::try_from(tolerated_count).unwrap_or(i64::MAX),
                     tolerated_failure_percentage: tolerated_percentage as f32,
                     total_items: i64::try_from(total_items).unwrap_or(i64::MAX),

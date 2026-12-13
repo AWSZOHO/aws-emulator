@@ -184,6 +184,11 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 continue;
             }
             execution.apply_pending();
+            // An execution that has reached its own outcome is working on nothing: a Map
+            // Run of it whose items were not done by then ended with it, and so did every
+            // child workflow execution of that run ([`Self::abort_map_runs_of`]).
+            let stopped = execution.stop_date.unwrap_or(now);
+            self.abort_map_runs_of(&arn, stopped);
             // The outcome the clock just made due is also what the execution publishes
             // about having ended, so the observations are queued at the instant the
             // transition is materialised rather than when somebody next looks.
@@ -3530,10 +3535,11 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// Stop every Map Run of `execution_arn` that has not finished, at `now`, and
     /// every child workflow execution of theirs that has not finished either.
     ///
-    /// A Map Run runs INSIDE its execution, so an execution that was stopped before
-    /// its Map Run's items were due stopped them too: the terminal status the walk
-    /// had computed is discarded along with its place in the settle queue, exactly as
-    /// the execution's own is.
+    /// A Map Run runs INSIDE its execution, so an execution that reached its own outcome
+    /// before its Map Run's items were due ended them too — a stop of it, a bound of its
+    /// own, and the failure of a state beside the `Map` state alike: the terminal status
+    /// the walk had computed for the run is discarded along with its place in the settle
+    /// queue, exactly as the execution's own is.
     ///
     /// What the stop ABORTED is what the run was working on at that instant: the items
     /// whose iterations it had started and not finished. An item it had not started is
@@ -3549,10 +3555,22 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             let Some(map_run) = self.map_runs.get_mut(&arn) else {
                 continue;
             };
+            let before = map_run.retained_bytes;
+            // What the run had already DONE by `now` is its own: every item the clock had
+            // finished by then is counted, and a run whose own status was due by then
+            // reached it — the stop caught only what was still in flight at that instant.
+            map_run.advance(now);
             if map_run.is_terminal() {
+                // The advance above drained the items it counted, so the record is
+                // re-measured on this path exactly as it is below.
+                map_run.retained_bytes = map_run.measure();
+                let after = map_run.retained_bytes;
+                self.retained_bytes = self
+                    .retained_bytes
+                    .saturating_add(after)
+                    .saturating_sub(before);
                 continue;
             }
-            let before = map_run.retained_bytes;
             map_run.pending = None;
             let items_in_flight = map_run.item_tally(now).running;
             let iterations_in_flight = map_run.execution_tally(now).running;

@@ -645,6 +645,7 @@ pub fn plan_map_run_reply(
     now: SystemTime,
     context: &asl::Context,
     from: &asl::RedriveStep,
+    frames: &[asl::ParkedFrame],
     entered_at: Option<i64>,
     previous_event_id: i64,
     tasks: &dyn integration::Tasks,
@@ -658,6 +659,7 @@ pub fn plan_map_run_reply(
         start,
         context,
         from,
+        frames,
         entered_at,
         elapsed,
         first_walked_event_id(previous_event_id, false),
@@ -1084,6 +1086,16 @@ fn plan_from_run(
     // rather than parked. A walk that reached no NEW task but left one it had already
     // handed over outstanding suspends the same way: the execution is waiting at that
     // task ([`asl::Run::refreshed`]).
+    // The `Map` state a walk suspended at, whichever other suspension the same walk
+    // reported: "the branches run concurrently", so one branch can be waiting at an
+    // activity task while another's Map Run is working on its items — the execution waits
+    // for BOTH, so the park travels with every answer below.
+    let mut parked_map_run = run.parked_map_run.map(|parked| PlannedMapRunPark {
+        state_name: parked.state_name,
+        state_input: parked.raw_input.to_string(),
+        map_run_arn: parked.map_run_arn,
+        frames: parked.frames,
+    });
     if !run.waiting.is_empty() || !run.refreshed.is_empty() {
         let mut history = opened;
         history.extend(events);
@@ -1102,7 +1114,7 @@ fn plan_from_run(
             refreshed: run.refreshed,
             parked: None,
             parked_wait: None,
-            parked_map_run: None,
+            parked_map_run: parked_map_run.take(),
             abandoned,
             map_runs,
             stopped_at,
@@ -1122,7 +1134,7 @@ fn plan_from_run(
             refreshed: Vec::new(),
             parked: Some(planned_job(parked, start)),
             parked_wait: None,
-            parked_map_run: None,
+            parked_map_run: parked_map_run.take(),
             abandoned,
             map_runs,
             stopped_at,
@@ -1150,7 +1162,7 @@ fn plan_from_run(
             refreshed: Vec::new(),
             parked: None,
             parked_wait: Some(waits),
-            parked_map_run: None,
+            parked_map_run: parked_map_run.take(),
             abandoned,
             map_runs,
             stopped_at,
@@ -1162,7 +1174,7 @@ fn plan_from_run(
     // the states after the `Map` state run once the Map Run has finished its items. The
     // events of the states it walked are history, so they are recorded now rather than
     // parked.
-    if let Some(parked) = run.parked_map_run {
+    if let Some(parked) = parked_map_run.take() {
         let mut history = opened;
         history.extend(events);
         return Planned {
@@ -1172,11 +1184,7 @@ fn plan_from_run(
             refreshed: Vec::new(),
             parked: None,
             parked_wait: None,
-            parked_map_run: Some(PlannedMapRunPark {
-                state_name: parked.state_name,
-                state_input: parked.raw_input.to_string(),
-                map_run_arn: parked.map_run_arn,
-            }),
+            parked_map_run: Some(parked),
             abandoned,
             map_runs,
             stopped_at,
@@ -1335,6 +1343,9 @@ pub struct PlannedMapRunPark {
     pub state_input: String,
     /// The Map Run whose items the continuation waits for.
     pub map_run_arn: String,
+    /// The concurrent states that `Map` state is nested inside, outermost first, as the
+    /// walk recomputed them ([`asl::ParkedMapRun::frames`]).
+    pub frames: Vec<asl::ParkedFrame>,
 }
 
 impl PlannedMapRunPark {
@@ -1344,6 +1355,7 @@ impl PlannedMapRunPark {
             + self.state_name.len()
             + self.state_input.len()
             + self.map_run_arn.len()
+            + super::frames_bytes(&self.frames)
     }
 }
 

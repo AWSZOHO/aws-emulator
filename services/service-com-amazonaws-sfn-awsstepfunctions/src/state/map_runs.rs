@@ -79,6 +79,13 @@ pub fn resumed<Eng: Send + Sync + 'static>(
             })
             .nth(occurrence)?
             .clone();
+        // What the run is working under NOW: the settings a caller's `UpdateMapRun` wrote
+        // are the configuration the run goes on running under, so the entry that carries
+        // it on reads them off the record ([`ResumedMapRun::max_concurrency`]).
+        let record = store.map_runs.get(&arn)?;
+        let max_concurrency = record.max_concurrency;
+        let tolerated_failure_count = record.tolerated_failure_count;
+        let tolerated_failure_percentage = record.tolerated_failure_percentage;
         // The children are listed in the order their items were STARTED, which is the
         // order of the items themselves, so the position in this list is the item's own
         // index. An item whose child is not one this entry keeps is left empty: it is
@@ -93,7 +100,13 @@ pub fn resumed<Eng: Send + Sync + 'static>(
                     .collect()
             })
             .unwrap_or_default();
-        Some(ResumedMapRun { arn, items })
+        Some(ResumedMapRun {
+            arn,
+            items,
+            max_concurrency,
+            tolerated_failure_count,
+            tolerated_failure_percentage,
+        })
     }))
 }
 

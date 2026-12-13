@@ -214,6 +214,16 @@ struct Tallied {
     /// How many items of this attempt have been started, which is the next one's own
     /// position among the state's items.
     started: usize,
+    /// The iterations this walk did NOT run again, because the work they had handed over
+    /// is work the store still holds ([`Interpreter::outstanding_in_branch`]): such an
+    /// iteration was started by an earlier call and has not ended, so it is one of the
+    /// iterations still OPEN — and this walk recorded no event of it for the teardown of a
+    /// failed state to read off ([`Interpreter::abort_units`]), so it is named here
+    /// instead ([`Interpreter::abort_held_iterations`]).
+    outstanding: Vec<usize>,
+    /// Whether the dispatch STOPPED at the state's failure budget with items it had not
+    /// started: what the Map Run is holding back ([`MapTally::holding_back`]).
+    holding_back: bool,
 }
 
 /// What starting one item left to be scheduled.
@@ -302,11 +312,14 @@ impl Interpreter<'_> {
             claimed: vec![false; plan.resumed.map_or(0, <[_]>::len)],
             suspended: Vec::new(),
             started: 0,
+            outstanding: Vec::new(),
+            holding_back: false,
         };
         let attempt = self.run_item_chunks(plan, effective, context, at, &mut tallied);
         // What this attempt's items did, however it ended: the counts belong to the
         // attempt rather than to its result, so they are reported by every path out.
         tally.items = std::mem::take(&mut tallied.items);
+        tally.holding_back = tallied.holding_back;
         let mut children = std::mem::take(&mut tallied.children);
         children.sort_by_key(|(index, _)| *index);
         tally.children = children.into_iter().map(|(_, child)| child).collect();
@@ -323,9 +336,36 @@ impl Interpreter<'_> {
             // longer — a task a worker may still be handed is ABORTED.
             (Err(failure), end) => {
                 let end = self.abort_handed_over(waiting_before, refreshed_before, end);
+                // And the ITERATIONS that were holding it are aborted with it: they were
+                // open when the state failed, and this walk ran none of them, so the
+                // teardown of the units it did walk names none of them
+                // ([`Tallied::outstanding`]).
+                self.abort_held_iterations(plan.name, &tallied.outstanding, end);
                 (Err(failure), end)
             }
             attempt => attempt,
+        }
+    }
+
+    /// Record the aborted event the language models for one `Map` iteration for every
+    /// iteration of the state `name` the failure of that state caught OPEN at `when`
+    /// without this walk having run it.
+    ///
+    /// "MapIterationAborted" is what an iteration the service stopped mid-flight records,
+    /// carrying the same detail its started event did — the state's own name and the index
+    /// of the item it was handed ([`iteration_details`]). One such event per open
+    /// iteration, whichever walk started it: an iteration whose own events THIS walk
+    /// recorded is reported by the teardown that reads them
+    /// ([`Interpreter::abort_units`]), and one this walk only re-reported the held work of
+    /// has no events here to read, so it is named from the item it belongs to.
+    fn abort_held_iterations(&mut self, name: &str, open: &[usize], when: Duration) {
+        for index in open {
+            self.push_detailed(
+                super::super::EVENT_MAP_ITERATION_ABORTED,
+                name,
+                when,
+                iteration_details(*index),
+            );
         }
     }
 
@@ -355,6 +395,12 @@ impl Interpreter<'_> {
                 state_input: plan.raw_input.clone(),
                 branch: *index,
                 done: done.clone(),
+                // A Map Run the ITERATION this frame is for started is not one the clock
+                // holds the execution at: an iteration is a unit of this walk that no
+                // record re-enters, so such a run is worked to its outcome by the walk
+                // that started it ([`Interpreter::holds_its_map_run`]) and there is none
+                // for this frame to carry.
+                held: Vec::new(),
             };
             for slot in waiting.clone() {
                 if let Some(record) = self.waiting.get_mut(slot) {
@@ -427,10 +473,16 @@ impl Interpreter<'_> {
             // are past it: the threshold "is the maximum number of failed items before
             // the Map Run fails", so once it is exceeded the run has FAILED and the items
             // it had not reached are never started — which is what leaves them counted as
-            // items the run has not started ([`MapRunItemCounts`]). A run cannot start a
-            // child for an item it never began, so a threshold a caller raises afterwards
-            // governs the status the run reports and not the items this dispatch stopped
-            // at ([`super::super::store::ComAmazonawsSfnAwsstepfunctionsStore::update_map_run`]).
+            // items the run has not started ([`MapRunItemCounts`]).
+            //
+            // The failures are weighed against the thresholds the run is working under
+            // when each of them is COUNTED, which is the instant its own child workflow
+            // execution finished: a caller may write new thresholds while a child of the
+            // run is still working ([`UpdateMapRun`]), and the run then goes on under
+            // those. So an attempt that stops here while a child it started has not
+            // finished has not decided the run's fate — what it holds back is reported as
+            // items the run has not started, and the entry that follows those children
+            // finishing weighs the budget again ([`Interpreter::map_state`]).
             if tolerant
                 && tallied.failures > 0
                 && !super::super::within_tolerated_failures(
@@ -440,6 +492,7 @@ impl Interpreter<'_> {
                     plan.tolerated_percentage,
                 )
             {
+                tallied.holding_back = tallied.started < plan.items.len();
                 break;
             }
         }
@@ -855,6 +908,11 @@ impl Interpreter<'_> {
                     tallied
                         .suspended
                         .push((index, 0..0, from..self.refreshed.len()));
+                    // This iteration is one an earlier call started and nothing has ended:
+                    // it is OPEN, and this walk records no event of it, so a failure of
+                    // the state has to be told which iteration it caught
+                    // ([`Interpreter::abort_held_iterations`]).
+                    tallied.outstanding.push(index);
                     return Ok(Started::Recorded);
                 }
             }

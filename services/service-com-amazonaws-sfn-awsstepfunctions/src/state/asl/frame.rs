@@ -32,21 +32,67 @@ impl Interpreter<'_> {
     /// the question "did THIS state suspend" is about what the state itself added: a
     /// `Parallel` whose first branch is still waiting at a task does not make the second
     /// branch's completed `Task` state a suspended one.
-    pub(super) fn handed_over(&self) -> (usize, usize, bool) {
+    ///
+    /// A Map Run one of its branches is working on counts as work handed over too: the run
+    /// has its items to finish, so the state around it has no result
+    /// ([`ParkedFrame::held`]).
+    pub(super) fn handed_over(&self) -> (usize, usize, bool, bool, usize) {
         (
             self.waiting.len(),
             self.refreshed.len(),
             self.parked.is_some(),
+            self.parked_map_run.is_some(),
+            self.held_runs,
         )
     }
 
     /// Whether this walk has suspended at work handed over SINCE `baseline`
     /// ([`Interpreter::handed_over`]).
-    pub(super) fn suspended_since(&self, baseline: (usize, usize, bool)) -> bool {
-        let (waiting, refreshed, parked) = baseline;
+    pub(super) fn suspended_since(&self, baseline: (usize, usize, bool, bool, usize)) -> bool {
+        let (waiting, refreshed, parked, map_run, held_runs) = baseline;
         self.waiting.len() > waiting
             || self.refreshed.len() > refreshed
             || (!parked && self.parked.is_some())
+            || (!map_run && self.parked_map_run.is_some())
+            || self.held_runs > held_runs
+    }
+
+    /// Record, for each Map Run a branch of a state that has just FAILED was being held by,
+    /// the aborted events the service writes about it: the `Map` state's own, and the Map
+    /// Run's, both at the instant `when` the failure stopped them.
+    ///
+    /// "If any branch fails, the entire Parallel state is considered to have failed and all
+    /// the branches are stopped": a Map Run a stopped branch was working on is stopped with
+    /// it, having produced none of the items it had still to run — so the history reports
+    /// the run as ABORTED rather than as having reached a status of its own, exactly as it
+    /// reports the states the failure caught in flight ([`aborted_event`]).
+    fn abort_held_map_runs(&mut self, held: &[Option<super::HeldMapRun>], when: Duration) {
+        for run in held.iter().flatten() {
+            // It is not being held any longer: the failure stopped it, so the state around
+            // it is not waiting for it either ([`Interpreter::suspended_since`]).
+            self.held_runs = self.held_runs.saturating_sub(1);
+            // The run is no longer one the clock carries on: the execution around it is
+            // ending here, so nothing re-enters its `Map` state.
+            if self
+                .parked_map_run
+                .as_ref()
+                .is_some_and(|parked| parked.map_run_arn == run.map_run_arn)
+            {
+                self.parked_map_run = None;
+            }
+            if let Some(event_type) = aborted_event(MAP_STATE_TYPE) {
+                self.push(event_type, &run.state_name, when);
+            }
+            self.push_detailed(
+                super::super::EVENT_MAP_RUN_ABORTED,
+                &run.state_name,
+                when,
+                super::super::EventDetails {
+                    map_run_arn: Some(run.map_run_arn.clone()),
+                    ..super::super::EventDetails::default()
+                },
+            );
+        }
     }
 
     /// The work this execution has already handed over that sits inside `branch` of the
@@ -280,6 +326,13 @@ impl Interpreter<'_> {
             Some(frame) if frame.done.len() == count => frame.done.clone(),
             _ => vec![None; count],
         };
+        // And which branch is HELD BY a Map Run of its own, in branch order: such a branch
+        // is not walked again either — the run it started goes on working on its items, and
+        // the clock is what carries it on ([`ParkedFrame::held`]).
+        let mut held: Vec<Option<super::HeldMapRun>> = match &resume {
+            Some(frame) if frame.held.len() == count => frame.held.clone(),
+            _ => vec![None; count],
+        };
         // The array the branches are building is bounded as it GROWS, so a
         // continuation starts the count at what the branches it is NOT walking again
         // already produced: the ceiling then covers the whole of this state's result
@@ -318,6 +371,14 @@ impl Interpreter<'_> {
             if done.get(index).is_some_and(Option::is_some) {
                 continue;
             }
+            // A branch held by a Map Run of its own is not walked again: its items are
+            // being worked on, so nothing of the branch has happened since and none of its
+            // events is recorded a second time. The state has no result while it is held
+            // (`held_runs` below), and a sibling's failure stops it.
+            if held.get(index).is_some_and(Option::is_some) {
+                self.held_runs = self.held_runs.saturating_add(1);
+                continue;
+            }
             // The branch that PARKED carries on from the state that parked it, with
             // the data that state was entered with: the states before it already ran,
             // and their events are already in the execution's history.
@@ -349,6 +410,9 @@ impl Interpreter<'_> {
             let map_runs_from = self.map_runs.len();
             let waiting_from = self.waiting.len();
             let refreshed_from = self.refreshed.len();
+            // Whether a Map Run was already being held before this branch ran, so the one
+            // THIS branch suspends at is told from a sibling's.
+            let map_run_parked_before = self.parked_map_run.is_some();
             // Which concurrent unit the walk is inside while this branch runs, so work
             // the branch hands over can be told from a sibling's
             // ([`Interpreter::inside`]).
@@ -381,6 +445,21 @@ impl Interpreter<'_> {
             }
             if parked_branch.is_none() && !parked_before && self.parked.is_some() {
                 parked_branch = Some(index);
+            }
+            // A branch that SUSPENDED at a Distributed `Map` whose children have not
+            // finished is held by that Map Run from here on: the run is the work in flight,
+            // so this branch is the one it belongs to ([`ParkedFrame::held`]).
+            if let Some(parked) = self
+                .parked_map_run
+                .as_ref()
+                .filter(|_| !map_run_parked_before)
+            {
+                if let Some(slot) = held.get_mut(index) {
+                    *slot = Some(super::HeldMapRun {
+                        state_name: parked.state_name.clone(),
+                        map_run_arn: parked.map_run_arn.clone(),
+                    });
+                }
             }
             units.push(Unit {
                 steps: (from..self.steps.len()).collect(),
@@ -462,20 +541,40 @@ impl Interpreter<'_> {
             // ([`Interpreter::abort_handed_over`], which the `Map` state's iterations are
             // torn down by too).
             let stopped = self.abort_handed_over(waiting_before, refreshed_before, when);
+            // And so is the MAP RUN a branch of it was held by: "the branches run
+            // concurrently" and one of them failing stops the others, so a run that was
+            // working on its items is stopped with them — which the `Map` state and the run
+            // each record an aborted event of their own for
+            // ([`Interpreter::abort_held_map_runs`]). The items it was working on, its
+            // children and the status it reports are the store's to end, because the
+            // execution around it reaches its own outcome here
+            // ([`crate::state::store::ComAmazonawsSfnAwsstepfunctionsState::abort_map_runs_of`]).
+            self.abort_held_map_runs(&held, when);
             return (Err(failure), stopped);
         }
-        if !suspended.is_empty() || parked_branch.is_some() {
+        if !suspended.is_empty() || parked_branch.is_some() || held.iter().any(Option::is_some) {
             // The frame this state contributes to each suspended record: which branch
             // the record is in, and what the others produced, so the continuation
             // re-enters this state without re-running any of them. The frame is the
             // same shape whichever record carries it — a job a branch parked at, a task
             // a branch is waiting at, or a task a branch was ALREADY waiting at.
-            let frame = |branch: usize| ParkedFrame {
-                state_name: state_name.to_string(),
-                state_type: PARALLEL_STATE_TYPE,
-                state_input: state_input.clone(),
-                branch,
-                done: done.clone(),
+            //
+            // The branch the record belongs to has EMPTY slots of its own: it has produced
+            // nothing, and it is not held by work somebody else is waiting for — it IS the
+            // work this record is about, which is what the continuation carries on.
+            let frame = |branch: usize| {
+                let mut held = held.clone();
+                if let Some(slot) = held.get_mut(branch) {
+                    *slot = None;
+                }
+                ParkedFrame {
+                    state_name: state_name.to_string(),
+                    state_type: PARALLEL_STATE_TYPE,
+                    state_input: state_input.clone(),
+                    branch,
+                    done: done.clone(),
+                    held,
+                }
             };
             for (branch, waiting, refreshed) in suspended {
                 for slot in waiting {
@@ -491,6 +590,17 @@ impl Interpreter<'_> {
             }
             if let Some(branch) = parked_branch {
                 if let Some(parked) = self.parked.as_mut() {
+                    parked.frames.insert(0, frame(branch));
+                }
+            }
+            // The Map Run a branch of this state suspended at is re-entered by the clock,
+            // one level in: the frame is what the entry picks this state up at, exactly as
+            // it is for a task or a job a branch handed over ([`ParkedMapRun::frames`]).
+            if let Some(branch) = held
+                .iter()
+                .position(|run| run.is_some())
+            {
+                if let Some(parked) = self.parked_map_run.as_mut() {
                     parked.frames.insert(0, frame(branch));
                 }
             }

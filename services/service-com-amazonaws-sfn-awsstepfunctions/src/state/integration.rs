@@ -2110,6 +2110,21 @@ pub struct ResumedMapRun {
     /// Map Run on reports every child that reached an outcome \u2014 those items really ran,
     /// and the run counts what they reached.
     pub items: Vec<Option<FinishedChild>>,
+    /// The CONFIGURATION this Map Run is running under, as the record carries it now:
+    /// `maxConcurrency`, `toleratedFailureCount` and `toleratedFailurePercentage`.
+    ///
+    /// "Updates an in-progress Map Run's configuration to include changes to the settings
+    /// that control maximum concurrency and Map Run failure" (`UpdateMapRun`): a caller may
+    /// have written any of them since the state was first entered, and what they govern is
+    /// the run going FORWARD — how many items it works on at once, and how many failed
+    /// items it tolerates — so a continued entry into the `Map` state reads them off the
+    /// run rather than off the definition that started it.
+    ///
+    /// `maxConcurrency` is read as the Map Run reports it: a figure at or below zero is
+    /// `MaxConcurrency`'s documented "no limit".
+    pub max_concurrency: i32,
+    pub tolerated_failure_count: i64,
+    pub tolerated_failure_percentage: f32,
 }
 
 /// One child workflow execution an earlier attempt of a Distributed Map state's item

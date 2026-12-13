@@ -342,6 +342,13 @@ pub(crate) fn errors_match_any(entry: &Map<String, Value>, errors: &[&str]) -> b
 /// ([`Failure::is_payload_quota_breach`]). One reading for every raise site of that one
 /// quota, because one limit is what every one of them measured against.
 ///
+/// [`REFERENCE_PATH_CONFLICT_ERROR`] is the third name no entry takes over, which is
+/// RECORDED behaviour: a reference path the service cannot apply to the document it names
+/// a place in is the INTERPRETER being unable to carry the state's data on rather than the
+/// state's work reporting an error, so the execution ends there — no retrier re-runs the
+/// state, and no catcher of its own, of the `Map` state whose iteration raised it or of the
+/// state enclosing that takes it over, a catcher naming the name itself included.
+///
 /// [`TASK_FAILED_ERROR`] is the OTHER wildcard the language documents: "States.TaskFailed
 /// […] When used in a retry or catch, States.TaskFailed acts as a wildcard that matches
 /// any known error name except States.Timeout" — so a retrier naming it takes over the
@@ -351,7 +358,10 @@ pub(crate) fn errors_match_any(entry: &Map<String, Value>, errors: &[&str]) -> b
 /// take over, under EITHER of the names the language states for that closure
 /// ([`task_closure_errors`]): a heartbeat window that lapsed is a `States.Timeout` too.
 pub(super) fn errors_match(entry: &Map<String, Value>, error: &str) -> bool {
-    if error == RUNTIME_ERROR || error == DATA_LIMIT_ERROR {
+    if error == RUNTIME_ERROR
+        || error == DATA_LIMIT_ERROR
+        || error == REFERENCE_PATH_CONFLICT_ERROR
+    {
         return false;
     }
     let timeout = error == TIMEOUT_ERROR || error == HEARTBEAT_TIMEOUT_ERROR;

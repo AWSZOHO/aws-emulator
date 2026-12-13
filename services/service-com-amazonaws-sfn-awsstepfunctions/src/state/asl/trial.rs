@@ -211,6 +211,9 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         map_runs: Vec::new(),
         map_runs_entered: 0,
         map_runs_entered_by_label: BTreeMap::new(),
+        held_runs: 0,
+        // `TestState` continues nothing: it reports what ONE state computes.
+        resumed_step: None,
         // `TestState` continues no execution: a state whose work is an invocation is
         // answered by the request's own `mock`, not by a worker's reply.
         reply: None,

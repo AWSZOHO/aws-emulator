@@ -44,7 +44,7 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
 };
 
 use crate::state_machine_lifecycle::{
-    create_machine, describe_execution, start_execution, string, Emulator,
+    create_machine, describe_execution, settled_execution, start_execution, string, Emulator,
     PAST_THE_EXECUTION_DELAY,
 };
 use crate::sync_execution::create_express;
@@ -471,8 +471,9 @@ async fn an_intrinsic_that_could_not_be_evaluated_names_the_invocation() {
 
 /// A `ResultPath` whose segments conflict with the document the state's result is placed
 /// into fails `States.ReferencePathConflict`, naming the step that could not be applied
-/// and the document it was applied to — and a `Catch` written for that name recovers the
-/// execution, since the failure is not the interpreter's own terminal one.
+/// and the document it was applied to — and a `Catch` written for that name does NOT
+/// recover the execution, since the interpreter could not carry the state's data on at
+/// all (RECORDED behaviour, as for the other failures it raises of itself).
 ///
 /// Rows differ in the conflicting segment (a member of an array, a member of a scalar, a
 /// member of a nested scalar, an index of an object) and in the document it was applied
@@ -570,21 +571,24 @@ async fn a_result_path_that_conflicts_reports_the_step_it_could_not_apply() {
             create_machine(&emulator, &format!("result-path-bare-{index}"), &uncaught).await;
         started.push(start_execution(&emulator, &machine, "only", input).await);
     }
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
 
     let mut answers = started.into_iter();
     for (case, _, _, step, document) in rows {
-        let caught = describe_execution(&emulator, &answers.next().expect("one per row")).await;
+        let expected = format!("Unable to apply step \"{step}\" to input {document}");
+        // The wait is for the CONDITION — each execution leaving `RUNNING` — rather than
+        // for a span ([`settled_execution`]).
+        let caught =
+            settled_execution(&emulator, case, &answers.next().expect("one per row")).await;
         assert_eq!(
-            outcome(&caught).0,
-            "SUCCEEDED",
-            "case {case:?}: a Catch naming {REFERENCE_PATH_CONFLICT_ERROR} recovers the \
-             execution, got {caught:?}"
+            outcome(&caught),
+            ("FAILED", REFERENCE_PATH_CONFLICT_ERROR, expected.as_str()),
+            "case {case:?}: a Catch naming {REFERENCE_PATH_CONFLICT_ERROR} does not recover \
+             the execution, got {caught:?}"
         );
 
-        let described = describe_execution(&emulator, &answers.next().expect("one per row")).await;
+        let described =
+            settled_execution(&emulator, case, &answers.next().expect("one per row")).await;
         let (status, error, cause) = outcome(&described);
-        let expected = format!("Unable to apply step \"{step}\" to input {document}");
         assert_eq!(
             (status, error, cause),
             ("FAILED", REFERENCE_PATH_CONFLICT_ERROR, expected.as_str()),

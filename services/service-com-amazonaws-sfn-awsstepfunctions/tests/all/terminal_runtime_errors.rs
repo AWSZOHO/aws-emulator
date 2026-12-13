@@ -3,19 +3,18 @@
 //! End-to-end tests for the error names a `Retry` and a `Catch` may NOT take over,
 //! driven over this service's own wire protocol.
 //!
-//! The rule under test: a `States.Runtime` failure is TERMINAL. It matches no `Retry`
-//! retrier and no `Catch` catcher — not one naming `States.ALL`, and not one naming
-//! `States.Runtime` itself — so the state that raised it runs exactly ONCE, no
-//! catcher's target state is ever entered, and the execution reports `FAILED` with
-//! error `States.Runtime` and a cause naming what could not be run. Every OTHER error
-//! name is retried and caught exactly as the state declares.
+//! The rule under test: a failure the INTERPRETER raises because it cannot carry the
+//! execution's data on is TERMINAL. It matches no `Retry` retrier and no `Catch` catcher
+//! — not one naming `States.ALL`, and not one naming the error itself — so the state that
+//! raised it runs exactly ONCE, no catcher's target state is ever entered, and the
+//! execution reports `FAILED` with that error and a cause naming what could not be done.
+//! Every OTHER error name is retried and caught exactly as the state declares.
 //!
-//! The table spans the constructs that raise `States.Runtime` — an intrinsic
-//! invocation that cannot be evaluated, an intrinsic name the language does not define,
-//! a transition to a state the definition does not declare, a path the service does
-//! not follow, an item source that is not an array — against the controls in the same
-//! shape, whose errors ARE retriable and catchable: a `Fail` state's own error name
-//! and a `ResultPath` that conflicts with the document it names a place in.
+//! The table spans the constructs that raise one — an intrinsic invocation that cannot be
+//! evaluated, an intrinsic name the language does not define, a path the service does not
+//! follow, an item source that is not an array, a `ResultPath` that conflicts with the
+//! document it names a place in — against the control in the same shape, whose error IS
+//! retriable and catchable: a `Fail` state's own error name.
 //!
 //! The harness (`Emulator`, `create_machine`, `start_execution`, `string`) is the one
 //! `state_machine_lifecycle` already builds and the history reader is
@@ -135,8 +134,11 @@ fn cases() -> Vec<FailureCase> {
             cause_names: "",
             caught_error: "Tally.Boom",
         },
+        // RECORDED: a reference path the service cannot apply to the document it names a
+        // place in ends the execution — the interpreter could not place the state's
+        // result, so no retrier and no catcher, `States.ALL` included, answers for it.
         FailureCase {
-            case: "a ResultPath that conflicts with the document, which IS retried and caught",
+            case: "a ResultPath that conflicts with the document it names a place in",
             failing: json!({
                 "Type": "Pass",
                 "Result": 1,
@@ -144,9 +146,9 @@ fn cases() -> Vec<FailureCase> {
                 "Next": "Boom",
             }),
             input: r#"{"num":1}"#,
-            terminal_error: None,
-            cause_names: "",
-            caught_error: "States.ReferencePathConflict",
+            terminal_error: Some("States.ReferencePathConflict"),
+            cause_names: "Unable to apply step",
+            caught_error: "",
         },
     ]
 }
@@ -213,8 +215,9 @@ fn entries(events: &[Value], name: &str) -> usize {
         .count()
 }
 
-/// A `States.Runtime` failure bypasses every retrier and every catcher and fails the
-/// execution; the controls in the same shape are retried and caught.
+/// A failure the interpreter raises because it cannot carry the execution's data on
+/// bypasses every retrier and every catcher and fails the execution; the control in the
+/// same shape is retried and caught.
 #[tokio::test]
 async fn a_states_runtime_failure_is_neither_retried_nor_caught() {
     let emulator = Emulator::new();

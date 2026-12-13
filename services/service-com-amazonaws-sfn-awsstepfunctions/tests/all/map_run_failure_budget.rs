@@ -147,9 +147,15 @@ fn observed(described: &Value) -> (String, i64, i64, i64, i64) {
 
 /// Block until `offset` after `baseline`, which is how every row of one table reaches
 /// the same point of its own Map Run's timeline.
-fn wait_until(baseline: Instant, offset: Duration) {
+///
+/// The wait YIELDS rather than blocking the thread: what the rows are waiting for is work
+/// this service does of its own accord — the entry its clock makes into a `Map` state once
+/// the children of its Map Run have finished ([`crate::state_machine_lifecycle`] runs the
+/// service in this test's own runtime) — so a wait that blocked the thread would stop the
+/// very progress it is waiting for.
+async fn wait_until(baseline: Instant, offset: Duration) {
     if let Some(remaining) = offset.checked_sub(baseline.elapsed()) {
-        std::thread::sleep(remaining);
+        tokio::time::sleep(remaining).await;
     }
 }
 
@@ -188,17 +194,19 @@ struct BudgetCase {
 async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_failure() {
     let rows = [
         BudgetCase {
-            // The dispatch stops at the breach, so the item the run was still to start is
-            // never begun: an update that raises the budget afterwards governs the status
-            // the run reports and not an item it never began. The row the recorded
-            // behaviour of this threshold is pinned by is
+            // The dispatch stopped at the budget the state declared, but the budget is
+            // weighed when each failure is COUNTED: an update that raises it before the
+            // first failure comes due is the budget that failure is weighed against, so
+            // the run keeps running over it and the item it was holding back is started.
+            // The row the recorded behaviour of the DECLARED threshold is pinned by is
             // `map_run_threshold_stops_dispatch`.
             case: "an update raises the budget to one failure, which the first failure fits",
             items: two_items(false, false),
             declared: json!({}),
             update: Some(json!({ "toleratedFailureCount": 1, "maxConcurrency": 1 })),
-            after_first: ("FAILED", 0, 1, 1, 0),
-            after_second: ("FAILED", 0, 1, 1, 0),
+            after_first: ("RUNNING", 0, 1, 0, 1),
+            // And the SECOND failure breaches the raised budget, so the run stops there.
+            after_second: ("FAILED", 0, 2, 0, 0),
             execution_status: "FAILED",
         },
         BudgetCase {
@@ -281,7 +289,7 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
         started.push((execution, arn));
     }
 
-    wait_until(baseline, AFTER_THE_FIRST_ITEM);
+    wait_until(baseline, AFTER_THE_FIRST_ITEM).await;
     let mut first_stop_dates = Vec::with_capacity(rows.len());
     for (row, (_, arn)) in rows.iter().zip(&started) {
         let case = row.case;
@@ -302,7 +310,7 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
         first_stop_dates.push(described.get("stopDate").cloned().unwrap_or(Value::Null));
     }
 
-    wait_until(baseline, AFTER_THE_SECOND_ITEM);
+    wait_until(baseline, AFTER_THE_SECOND_ITEM).await;
     for ((row, (execution, arn)), first_stop_date) in
         rows.iter().zip(&started).zip(&first_stop_dates)
     {

@@ -180,12 +180,30 @@ async fn a_raised_limit_starts_the_items_the_map_run_was_holding_back() {
         counted_as(&emulator, case, &map_run, (0, ITEMS, 0)).await;
 
         // And each of them finishes over the work it still had to do, so the run reaches
-        // the status its items produced and the execution around it ends.
-        let described = counted_as(&emulator, case, &map_run, (0, 0, ITEMS)).await;
+        // the status its items produced and the execution around it ends. The status
+        // follows the items: a run whose last item has just been counted reports it once
+        // the run itself has stopped running, so what is waited for is that status.
+        let deadline = Instant::now() + DEADLINE;
+        let described = loop {
+            let described = describe_map_run(&emulator, &map_run).await;
+            if described.get("status").and_then(Value::as_str) != Some("RUNNING") {
+                break described;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the Map Run to stop running, got {described:?}"
+            );
+            tokio::time::sleep(POLL).await;
+        };
         assert_eq!(
             described.get("status").and_then(Value::as_str),
             Some("SUCCEEDED"),
             "case {case:?}: expected the Map Run to succeed, got {described:?}"
+        );
+        assert_eq!(
+            counts(case, &described),
+            (0, 0, ITEMS),
+            "case {case:?}: expected every item succeeded, got {described:?}"
         );
         let settled = settled_execution(&emulator, case, &execution).await;
         assert_eq!(

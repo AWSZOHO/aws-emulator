@@ -302,9 +302,11 @@ pub const RESULT_PATH_ERROR: &str = "States.ResultPathMatchFailure";
 /// A `ResultPath` is a reference path the service places the state's result at, and a
 /// path whose own segments conflict with the document it is applied to — a member of a
 /// value that is not an object, an index of a value that is not an array — names no
-/// place in it. That is the conflict this name reports, and it is what a definition's
-/// `Retry` and `Catch` answer for by name; a path that is not a reference path at all
-/// is a different failure ([`RESULT_PATH_ERROR`]), since nothing was applied to
+/// place in it. That is the conflict this name reports, and it is TERMINAL: the
+/// interpreter could not carry the state's data on, so the execution ends there and
+/// neither a `Retry` nor a `Catch` answers for it ([`errors_match`]) — not one naming
+/// this name, and not one naming `States.ALL`. A path that is not a reference path at
+/// all is a different failure ([`RESULT_PATH_ERROR`]), since nothing was applied to
 /// anything.
 pub const REFERENCE_PATH_CONFLICT_ERROR: &str = "States.ReferencePathConflict";
 
@@ -1749,6 +1751,11 @@ pub struct ParkedMapRun {
     pub raw_input: Value,
     /// The Map Run whose items the continuation waits for, as the state resolved it.
     pub map_run_arn: String,
+    /// The concurrent states that `Map` state is nested inside, outermost first: the entry
+    /// the clock makes re-enters them and picks each one up at its own frame, exactly as
+    /// the walk continuing a task a `Parallel` branch handed over does ([`ParkedFrame`]).
+    /// Empty for a `Map` state at the top level of the definition being walked.
+    pub frames: Vec<ParkedFrame>,
     /// How far into the run the state suspended.
     pub at: Duration,
 }
@@ -2014,6 +2021,31 @@ pub struct ParkedFrame {
     /// What each branch produced, in branch order, with no value at `branch`: the
     /// branch that parked has produced nothing yet.
     pub done: Vec<Option<Value>>,
+    /// The Map Run each branch is HELD BY, in branch order, for a branch that suspended at
+    /// a DISTRIBUTED `Map` state whose own child workflow executions have not finished
+    /// ([`ParkedMapRun`]).
+    ///
+    /// Such a branch is not walked again either, and for the same reason the finished ones
+    /// are not: its work is already in flight — the Map Run goes on working on its items,
+    /// and the entry that carries it on is the clock's ([`super::map_run_clock`]) — so what
+    /// the walk that re-enters the state does with it is report it as the work it is. It
+    /// keeps the state suspended, and a SIBLING's failure stops it like any other work the
+    /// failure caught in flight, which records the aborted events of the `Map` state and of
+    /// its Map Run ([`Interpreter::run_branches`]).
+    pub held: Vec<Option<HeldMapRun>>,
+}
+
+/// The Map Run a concurrent unit of a state is HELD BY ([`ParkedFrame::held`]): the `Map`
+/// state that started it and the run's own ARN.
+///
+/// The two are what the events the service records about a run a sibling's failure stopped
+/// name: `MapStateAborted` for the state, and `MapRunAborted` carrying the run's ARN
+/// (`smithy_query(query="shape",shape="HistoryEventType")`,
+/// `smithy_query(query="shape",shape="MapRunStartedEventDetails")`).
+#[derive(Debug, Clone)]
+pub struct HeldMapRun {
+    pub state_name: String,
+    pub map_run_arn: String,
 }
 
 /// One unit of work an execution has ALREADY handed over and is still waiting at, as the
@@ -3175,6 +3207,7 @@ pub fn resume_map_run(
     start: SystemTime,
     context: &Context,
     from: &RedriveStep,
+    frames: &[ParkedFrame],
     entered_at: Option<i64>,
     elapsed: Duration,
     first_event_id: i64,
@@ -3182,10 +3215,16 @@ pub fn resume_map_run(
     tasks: &dyn Tasks,
 ) -> Option<Run> {
     let state_input: Value = serde_json::from_str(&from.state_input).ok()?;
+    // Which state of the definition the walk begins at: the `Map` state itself for one at
+    // the top level, and the outermost concurrent state around it for one nested inside
+    // another — the walk re-enters them and reaches the `Map` state through its frames.
+    let begins_at = frames
+        .first()
+        .map_or(from.state_name.as_str(), |frame| frame.state_name.as_str());
     let declares_it = serde_json::from_str::<Value>(definition)
         .ok()?
         .get("States")?
-        .get(&from.state_name)
+        .get(begins_at)
         .is_some();
     declares_it.then(|| {
         interpret(
@@ -3193,7 +3232,12 @@ pub fn resume_map_run(
             input,
             start,
             context,
-            Entry::At(from.state_name.clone(), state_input, entered_at),
+            Entry::AtNested(
+                frames.to_vec(),
+                from.state_name.clone(),
+                state_input,
+                entered_at,
+            ),
             elapsed,
             first_event_id,
             settle,
@@ -3375,6 +3419,16 @@ enum Entry {
     /// difference that its wait is behind the execution rather than ahead of it, so the
     /// walk leaves it at once and carries on from its `Next`.
     AfterWait(String, Value, Option<i64>),
+    /// At the `Map` state whose MAP RUN has now finished its items: the state runs exactly
+    /// as [`Entry::At`] runs one, and the frames are the concurrent states it sits inside —
+    /// empty for one at the top level of the definition — which the walk re-enters and
+    /// picks up at each of them ([`ParkedMapRun::frames`]).
+    ///
+    /// What such an entry RECORDS begins where the run's items are known: the entry of the
+    /// state, the start of its Map Run and the entry of every concurrent state around it
+    /// are events the preserved history already holds, recorded by the call that suspended
+    /// the state ([`Resumed`]).
+    AtNested(Vec<ParkedFrame>, String, Value, Option<i64>),
 }
 
 /// How a walk that CONTINUES an execution is placed in the history it appends to: the
@@ -3979,6 +4033,16 @@ struct Interpreter<'tasks> {
     /// definition, every entry of which records events against
     /// [`MAX_HISTORY_EVENTS`].
     map_runs_entered_by_label: BTreeMap<String, usize>,
+    /// How many concurrent units of this walk are HELD BY a Map Run of their own, which
+    /// this walk did not run again for that reason ([`ParkedFrame::held`]): such a unit has
+    /// work in flight, so the state around it has no result
+    /// ([`Interpreter::suspended_since`]).
+    held_runs: usize,
+    /// The `Map` state an entry the CLOCK made is for, with the raw input it was entered
+    /// with, for one nested inside a concurrent state ([`Entry::AtNested`]): the frames
+    /// above it are the states around it, and this is where the unit they enclose carries
+    /// on from ([`Interpreter::resume_entry`]). `None` for every other walk.
+    resumed_step: Option<(String, Value)>,
     /// The reply a worker made to the activity task this walk is CONTINUING from,
     /// when it is one: the state the reply names produces that result instead of
     /// suspending. Taken when it is applied, so one reply answers one task.
@@ -4128,6 +4192,13 @@ struct MapTally {
     /// reply, which carries that iteration on — so the walk suspends at the `Map` state
     /// exactly as it does at a `Parallel` whose branch suspended.
     suspended: bool,
+    /// Whether the attempt STOPPED DISPATCHING at its failure budget with items it had
+    /// not started yet: "the maximum number of failed items before the Map Run fails" is
+    /// weighed against the thresholds the Map Run's own record carries each time a failure
+    /// is COUNTED, and a caller may raise them before the failures this attempt produced
+    /// come due — so a run holding items back has not failed yet while a child it started
+    /// is still working ([`Interpreter::map_state`]).
+    holding_back: bool,
 }
 
 /// The members every event of a `Task` state's own work reports: "the service name of

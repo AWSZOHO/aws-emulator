@@ -3601,11 +3601,18 @@ impl Interpreter<'_> {
     }
 
     /// Where the concurrent unit that SUSPENDED carries on from, for a walk continuing
-    /// an execution whose job has ended or whose task has been answered: the next
-    /// concurrent state down, else the state the work belonged to itself.
+    /// an execution whose job has ended, whose task has been answered or whose Map Run has
+    /// finished its items: the next concurrent state down, else the state the work belonged
+    /// to itself.
     pub(super) fn resume_entry(&self) -> Option<(String, Value)> {
         if let Some(frame) = self.resume_frames.first() {
             return Some((frame.state_name.clone(), frame.state_input.clone()));
+        }
+        // The `Map` state whose Map Run the clock is carrying on, for an entry made at one
+        // nested inside a concurrent state: the frames above are the states around it, and
+        // this is the state the entry is FOR ([`Entry::AtNested`]).
+        if let Some((state_name, state_input)) = &self.resumed_step {
+            return Some((state_name.clone(), state_input.clone()));
         }
         // Exactly one of the three is set for a walk that continues an execution: the
         // job that ended, the worker's reply, or the answer to a token.

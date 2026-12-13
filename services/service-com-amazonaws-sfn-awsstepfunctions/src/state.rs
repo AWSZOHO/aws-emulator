@@ -677,6 +677,16 @@ pub const EVENT_MAP_RUN_STARTED: &str = "MapRunStarted";
 pub const EVENT_MAP_RUN_SUCCEEDED: &str = "MapRunSucceeded";
 pub const EVENT_MAP_RUN_FAILED: &str = "MapRunFailed";
 
+/// And the one it writes for a Map Run that was STOPPED while it was still working on its
+/// items: `MapRunStatus` holds `ABORTED` apart from the two statuses a run that completed
+/// its items reaches, and `MapRunItemCounts.aborted` counts the items "stopped by the user
+/// or by Step Functions" (`smithy_query(query="shape",shape="HistoryEventType")`).
+///
+/// It is what the failure of a concurrent unit BESIDE the `Map` state records about the
+/// run that unit's failure stopped ([`asl::Interpreter::run_branches`]), beside the
+/// `MapStateAborted` the state itself records ([`asl::aborted_event`]).
+pub const EVENT_MAP_RUN_ABORTED: &str = "MapRunAborted";
+
 /// The history event a `Parallel` state writes when its branches start, written again
 /// for each attempt a `Retry` makes.
 pub const EVENT_PARALLEL_STATE_STARTED: &str = "ParallelStateStarted";
@@ -1693,6 +1703,17 @@ fn frames_bytes(frames: &[asl::ParkedFrame]) -> usize {
                     .done
                     .iter()
                     .map(|done| done.as_ref().map_or(0, |value| value.to_string().len()))
+                    .sum::<usize>()
+                // And the Map Run each held branch names, which is a resource of this
+                // service's own rather than a caller's document.
+                + frame
+                    .held
+                    .iter()
+                    .map(|held| {
+                        held.as_ref().map_or(0, |held| {
+                            held.state_name.len() + held.map_run_arn.len()
+                        })
+                    })
                     .sum::<usize>()
         })
         .sum()
