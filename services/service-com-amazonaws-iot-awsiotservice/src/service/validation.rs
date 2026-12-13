@@ -14,11 +14,21 @@
 //!
 //! The other thing chosen here is the VALUE half of a clause, per constraint CLASS:
 //!
-//! * a member the request did not carry is stated with NO value: the clause names the member
-//!   and the requirement alone — `Value at '<member path>' failed to satisfy constraint:
-//!   Member must not be null` — because the requirement already says that the member was not
-//!   there, so a value half would say it twice, and this service's recorded refusal of an
-//!   absent policy document states the clause exactly that way;
+//! * a member the request did not carry splits on WHERE the model binds it
+//!   ([`reached_inside_a_carried_shape`]). A member the request itself binds — one at the top
+//!   level of the body, a URI label, a query parameter — is stated with NO value: the clause
+//!   names the member and the requirement alone, `Value at '<member>' failed to satisfy
+//!   constraint: Member must not be null`, because nothing was carried at that position for a
+//!   value half to report, which is what this service's recorded refusal of an absent policy
+//!   document states. A member BELOW that level — reached by walking into a structure, or into
+//!   a collection element, the request did carry — keeps the `null` the validating walk read
+//!   where that member would have been, `Value null at '<member path>' failed to satisfy
+//!   constraint: Member must not be null`, because inside a value the request submitted the
+//!   absent member is a null OF that value; this is what this service's recorded refusal of a
+//!   topic rule whose action omits the role it assumes states. The split is read off the
+//!   member PATH, which the walk builds from the model's own shape path, so it holds for every
+//!   `@required` member of every operation alike and is keyed to no operation and to no
+//!   request;
 //! * a member outside a `@pattern` this service PUBLISHES with the value that missed it
 //!   ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]) is stated WITH that value, single-quoted,
 //!   beside the expression it had to match; every OTHER member outside its `@pattern` is
@@ -306,6 +316,21 @@ fn member_of(path: &str) -> &str {
     path.rsplit('.').next().unwrap_or(path)
 }
 
+/// Whether `path` names a member reached INSIDE a shape the request carried — a member of a
+/// structure the request submitted, or of one the walk stepped into through a collection
+/// element — rather than a member the request binds directly.
+///
+/// The validating walk names a member the request binds by itself (a body member at the top
+/// level, a URI label, a query parameter) by that member alone, and spells every member below
+/// that level under the steps it was reached by — `<enclosing>.…<member>`, a collection step
+/// written as the element's position and the `member` keyword. The presence of an enclosing
+/// step is therefore the whole of this reading, and it is a fact about where the MODEL binds
+/// the member rather than about the request: every member of a given shape is reached the same
+/// way on every operation that carries that shape.
+fn reached_inside_a_carried_shape(path: &str) -> bool {
+    path.contains('.')
+}
+
 /// Whether the clause for `violation` states no value: it fell outside a `@pattern` this
 /// service does not publish with the
 /// value that missed it AND is no member it publishes such a value for, whose clause names
@@ -345,12 +370,15 @@ fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>
                 && !PATTERN_MEMBERS_STATED_WITH_THE_REJECTED_VALUE
                     .contains(&member_of(&violation.path))
         }
-        // A member the request did not carry has nothing of the caller's to state, and the
-        // requirement (`Member must not be null`) already says the member was absent — so the
-        // clause names the member and that requirement alone, which is what this service's
-        // recorded refusal of an absent member shows, whatever member it is and wherever in
-        // the request it would have been carried.
-        ViolationKind::MissingRequiredMember => true,
+        // A member the request BINDS itself has nothing of the caller's to state — nothing
+        // was carried at that position at all — and the requirement (`Member must not be
+        // null`) already says the member was absent, so the clause names the member and that
+        // requirement alone, which is what this service's recorded refusal of an absent policy
+        // document shows. A member reached INSIDE a shape the request carried keeps the
+        // framework's value half, the `null` the walk read in that value where the member
+        // would have been, which is what its recorded refusal of a rule action without the
+        // role it assumes shows.
+        ViolationKind::MissingRequiredMember => !reached_inside_a_carried_shape(&violation.path),
         // A numeric bound already states the interval the value had to lie in, so for most
         // members the number that fell outside it says the same thing twice, exactly as the
         // text that broke a length bound does. A page size is the member class this
@@ -391,8 +419,10 @@ mod tests {
         }
     }
 
-    /// RULE: a member the request did not carry is stated with NO value, the clause naming
-    /// the member and the requirement alone; a member outside a `@pattern` this service
+    /// RULE: a member the request did not carry is stated with NO value where the request
+    /// BINDS that member itself, the clause naming the member and the requirement alone, and
+    /// with the `null` the walk read for it where the member sits inside a structure or a
+    /// collection element the request carried; a member outside a `@pattern` this service
     /// publishes with neither the expression nor the member stated beside its value, a member
     /// whose own TEXT is outside
     /// the `@length` of a member this service does not publish with the rejected text and a
@@ -407,8 +437,10 @@ mod tests {
     /// model wraps it in, unless what they enclose carries an anchor of its own, in which
     /// case the model's own text is quoted.
     #[test]
-    fn an_absent_member_and_each_withheld_class_state_no_value() {
-        // The rows span the classes the framework reports: an absent member, a value
+    fn each_withheld_class_states_no_value_and_an_absent_nested_member_states_null() {
+        // The rows span the classes the framework reports: an absent member the request
+        // binds itself and two absent members reached inside a shape it carried (one a
+        // structure member, one reached through a list element), a value
         // outside a pattern (one whose expression this service publishes with the value and
         // one it does not, an expression that anchors its own branches, and three members
         // carrying ONE expression that split on the member), one past each
@@ -418,9 +450,35 @@ mod tests {
         // enumerated set.
         let rows = [
             (
-                "a member the request did not carry",
+                "a member the request binds itself and did not carry",
                 violation("policyDocument", ViolationKind::MissingRequiredMember, None),
                 "1 validation error detected: Value at 'policyDocument' failed to satisfy \
+                 constraint: Member must not be null",
+            ),
+            (
+                // Below the level the request binds, the absent member is a null OF the
+                // structure the request carried, and the clause states it.
+                "a member of a structure the request carried",
+                violation(
+                    "logTarget.targetType",
+                    ViolationKind::MissingRequiredMember,
+                    None,
+                ),
+                "1 validation error detected: Value null at 'logTarget.targetType' failed to \
+                 satisfy constraint: Member must not be null",
+            ),
+            (
+                // The same, reached through a collection ELEMENT: the walk's path carries
+                // the element's position and the `member` step, and the clause states the
+                // null all the same.
+                "a member of a structure inside a list element",
+                violation(
+                    "topicRulePayload.actions.1.member.dynamoDBv2.roleArn",
+                    ViolationKind::MissingRequiredMember,
+                    None,
+                ),
+                "1 validation error detected: Value null at \
+                 'topicRulePayload.actions.1.member.dynamoDBv2.roleArn' failed to satisfy \
                  constraint: Member must not be null",
             ),
             (

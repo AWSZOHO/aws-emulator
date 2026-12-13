@@ -1066,10 +1066,10 @@ async fn a_rule_naming_a_role_this_service_cannot_assume_is_refused() {
 }
 
 /// RULE 4: a member of a rule's action the request leaves out is refused with AWS's validation
-/// envelope, whose clause names the member path the request built and the requirement alone,
-/// stating no value for a member nothing was carried for — and nothing is persisted.
+/// envelope, whose clause names the member path the request built and states the `null` the
+/// validating walk read inside the payload the request carried — and nothing is persisted.
 #[tokio::test]
-async fn a_member_the_request_leaves_out_is_refused_stating_its_path_and_no_value() {
+async fn a_member_the_request_leaves_out_is_refused_stating_its_path_and_the_null() {
     let case = "an absent member";
     let emulator = emulator();
     let role = given_role(&emulator, case, "absent_member_role", SERVICE_PRINCIPAL).await;
@@ -1119,7 +1119,7 @@ async fn a_member_the_request_leaves_out_is_refused_stating_its_path_and_no_valu
         let rule = format!("absent_member_{index}");
         let refused = emulator.create_rule_answer(&rule, payload).await;
         let expected = format!(
-            "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+            "1 validation error detected: Value null at '{path}' failed to satisfy constraint: \
              Member must not be null"
         );
         assert_eq!(

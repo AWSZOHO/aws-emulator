@@ -7,22 +7,26 @@
 //! request signed for the `iot` signing name — so what is asserted is what an AWS SDK client
 //! would see, not an internal function's return value.
 //!
-//! The rule under test: a clause about a member the request did not carry states NO value —
-//! `Value at '<member path>' failed to satisfy constraint: Member must not be null` — inside
-//! AWS's counted envelope, because the requirement already says the member was absent and
-//! there is nothing of the caller's own to quote. Nothing about it is keyed to an operation:
-//! the clause reads the same for a member bound to the body of any plane and for a member of a
-//! structure nested inside one.
+//! The rule under test: a clause about a member the request did not carry states the member
+//! path and the requirement inside AWS's counted envelope, and its VALUE half splits on where
+//! the model binds the member. A member the request BINDS itself — at the top level of the
+//! body, as a URI label, as a query parameter — is stated with no value at all, `Value at
+//! '<member>' failed to satisfy constraint: Member must not be null`, because nothing was
+//! carried at that position. A member reached BELOW that level, inside a structure or a
+//! collection element the request did carry, is stated with the `null` the validating walk
+//! read in that value: `Value null at '<member path>' …`. Nothing about it is keyed to an
+//! operation — the split is the member path the walk builds from the model's shape path.
 //!
-//! The table spans what the rule generalises over rather than one request: six planes of this
-//! service (policies, role aliases, custom authorizers, policy attachment, streams and the
-//! logging configuration), the HTTP methods they are reached by, a member whose own type is a
-//! string, one whose type is a list, one whose type is an enum, a request body that is EMPTY
-//! and one that carries every other member the operation needs, and a member at the top level
-//! of the body against one nested inside a structure the body carries. The admitted side is
-//! asserted beside them: the two creates whose only requirement is the absent member are
-//! served once it is carried, so a refusal above is about that member and not about the
-//! operation.
+//! The table spans what the rule generalises over rather than one request: seven planes of
+//! this service (policies, role aliases, custom authorizers, policy attachment, streams, the
+//! logging configuration and topic rules), the HTTP methods they are reached by, a member whose
+//! own type is a string, one whose type is a list, one whose type is an enum, a request body
+//! that is EMPTY and one that carries every other member the operation needs, and both sides of
+//! the split: three members at the level the request binds, one nested in a structure the body
+//! carries, one nested in the structure a payload member carries and one reached through a LIST
+//! ELEMENT of that payload, two steps below it. The admitted side is asserted beside them: the
+//! two creates whose only requirement is the absent member are served once it is carried, so a
+//! refusal above is about that member and not about the operation.
 
 use std::sync::Arc;
 
@@ -138,6 +142,10 @@ struct AbsentMember {
     refused_body: Value,
     /// The member path AWS's clause names, as the wire spells it.
     member: &'static str,
+    /// What the clause states between `Value` and `at`, written out per row rather than
+    /// derived: `""` for a member the request binds itself, `"null "` for one reached inside a
+    /// shape the request carried.
+    value_half: &'static str,
     /// The same body with the member carried, for the rows whose operation needs nothing else
     /// to serve the request; `None` where serving it would need another resource to exist,
     /// which is a different rule's question.
@@ -167,6 +175,7 @@ fn rows() -> Vec<AbsentMember> {
             path: "/policies/absent-member-probe",
             refused_body: json!({}),
             member: "policyDocument",
+            value_half: "",
             served_body: Some(json!({ "policyDocument": policy_document() })),
         },
         AbsentMember {
@@ -176,6 +185,7 @@ fn rows() -> Vec<AbsentMember> {
             path: "/role-aliases/absent-member-probe",
             refused_body: json!({}),
             member: "roleArn",
+            value_half: "",
             served_body: Some(json!({ "roleArn": ROLE_ARN })),
         },
         AbsentMember {
@@ -186,6 +196,7 @@ fn rows() -> Vec<AbsentMember> {
             path: "/authorizer/absent-member-probe",
             refused_body: json!({ "status": "ACTIVE" }),
             member: "authorizerFunctionArn",
+            value_half: "",
             served_body: None,
         },
         AbsentMember {
@@ -195,6 +206,7 @@ fn rows() -> Vec<AbsentMember> {
             path: "/target-policies/absent-member-probe",
             refused_body: json!({}),
             member: "target",
+            value_half: "",
             served_body: None,
         },
         AbsentMember {
@@ -204,34 +216,64 @@ fn rows() -> Vec<AbsentMember> {
             path: "/streams/absent-member-probe",
             refused_body: json!({ "files": [{ "fileId": 0 }] }),
             member: "roleArn",
+            value_half: "",
             served_body: None,
         },
         AbsentMember {
             // A member NESTED in a structure the body carries: the path the clause names is
-            // the one the request built, and the member's own type is an enum.
+            // the one the request built, the member's own type is an enum, and the clause
+            // states the null the walk read inside that structure.
             case: "SetV2LoggingLevel without the target type of its log target",
             method: "POST",
             path: "/v2LoggingLevel",
             refused_body: json!({ "logLevel": "INFO", "logTarget": { "targetName": "probe" } }),
             member: "logTarget.targetType",
+            value_half: "null ",
+            served_body: None,
+        },
+        AbsentMember {
+            // A member of the STRUCTURE a payload member carries: the body IS
+            // `topicRulePayload` (`@httpPayload`), so the path opens with that member's name.
+            case: "CreateTopicRule without the payload's SQL statement",
+            method: "POST",
+            path: "/rules/absent_member_probe",
+            refused_body: json!({ "actions": [] }),
+            member: "topicRulePayload.sql",
+            value_half: "null ",
+            served_body: None,
+        },
+        AbsentMember {
+            // The deepest row: a member of a structure reached through a LIST ELEMENT of the
+            // payload, whose path carries the element's 1-based position and the `member`
+            // step the walk writes for a collection.
+            case: "CreateTopicRule with a DynamoDB action that omits its role",
+            method: "POST",
+            path: "/rules/absent_member_action_probe",
+            refused_body: json!({
+                "sql": "SELECT * FROM 'absent/member'",
+                "actions": [{ "dynamoDBv2": { "putItem": { "tableName": "AbsentMemberTable" } } }],
+            }),
+            member: "topicRulePayload.actions.1.member.dynamoDBv2.roleArn",
+            value_half: "null ",
             served_body: None,
         },
     ]
 }
 
-/// RULE: a clause about a member the request did not carry states no value at all — the member
-/// path and the requirement alone — inside AWS's counted envelope, whichever operation, method,
-/// member type or binding the absent member belongs to.
+/// RULE: a clause about a member the request did not carry names the member path and the
+/// requirement inside AWS's counted envelope, stating no value for a member the request binds
+/// itself and the `null` the walk read for one reached inside a shape the request carried —
+/// whichever operation, method, member type or binding the absent member belongs to.
 #[tokio::test]
-async fn an_absent_required_member_is_stated_with_no_value() {
+async fn an_absent_required_member_states_a_value_half_read_off_its_path() {
     for row in rows() {
         // A fresh emulator per row: a validation refusal is decided by the REQUEST, so it must
         // not depend on what another row left behind.
         let emulator = Emulator::new();
         let reply = emulator.call(row.method, row.path, &row.refused_body).await;
         let expected = format!(
-            "1 validation error detected: Value at '{}' {MUST_NOT_BE_NULL}",
-            row.member
+            "1 validation error detected: Value {}at '{}' {MUST_NOT_BE_NULL}",
+            row.value_half, row.member
         );
         assert_eq!(
             (reply.status, reply.message()),
@@ -248,12 +290,12 @@ async fn an_absent_required_member_is_stated_with_no_value() {
             row.case,
             reply.error_type
         );
-        // The value half states NOTHING: neither the `null` a validation framework reads for an
-        // absent member nor a quoted value of any kind reaches the clause.
+        // Neither side of the split quotes a value of the caller's: a member nothing was
+        // carried for is never reported with one.
         let message = reply.message();
         assert!(
-            !message.contains("Value null") && !message.contains("Value '"),
-            "case {:?}: expected the clause to state no value, got {message:?}",
+            !message.contains("Value '"),
+            "case {:?}: expected the clause to quote no value, got {message:?}",
             row.case
         );
     }
