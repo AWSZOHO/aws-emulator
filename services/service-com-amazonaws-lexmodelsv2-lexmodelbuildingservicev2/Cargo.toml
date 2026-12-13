@@ -43,6 +43,10 @@ emulator-core-build-support = { workspace = true }
 # `automod` declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# Percent-encodes an ARN into the `{resourceArn}` httpLabel of the resource-policy
+# operations, the way an SDK encodes a label value. Pinned here rather than referenced
+# from the root `[workspace.dependencies]`, which this project does not allow editing.
+percent-encoding = "2.3"
 # `zip` reads back the archive an export assembled, as a client that downloaded it does.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # `time` is enabled for the tests only: they wait past a status transition's due instant.

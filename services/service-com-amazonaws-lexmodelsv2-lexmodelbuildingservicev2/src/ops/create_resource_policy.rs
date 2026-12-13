@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateResourcePolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateResourcePolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateResourcePolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Attaches a resource-based policy to the bot or bot alias the request's `resourceArn`
+//! names, recording it in [`crate::state`] at its first revision, so
+//! `DescribeResourcePolicy` reads it back and `UpdateResourcePolicy` /
+//! `DeleteResourcePolicy` edit it from that revision on.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +156,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateResourcePolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateResourcePolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateResourcePolicy"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateResourcePolicyErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // `policy` is "a JSON structure that contains one or more statements that define
+        // the policy. The policy must follow the IAM syntax … If the policy isn't valid,
+        // Amazon Lex returns a validation exception", and the modelled `Policy` shape
+        // bounds only its length — so the grammar of the IAM JSON policy language is read
+        // here, through the one reading of that language this tree has.
+        if let Some(defect) = ::service_common::iam_policy::resource_policy_defect(&input.policy) {
+            return Err(CreateResourcePolicyErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_policy_document(defect)),
+                },
+            )
+            .into());
+        }
+
+        // `resourceArn` is "the ARN of the bot or bot alias that the resource policy is
+        // attached to", so a value naming no resource of this control plane names nothing
+        // for this operation to attach a policy to.
+        let Some(resource) = crate::state::policy_resource(&input.resource_arn) else {
+            return Err(CreateResourcePolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+
+        // A policy is attached TO a resource, so the resource has to be one this store
+        // holds: nothing is recorded for an ARN whose bot or alias does not exist.
+        if !store.holds_policy_resource(&resource) {
+            return Err(CreateResourcePolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // This operation creates a NEW policy and takes no `expectedRevisionId`;
+        // `UpdateResourcePolicy` is the one that "replaces the existing resource policy
+        // for a bot or bot alias with a new one". So the precondition this operation's
+        // modelled `PreconditionFailedException` states is that the resource carries no
+        // policy yet, and a resource that already has one keeps the policy and the
+        // revision it has.
+        if store.resource_policy(&resource).is_some() {
+            return Err(
+                CreateResourcePolicyErrorModeled::PreconditionFailedException(
+                    PreconditionFailedException {
+                        message: Some(crate::state::policy_already_exists(&input.resource_arn)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let created = store.create_resource_policy(&resource, &input.policy);
+
+        Ok(CreateResourcePolicyOutput {
+            resource_arn: Some(input.resource_arn),
+            revision_id: Some(created.revision_id()),
+        })
     }
 }

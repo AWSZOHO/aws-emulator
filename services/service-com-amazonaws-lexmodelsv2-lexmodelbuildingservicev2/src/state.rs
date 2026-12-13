@@ -66,6 +66,11 @@
 //!
 //! The test execution slice is served out of `test_executions`: one record per test set
 //! execution, which is what `ListTestExecutions` reports back — see [`test_executions`].
+//!
+//! The resource policy slice (`CreateResourcePolicy`, `DescribeResourcePolicy`,
+//! `UpdateResourcePolicy`, `DeleteResourcePolicy`) is served out of `resource_policies`,
+//! keyed by the bot or bot alias the `resourceArn` of the request names — see
+//! [`resource_policies`].
 
 mod built_locale;
 mod custom_vocabularies;
@@ -75,6 +80,7 @@ mod import_archive;
 mod imported_resources;
 mod imports;
 mod prompt_defaults;
+mod resource_policies;
 mod test_executions;
 mod test_set_records;
 mod test_sets;
@@ -86,6 +92,7 @@ pub use exports::*;
 pub use import_archive::*;
 pub use imported_resources::*;
 pub use imports::*;
+pub use resource_policies::*;
 pub use test_executions::*;
 pub use test_set_records::*;
 pub use test_sets::*;
@@ -1496,6 +1503,13 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// cannot grow it past that. What one holds and how it becomes usable is in
     /// [`CustomVocabulary`].
     pub custom_vocabularies: HashMap<BotLocaleKey, CustomVocabulary>,
+    /// The resource policy of each bot and bot alias that carries one, keyed by
+    /// [`PolicyResource::policy_key`]: a policy is attached to ONE resource and a resource
+    /// carries at most one policy, so this map holds at most one record per stored bot and
+    /// bot alias and is bounded the way [`Self::bots`] and [`Self::bot_aliases`] are — a
+    /// caller cannot grow it past that. What one holds and how its revisions advance is in
+    /// [`ResourcePolicy`].
+    pub resource_policies: HashMap<String, ResourcePolicy>,
     /// The monotonic source the minted ids are derived from.
     id_seq: u64,
 }

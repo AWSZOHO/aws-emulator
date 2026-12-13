@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteResourcePolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteResourcePolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteResourcePolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the resource policy of the bot or bot alias the request's `resourceArn` names
+//! from [`crate::state`], so `DescribeResourcePolicy` can no longer find it. A request that
+//! names the revision it means to edit removes that revision only.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +150,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteResourcePolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteResourcePolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteResourcePolicy"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteResourcePolicyErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // "Removes an existing policy from a bot or bot alias. If the resource doesn't have
+        // a policy attached, Amazon Lex returns an exception" — so an ARN naming no
+        // resource of this control plane, and a resource carrying no policy, are both
+        // answered as the policy this delete cannot find.
+        let resource = crate::state::policy_resource(&input.resource_arn);
+        let mut store = state.lock();
+        let held = resource
+            .as_ref()
+            .and_then(|resource| store.resource_policy(resource))
+            .cloned();
+        let (Some(resource), Some(policy)) = (resource.as_ref(), held) else {
+            return Err(
+                DeleteResourcePolicyErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::no_policy_for_resource(&input.resource_arn)),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `expectedRevisionId` is "the identifier of the revision to edit. If this ID
+        // doesn't match the current revision number, Amazon Lex returns an exception. If
+        // you don't specify a revision ID, Amazon Lex will delete the current policy" — so
+        // a request naming a revision the policy has moved past leaves the policy as it
+        // stands.
+        if let Some(message) = policy.revision_refusal(
+            input.expected_revision_id.as_deref(),
+            &input.resource_arn,
+        ) {
+            return Err(
+                DeleteResourcePolicyErrorModeled::PreconditionFailedException(
+                    PreconditionFailedException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        store.remove_resource_policy(resource);
+
+        Ok(DeleteResourcePolicyOutput {
+            resource_arn: Some(input.resource_arn),
+            // The revision that was removed: the policy the delete took away is the last
+            // revision of it there was.
+            revision_id: Some(policy.revision_id()),
+        })
     }
 }
