@@ -13,14 +13,20 @@
 //!
 //! Comprehend Medical publishes exactly such a class: `<measure> for the <Api>
 //! operation`, where the measure is the transactions per second the operation is served
-//! at or the characters per second it accepts — and the published sentence restates that
-//! name as the maximum, `The maximum <measure> for the <Api> operation.`, with the
-//! measure's leading word in lower case. The table below therefore spans the class rather
-//! than one recorded row: both measures, rows published both ways round on `Adjustable`,
-//! rates of 5 and of 40000, four operation families and codes this suite's issue never
-//! cited beside those it did. Control Tower's three rows span the other half of the rule:
+//! at, the characters per second it accepts or the largest document it takes in one call —
+//! and the published sentence restates that name as the maximum, `The maximum <measure>
+//! for the <Api> operation.`, with the measure's leading word in lower case. The table
+//! below therefore spans the class rather than one recorded row: all three measures, rows
+//! published both ways round on `Adjustable`, limits of 5, 20, 40, 10000 and 40000, the
+//! units `None`, `Kilobytes` and `Gigabytes`, six operation families, this service's
+//! batch-job plane beside its per-call ones, and codes this suite's issues never cited
+//! beside those they did. Control Tower's three rows span the other half of the rule:
 //! two near-identical concurrency planes plus a per-OU account limit, each with the
 //! sentence published under its own code, and sentences from 60 to 330 characters.
+//!
+//! A DOCUMENT-SIZE row's limit is not a figure of its own: it is the bound the OPERATION
+//! it names publishes on its own input text, reported in `Kilobytes` of UTF-8 characters,
+//! which is what the last test here pins across two operations bounded differently.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of
 //! each service code (what `aws service-quotas list-aws-default-service-quotas
@@ -46,6 +52,9 @@ struct Row {
     quota_code: &'static str,
     quota_name: &'static str,
     value: f64,
+    /// The `Unit` the quota is published in: `None` for a count or a rate, a size unit
+    /// for a quota that bounds how much input one call or one job may carry.
+    unit: &'static str,
     adjustable: bool,
     description: &'static str,
 }
@@ -59,6 +68,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-23625ADE",
         quota_name: "Transactions per second (TPS) for the StartSNOMEDCTInferenceJob operation",
         value: 5.0,
+        unit: "None",
         adjustable: false,
         description: "The maximum transactions per second (TPS) for the StartSNOMEDCTInferenceJob \
                       operation.",
@@ -68,6 +78,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-3645AB89",
         quota_name: "Transactions per second (TPS) for the StopSNOMEDCTInferenceJob operation",
         value: 5.0,
+        unit: "None",
         adjustable: true,
         description: "The maximum transactions per second (TPS) for the StopSNOMEDCTInferenceJob \
                       operation.",
@@ -77,6 +88,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-63264B74",
         quota_name: "Transactions per second (TPS) for the StartPHIDetectionJob operation",
         value: 5.0,
+        unit: "None",
         adjustable: true,
         description: "The maximum transactions per second (TPS) for the StartPHIDetectionJob \
                       operation.",
@@ -86,6 +98,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-6E23E26F",
         quota_name: "Transactions per second (TPS) for the StopRxNormInferenceJob operation",
         value: 5.0,
+        unit: "None",
         adjustable: true,
         description: "The maximum transactions per second (TPS) for the StopRxNormInferenceJob \
                       operation.",
@@ -98,6 +111,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-2D8DD360",
         quota_name: "Characters per second (CPS) for the InferICD10CM operation",
         value: 40_000.0,
+        unit: "None",
         adjustable: true,
         description: "The maximum characters per second (CPS) for the InferICD10CM operation.",
     },
@@ -106,12 +120,59 @@ const ROWS: &[Row] = &[
         quota_code: "L-EBC89551",
         quota_name: "Characters per second (CPS) for the InferRxNorm operation",
         value: 40_000.0,
+        unit: "None",
         adjustable: true,
         description: "The maximum characters per second (CPS) for the InferRxNorm operation.",
     },
-    // The SIZE plane of this class is published under no row: the recorded listing names
-    // the plane without the limit or the unit it publishes, and the class's other rows are
-    // rates, so there is no sibling figure to carry (see `GAP_CODE`).
+    // The same synchronous operation's CALL rate, two orders of magnitude below its text
+    // rate and published as a hard limit: one operation carries a row of each measure, so
+    // neither row may borrow the other's figure or adjustability.
+    Row {
+        service_code: "comprehendmedical",
+        quota_code: "L-144CE345",
+        quota_name: "Transactions per second (TPS) for the InferRxNorm operation",
+        value: 40.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum transactions per second (TPS) for the InferRxNorm operation.",
+    },
+    // The SIZE plane of the same class: the document one call may carry, published in
+    // Kilobytes of the operation's own UTF-8 character bound (see `DOCUMENT_SIZE_ROWS`),
+    // so the two rows below differ in limit exactly as the two operations differ in bound.
+    Row {
+        service_code: "comprehendmedical",
+        quota_code: "L-534E8C6D",
+        quota_name: "Maximum document size (UTF-8 characters) for the DetectEntities-v2 operation",
+        value: 20.0,
+        unit: "Kilobytes",
+        adjustable: false,
+        description: "The maximum document size (UTF-8 characters) for the DetectEntities-v2 \
+                      operation.",
+    },
+    Row {
+        service_code: "comprehendmedical",
+        quota_code: "L-7D0DECFE",
+        quota_name: "Maximum document size (UTF-8 characters) for the InferRxNorm operation",
+        value: 10.0,
+        unit: "Kilobytes",
+        adjustable: false,
+        description: "The maximum document size (UTF-8 characters) for the InferRxNorm \
+                      operation.",
+    },
+    // The BATCH plane of this service, which it publishes per analysis family rather than
+    // per operation: measured in Gigabytes over every file of one job, and published with
+    // its own name — stated as a sentence — as its description.
+    Row {
+        service_code: "comprehendmedical",
+        quota_code: "L-74A11988",
+        quota_name: "Ontology (ICD10, RxNNorm, SNOMEDCT) Linking maximum batch job size (sum \
+                     total for all the files submitted in a batch job).",
+        value: 1.0,
+        unit: "Gigabytes",
+        adjustable: false,
+        description: "Ontology (ICD10, RxNNorm, SNOMEDCT) Linking maximum batch job size (sum \
+                      total for all the files submitted in a batch job).",
+    },
     // Control Tower's two concurrency planes: named almost alike and measured alike, so
     // the sentence published under each code is what tells the account-scoped one from the
     // OU-scoped one.
@@ -120,6 +181,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-04D09B14",
         quota_name: "Concurrent account operations quota",
         value: 5.0,
+        unit: "None",
         adjustable: true,
         description: "The maximum number of concurrent account operations that can be performed \
                       at the same time. Maximum: 10",
@@ -129,6 +191,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-6579BCE4",
         quota_name: "Concurrent organization units (OUs) operations quota",
         value: 1.0,
+        unit: "None",
         adjustable: false,
         description: "The maximum number of concurrent OU-related operations that can be \
                       performed at the same time.",
@@ -140,6 +203,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-E9464183",
         quota_name: "Number of accounts in a single OU quota",
         value: 1_000.0,
+        unit: "None",
         adjustable: false,
         description: "The maximum number of AWS Control Tower managed accounts that can be \
                       present in one OU. If you add accounts beyond this limit, the OU \
@@ -157,27 +221,47 @@ const ROWS: &[Row] = &[
 const PER_OPERATION_MEASURES: &[&str] = &[
     "Transactions per second (TPS)",
     "Characters per second (CPS)",
+    "Maximum document size (UTF-8 characters)",
+];
+
+/// The UTF-8 characters one published `Kilobytes` of a document-size quota stands for.
+const CHARACTERS_PER_PUBLISHED_KILOBYTE: f64 = 1_000.0;
+
+/// `(QuotaCode, the operation the row names, the UTF-8 characters that operation accepts)`
+/// for every document-size row this service publishes.
+///
+/// SOURCE for each bound: that operation's own input in the Comprehend Medical model this
+/// emulator ships —
+/// `smithy_query(model_path="services/service-com-amazonaws-comprehendmedical-comprehendmedical-20181030/smithy-model/com-amazonaws-comprehendmedical-comprehendmedical-20181030.json",
+/// query="operation", operation="DetectEntitiesV2,InferRxNorm")` reports `Text` with
+/// `@length 1..20000` for the entity-detection operation and `1..10000` for each
+/// ontology-linking one. SOURCE for the plane being published in `Kilobytes` of those
+/// characters, as a hard limit: the recorded listing of the `comprehendmedical` service
+/// code.
+const DOCUMENT_SIZE_ROWS: &[(&str, &str, f64)] = &[
+    ("L-534E8C6D", "DetectEntities-v2", 20_000.0),
+    ("L-7D0DECFE", "InferRxNorm", 10_000.0),
 ];
 
 /// The `(ServiceCode, QuotaCode, why)` triple this suite pins for CONSISTENCY while the
-/// catalog still owes a row: AWS publishes a quota under this code — the document size the
-/// `DetectEntities-v2` operation accepts, not adjustable, described as "The maximum
-/// document size (UTF-8 characters) for the DetectEntities-v2 operation." — but its
-/// published limit and the unit it is published in are stated nowhere available, and every
-/// other row of its class is a RATE, so no sibling figure can stand in for them. The row is
-/// OWED, and this triple is not a claim that the quota does not exist: what it pins is that
-/// a code the catalog publishes nothing under is treated the same way by the listing and by
-/// both single reads, so no client reads a limit this service contradicts. Publish the row
-/// here, and in `ROWS`, the moment its own figures can be sourced.
+/// catalog still owes a row: this service's recorded listing publishes a quota under this
+/// code, but which plane it bounds — the operation it belongs to, its limit and the unit it
+/// is published in — is stated nowhere available here, and a `QuotaCode` identifies ONE
+/// quota, so nothing may be served under it. The row is OWED, and this triple is not a
+/// claim that the quota does not exist: what it pins is that a code the catalog publishes
+/// nothing under is treated the same way by the listing and by both single reads, so no
+/// client reads a limit this service contradicts. Publish the row here, and in `ROWS`, the
+/// moment its own facts can be sourced.
 const GAP_CODE: (&str, &str, &str) = (
     "comprehendmedical",
-    "L-534E8C6D",
-    "the document-size plane of this service, whose published limit and unit are stated \
-     nowhere available and whose class publishes only rates",
+    "L-067D6AC2",
+    "a code this service's listing publishes whose plane, limit and unit are stated nowhere \
+     available here",
 );
 
 /// The sentence the per-operation class publishes for `quota_name`: the name read as a
-/// statement of the maximum it bounds, with the measure's leading word in lower case.
+/// statement of the maximum it bounds, with the measure's leading word in lower case. A
+/// measure that already names the maximum (a size plane) states that word once.
 ///
 /// This is the catalog's own rule rather than a second source for the wording: `ROWS` is
 /// what pins the rule to the sentences AWS publishes.
@@ -190,7 +274,11 @@ fn class_sentence(quota_name: &str) -> String {
             .collect::<String>(),
         None => String::new(),
     };
-    format!("The maximum {plane}.")
+    if plane.starts_with("maximum ") {
+        format!("The {plane}.")
+    } else {
+        format!("The maximum {plane}.")
+    }
 }
 
 /// RULE: a published row reports the facts AWS publishes under its own code, the
@@ -223,7 +311,7 @@ async fn a_published_row_carries_the_sentence_aws_publishes_under_its_code() {
             (
                 Some(row.quota_name),
                 Some(row.value),
-                Some("None"),
+                Some(row.unit),
                 Some(row.adjustable),
                 Some(false),
                 Some(row.description),
@@ -263,7 +351,10 @@ async fn a_published_row_carries_the_sentence_aws_publishes_under_its_code() {
 
 /// RULE: every row of a class a service publishes under one wording carries that wording
 /// with its own operation named in it — asserted over the WHOLE served catalog of the
-/// service, so a row added to the class later cannot be served sentenceless.
+/// service, so a row added to the class later cannot be served sentenceless. This service
+/// publishes two such classes: the PER-OPERATION one, whose sentence restates the row's own
+/// name as the maximum, and the BATCH one, whose sentence IS that name, stated as a
+/// sentence. Both branches are asserted non-vacuous below.
 #[tokio::test]
 async fn every_row_of_the_per_operation_class_carries_the_class_sentence() {
     let engine = emulator();
@@ -271,6 +362,7 @@ async fn every_row_of_the_per_operation_class_carries_the_class_sentence() {
 
     let catalog = default_quotas_by_code(&caller, "comprehendmedical").await;
     let mut per_measure = vec![0_usize; PER_OPERATION_MEASURES.len()];
+    let mut batch_rows = 0_usize;
 
     for (code, quota) in &catalog {
         let case = format!("comprehendmedical/{code}");
@@ -280,27 +372,44 @@ async fn every_row_of_the_per_operation_class_carries_the_class_sentence() {
         let measure = PER_OPERATION_MEASURES
             .iter()
             .position(|measure| name.starts_with(measure));
-        let Some(measure) = measure else {
-            panic!(
-                "case {case}: this service publishes its quotas as one of \
-                 {PER_OPERATION_MEASURES:?} for an operation, got {name:?}"
-            );
-        };
-        per_measure[measure] += 1;
 
-        assert!(
-            name.ends_with(" operation"),
-            "case {case}: a per-operation quota names the operation it bounds, got {name:?}"
-        );
-        assert_eq!(
-            quota["Description"],
-            json!(class_sentence(name)),
-            "case {case}: expected the sentence this class publishes for {name:?}, got {quota}"
-        );
+        match measure {
+            Some(measure) => {
+                per_measure[measure] += 1;
+                assert!(
+                    name.ends_with(" operation"),
+                    "case {case}: a per-operation quota names the operation it bounds, got \
+                     {name:?}"
+                );
+                assert_eq!(
+                    quota["Description"],
+                    json!(class_sentence(name)),
+                    "case {case}: expected the sentence this class publishes for {name:?}, got \
+                     {quota}"
+                );
+            }
+            None => {
+                // The other class this service publishes: a batch-job plane, named for the
+                // analysis family rather than for one operation and worded as a sentence.
+                batch_rows += 1;
+                assert!(
+                    name.contains("batch job") && name.ends_with('.'),
+                    "case {case}: this service publishes a quota as one of \
+                     {PER_OPERATION_MEASURES:?} for an operation or as a batch-job plane \
+                     worded as a sentence, got {name:?}"
+                );
+                assert_eq!(
+                    quota["Description"],
+                    json!(name),
+                    "case {case}: a batch-job plane publishes its own name as its sentence, got \
+                     {quota}"
+                );
+            }
+        }
     }
 
-    // The class is exercised in both of its measures, so neither branch of the wording
-    // rule is vacuous here.
+    // The class is exercised in every one of its measures, and the batch class too, so no
+    // branch of the wording rule is vacuous here.
     for (measure, published) in PER_OPERATION_MEASURES.iter().zip(&per_measure) {
         assert!(
             *published > 0,
@@ -309,6 +418,64 @@ async fn every_row_of_the_per_operation_class_carries_the_class_sentence() {
             catalog.keys().collect::<Vec<_>>()
         );
     }
+    assert!(
+        batch_rows > 0,
+        "case comprehendmedical: expected the catalog to publish the batch-job plane, got {:?}",
+        catalog.keys().collect::<Vec<_>>()
+    );
+}
+
+/// RULE: a quota that bounds how large a document ONE call may carry publishes the bound
+/// the bounded operation itself carries on its input text, in `Kilobytes` of UTF-8
+/// characters — so two operations bounded differently publish different limits, and neither
+/// row borrows the other's figure.
+#[tokio::test]
+async fn a_document_size_quota_publishes_the_bounded_operations_own_character_bound() {
+    let engine = emulator();
+    let caller = client(&engine, "ca-central-1");
+
+    let catalog = default_quotas_by_code(&caller, "comprehendmedical").await;
+    let mut published = Vec::new();
+
+    for (quota_code, api_name, characters) in DOCUMENT_SIZE_ROWS {
+        let case = format!("comprehendmedical/{quota_code}");
+        let listed = catalog.get(*quota_code).unwrap_or_else(|| {
+            panic!(
+                "case {case}: the code must be published, got {:?}",
+                catalog.keys().collect::<Vec<_>>()
+            )
+        });
+        let name = format!("Maximum document size (UTF-8 characters) for the {api_name} operation");
+        let kilobytes = characters / CHARACTERS_PER_PUBLISHED_KILOBYTE;
+
+        assert_eq!(
+            (
+                listed["QuotaName"].as_str(),
+                listed["Value"].as_f64(),
+                listed["Unit"].as_str(),
+                listed["Adjustable"].as_bool(),
+                listed["Description"].as_str(),
+            ),
+            (
+                Some(name.as_str()),
+                Some(kilobytes),
+                Some("Kilobytes"),
+                Some(false),
+                Some(class_sentence(&name).as_str()),
+            ),
+            "case {case}: expected the {characters} UTF-8 characters this operation accepts, \
+             published as {kilobytes} Kilobytes, got {listed}"
+        );
+        published.push(kilobytes);
+    }
+
+    // The limits differ, so the rule is the operation's own bound rather than one figure
+    // the whole class carries.
+    assert!(
+        published.windows(2).any(|pair| pair[0] != pair[1]),
+        "case comprehendmedical: the document-size rows must publish each operation's own \
+         bound, got {published:?}"
+    );
 }
 
 /// RULE: a published `Description` belongs to ONE quota of a service — the sentence tells

@@ -85,3 +85,16 @@ Note on values: the region segment of QuotaArn (us-west-2 in this recording) and
 3. Index the collected Quotas list by QuotaCode and look for L-534E8C6D, L-74A11988, L-144CE345, L-7D0DECFE and the other 31 codes listed in the divergence key.
 4. Observe the response is 200 but those rows are absent entirely, so no row carries ServiceCode "comprehendmedical" / ServiceName "Amazon Comprehend Medical" for them.
 5. Equivalently, replay the wire corpus and inspect fixture service-quotas-catalog-list-aws-default-service-quotas-comprehendmedical step task#1: it reports verdict mismatch with 35 `$.Quotas[QuotaCode=...]: missing` diffs.
+
+## Resolution and residual gap
+
+The claim that the emulator binds NO row to this ServiceCode does not hold against the current checkout: the catalog already keyed six rows under `comprehendmedical` with ServiceName "Amazon Comprehend Medical" (the codes this issue does not list). What was missing is a row per published QuotaCode, and this fix publishes every code whose quota the sources available here bind:
+
+* `L-144CE345` — the call rate of the RxNorm linking operation, 40 per second, a hard limit (this issue's evidence).
+* `L-534E8C6D` and `L-7D0DECFE` — the document-size plane of the synchronous entity-detection and ontology-linking operations. The limit is not a figure of its own: it is the bound the operation itself publishes on its input text (`Text` `@length 1..20000` for the entity-detection operation, `1..10000` for each ontology-linking one, per the Comprehend Medical model shipped in this checkout), reported in the Kilobytes of UTF-8 characters this service publishes the plane in, as a hard limit. Each row of the class is therefore derived from the operation it bounds, which is why the two rows differ.
+* `L-74A11988` — the ontology-linking batch-job plane, 1 Gigabyte over all files of one job, a hard limit, published with its own name as its sentence (this issue's evidence).
+
+The per-operation sentence rule now also covers the size measure: a measure that already names the maximum states that word once, so the sentence of a size row is "The maximum document size (UTF-8 characters) for the <Api> operation." rather than a doubled "maximum".
+
+RESIDUAL GAP, still owed: the other 31 QuotaCodes of this ServiceCode — L-067D6AC2, L-0F270C16, L-2E4FECDB, L-2FF7DD8B, L-362B6CD2, L-5C7158CA, L-65E555CE, L-697FACA2, L-6D2451A2, L-861CEBF7, L-898A29B5, L-9160F74C, L-92538F24, L-94FD3525, L-A02E8922, L-A599138D, L-A7A39B63, L-A7AB2FD9, L-BC0855C2, L-C66FE385, L-CA412BC4, L-D2B25B86, L-D3E9A826, L-DA25DEBE, L-DCCE7022, L-E2695FEA, L-E5CDCBCE, L-ECD06837, L-F142A440, L-FA0DC70B, L-FFBD9DE3 — are published under no row. No source available in this checkout states which quota each of those codes publishes: not which operation or plane it bounds, not its limit, and not whether this service publishes it as adjustable (this service publishes rows of one class both ways round, so adjustability cannot be carried across the class either). A QuotaCode identifies ONE quota, so a guessed binding would serve one quota's name, value and sentence under another AWS-minted code — the fault the catalog's own rule exists to avoid. Each of these codes is published the moment its own facts can be sourced.
+
