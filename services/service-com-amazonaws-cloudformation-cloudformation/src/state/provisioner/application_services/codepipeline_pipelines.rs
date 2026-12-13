@@ -236,6 +236,10 @@ pub(crate) async fn retag_pipeline(
 /// CloudFormation itself decides — the physical id the resource is keyed by — and the three
 /// properties that are no member of the declaration taken out of it (see
 /// [`create_pipeline`]).
+///
+/// Each value is then read as the type CodePipeline models its member as
+/// ([`declaration_scalar`]), because a template states every property value as a scalar of
+/// the author's choosing while the call takes the one that member's model declares.
 fn pipeline_declaration(properties: &Value, name: &str) -> Result<Map<String, Value>, Refusal> {
     let mut declaration = match camel_cased(properties, 0)? {
         Value::Object(object) => object,
@@ -269,10 +273,14 @@ fn pipeline_declaration(properties: &Value, name: &str) -> Result<Map<String, Va
         };
         declaration.insert("artifactStores".to_string(), rewritten);
     }
-    // Every value the declaration states for a member CodePipeline models as TEXT is handed
-    // over as that text, whichever scalar spelling the template chose for it.
-    action_values_as_text(&mut declaration);
-    Ok(declaration)
+    // Every value the declaration states is read as the TYPE CodePipeline models that member
+    // as, whichever scalar spelling the template chose for it.
+    Ok(
+        match modelled_declaration("", &Value::Object(declaration), &declaration_scalar) {
+            Value::Object(object) => object,
+            _ => Map::new(),
+        },
+    )
 }
 
 /// The `Version` attribute a pipeline publishes, read off the declaration CodePipeline
@@ -295,45 +303,42 @@ pub(super) fn pipeline_version(declaration: &Value) -> BTreeMap<String, String> 
 /// as the type's "Return values" section spells it.
 pub(super) const PIPELINE_VERSION_ATTRIBUTE: &str = "Version";
 
-/// Every value an action's declaration states for a member CodePipeline models as TEXT, as
-/// that text.
+/// What CodePipeline models one member of a `PipelineDeclaration` as, for the walk every
+/// provisioning arm in this position shares ([`modelled_declaration`]).
 ///
-/// `ActionConfigurationMap` is a map of string to string and every member of `ActionTypeId`
-/// (`category`, `owner`, `provider`, `version`) is a string, while a template may spell such
-/// a value as a BARE scalar (`PollForSourceChanges: false`, `Version: 1`) — a spelling
-/// CloudFormation accepts and hands the owning API as that scalar's own single text
-/// ([`scalar_text`]). So the declaration carries the text for those members rather than the
-/// JSON type the author happened to write, which the service that owns the pipeline models no
-/// member as and would refuse the whole create for.
+/// "All property values in a template are strings": a template may spell a value as a bare
+/// JSON scalar where the owning member takes text (`PollForSourceChanges: false`,
+/// `Version: 1`, `DefaultValue: 3`) and as quoted text where it takes a number
+/// (`RunOrder: "1"`), and CloudFormation hands the owning API the value that member's own
+/// type takes. So each member is read as the type the declaration's closure models it as
+/// rather than as the JSON type the author happened to write — which the owning service
+/// models no member as and would refuse the whole create for.
 ///
-/// A composite value is left as it stands: it is no scalar, so it has no text, and what the
-/// owning service makes of it is its own to report.
-pub(super) fn action_values_as_text(declaration: &mut Map<String, Value>) {
-    /// The members of an action declaration whose every value the model states as text.
-    const TEXTUAL_MEMBERS: [&str; 2] = ["configuration", "actionTypeId"];
-
-    let Some(stages) = declaration.get_mut("stages").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for stage in stages {
-        let Some(actions) = stage.get_mut("actions").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for action in actions {
-            for member in TEXTUAL_MEMBERS {
-                let Some(values) = action.get_mut(member).and_then(Value::as_object_mut) else {
-                    continue;
-                };
-                for value in values.values_mut() {
-                    if value.is_string() {
-                        continue;
-                    }
-                    if let Some(text) = scalar_text(value) {
-                        *value = Value::String(text);
-                    }
-                }
-            }
-        }
+/// The closure of `PipelineDeclaration` (`smithy_query query="closure"
+/// operation="CreatePipeline"`) types exactly three members as integers — an action's
+/// `runOrder` (`ActionRunOrder`), the `timeoutInMinutes` an action and a rule each carry
+/// (`ActionTimeout`, `RuleTimeout`) and the pipeline's own `version` (`PipelineVersion`) —
+/// and every other scalar in it as a string or an enum. The pipeline's `version` is no
+/// property of the resource type at all (it is the `Fn::GetAtt` attribute the service
+/// allocates, [`pipeline_version`]), so it is left exactly as written and the name stays free
+/// for `ActionTypeId$version` and `RuleTypeId$version`, which are strings.
+///
+/// The members named as text are the ones under which EVERY value the closure carries is a
+/// string or an enum, so the whole subtree travels as text: an action's `configuration`
+/// (`ActionConfigurationMap`, a map of string to string whose keys are the action provider's
+/// own), the two type identifiers, the artifact stores, the pipeline's variables and
+/// triggers, the artifact and command lists and an action's environment variables. The
+/// members that HOLD an integer member — `stages`, `actions` and a stage's conditions — are
+/// walked instead, so the integers inside them are read as the numbers they are.
+fn declaration_scalar(member: &str) -> ModelledScalar {
+    match member {
+        "runOrder" | "timeoutInMinutes" => ModelledScalar::Number,
+        "actionTypeId" | "artifactStore" | "artifactStores" | "blockers" | "commands"
+        | "configuration" | "environmentVariables" | "executionMode" | "inputArtifacts"
+        | "name" | "namespace" | "outputArtifacts" | "outputVariables" | "pipelineType"
+        | "region" | "result" | "retryMode" | "roleArn" | "ruleTypeId" | "triggers"
+        | "variables" => ModelledScalar::TextThroughout,
+        _ => ModelledScalar::AsWritten,
     }
 }
 
@@ -380,5 +385,192 @@ pub(crate) async fn describe_pipeline(
         Ok(answer) => Ok(Some(reported_member(&answer, "pipeline"))),
         Err(refusal) if refusal.code == PIPELINE_NOT_FOUND => Ok(None),
         Err(refusal) => Err(refusal),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pipeline name the declaration is built under, which stands for the physical id the
+    /// resource is keyed by.
+    const PIPELINE: &str = "flow";
+
+    /// One evaluated property document: `action_members` are merged into the source action and
+    /// `pipeline_members` into the properties themselves, so a row states only the part of the
+    /// declaration it is about.
+    fn properties(action_members: Value, pipeline_members: Value) -> Value {
+        let mut action = serde_json::json!({
+            "Name": "Fetch",
+            "ActionTypeId": {
+                "Category": "Source", "Owner": "AWS", "Provider": "S3", "Version": "1"
+            },
+            "OutputArtifacts": [{"Name": "SourceOut"}]
+        });
+        for (member, value) in action_members.as_object().cloned().unwrap_or_default() {
+            action[member] = value;
+        }
+        let mut properties = serde_json::json!({
+            "RoleArn": "arn:aws:iam::123456789012:role/pipeline",
+            "ArtifactStore": {"Type": "S3", "Location": "store"},
+            "Stages": [
+                {"Name": "Source", "Actions": [action]},
+                {"Name": "Deploy", "Actions": [{
+                    "Name": "Ship",
+                    "ActionTypeId": {
+                        "Category": "Deploy", "Owner": "AWS", "Provider": "S3", "Version": "1"
+                    },
+                    "InputArtifacts": [{"Name": "SourceOut"}],
+                    "RunOrder": 1
+                }]}
+            ]
+        });
+        for (member, value) in pipeline_members.as_object().cloned().unwrap_or_default() {
+            properties[member] = value;
+        }
+        properties
+    }
+
+    /// RULE: a value a pipeline's properties state for a member CodePipeline models as TEXT
+    /// travels as the single text that scalar spells, and one stated for a member it models as
+    /// an INTEGER travels as the number that text names — whichever JSON scalar type the
+    /// template wrote, since every property value in a template is the author's spelling of it
+    /// rather than the modelled type.
+    ///
+    /// The rows differ along what the rule generalises over: the JSON type the template wrote
+    /// (boolean, whole number, fractional number, text), the modelled type of the member it
+    /// wrote it for (a configuration value, an action type's version, a variable's default, an
+    /// artifact store location, an action's run order and timeout), the depth the member sits
+    /// at, and a value already of the modelled type, which travels as written.
+    #[test]
+    fn a_declared_scalar_travels_as_the_type_codepipeline_models_its_member_as() {
+        let rows: &[(&str, Value, Value, &str, Value)] = &[
+            (
+                "a configuration flag written as the JSON boolean false",
+                serde_json::json!({"Configuration": {"PollForSourceChanges": false}}),
+                Value::Null,
+                "/stages/0/actions/0/configuration/PollForSourceChanges",
+                serde_json::json!("false"),
+            ),
+            (
+                "a configuration flag written as the JSON boolean true",
+                serde_json::json!({"Configuration": {"PollForSourceChanges": true}}),
+                Value::Null,
+                "/stages/0/actions/0/configuration/PollForSourceChanges",
+                serde_json::json!("true"),
+            ),
+            (
+                "a configuration flag already written as text",
+                serde_json::json!({"Configuration": {"PollForSourceChanges": "false"}}),
+                Value::Null,
+                "/stages/0/actions/0/configuration/PollForSourceChanges",
+                serde_json::json!("false"),
+            ),
+            (
+                "an action type's version written as a JSON number",
+                serde_json::json!({"ActionTypeId": {
+                    "Category": "Source", "Owner": "AWS", "Provider": "S3", "Version": 1
+                }}),
+                Value::Null,
+                "/stages/0/actions/0/actionTypeId/version",
+                serde_json::json!("1"),
+            ),
+            (
+                "a pipeline variable's default written as a whole number",
+                Value::Null,
+                serde_json::json!({"Variables": [{"Name": "Retries", "DefaultValue": 3}]}),
+                "/variables/0/defaultValue",
+                serde_json::json!("3"),
+            ),
+            (
+                "a pipeline variable's default written as a fractional number",
+                Value::Null,
+                serde_json::json!({"Variables": [{"Name": "Ratio", "DefaultValue": 1.5}]}),
+                "/variables/0/defaultValue",
+                serde_json::json!("1.5"),
+            ),
+            (
+                "a pipeline variable's default written as a boolean",
+                Value::Null,
+                serde_json::json!({"Variables": [{"Name": "Quiet", "DefaultValue": false}]}),
+                "/variables/0/defaultValue",
+                serde_json::json!("false"),
+            ),
+            (
+                "an artifact store location written as a JSON number",
+                Value::Null,
+                serde_json::json!({"ArtifactStore": {"Type": "S3", "Location": 2026}}),
+                "/artifactStore/location",
+                serde_json::json!("2026"),
+            ),
+            (
+                "an action's run order quoted as text",
+                serde_json::json!({"RunOrder": "2"}),
+                Value::Null,
+                "/stages/0/actions/0/runOrder",
+                serde_json::json!(2),
+            ),
+            (
+                "an action's timeout quoted as text",
+                serde_json::json!({"TimeoutInMinutes": "5"}),
+                Value::Null,
+                "/stages/0/actions/0/timeoutInMinutes",
+                serde_json::json!(5),
+            ),
+            (
+                "an action's run order already written as the integer it is modelled as",
+                Value::Null,
+                Value::Null,
+                "/stages/1/actions/0/runOrder",
+                serde_json::json!(1),
+            ),
+            (
+                "a member whose value is text throughout, carried as written",
+                Value::Null,
+                Value::Null,
+                "/stages/0/actions/0/outputArtifacts/0/name",
+                serde_json::json!("SourceOut"),
+            ),
+        ];
+        for (case, action_members, pipeline_members, member, expected) in rows {
+            let declared = properties(action_members.clone(), pipeline_members.clone());
+            let built = pipeline_declaration(&declared, PIPELINE)
+                .unwrap_or_else(|refusal| panic!("case {case:?}: expected a declaration, got {refusal:?}"));
+            let declaration = Value::Object(built);
+            let actual = declaration.pointer(member);
+            assert_eq!(
+                actual,
+                Some(expected),
+                "case {case:?}: expected {member} to be {expected}, got {actual:?} in \
+                 {declaration}"
+            );
+        }
+    }
+
+    /// The name CloudFormation decides is the one member the declaration does not take from the
+    /// properties, and the three properties that are no member of it are taken out.
+    #[test]
+    fn the_declaration_carries_the_physical_id_and_none_of_cloudformations_own_properties() {
+        let declared = properties(
+            Value::Null,
+            serde_json::json!({
+                "Name": "ignored",
+                "Tags": [{"Key": "app", "Value": "orders"}],
+                "RestartExecutionOnUpdate": true,
+                "DisableInboundStageTransitions": [{"StageName": "Deploy", "Reason": "held"}]
+            }),
+        );
+        let built = pipeline_declaration(&declared, PIPELINE).expect("a declaration");
+        assert_eq!(
+            built.get("name").and_then(Value::as_str),
+            Some(PIPELINE),
+            "expected the declaration to carry the physical id, got {built:?}"
+        );
+        for member in ["tags", "restartExecutionOnUpdate", "disableInboundStageTransitions"] {
+            assert!(
+                built.get(member).is_none(),
+                "expected {member:?} to be no member of the declaration, got {built:?}"
+            );
+        }
     }
 }

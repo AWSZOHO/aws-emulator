@@ -50,10 +50,12 @@
 //!   member being documented as ignored when the call updates a dashboard that exists, so a
 //!   later deployment's tag change reaches CloudWatch through that service's own
 //!   `TagResource`/`UntagResource` ([`Provisioner::retag`]);
-//! * `AWS::CodePipeline::Pipeline`'s are the same document with one transformation: they
+//! * `AWS::CodePipeline::Pipeline`'s are the same document, member for member: they
 //!   are `PipelineDeclaration`'s members spelled with an upper-case initial, so
 //!   [`camel_cased`] lower-cases each key's first letter and the document is the
-//!   declaration;
+//!   declaration — with each VALUE then read as the type that member is modelled as
+//!   ([`modelled_declaration`]), a template stating every property value as a scalar of
+//!   the author's own choosing;
 //! * `AWS::ECR::PublicRepository`'s are NOT (`RepositoryName` and
 //!   `RepositoryCatalogData.RepositoryDescription` against the API's `repositoryName` and
 //!   `catalogData.description`), so its arm maps the members AWS's resource reference
