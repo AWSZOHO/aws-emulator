@@ -7,9 +7,10 @@
 //!
 //! * a grant names an identity in one of the documented forms — the `*` wildcard, an
 //!   account id, an IAM identity ARN, or a service's domain-style identifier — and a value
-//!   in none of them (a service abbreviated to its short name, an ARN of something that is
-//!   not an identity) is refused `400 InvalidParameterValueException` with the fixed
-//!   sentence, storing nothing;
+//!   in none of them is refused `400 InvalidParameterValueException`, storing nothing: an
+//!   ARN of something that is not an identity with AWS's input-validation text quoting the
+//!   value and the expression a principal name satisfies, and a well-formed name that names
+//!   nobody (a service abbreviated to its short name) with the fixed sentence;
 //! * statements are keyed by `StatementId`: a second grant under a NEW id joins the policy
 //!   whatever else it says, while a repeated id is the conflict — and the document reports
 //!   them in the order they were granted, each principal in the form it was granted in;
@@ -52,9 +53,18 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
 /// The action every grant below names.
 const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
-/// The fixed sentence a `Principal` in none of the documented forms is refused with.
+/// The fixed sentence a `Principal` that is a well-formed principal name, yet names no
+/// identity, is refused with.
 const INVALID_PRINCIPAL: &str =
     "The provided principal was invalid. Please check the principal and try again.";
+
+/// AWS's input-validation refusal, for a value that is not a principal name at all: the
+/// submitted value quoted back with no space on either side of the quotes, then the
+/// expression a principal name has to satisfy. Each refused row below spells out the whole
+/// message it expects, so nothing here derives one from the value.
+const INVALID_SESSION_ARN_INPUT: &str =
+    "The provided input'arn:aws:sts::123456789012:assumed-role/invoker/session'was invalid. \
+     Member must satisfy expression: [\\w+=,.@-]* Please check your input and try again.";
 
 /// The fixed sentence a policy READ answers when the document it was asked for does not
 /// exist. Spelled out here rather than read from the crate, so a change to that constant
@@ -261,6 +271,10 @@ struct PrincipalCase {
     admitted: bool,
     /// The `Principal` element the stored statement carries, for an admitted row.
     expected: Option<Value>,
+    /// The whole message a refused row is answered with, spelled out per row: AWS's
+    /// input-validation text for a value that is not a principal name at all, and the fixed
+    /// sentence for a well-formed name that names nobody. `None` for an admitted row.
+    refusal: Option<&'static str>,
 }
 
 /// The rows, spanning the forms the rule generalises over: each documented form, the
@@ -273,91 +287,117 @@ fn principal_cases() -> Vec<PrincipalCase> {
             principal: "*",
             admitted: true,
             expected: Some(json!("*")),
+            refusal: None,
         },
         PrincipalCase {
             case: "an account id",
             principal: "123456789012",
             admitted: true,
             expected: Some(json!({ "AWS": "arn:aws:iam::123456789012:root" })),
+            refusal: None,
         },
         PrincipalCase {
             case: "an IAM role ARN",
             principal: "arn:aws:iam::123456789012:role/invoker",
             admitted: true,
             expected: Some(json!({ "AWS": "arn:aws:iam::123456789012:role/invoker" })),
+            refusal: None,
         },
         PrincipalCase {
             case: "an IAM user ARN",
             principal: "arn:aws:iam::123456789012:user/someone",
             admitted: true,
             expected: Some(json!({ "AWS": "arn:aws:iam::123456789012:user/someone" })),
+            refusal: None,
         },
         PrincipalCase {
             case: "a service identifier",
             principal: "apigateway.amazonaws.com",
             admitted: true,
             expected: Some(json!({ "Service": "apigateway.amazonaws.com" })),
+            refusal: None,
         },
         PrincipalCase {
             case: "a service identifier of another partition",
             principal: "s3.amazonaws.com.cn",
             admitted: true,
             expected: Some(json!({ "Service": "s3.amazonaws.com.cn" })),
+            refusal: None,
         },
         PrincipalCase {
             case: "a service identifier outside the amazonaws.com domain",
             principal: "alexa-appkit.amazon.com",
             admitted: true,
             expected: Some(json!({ "Service": "alexa-appkit.amazon.com" })),
+            refusal: None,
         },
         PrincipalCase {
             case: "a regionalised service identifier",
             principal: "logs.us-east-1.amazonaws.com",
             admitted: true,
             expected: Some(json!({ "Service": "logs.us-east-1.amazonaws.com" })),
+            refusal: None,
         },
-        // And the values that name nobody.
+        // And the values that name nobody. A value made only of the characters a principal
+        // name is written with is a well-formed name, so it is refused for naming nobody…
         PrincipalCase {
             case: "a service abbreviated to its short name",
             principal: "apigateway",
             admitted: false,
             expected: None,
+            refusal: Some(INVALID_PRINCIPAL),
         },
         PrincipalCase {
             case: "another service short name",
             principal: "s3",
             admitted: false,
             expected: None,
+            refusal: Some(INVALID_PRINCIPAL),
         },
         PrincipalCase {
             case: "a service identifier with no domain left",
             principal: "s3.",
             admitted: false,
             expected: None,
+            refusal: Some(INVALID_PRINCIPAL),
         },
         PrincipalCase {
             case: "an account id that is too short",
             principal: "12345678901",
             admitted: false,
             expected: None,
+            refusal: Some(INVALID_PRINCIPAL),
         },
+        // … while a value carrying a character that set does not hold is not a name at all,
+        // which every ARN that is not an identity ARN is, so it is refused as invalid input
+        // quoting the value it was given.
         PrincipalCase {
             case: "an ARN of something that is not an identity",
             principal: "arn:aws:s3:::uploads",
             admitted: false,
             expected: None,
+            refusal: Some(
+                "The provided input'arn:aws:s3:::uploads'was invalid. Member must satisfy \
+                 expression: [\\w+=,.@-]* Please check your input and try again.",
+            ),
         },
         PrincipalCase {
             case: "an IAM ARN of something that is not an identity",
             principal: "arn:aws:iam::123456789012:policy/invoker",
             admitted: false,
             expected: None,
+            refusal: Some(
+                "The provided input'arn:aws:iam::123456789012:policy/invoker'was invalid. \
+                 Member must satisfy expression: [\\w+=,.@-]* Please check your input and \
+                 try again.",
+            ),
         },
         PrincipalCase {
             case: "an assumed-role session ARN, which names a temporary session",
             principal: "arn:aws:sts::123456789012:assumed-role/invoker/session",
             admitted: false,
             expected: None,
+            refusal: Some(INVALID_SESSION_ARN_INPUT),
         },
     ]
 }
@@ -419,10 +459,13 @@ async fn a_grant_names_an_identity_in_one_of_the_documented_forms() {
             answer.status,
             answer.text()
         );
+        let expected = row
+            .refusal
+            .unwrap_or_else(|| panic!("case {:?}: a refused row states its message", row.case));
         assert_eq!(
             answer.message(),
-            INVALID_PRINCIPAL,
-            "case {:?}: expected {INVALID_PRINCIPAL:?}, got {:?}",
+            expected,
+            "case {:?}: expected {expected:?}, got {:?}",
             row.case,
             answer.message()
         );

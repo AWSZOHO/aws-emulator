@@ -1444,8 +1444,9 @@ fn json_object(members: &[(&str, String)]) -> String {
 /// see the module's own header.
 pub mod policy_principal;
 pub use policy_principal::{
-    is_account_id, is_grantable_principal, is_service_principal, EVERY_PRINCIPAL,
-    INVALID_PRINCIPAL_MESSAGE,
+    invalid_input_message, is_account_id, is_grantable_principal, is_service_principal,
+    principal_refusal, satisfies_principal_name_expression, EVERY_PRINCIPAL,
+    INVALID_PRINCIPAL_MESSAGE, PRINCIPAL_NAME_EXPRESSION,
 };
 
 /// WHICH of a grant's narrowing members may be stated together lives in [`permission_scope`],

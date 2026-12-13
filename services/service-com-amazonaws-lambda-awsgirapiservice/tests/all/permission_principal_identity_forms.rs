@@ -10,7 +10,9 @@
 //! root, a user, a role) or a service's domain-style identifier — and NOT one of the temporary
 //! sessions STS mints for a credential it vended (an assumed-role session, a federated user),
 //! which is not one of those forms and stops existing with the credential it belongs to. Such
-//! a value is refused `400 InvalidParameterValueException` with the fixed sentence, nothing is
+//! a value is refused `400 InvalidParameterValueException` — an ARN that is not an identity
+//! ARN with AWS's input-validation text, quoting the value and the expression a principal
+//! name satisfies; a well-formed name that names nobody with the fixed sentence — nothing is
 //! stored, and no invocation is authorized by a statement that was never written.
 //!
 //! The way a role's sessions ARE admitted is a grant on the ROLE, which this suite drives to
@@ -63,10 +65,21 @@ const SESSION: &str = "probe";
 /// The action every grant and every invocation below is about.
 const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
-/// The fixed sentence a `Principal` in none of the documented forms is refused with. Spelled
-/// out here rather than read from the crate, so a change to that constant fails this suite.
+/// The fixed sentence a `Principal` that is a well-formed principal name, yet names no
+/// identity, is refused with. Spelled out here rather than read from the crate, so a change
+/// to that constant fails this suite.
 const INVALID_PRINCIPAL: &str =
     "The provided principal was invalid. Please check the principal and try again.";
+
+/// AWS's input-validation refusal for `value`: the submitted value quoted back with no space
+/// on either side of the quotes, then the expression a principal name has to satisfy. Spelled
+/// out here rather than read from the crate.
+fn invalid_input(value: &str) -> String {
+    format!(
+        "The provided input'{value}'was invalid. Member must satisfy expression: \
+         [\\w+=,.@-]* Please check your input and try again."
+    )
+}
 
 /// How long past a due instant this suite waits before calling. The transition is owed by the
 /// CLOCK, so nothing here sleeps on the emulator's behalf.
@@ -375,11 +388,12 @@ async fn given_assumed_role(router: &MultiServiceRouter, case: &str, role: &str)
     })
 }
 
-/// One principal row: the value a grant names, and whether it names an identity at all.
+/// One principal row: the value a grant names, and the refusal it gets — `None` when it
+/// names an identity and the grant is served.
 struct PrincipalCase {
     case: &'static str,
     principal: String,
-    admitted: bool,
+    refusal: Option<String>,
 }
 
 /// The rows, spanning the identity kinds an ARN names, the partitions one sits in and the
@@ -388,12 +402,21 @@ fn principal_cases() -> Vec<PrincipalCase> {
     let admitted = |case: &'static str, principal: String| PrincipalCase {
         case,
         principal,
-        admitted: true,
+        refusal: None,
     };
-    let refused = |case: &'static str, principal: String| PrincipalCase {
+    // A value that is not even a well-formed principal name — every ARN that is not an
+    // identity ARN, because an ARN carries `:` — is refused as invalid input, quoting the
+    // value it was given.
+    let not_a_name = |case: &'static str, principal: String| PrincipalCase {
+        case,
+        refusal: Some(invalid_input(&principal)),
+        principal,
+    };
+    // A value that IS a well-formed name and still names nobody gets the fixed sentence.
+    let names_nobody = |case: &'static str, principal: String| PrincipalCase {
         case,
         principal,
-        admitted: false,
+        refusal: Some(INVALID_PRINCIPAL.to_string()),
     };
     vec![
         admitted("the wildcard", "*".to_string()),
@@ -415,23 +438,23 @@ fn principal_cases() -> Vec<PrincipalCase> {
             "arn:aws-cn:iam::123456789012:role/invoker".to_string(),
         ),
         admitted("a service identifier", "s3.amazonaws.com".to_string()),
-        refused(
+        not_a_name(
             "an assumed-role session",
             "arn:aws:sts::123456789012:assumed-role/invoker/session".to_string(),
         ),
-        refused(
+        not_a_name(
             "an assumed-role session of another partition",
             "arn:aws-us-gov:sts::123456789012:assumed-role/invoker/session".to_string(),
         ),
-        refused(
+        not_a_name(
             "an assumed-role session whose name carries a dot",
             "arn:aws:sts::123456789012:assumed-role/invoker/probe.session".to_string(),
         ),
-        refused(
+        not_a_name(
             "a federated user",
             "arn:aws:sts::123456789012:federated-user/someone".to_string(),
         ),
-        refused("a service short name", "s3".to_string()),
+        names_nobody("a service short name", "s3".to_string()),
     ]
 }
 
@@ -445,7 +468,7 @@ async fn a_grant_names_a_long_lived_identity_and_never_a_session() {
     for (index, row) in principal_cases().into_iter().enumerate() {
         let sid = format!("granted-{index}");
         let answered = add_permission(&router, "principal-forms", &sid, &row.principal).await;
-        if row.admitted {
+        let Some(expected) = row.refusal.as_deref() else {
             assert_eq!(
                 answered.status,
                 201,
@@ -456,7 +479,7 @@ async fn a_grant_names_a_long_lived_identity_and_never_a_session() {
                 answered.text()
             );
             continue;
-        }
+        };
         assert_eq!(
             (answered.status, answered.error_code()),
             (400, "InvalidParameterValueException".to_string()),
@@ -468,8 +491,8 @@ async fn a_grant_names_a_long_lived_identity_and_never_a_session() {
         );
         assert_eq!(
             answered.message(),
-            INVALID_PRINCIPAL,
-            "case {:?}: expected {INVALID_PRINCIPAL:?}, got {:?}",
+            expected,
+            "case {:?}: expected {expected:?}, got {:?}",
             row.case,
             answered.message()
         );
@@ -479,7 +502,7 @@ async fn a_grant_names_a_long_lived_identity_and_never_a_session() {
     // and none for a refused one, so a grant that was refused but stored fails here.
     let admitted = principal_cases()
         .into_iter()
-        .filter(|row| row.admitted)
+        .filter(|row| row.refusal.is_none())
         .count();
     let read = get_policy(&router, "principal-forms").await;
     let document: Value = serde_json::from_str(
@@ -523,6 +546,13 @@ async fn a_session_is_invoked_under_the_grant_on_its_role() {
         "case \"a grant naming the session\": expected the refusal, got {} {}",
         refused.status,
         refused.text()
+    );
+    let expected = invalid_input(&session_arn("session-caller"));
+    assert_eq!(
+        refused.message(),
+        expected,
+        "case \"a grant naming the session\": expected {expected:?}, got {:?}",
+        refused.message()
     );
 
     // So nothing authorizes the session's invocation.

@@ -262,12 +262,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // say — denotes no identity at all, so it is refused rather than stored as a grant
         // nothing can ever match (`crate::state::policy_principal`). The member's own
         // pattern only forbids whitespace, so this is where the FORM is read, and it is
-        // read before anything is looked up.
-        if !crate::state::is_grantable_principal(&input.principal) {
+        // read before anything is looked up. Which refusal it gets is that module's
+        // reading too: a value that is not even a well-formed principal name is an
+        // input-validation failure quoting the value and the expression it had to satisfy,
+        // and one that is a name yet names nobody is the fixed sentence.
+        if let Some(message) = crate::state::principal_refusal(&input.principal) {
             return Err(AddPermissionErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
                     r#type: None,
-                    message: Some(crate::state::INVALID_PRINCIPAL_MESSAGE.to_string()),
+                    message: Some(message),
                 },
             )
             .into());
