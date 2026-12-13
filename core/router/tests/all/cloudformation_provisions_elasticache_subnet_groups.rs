@@ -19,6 +19,11 @@
 //! longer than the identifier the owning service accepts), which engine and how many nodes it
 //! declares, and which of the two endpoint attribute pairs the type publishes it reads.
 //!
+//! The last suite below carries the same rule one step further: the network the cache sits in is
+//! itself DECLARED by the stack (an `AWS::EC2::VPC`, its subnets, a security group), so every
+//! identifier the cache's create resolves is one a resource earlier in the same deployment
+//! published — which is what makes the ordering between the declarations part of the rule.
+//!
 //! Nothing here reaches into either service's state: a subnet group exists only because
 //! `DescribeCacheSubnetGroups` reported it, a cluster only because `DescribeCacheClusters` did,
 //! and a subnet only because EC2 minted it.
@@ -29,7 +34,9 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{block_of, element, elements, form_encode, opt_element, outputs_of};
+use crate::query_wire::{
+    block_of, element, elements, form_encode, opt_element, outputs_of, physical_ids_of,
+};
 
 /// The region every request here is signed for, and so the region the stack's resources
 /// belong to.
@@ -664,4 +671,277 @@ async fn deleting_the_stack_deletes_the_cache_and_then_its_subnet_group() {
         Some("CacheClusterNotFound"),
         "case {case:?}: expected the modelled not-found code, got {reported}"
     );
+}
+
+/// The logical ids a template that declares its OWN network gives those resources.
+const VPC_LOGICAL_ID: &str = "Vpc";
+const SUBNET_LOGICAL_IDS: &[&str] = &["SubnetA", "SubnetB"];
+
+/// The address range a stack-declared VPC takes, and the range each of its subnets carves out
+/// of it — one subnet per Availability Zone, the placement a cache subnet group gathers.
+const STACK_VPC_CIDR: &str = "10.213.0.0/16";
+const STACK_SUBNET_CIDRS: &[&str] = &["10.213.1.0/24", "10.213.2.0/24"];
+
+/// The template a row of [`a_stack_declares_its_own_network_and_the_cache_in_it`] deploys:
+/// the VPC, one subnet per zone, a security group of that VPC, the cache subnet group over
+/// those subnets, and the cluster placed in both — every placement stated through `Ref` on a
+/// resource the SAME template declares, which is the form a self-contained deployment takes.
+///
+/// Each subnet takes its zone from `Fn::Select` over `Fn::GetAZs` ("returns an array that
+/// lists Availability Zones for a specified Region"), so the zones are the Region's own rather
+/// than names the template fixes.
+fn self_contained_template(
+    cluster_name: &str,
+    cluster_properties: &str,
+    endpoints: &[(&str, &str)],
+) -> String {
+    let mut resources = vec![format!(
+        r#""{VPC_LOGICAL_ID}":{{"Type":"AWS::EC2::VPC","Properties":{{"CidrBlock":"{STACK_VPC_CIDR}"}}}}"#
+    )];
+    for (index, logical_id) in SUBNET_LOGICAL_IDS.iter().enumerate() {
+        resources.push(format!(
+            r#""{logical_id}":{{"Type":"AWS::EC2::Subnet","Properties":{{"VpcId":{{"Ref":"{VPC_LOGICAL_ID}"}},"CidrBlock":"{}","AvailabilityZone":{{"Fn::Select":["{index}",{{"Fn::GetAZs":""}}]}}}}}}"#,
+            STACK_SUBNET_CIDRS[index]
+        ));
+    }
+    resources.push(format!(
+        r#""{SECURITY_GROUP_LOGICAL_ID}":{{"Type":"AWS::EC2::SecurityGroup","Properties":{{"GroupDescription":"the caches a stack declares","VpcId":{{"Ref":"{VPC_LOGICAL_ID}"}}}}}}"#
+    ));
+    let gathered: Vec<String> = SUBNET_LOGICAL_IDS
+        .iter()
+        .map(|logical_id| format!(r#"{{"Ref":"{logical_id}"}}"#))
+        .collect();
+    resources.push(format!(
+        r#""{SUBNET_GROUP_LOGICAL_ID}":{{"Type":"AWS::ElastiCache::SubnetGroup","Properties":{{"Description":"{SUBNET_GROUP_DESCRIPTION}","SubnetIds":[{}]}}}}"#,
+        gathered.join(",")
+    ));
+    let named = if cluster_name.is_empty() {
+        String::new()
+    } else {
+        format!(r#""ClusterName":"{cluster_name}","#)
+    };
+    resources.push(format!(
+        r#""{CLUSTER_LOGICAL_ID}":{{"Type":"AWS::ElastiCache::CacheCluster","Properties":{{{named}"CacheSubnetGroupName":{{"Ref":"{SUBNET_GROUP_LOGICAL_ID}"}},"VpcSecurityGroupIds":[{{"Ref":"{SECURITY_GROUP_LOGICAL_ID}"}}]{cluster_properties}}}}}"#
+    ));
+    let mut published = vec![
+        format!(r#""ClusterRef":{{"Value":{{"Ref":"{CLUSTER_LOGICAL_ID}"}}}}"#),
+        format!(r#""SubnetGroupRef":{{"Value":{{"Ref":"{SUBNET_GROUP_LOGICAL_ID}"}}}}"#),
+    ];
+    for (output, attribute) in endpoints {
+        published.push(format!(
+            r#""{output}":{{"Value":{{"Fn::GetAtt":["{CLUSTER_LOGICAL_ID}","{attribute}"]}}}}"#
+        ));
+    }
+    format!(
+        r#"{{"Resources":{{{}}},"Outputs":{{{}}}}}"#,
+        resources.join(","),
+        published.join(",")
+    )
+}
+
+/// One row of the self-contained table: what the cluster of a stack that builds its own
+/// network declares, and the endpoint output its engine publishes.
+struct SelfContainedRow {
+    case: &'static str,
+    stack_name: &'static str,
+    /// The `ClusterName` the template states, or `""` where CloudFormation names the cluster.
+    cluster_name: &'static str,
+    cluster_properties: &'static str,
+    reported: &'static [(&'static str, &'static str)],
+    /// The output name the row publishes the cluster's endpoint address under, and the type
+    /// return value it reads it through.
+    endpoint_output: (&'static str, &'static str),
+}
+
+/// The rows: the axis is the cluster the self-contained network carries — which engine, how
+/// many nodes, whether the template names it, which port it declares and which of the two
+/// endpoint attribute pairs the type publishes it reads. The engines are the ones a cache
+/// cluster runs (`CreateCacheCluster$Engine`), and the node counts span the single node a
+/// Valkey or Redis OSS cluster takes and the several a Memcached one may.
+const SELF_CONTAINED_ROWS: &[SelfContainedRow] = &[
+    SelfContainedRow {
+        case: "a named single-node Memcached cluster reading its configuration endpoint",
+        stack_name: "ecc-own-network-memcached",
+        cluster_name: "cfn-ecc-own-memcached",
+        cluster_properties: concat!(
+            r#","Engine":"memcached","CacheNodeType":"cache.t3.micro""#,
+            r#","NumCacheNodes":1"#
+        ),
+        reported: &[("Engine", "memcached"), ("NumCacheNodes", "1")],
+        endpoint_output: ("ConfigurationEndpointAddress", "ConfigurationEndpoint.Address"),
+    },
+    SelfContainedRow {
+        case: "a three-node Memcached cluster on a declared port whose name CloudFormation \
+               generates",
+        stack_name: "ecc-own-network-memcached-three-nodes",
+        cluster_name: "",
+        cluster_properties: concat!(
+            r#","Engine":"memcached","CacheNodeType":"cache.m5.large""#,
+            r#","NumCacheNodes":3,"Port":11211"#
+        ),
+        reported: &[("Engine", "memcached"), ("NumCacheNodes", "3")],
+        endpoint_output: ("ConfigurationEndpointAddress", "ConfigurationEndpoint.Address"),
+    },
+    SelfContainedRow {
+        case: "a named single-node Valkey cluster reading its Redis endpoint",
+        stack_name: "ecc-own-network-valkey",
+        cluster_name: "Cfn-ECC-Own-Valkey",
+        cluster_properties: concat!(
+            r#","Engine":"valkey","CacheNodeType":"cache.t4g.small""#,
+            r#","NumCacheNodes":1,"Tags":[{"Key":"team","Value":"platform"}]"#
+        ),
+        reported: &[("Engine", "valkey"), ("NumCacheNodes", "1")],
+        endpoint_output: ("RedisEndpointAddress", "RedisEndpoint.Address"),
+    },
+];
+
+#[tokio::test]
+async fn a_stack_declares_its_own_network_and_the_cache_in_it() {
+    let router = build_router();
+
+    for row in SELF_CONTAINED_ROWS {
+        let case = row.case;
+        let (output_name, attribute) = row.endpoint_output;
+        let template = self_contained_template(
+            row.cluster_name,
+            row.cluster_properties,
+            &[row.endpoint_output],
+        );
+        let body = create_and_settle(&router, case, row.stack_name, &template).await;
+        assert_eq!(
+            opt_element(&body, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the stack to complete, got {body} with the failure reasons \
+             {:?}",
+            failure_reasons(&router, row.stack_name).await
+        );
+
+        // Every resource of the deployment completed, in one deployment: the network the cache
+        // sits in is declared beside it, so a cache that could not be created would take the
+        // VPC, the subnets and the security group down with it.
+        let (status, resources) = cloudformation(
+            &router,
+            "DescribeStackResources",
+            &[("StackName", row.stack_name)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackResources, got {status} with \
+             body {resources}"
+        );
+        for reported_status in elements(&resources, "ResourceStatus") {
+            assert_eq!(
+                reported_status, "CREATE_COMPLETE",
+                "case {case:?}: expected every declared resource to complete, got {resources}"
+            );
+        }
+        let physical_ids = physical_ids_of(&resources);
+
+        // The network is Amazon EC2's: the subnets the stack's own subnet group gathers are the
+        // ones that service minted for the stack, in the VPC it declared.
+        let vpc_id = physical_ids
+            .get(VPC_LOGICAL_ID)
+            .unwrap_or_else(|| panic!("case {case:?}: no VPC physical id in {resources}"))
+            .clone();
+        let mut stack_subnets = Vec::new();
+        for logical_id in SUBNET_LOGICAL_IDS {
+            let subnet_id = physical_ids.get(*logical_id).unwrap_or_else(|| {
+                panic!("case {case:?}: no physical id for {logical_id} in {resources}")
+            });
+            let described = ec2(&router, "DescribeSubnets", &[("SubnetId.1", subnet_id)]).await;
+            assert_eq!(
+                opt_element(&described, "vpcId").as_deref(),
+                Some(vpc_id.as_str()),
+                "case {case:?}: expected {subnet_id} to be a subnet of the stack's VPC, got \
+                 {described}"
+            );
+            stack_subnets.push(subnet_id.clone());
+        }
+        let security_group_id = physical_ids
+            .get(SECURITY_GROUP_LOGICAL_ID)
+            .unwrap_or_else(|| panic!("case {case:?}: no security group id in {resources}"))
+            .clone();
+
+        let outputs = outputs_of(&body);
+        let subnet_group_ref = outputs
+            .get("SubnetGroupRef")
+            .unwrap_or_else(|| panic!("case {case:?}: no SubnetGroupRef output in {body}"))
+            .clone();
+        let cluster_ref = outputs
+            .get("ClusterRef")
+            .unwrap_or_else(|| panic!("case {case:?}: no ClusterRef output in {body}"))
+            .clone();
+
+        // THE RULE, first half: ElastiCache holds the subnet group the stack published, over
+        // exactly the subnets the stack's own EC2 resources minted.
+        let (status, groups) = describe_subnet_group(&router, &subnet_group_ref).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ElastiCache to hold the stack's subnet group, got {status} \
+             with body {groups}"
+        );
+        assert_eq!(
+            elements(&groups, "SubnetIdentifier"),
+            stack_subnets,
+            "case {case:?}: expected the group to gather the stack's own subnets, got {groups}"
+        );
+
+        // THE RULE, second half: the cluster was created in that group, with the security group
+        // the stack declared, and ElastiCache reports it under the handle the stack published.
+        // Read as the recorded client reads it, with the node detail asked for.
+        let (status, reported) = elasticache(
+            &router,
+            "DescribeCacheClusters",
+            &[
+                ("CacheClusterId", cluster_ref.as_str()),
+                ("ShowCacheNodeInfo", "true"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ElastiCache to report the cluster the stack created, got \
+             {status} with body {reported}"
+        );
+        assert_eq!(
+            opt_element(&reported, "CacheClusterStatus").as_deref(),
+            Some("available"),
+            "case {case:?}: expected a completed stack to leave the cluster available, got \
+             {reported}"
+        );
+        assert_eq!(
+            opt_element(&reported, "CacheSubnetGroupName").as_deref(),
+            Some(subnet_group_ref.to_ascii_lowercase().as_str()),
+            "case {case:?}: expected the cluster to sit in the stack's own subnet group, got \
+             {reported}"
+        );
+        assert_eq!(
+            opt_element(&reported, "SecurityGroupId").as_deref(),
+            Some(security_group_id.as_str()),
+            "case {case:?}: expected the declared VpcSecurityGroupIds to reach the cluster, got \
+             {reported}"
+        );
+        for (member, value) in row.reported {
+            assert_eq!(
+                opt_element(&reported, member).as_deref(),
+                Some(*value),
+                "case {case:?}: expected {member} to be {value:?}, got {reported}"
+            );
+        }
+
+        // THE RULE, third half: the endpoint address the stack published is the one ElastiCache
+        // reports for the cluster, not a value CloudFormation invented.
+        let endpoint = block_of(&reported, "ConfigurationEndpoint")
+            .unwrap_or_else(|| panic!("case {case:?}: no endpoint in {reported}"));
+        let published = outputs.get(output_name).unwrap_or_else(|| {
+            panic!("case {case:?}: the {output_name:?} output over {attribute:?} carries no value in {body}")
+        });
+        assert_eq!(
+            Some(published.as_str()),
+            opt_element(endpoint, "Address").as_deref(),
+            "case {case:?}: expected the published {attribute:?} to be ElastiCache's own, got \
+             {endpoint}"
+        );
+    }
 }
