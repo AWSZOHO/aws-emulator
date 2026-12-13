@@ -614,7 +614,7 @@ async fn a_subscription_request_is_recorded_and_read_back() {
 
 #[tokio::test]
 async fn a_subscription_request_needs_a_settled_domain_a_listing_and_a_known_principal() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let domain = settled_domain(&dz, "subscription-precondition-domain").await;
     let owner = project(&dz, &domain, "precondition owner").await;
     let published = asset(
@@ -636,17 +636,17 @@ async fn a_subscription_request_needs_a_settled_domain_a_listing_and_a_known_pri
     )
     .await;
     let other_asset = other.s_id();
-    // A domain that has only just been created is still CREATING, so it cannot take a
-    // request yet. Created last so the window has not elapsed.
-    let creating = dz
+    // A domain that is NOT available cannot take a request.
+    let unsettled = dz
         .create_domain(json!({ "name": "subscription-unsettled-domain" }))
         .await;
     assert_eq!(
-        creating.status, 201,
-        "creating the unsettled domain: got {:?}",
-        creating.body
+        unsettled.status, 201,
+        "creating the unavailable domain: got {:?}",
+        unsettled.body
     );
-    let creating_domain = creating.s("id");
+    let unsettled_domain = unsettled.s("id");
+    crate::harness::park_domain_unavailable(&engine, &unsettled_domain);
 
     let ask = |principal: Value| {
         json!({
@@ -668,15 +668,18 @@ async fn a_subscription_request_needs_a_settled_domain_a_listing_and_a_known_pri
             "AccessDeniedException",
         ),
         (
-            "a domain that is still CREATING",
-            creating_domain.clone(),
+            // This operation models `ResourceNotFoundException`, and a domain whose
+            // delete is in flight is reported as gone rather than as one a request could
+            // be made in.
+            "a domain that is being deleted",
+            unsettled_domain.clone(),
             json!({
                 "subscribedPrincipals": [{ "project": { "identifier": owner } }],
                 "subscribedListings": [{ "identifier": listing }],
                 "requestReason": "because",
             }),
-            409,
-            "ConflictException",
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "a listing id nothing published",

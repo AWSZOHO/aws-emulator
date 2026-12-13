@@ -13,8 +13,9 @@
 //! 2. A listing is scoped, filtered and paginated over the stored map, and a page
 //!    token round-trips every stored key exactly once.
 //! 3. A delete is observable by the next call.
-//! 4. A domain AWS reports in a non-terminal status (`CREATING`, `DELETING`) settles
-//!    once the clock passes the span the emulator chose, and not before.
+//! 4. A domain is `AVAILABLE` from the call that creates it, and the one lifecycle step
+//!    this emulator leaves in flight — the `DELETING` a delete puts it in — lands once the
+//!    clock passes the span the emulator chose, and not before.
 
 use crate::harness::{Emulator, SETTLED};
 use serde_json::{json, Value};
@@ -120,11 +121,11 @@ async fn created_domains_are_persisted_and_reported_by_get_and_list() {
             case.label,
             answer.s("rootDomainUnitId")
         );
-        // A domain AWS has just accepted is not ready yet.
+        // The service reports the domain it accepted as ready in the create's own answer.
         assert_eq!(
             answer.s("status"),
-            "CREATING",
-            "case {:?}: expected a freshly created domain to report CREATING, got {:?}",
+            "AVAILABLE",
+            "case {:?}: expected a freshly created domain to report AVAILABLE, got {:?}",
             case.label,
             answer.s("status")
         );
@@ -154,20 +155,16 @@ async fn created_domains_are_persisted_and_reported_by_get_and_list() {
         }
     }
 
-    // The clock owes each domain exactly one transition, and it is not due yet.
+    // The domain a create answered for is ready, so its own read reports it ready too —
+    // there is no transition the clock still owes it.
     for (label, id, _) in &created {
         let got = dz.call("GET", &format!("/v2/domains/{id}"), None).await;
         assert_eq!(
             got.s("status"),
-            "CREATING",
-            "case {label:?}: a domain read straight after creation must still be CREATING, got {:?}",
+            "AVAILABLE",
+            "case {label:?}: a domain read straight after creation must be AVAILABLE, got {:?}",
             got.s("status")
         );
-    }
-
-    // Wait for the transition the clock owes each domain, looking again until it holds.
-    for (_, id, _) in &created {
-        dz.await_domain_status(id, "AVAILABLE").await;
     }
 
     for (label, id, request) in &created {
@@ -180,7 +177,7 @@ async fn created_domains_are_persisted_and_reported_by_get_and_list() {
         assert_eq!(
             got.s("status"),
             "AVAILABLE",
-            "case {label:?}: the creation the clock owed must have settled, got {:?}",
+            "case {label:?}: a stored domain reports itself available, got {:?}",
             got.s("status")
         );
         // Every member the request supplied comes back from the store unchanged.
@@ -199,9 +196,17 @@ async fn created_domains_are_persisted_and_reported_by_get_and_list() {
             "case {label:?}: GetDomain must report the persisted tags, got {:?}",
             got.body.get("tags")
         );
+        // Every domain HAS a single sign-on configuration: the one the request described,
+        // or — for a request that described none — the one a domain with no identity centre
+        // wired into it has.
         assert_eq!(
             got.body.get("singleSignOn").cloned(),
-            request.get("singleSignOn").cloned(),
+            Some(
+                request
+                    .get("singleSignOn")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "DISABLED" }))
+            ),
             "case {label:?}: GetDomain must report the persisted singleSignOn, got {:?}",
             got.body.get("singleSignOn")
         );
@@ -281,7 +286,7 @@ async fn created_domains_are_persisted_and_reported_by_get_and_list() {
 
 #[tokio::test]
 async fn list_domains_filters_by_status_and_pages_through_every_stored_domain() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let mut expected_ids: Vec<String> = Vec::new();
     for case in domain_cases() {
         let answer = dz.create_domain(case.body).await;
@@ -290,34 +295,52 @@ async fn list_domains_filters_by_status_and_pages_through_every_stored_domain() 
     }
     expected_ids.sort();
 
-    // The `status` query filter selects on the stored status, so it answers the
-    // in-progress status before the span elapses and the settled one after.
+    // The `status` query filter selects on the STORED status. Every domain a create
+    // answered for is available, so the filter naming that status reports all of them and
+    // one naming any other status reports none.
+    let available = dz.call("GET", "/v2/domains?status=AVAILABLE", None).await;
+    assert_eq!(
+        available.body["items"].as_array().map(Vec::len),
+        Some(expected_ids.len()),
+        "status=AVAILABLE must report every stored domain, got {:?}",
+        available.body
+    );
     let creating = dz.call("GET", "/v2/domains?status=CREATING", None).await;
     assert_eq!(
         creating.body["items"].as_array().map(Vec::len),
-        Some(expected_ids.len()),
-        "status=CREATING must report the domains that have not settled yet, got {:?}",
+        Some(0),
+        "status=CREATING must report nothing, got {:?}",
         creating.body
+    );
+
+    // A domain in the one non-terminal status a stored domain holds is reported by the
+    // filter naming THAT status, and no longer by the available one.
+    let unavailable = expected_ids[0].clone();
+    crate::harness::park_domain_unavailable(&engine, &unavailable);
+    let deleting = dz
+        .call(
+            "GET",
+            &format!("/v2/domains?status={}", crate::harness::UNAVAILABLE_DOMAIN_STATUS),
+            None,
+        )
+        .await;
+    assert_eq!(
+        deleting.body["items"]
+            .as_array()
+            .map(|items| items
+                .iter()
+                .map(|item| item["id"].as_str().unwrap_or_default().to_string())
+                .collect::<Vec<String>>()),
+        Some(vec![unavailable.clone()]),
+        "the status filter must report exactly the domain in that status, got {:?}",
+        deleting.body
     );
     let available = dz.call("GET", "/v2/domains?status=AVAILABLE", None).await;
     assert_eq!(
         available.body["items"].as_array().map(Vec::len),
-        Some(0),
-        "status=AVAILABLE must report nothing before the creations settle, got {:?}",
+        Some(expected_ids.len() - 1),
+        "status=AVAILABLE must no longer report the domain being deleted, got {:?}",
         available.body
-    );
-
-    // Wait for the transition the clock owes each domain, looking again until it holds.
-    for id in &expected_ids {
-        dz.await_domain_status(id, "AVAILABLE").await;
-    }
-
-    let creating = dz.call("GET", "/v2/domains?status=CREATING", None).await;
-    assert_eq!(
-        creating.body["items"].as_array().map(Vec::len),
-        Some(0),
-        "status=CREATING must report nothing once every creation settled, got {:?}",
-        creating.body
     );
 
     // Each page size spans the class: one page per domain, two pages, and a size at
@@ -771,7 +794,7 @@ async fn created_projects_are_persisted_scoped_and_deletable() {
 
 #[tokio::test]
 async fn a_project_needs_a_domain_that_exists_and_is_available() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
 
     // No such domain at all: `CreateProject` RESOLVES the domain a project is created in,
     // so the create answers that domain's own miss naming the identifier, while the
@@ -810,11 +833,12 @@ async fn a_project_needs_a_domain_that_exists_and_is_available() {
         listed.body
     );
 
-    // A domain that has not finished being created cannot take a project yet.
+    // A domain that is not available cannot take a project.
     let created = dz
         .create_domain(json!({ "name": "not-ready" }))
         .await;
     let domain = created.s("id");
+    crate::harness::park_domain_unavailable(&engine, &domain);
     let early = dz
         .call(
             "POST",
@@ -825,18 +849,18 @@ async fn a_project_needs_a_domain_that_exists_and_is_available() {
     assert_eq!(
         (early.status, early.error_code.as_str()),
         (409, "ConflictException"),
-        "a CREATING domain must refuse a project, got {} {:?}",
+        "a domain that is not available must refuse a project, got {} {:?}",
         early.status,
         early.body
     );
 
-    // Once the creation the clock owed has settled, the same request succeeds. Looked for
-    // until the domain reports the settled status, never waited out.
-    dz.await_domain_status(&domain, "AVAILABLE").await;
+    // An available domain takes the same request. Looked for until the domain reports the
+    // available status, never waited out.
+    let fresh = dz.available_domain("now-ready").await;
     let accepted = dz
         .call(
             "POST",
-            &format!("/v2/domains/{domain}/projects"),
+            &format!("/v2/domains/{fresh}/projects"),
             Some(json!({ "name": "now fine" })),
         )
         .await;

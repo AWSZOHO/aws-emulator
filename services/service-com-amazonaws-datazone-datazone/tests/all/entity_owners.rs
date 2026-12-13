@@ -677,12 +677,10 @@ async fn a_bad_entity_type_identifier_token_or_page_size_is_refused() {
 }
 
 #[tokio::test]
-async fn an_owner_cannot_be_added_while_the_domain_is_still_being_created() {
-    let dz = Emulator::new();
-    // NOT settled: the call below lands while the domain is still `CREATING`, which is
-    // a state the domain cannot take a write in.
+async fn an_owner_cannot_be_added_while_the_domain_is_not_available() {
+    let (dz, engine) = Emulator::with_engine();
     let created = dz
-        .create_domain(json!({ "name": "entity-owners-creating-domain" }))
+        .create_domain(json!({ "name": "entity-owners-unavailable-domain" }))
         .await;
     assert_eq!(
         created.status, 201,
@@ -693,32 +691,37 @@ async fn an_owner_cannot_be_added_while_the_domain_is_still_being_created() {
     let root = created.s("rootDomainUnitId");
     assert_eq!(
         created.s("status"),
-        "CREATING",
-        "the domain is reported in progress before it settles, got {:?}",
+        "AVAILABLE",
+        "the create reports the domain it accepted as ready, got {:?}",
         created.body
     );
 
+    // The one non-terminal status a stored domain holds: a state it cannot take a write in.
+    crate::harness::park_domain_unavailable(&engine, &domain);
     let answer = add(&dz, &domain, DOMAIN_UNIT, &root, &Owner::user("early-owner")).await;
     assert_eq!(
         (answer.status, answer.error_code.as_str()),
         (409, "ConflictException"),
-        "case \"a domain that is still CREATING\": expected a 409 ConflictException, got {} {:?}",
+        "case \"a domain that is not available\": expected a 409 ConflictException, got {} {:?}",
         answer.status,
         answer.body
     );
 
-    // Once the clock settles the domain, the same request is accepted and the owner is
-    // reported by the listing.
-    dz.await_domain_status(&domain, "AVAILABLE").await;
-    let accepted = add(&dz, &domain, DOMAIN_UNIT, &root, &Owner::user("early-owner")).await;
+    // An available domain takes the same request, and the owner is reported by the listing.
+    let available = dz.available_domain("entity-owners-available-domain").await;
+    let root = dz
+        .call("GET", &format!("/v2/domains/{available}"), None)
+        .await
+        .s("rootDomainUnitId");
+    let accepted = add(&dz, &available, DOMAIN_UNIT, &root, &Owner::user("early-owner")).await;
     assert_eq!(
         accepted.status, 201,
-        "case \"the settled domain\": expected 201, got {} {:?}",
+        "case \"the available domain\": expected 201, got {} {:?}",
         accepted.status, accepted.body
     );
-    let listed = owners_of(&list(&dz, &domain, DOMAIN_UNIT, &root, "").await.body);
+    let listed = owners_of(&list(&dz, &available, DOMAIN_UNIT, &root, "").await.body);
     assert!(
         listed.contains(&Owner::user("early-owner")),
-        "case \"the settled domain\": expected the added owner in the listing, got {listed:?}"
+        "case \"the available domain\": expected the added owner in the listing, got {listed:?}"
     );
 }

@@ -192,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             caller_principal_arn, caller_user_id, check_asset_references,
             created_subscription_request_status, now_ms, record_approved_subscription, requester,
             stored_forms, AssetReferenceRefusal, IdempotencyKey, ResourceKind,
-            SubscribedListingRef, SubscriptionRequest, DOMAIN_STATUS_AVAILABLE, ENTITY_TYPE_ASSET,
+            SubscribedListingRef, SubscriptionRequest, ENTITY_TYPE_ASSET,
             MAX_SUBSCRIPTION_REQUESTS_PER_DOMAIN, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
         };
 
@@ -256,7 +256,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // This operation DOES model `ResourceNotFoundException` (smithy_query
         // operation="CreateSubscriptionRequest"), so a domain already on its way out is
-        // answered with that 404.
+        // answered with that 404. A stored domain is either available or on its way out, and
+        // this lookup already excludes the latter, so there is no further status to check.
         let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
             CreateSubscriptionRequestErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -264,20 +265,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        // A domain still being created cannot take a subscription request: the request
-        // conflicts with the status the domain currently reports (the rule every create
-        // in this service applies).
-        if domain.status != DOMAIN_STATUS_AVAILABLE {
-            return Err(CreateSubscriptionRequestErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "Domain {} is {}, so it cannot accept a subscription request",
-                        input.domain_identifier, domain.status
-                    ),
-                },
-            )
-            .into());
-        }
 
         // The principals the access is asked FOR. Each is resolved against the domain,
         // so a request is never recorded for a principal the domain does not know.

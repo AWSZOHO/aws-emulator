@@ -513,7 +513,7 @@ async fn detail_must_be_the_member_the_policy_type_names() {
 
 #[tokio::test]
 async fn an_unknown_or_unsettled_domain_is_refused() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let body = json!({
         "policyType": "CREATE_GLOSSARY",
         "principal": { "user": { "userIdentifier": "someone" } },
@@ -541,28 +541,30 @@ async fn an_unknown_or_unsettled_domain_is_refused() {
         unknown.body
     );
 
-    // A domain the clock has not finished creating cannot take a grant yet.
+    // A domain that is not available cannot take a grant.
     let created = dz
         .create_domain(json!({ "name": "unsettled" }))
         .await;
-    let domain = created.s("id");
-    let creating = dz
+    let unavailable = created.s("id");
+    crate::harness::park_domain_unavailable(&engine, &unavailable);
+    let refused = dz
         .call(
             "POST",
-            &add_uri(&domain, "DOMAIN_UNIT", "entity-1"),
+            &add_uri(&unavailable, "DOMAIN_UNIT", "entity-1"),
             Some(body.clone()),
         )
         .await;
     assert_eq!(
-        (creating.status, creating.error_code.as_str()),
+        (refused.status, refused.error_code.as_str()),
         (409, "ConflictException"),
-        "a CREATING domain must refuse a grant with the modelled conflict, got {} {:?}",
-        creating.status,
-        creating.body
+        "a domain that is not available must refuse a grant with the modelled conflict, got \
+         {} {:?}",
+        refused.status,
+        refused.body
     );
 
-    // Once the creation the clock owed has settled, the same request is accepted.
-    dz.await_domain_status(&domain, "AVAILABLE").await;
+    // An available domain accepts the same request.
+    let domain = dz.available_domain("settled-grant-domain").await;
     let settled = dz
         .call(
             "POST",

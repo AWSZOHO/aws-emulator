@@ -213,11 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             root_domain_unit_id: Some(domain.root_domain_unit_id.clone()),
             name: Some(domain.name.clone()),
             description: domain.description.clone(),
-            single_sign_on: domain.single_sign_on.as_ref().map(|sso| SingleSignOn {
-                r#type: sso.sso_type.clone(),
-                user_assignment: sso.user_assignment.clone(),
-                idc_instance_arn: sso.idc_instance_arn.clone(),
-            }),
+            single_sign_on: Some(crate::state::single_sign_on_output(&domain.single_sign_on)),
             domain_execution_role: domain.domain_execution_role.clone(),
             arn: Some(domain.arn.clone()),
             kms_key_identifier: domain.kms_key_identifier.clone(),

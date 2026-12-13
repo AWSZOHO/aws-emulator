@@ -373,7 +373,7 @@ async fn a_glossary_name_is_unique_within_its_domain() {
 
 #[tokio::test]
 async fn a_glossary_needs_a_domain_that_is_available_and_a_project_in_it() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let (domain, project) = domain_with_project(&dz, "prerequisites").await;
     let (_other_domain, other_project) = domain_with_project(&dz, "prerequisites-other").await;
 
@@ -412,26 +412,32 @@ async fn a_glossary_needs_a_domain_that_is_available_and_a_project_in_it() {
         );
     }
 
-    // A domain that is still being created cannot take a glossary yet: it is reported
-    // in a non-terminal status, so the request conflicts with that status.
-    let creating = dz
-        .create_domain(json!({ "name": "still-creating" }))
+    // A domain that is NOT available cannot take a glossary: it is reported in a
+    // non-terminal status, so the request conflicts with that status. The project the
+    // request names is the one this domain holds, so nothing else about it is missing.
+    let unavailable = dz
+        .call(
+            "GET",
+            &format!("/v2/domains/{domain}/projects/{project}"),
+            None,
+        )
         .await;
     assert_eq!(
-        creating.status, 201,
-        "creating the domain: expected 201, got {} {:?}",
-        creating.status, creating.body
+        unavailable.status, 200,
+        "reading the project back: expected 200, got {} {:?}",
+        unavailable.status, unavailable.body
     );
+    crate::harness::park_domain_unavailable(&engine, &domain);
     let too_early = dz
         .call(
             "POST",
-            &format!("/v2/domains/{}/glossaries", creating.s("id")),
+            &format!("/v2/domains/{domain}/glossaries"),
             Some(json!({ "name": "g", "owningProjectIdentifier": project })),
         )
         .await;
     assert_eq!(
         too_early.status, 409,
-        "a domain that has not settled yet must refuse a glossary, got {} {:?}",
+        "a domain that is not available must refuse a glossary, got {} {:?}",
         too_early.status, too_early.body
     );
     assert_eq!(

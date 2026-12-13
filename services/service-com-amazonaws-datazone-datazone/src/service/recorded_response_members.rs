@@ -6,7 +6,7 @@
 //! # The gap this closes
 //!
 //! The model a service crate is generated from is a SNAPSHOT of the API, and the live wire
-//! has moved past it in five places:
+//! has moved past it in seven places:
 //!
 //! * The domain listing's 200 body carries its domain summaries under `domains`, while the
 //!   model snapshot declares the member as `items`
@@ -15,6 +15,17 @@
 //!   that holds no domain answers `domains` as an empty array — a `@required` list is on
 //!   the wire whether or not it has anything in it — so a client that reads the list by the
 //!   name the service renders reads nothing from this emulator at all.
+//! * Every answer that reports one whole DOMAIN carries the role the domain is taken on as
+//!   under `domainServiceRole` as well as under the modelled `serviceRole`
+//!   (`smithy_query(query="operation",operation="CreateDomain,GetDomain")` declares
+//!   `serviceRole`, target `RoleArn`, and no second member for it). A client that reads the
+//!   domain's service role by the name the service renders finds nothing, which is
+//!   indistinguishable from a domain that is taken on as no role at all.
+//! * The read of one domain also carries the domain versions that domain supports, under
+//!   `supportedDomainVersions` — a list of `DomainVersion`
+//!   (`smithy_query(query="shape",shape="DomainVersion")`: V1 | V2), which the model
+//!   declares nowhere on `GetDomainOutput`. A console-style client or a drift check reading
+//!   it to decide what the domain can be upgraded to finds nothing.
 //! * Every metadata form an answer reports as an instance of a form TYPE carries, beside
 //!   the members `FormOutput` declares (`smithy_query(query="shape",shape="FormOutput")`:
 //!   `formName`/`typeName`/`typeRevision`/`content`), the RENDERING configuration of that
@@ -56,6 +67,13 @@
 //!   always report one answer and the modelled name keeps rendering exactly as it did. An
 //!   SDK generated from this model reads `items` and ignores the other name; a client that
 //!   reads the live wire's name now finds it.
+//! * A domain's served service role is likewise the SAME value the modelled member carries,
+//!   read from the body the framework renderer just wrote: a domain the create named no
+//!   service role for reports neither name, rather than one made up from another role.
+//! * The domain versions a domain supports are the version that domain WAS CREATED WITH,
+//!   read from the modelled `domainVersion` of the body being written: a domain is created
+//!   at one version and that is the version it runs at, so the list carries it and nothing
+//!   else.
 //! * A form's rendering configuration is the FORM TYPE's own, so it is reported for a form
 //!   that names a type and for no other. This model declares no member on any call that
 //!   sets one — a form type is created from its `name`, `model`, `status`, `description` and
@@ -117,6 +135,23 @@ const MODELLED_DOMAIN_SUMMARIES: &str = ITEMS;
 
 /// The member name the live wire renders them under as well.
 const SERVED_DOMAIN_SUMMARIES: &str = "domains";
+
+/// The operations whose success body reports one whole DOMAIN, which the two domain rules
+/// below are keyed on: the create's 201 and the read's 200.
+const CREATE_DOMAIN: &str = "CreateDomain";
+const GET_DOMAIN: &str = "GetDomain";
+
+/// The member name the MODEL declares the role a domain is taken on as under.
+const MODELLED_SERVICE_ROLE: &str = "serviceRole";
+
+/// The member name the live wire renders that same role under as well.
+const SERVED_DOMAIN_SERVICE_ROLE: &str = "domainServiceRole";
+
+/// The member name the model declares the version a domain was created at under.
+const MODELLED_DOMAIN_VERSION: &str = "domainVersion";
+
+/// The member name the live wire reports the domain versions a domain supports under.
+const SERVED_SUPPORTED_DOMAIN_VERSIONS: &str = "supportedDomainVersions";
 
 /// The operation that reports one catalog listing, whose asset listing carries the served
 /// form metadata.
@@ -365,6 +400,8 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     // rendering configurations, so its entries are given one by the same walk every other
     // reported form goes through.
     let mut written = with_served_domain_summaries(operation, &mut document);
+    written |= with_served_domain_service_role(operation, &mut document);
+    written |= with_served_supported_domain_versions(operation, &mut document);
     written |= with_served_asset_forms_metadata(operation, &mut document, held);
     written |= with_served_creator_name(operation, &mut document, held_creator_name);
     written |= with_served_domain_unit_members(operation, &mut document, held_ancestors);
@@ -390,6 +427,49 @@ fn with_served_domain_summaries(operation: &str, document: &mut Value) -> bool {
         return false;
     };
     object.insert(SERVED_DOMAIN_SUMMARIES.to_string(), listed);
+    true
+}
+
+/// The role a reported domain is taken on as, also under the name the live wire renders it.
+///
+/// The value is the modelled member's own, so the two names always report one answer; a
+/// domain that is taken on as no service role of its own reports neither name.
+fn with_served_domain_service_role(operation: &str, document: &mut Value) -> bool {
+    if operation != CREATE_DOMAIN && operation != GET_DOMAIN {
+        return false;
+    }
+    let Some(object) = document.as_object_mut() else {
+        return false;
+    };
+    if object.contains_key(SERVED_DOMAIN_SERVICE_ROLE) {
+        return false;
+    }
+    let Some(role) = object.get(MODELLED_SERVICE_ROLE).cloned() else {
+        return false;
+    };
+    object.insert(SERVED_DOMAIN_SERVICE_ROLE.to_string(), role);
+    true
+}
+
+/// The domain versions the reported domain supports: the version it was created at, which is
+/// the version it runs at, read off the modelled member of the body being written.
+fn with_served_supported_domain_versions(operation: &str, document: &mut Value) -> bool {
+    if operation != GET_DOMAIN {
+        return false;
+    }
+    let Some(object) = document.as_object_mut() else {
+        return false;
+    };
+    if object.contains_key(SERVED_SUPPORTED_DOMAIN_VERSIONS) {
+        return false;
+    }
+    let Some(version) = object.get(MODELLED_DOMAIN_VERSION).cloned() else {
+        return false;
+    };
+    object.insert(
+        SERVED_SUPPORTED_DOMAIN_VERSIONS.to_string(),
+        Value::Array(vec![version]),
+    );
     true
 }
 
@@ -691,8 +771,10 @@ mod tests {
         forget_resolved_response_members, hold_asset_forms_metadata, hold_domain_unit_ancestors,
         hold_subscription_request_creator_name, served_success_body, with_served_success_body,
         ServedDomainUnit, ServedFormMetadata, ServedListing, ServedSubscriptionRequest,
+        CREATE_DOMAIN, GET_DOMAIN, MODELLED_DOMAIN_VERSION, MODELLED_SERVICE_ROLE,
         SERVED_ANCESTOR_DOMAIN_UNIT_IDS, SERVED_ASSET_FORMS_METADATA, SERVED_CREATOR_NAME,
-        SERVED_DOMAIN_SUMMARIES, SERVED_DOMAIN_UNIT_ID, SERVED_RENDERING_CONFIG,
+        SERVED_DOMAIN_SERVICE_ROLE, SERVED_DOMAIN_SUMMARIES, SERVED_DOMAIN_UNIT_ID,
+        SERVED_RENDERING_CONFIG, SERVED_SUPPORTED_DOMAIN_VERSIONS,
     };
     use aws_smithy_types::body::SdkBody;
     use serde_json::{json, Value};
@@ -757,6 +839,105 @@ mod tests {
                 rendered.get("nextToken"),
                 "case {case:?}: every other member must be unchanged, got {document}"
             );
+        }
+    }
+
+    /// RULE over the bodies the renderer writes for an answer reporting one whole DOMAIN:
+    /// the role the domain is taken on as is carried under the served name as well, with the
+    /// modelled member's own value, and the READ also reports the domain versions the domain
+    /// supports — the version it was created at, and nothing else. A body that reports no
+    /// domain carries neither member, whatever it happens to hold.
+    ///
+    /// The rows differ along which operation answered, whether the domain is taken on as a
+    /// service role at all, which version it runs at, and what else the body carries.
+    #[test]
+    fn a_reported_domain_carries_its_served_service_role_and_supported_versions() {
+        // (case, the operation, the body the framework renderer wrote)
+        let rows: &[(&str, &str, Value)] = &[
+            (
+                "a create of a V1 domain taken on as a service role",
+                CREATE_DOMAIN,
+                json!({
+                    "id": "dzd_1",
+                    "serviceRole": "arn:aws:iam::123456789012:role/DZService",
+                    "domainVersion": "V1",
+                    "status": "CREATING",
+                }),
+            ),
+            (
+                "a create of a V2 domain taken on as no service role",
+                CREATE_DOMAIN,
+                json!({ "id": "dzd_2", "domainVersion": "V2", "status": "AVAILABLE" }),
+            ),
+            (
+                "a read of a V2 domain whose service role has a path",
+                GET_DOMAIN,
+                json!({
+                    "id": "dzd_3",
+                    "serviceRole": "arn:aws:iam::123456789012:role/service-role/DZService",
+                    "domainVersion": "V2",
+                    "singleSignOn": { "type": "DISABLED" },
+                }),
+            ),
+            (
+                "a read of a V1 domain taken on as no service role",
+                GET_DOMAIN,
+                json!({ "id": "dzd_4", "domainVersion": "V1" }),
+            ),
+            (
+                "a read of a domain the renderer wrote no version for",
+                GET_DOMAIN,
+                json!({ "id": "dzd_5" }),
+            ),
+            (
+                "a body that reports no domain at all",
+                "GetDataSource",
+                json!({
+                    "id": "ds_1",
+                    "serviceRole": "arn:aws:iam::123456789012:role/DZService",
+                    "domainVersion": "V1",
+                }),
+            ),
+        ];
+
+        for (case, operation, rendered) in rows {
+            let bytes = serde_json::to_vec(rendered).expect("the row serializes");
+            let document: Value = match served_success_body(operation, &bytes) {
+                Some(written) => {
+                    serde_json::from_slice(&written).expect("the rewritten body is JSON")
+                }
+                // Nothing for either rule to add — a domain taken on as no service role
+                // carries neither name — so the body is answered exactly as rendered.
+                None => rendered.clone(),
+            };
+            let reports_domain = *operation == CREATE_DOMAIN || *operation == GET_DOMAIN;
+            let expected_role = reports_domain
+                .then(|| rendered.get(MODELLED_SERVICE_ROLE))
+                .flatten();
+            assert_eq!(
+                document.get(SERVED_DOMAIN_SERVICE_ROLE),
+                expected_role,
+                "case {case:?}: expected the served service role {expected_role:?}, got \
+                 {document}"
+            );
+            let expected_versions = (*operation == GET_DOMAIN)
+                .then(|| rendered.get(MODELLED_DOMAIN_VERSION).map(|v| json!([v])))
+                .flatten();
+            assert_eq!(
+                document.get(SERVED_SUPPORTED_DOMAIN_VERSIONS),
+                expected_versions.as_ref(),
+                "case {case:?}: expected the supported versions {expected_versions:?}, got \
+                 {document}"
+            );
+            // Every member the renderer wrote is unchanged, the modelled service role and
+            // version among them.
+            for (member, value) in rendered.as_object().expect("a rendered object") {
+                assert_eq!(
+                    document.get(member.as_str()),
+                    Some(value),
+                    "case {case:?}: member {member:?} must be unchanged, got {document}"
+                );
+            }
         }
     }
 

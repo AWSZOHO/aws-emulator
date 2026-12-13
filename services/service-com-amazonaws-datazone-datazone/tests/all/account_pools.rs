@@ -357,7 +357,7 @@ async fn created_account_pools_are_persisted_scoped_and_reported_by_get() {
 
 #[tokio::test]
 async fn an_account_pool_needs_a_domain_that_exists_and_is_available() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let (domain, _) = available_domain_with_root(&dz, "pool-prerequisites").await;
 
     // A well-formed domain id nothing created: a permission is held ON a domain, so the
@@ -389,26 +389,27 @@ async fn an_account_pool_needs_a_domain_that_exists_and_is_available() {
         );
     }
 
-    // A domain that is still being created cannot take a pool yet: it is reported in a
-    // non-terminal status, so the request conflicts with that status.
-    let creating = dz
-        .create_domain(json!({ "name": "pool-domain-still-creating" }))
+    // A domain that is NOT available cannot take a pool: it is reported in a non-terminal
+    // status, so the request conflicts with that status.
+    let unsettled = dz
+        .create_domain(json!({ "name": "pool-domain-being-deleted" }))
         .await;
     assert_eq!(
-        creating.status, 201,
+        unsettled.status, 201,
         "creating the domain: expected 201, got {} {:?}",
-        creating.status, creating.body
+        unsettled.status, unsettled.body
     );
+    crate::harness::park_domain_unavailable(&engine, &unsettled.s("id"));
     let too_early = dz
         .call(
             "POST",
-            &format!("/v2/domains/{}/account-pools", creating.s("id")),
+            &format!("/v2/domains/{}/account-pools", unsettled.s("id")),
             Some(pool_cases().swap_remove(0).body),
         )
         .await;
     assert_eq!(
         too_early.status, 409,
-        "a domain that has not settled yet must refuse a pool, got {} {:?}",
+        "a domain that is not available must refuse a pool, got {} {:?}",
         too_early.status, too_early.body
     );
     assert_eq!(

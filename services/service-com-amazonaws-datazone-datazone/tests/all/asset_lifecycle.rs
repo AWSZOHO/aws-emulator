@@ -400,7 +400,7 @@ async fn created_assets_are_persisted_and_reported_by_get_asset() {
 
 #[tokio::test]
 async fn an_asset_needs_a_settled_domain_and_a_project_that_owns_it() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let domain = dz.available_domain("precondition-domain").await;
     let project = dz.project(&domain, "owner").await;
 
@@ -414,20 +414,20 @@ async fn an_asset_needs_a_settled_domain_and_a_project_that_owns_it() {
     }
 
     // A second settled domain: a project is scoped to ITS domain, so the same project
-    // id is not an owner over there. Created FIRST, because waiting for it to settle
-    // would also settle the still-creating domain below.
+    // id is not an owner over there.
     let other_domain = dz.available_domain("other-domain").await;
 
-    // A third domain that is still CREATING: it cannot take an asset yet.
-    let creating = dz
-        .create_domain(json!({ "name": "still-creating" }))
+    // A third domain that is NOT available: it cannot take an asset.
+    let unsettled = dz
+        .create_domain(json!({ "name": "being-deleted" }))
         .await;
     assert_eq!(
-        creating.status, 201,
-        "creating the still-creating domain: got {} {:?}",
-        creating.status, creating.body
+        unsettled.status, 201,
+        "creating the unavailable domain: got {} {:?}",
+        unsettled.status, unsettled.body
     );
-    let creating_domain = creating.s("id");
+    let unsettled_domain = unsettled.s("id");
+    crate::harness::park_domain_unavailable(&engine, &unsettled_domain);
 
     let rows = vec![
         Row {
@@ -440,8 +440,8 @@ async fn an_asset_needs_a_settled_domain_and_a_project_that_owns_it() {
             expect: (403, "AccessDeniedException"),
         },
         Row {
-            label: "a domain that is still CREATING",
-            domain: creating_domain.clone(),
+            label: "a domain that is not available",
+            domain: unsettled_domain.clone(),
             project: project.clone(),
             expect: (409, "ConflictException"),
         },

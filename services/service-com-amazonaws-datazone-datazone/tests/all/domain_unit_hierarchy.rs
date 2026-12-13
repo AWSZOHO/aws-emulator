@@ -457,10 +457,10 @@ async fn a_domain_unit_needs_a_stored_domain_an_available_domain_and_a_stored_pa
         .await
         .s("rootDomainUnitId");
 
-    // The two rows that do not depend on any domain's status run first, so the two
-    // that DO are asserted immediately after the call that puts their domain in that
-    // status — the emulator leaves a domain CREATING or DELETING only until the clock
-    // settles it, so nothing slow may run in between.
+    // The two rows that do not depend on any domain's status run first, so the row that
+    // DOES is asserted immediately after the call that puts its domain in that status —
+    // the emulator leaves a domain DELETING only until the clock settles it, so nothing
+    // slow may run in between.
     let cases = [
         (
             // A permission is held ON a domain, so the caller holds none on an
@@ -529,31 +529,6 @@ async fn a_domain_unit_needs_a_stored_domain_an_available_domain_and_a_stored_pa
         too_late.error_code, "ConflictException",
         "case \"a domain that is being deleted\": expected ConflictException, got {:?}",
         too_late.error_code
-    );
-
-    // And one the clock has not settled yet: created, then used on the very next call.
-    let creating = dz
-        .create_domain(json!({ "name": "still-creating" }))
-        .await;
-    let too_early = dz
-        .call(
-            "POST",
-            &format!("/v2/domains/{}/domain-units", creating.s("id")),
-            Some(json!({
-                "name": "too early",
-                "parentDomainUnitIdentifier": creating.s("rootDomainUnitId"),
-            })),
-        )
-        .await;
-    assert_eq!(
-        too_early.status, 409,
-        "case \"a domain that has not finished being created\": expected 409, got {} {:?}",
-        too_early.status, too_early.body
-    );
-    assert_eq!(
-        too_early.error_code, "ConflictException",
-        "case \"a domain that has not finished being created\": expected ConflictException, got {:?}",
-        too_early.error_code
     );
 
     // Reading a unit a stored domain does not hold is a not-found; reading a stored

@@ -197,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             caller_user_id, name_conflict_message, now_ms, stored_term_relations,
             term_usage_restrictions, GlossaryTerm, IdempotencyKey, ResourceKind,
-            API_TYPE_NAME_GLOSSARY_TERM, DOMAIN_STATUS_AVAILABLE, GLOSSARY_TERM_STATUS_ENABLED,
+            API_TYPE_NAME_GLOSSARY_TERM, GLOSSARY_TERM_STATUS_ENABLED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -241,7 +241,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The documented prerequisites, in order. This operation DOES model
         // `ResourceNotFoundException` (smithy_query operation="CreateGlossaryTerm"), so a
         // domain already on its way out, or a glossary that is not stored, is answered
-        // with that 404.
+        // with that 404. A stored domain is either available or on its way out, and this
+        // lookup already excludes the latter, so there is no further status to check here.
         let domain = store
             .live_domain(&input.domain_identifier)
             .ok_or_else(|| {
@@ -251,17 +252,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-        // A domain still being created cannot take a term: the request conflicts with
-        // the status the domain currently reports.
-        if domain.status != DOMAIN_STATUS_AVAILABLE {
-            return Err(CreateGlossaryTermErrorModeled::ConflictException(ConflictException {
-                message: format!(
-                    "Domain {} is {}, so it cannot accept a glossary term",
-                    input.domain_identifier, domain.status
-                ),
-            })
-            .into());
-        }
         // The term is an entry of a glossary IN that domain; a glossary that is not
         // there cannot hold one.
         if !domain.glossaries.contains_key(&input.glossary_identifier) {

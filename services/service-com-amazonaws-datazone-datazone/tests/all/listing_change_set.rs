@@ -23,7 +23,8 @@
 //!    `INACTIVE`, keeping the revisions it had — and publishing again puts it back.
 //! 4. The preconditions are refused with the operation's own modelled errors: a missing
 //!    domain, an entity no store holds, or an entity revision the entity does not have
-//!    with `ResourceNotFoundException`; an unsettled domain with `ConflictException`.
+//!    with `ResourceNotFoundException`; a domain that is not available with
+//!    `ConflictException`.
 //! 5. A repeated `clientToken` applies ONE change set, and a read changes nothing a
 //!    later caller sees.
 //! 6. A published asset's listing item reports the asset's metadata forms as the modelled
@@ -577,7 +578,7 @@ async fn republishing_records_the_next_revision_and_unpublishing_deactivates_the
 
 #[tokio::test]
 async fn a_change_set_needs_a_settled_domain_and_a_stored_entity() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let domain = dz.available_domain("precondition-listing-domain").await;
     let project = dz.project(&domain, "owner").await;
     let asset = dz
@@ -594,16 +595,17 @@ async fn a_change_set_needs_a_settled_domain_and_a_stored_entity() {
     assert_eq!(asset.status, 201, "creating the asset: got {:?}", asset.body);
     let asset_id = asset.s("id");
 
-    // A domain that is still CREATING cannot take a change set yet.
-    let creating = dz
-        .create_domain(json!({ "name": "listing-still-creating" }))
+    // A domain that is NOT available cannot take a change set.
+    let unsettled = dz
+        .create_domain(json!({ "name": "listing-domain-being-deleted" }))
         .await;
     assert_eq!(
-        creating.status, 201,
-        "creating the unsettled domain: got {:?}",
-        creating.body
+        unsettled.status, 201,
+        "creating the unavailable domain: got {:?}",
+        unsettled.body
     );
-    let creating_domain = creating.s("id");
+    let unsettled_domain = unsettled.s("id");
+    crate::harness::park_domain_unavailable(&engine, &unsettled_domain);
 
     // (label, domain, body, expected status, expected error code)
     let rows: Vec<(&str, String, Value, u16, &str)> = vec![
@@ -618,8 +620,8 @@ async fn a_change_set_needs_a_settled_domain_and_a_stored_entity() {
             "AccessDeniedException",
         ),
         (
-            "a domain that is still CREATING",
-            creating_domain,
+            "a domain that is not available",
+            unsettled_domain,
             json!({ "entityIdentifier": asset_id, "entityType": "ASSET", "action": "PUBLISH" }),
             409,
             "ConflictException",

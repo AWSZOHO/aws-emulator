@@ -671,9 +671,9 @@ async fn a_create_the_service_cannot_satisfy_is_refused_with_a_modelled_error() 
 
 #[tokio::test]
 async fn a_domain_that_is_not_available_cannot_take_a_form_type() {
-    let dz = Emulator::new();
-    // Read back straight away, so the domain is still in the status the clock owes a
-    // transition out of.
+    let (dz, engine) = Emulator::with_engine();
+    // A domain in the one non-terminal status a stored domain holds: a delete of it is in
+    // flight, so it can take no write.
     let creating = dz
         .create_domain(json!({ "name": "pending-domain" }))
         .await;
@@ -685,10 +685,11 @@ async fn a_domain_that_is_not_available_cannot_take_a_form_type() {
     let domain = creating.s("id");
     assert_eq!(
         creating.s("status"),
-        "CREATING",
-        "a freshly created domain must report CREATING, got {:?}",
+        "AVAILABLE",
+        "a freshly created domain must report AVAILABLE, got {:?}",
         creating.s("status")
     );
+    crate::harness::park_domain_unavailable(&engine, &domain);
 
     let refused = dz
         .call(
@@ -704,13 +705,13 @@ async fn a_domain_that_is_not_available_cannot_take_a_form_type() {
     assert_eq!(
         (refused.status, refused.error_code.as_str()),
         (409, "ConflictException"),
-        "a domain that is still CREATING must refuse a form type, got {} {:?}",
+        "a domain that is not available must refuse a form type, got {} {:?}",
         refused.status,
         refused.body
     );
 
-    // Once the clock has settled the domain, the same call is accepted.
-    dz.await_domain_status(&domain, "AVAILABLE").await;
+    // An available domain accepts the same call.
+    let domain = dz.available_domain("settled-form-type-domain").await;
     let project = dz.project(&domain, "late owner").await;
     let accepted = dz
         .call(

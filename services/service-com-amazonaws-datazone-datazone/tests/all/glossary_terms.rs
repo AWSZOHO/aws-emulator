@@ -516,7 +516,7 @@ async fn a_term_name_is_unique_within_its_glossary() {
 
 #[tokio::test]
 async fn a_term_needs_an_available_domain_a_stored_glossary_and_stored_relations() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let (domain, glossary) = domain_with_glossary(&dz, "term-prerequisites", None).await;
     let (other_domain, other_glossary) =
         domain_with_glossary(&dz, "term-prerequisites-other", None).await;
@@ -615,32 +615,27 @@ async fn a_term_needs_an_available_domain_a_stored_glossary_and_stored_relations
         free.status, free.body
     );
 
-    // A domain that is still being created cannot take a term yet: it is reported in a
-    // non-terminal status, so the request conflicts with that status.
-    let creating = dz
-        .create_domain(json!({ "name": "still-creating-terms" }))
-        .await;
-    assert_eq!(
-        creating.status, 201,
-        "creating the domain: expected 201, got {} {:?}",
-        creating.status, creating.body
-    );
-    let too_early = dz
+    // A domain on its way out holds no term either: this operation models
+    // `ResourceNotFoundException`, and a domain whose delete is in flight is reported as
+    // gone rather than as a domain the term could be added to.
+    crate::harness::park_domain_unavailable(&engine, &domain);
+    let too_late = dz
         .call(
             "POST",
-            &format!("/v2/domains/{}/glossary-terms", creating.s("id")),
-            Some(json!({ "glossaryIdentifier": "anyglossary", "name": "t" })),
+            &format!("/v2/domains/{domain}/glossary-terms"),
+            Some(json!({ "glossaryIdentifier": glossary, "name": "after the delete started" })),
         )
         .await;
     assert_eq!(
-        too_early.status, 409,
-        "a domain that has not settled yet must refuse a term, got {} {:?}",
-        too_early.status, too_early.body
-    );
-    assert_eq!(
-        too_early.error_code, "ConflictException",
-        "expected ConflictException, got {:?}",
-        too_early.error_code
+        (too_late.status, too_late.error_code.as_str(), too_late.s("message")),
+        (
+            404,
+            "ResourceNotFoundException",
+            "Domain not found".to_string()
+        ),
+        "a domain that is being deleted must refuse a term as a miss, got {} {:?}",
+        too_late.status,
+        too_late.body
     );
 }
 

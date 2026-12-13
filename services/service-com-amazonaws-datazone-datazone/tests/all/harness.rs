@@ -467,3 +467,28 @@ pub(crate) fn attribute_project_to(
         .expect("the fixture's project is stored");
     stored.created_by = user_profile_id.to_string();
 }
+
+/// Put the stored domain `domain` into the one NON-TERMINAL status a domain holds — the
+/// `DELETING` a delete puts it in — with no instant at which that deletion lands.
+///
+/// A FIXTURE seam, shared by every suite with a case about a domain that is not available: a
+/// domain is `AVAILABLE` from the call that creates it, and `DELETING` only while a delete is
+/// in flight, which the clock then completes, so no sequence of wire calls holds a domain in
+/// a non-terminal status for as long as a case takes. Nothing is asserted from the store —
+/// every case still makes its assertion on the HTTP answer alone.
+pub(crate) fn park_domain_unavailable(engine: &Arc<engine::InMemoryEngine>, domain: &str) {
+    let state = service_com_amazonaws_datazone_datazone::state::service_state(&**engine)
+        .expect("the DataZone store is reachable");
+    let mut store = state.lock();
+    let stored = store
+        .domains
+        .get_mut(domain)
+        .expect("the fixture's domain is stored");
+    stored.status = UNAVAILABLE_DOMAIN_STATUS.to_string();
+    stored.status_due_ms = None;
+}
+
+/// The status [`park_domain_unavailable`] leaves a domain in, and what a case asserting on
+/// such a domain's reported status expects: `DomainStatus`'s `DELETING`
+/// (`smithy_query(query="shape",shape="DomainStatus")`).
+pub(crate) const UNAVAILABLE_DOMAIN_STATUS: &str = "DELETING";

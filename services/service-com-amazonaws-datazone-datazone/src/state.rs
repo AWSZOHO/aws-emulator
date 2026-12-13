@@ -9,10 +9,10 @@
 //! # Time and clock-owed transitions
 //!
 //! Instants are kept as milliseconds since the Unix epoch ([`now_ms`]) and rendered
-//! with [`date_time`]. A domain AWS answers `CREATING` becomes `AVAILABLE`, and one it
-//! answers `DELETING` disappears, once the clock passes the instant recorded in
-//! `status_due_ms` — materialised by [`ComAmazonawsDatazoneDatazoneState::settle_clock`],
-//! which every handler calls first. No handler ever sleeps for it.
+//! with [`date_time`]. A domain AWS answers `DELETING` disappears once the clock passes
+//! the instant recorded in `status_due_ms` — materialised by
+//! [`ComAmazonawsDatazoneDatazoneState::settle_clock`], which every handler calls first.
+//! No handler ever sleeps for it.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -157,16 +157,19 @@ mod inventory_search;
 pub use inventory_search::*;
 
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
-/// in-progress (`CREATING` -> `AVAILABLE`, `DELETING` -> gone).
+/// in-progress (`DELETING` -> gone).
 ///
-/// AWS does not document how long either takes, so this is a CHOSEN span. It is
+/// AWS does not document how long it takes, so this is a CHOSEN span. It is
 /// deliberately non-zero: a caller that polls immediately after the call must still
 /// observe the in-progress status the real service reports.
 pub const LIFECYCLE_SETTLE_MS: i64 = 300;
 
 /// `DomainStatus` values this emulator uses (model enum `com.amazonaws.datazone#DomainStatus`:
 /// AVAILABLE | CREATING | CREATION_FAILED | DELETED | DELETING | DELETION_FAILED).
-pub const DOMAIN_STATUS_CREATING: &str = "CREATING";
+///
+/// A domain is AVAILABLE from the call that creates it — the create's own answer reports it
+/// ready — and DELETING from the call that deletes it until the deletion lands, so those are
+/// the two statuses a stored domain holds.
 pub const DOMAIN_STATUS_AVAILABLE: &str = "AVAILABLE";
 pub const DOMAIN_STATUS_DELETING: &str = "DELETING";
 
@@ -204,6 +207,12 @@ pub const SORT_KEY_UPDATED_AT: &str = "UPDATED_AT";
 /// The `DomainVersion` a domain gets when the request names none (model enum
 /// `com.amazonaws.datazone#DomainVersion`: V1 | V2).
 pub const DEFAULT_DOMAIN_VERSION: &str = "V1";
+
+/// The `AuthType` a domain's single sign-on carries when nothing wires an identity centre
+/// into it (model enum `com.amazonaws.datazone#AuthType`: IAM_IDC | DISABLED): a domain
+/// nobody configured single sign-on for signs nobody in through one, and that is the
+/// configuration it reports rather than none at all.
+pub const AUTH_TYPE_DISABLED: &str = "DISABLED";
 
 /// The `FormTypeStatus` a metadata form type gets when the request names none (model
 /// enum `com.amazonaws.datazone#FormTypeStatus`: ENABLED | DISABLED). A form type is
@@ -379,7 +388,10 @@ pub struct Domain {
     pub arn: String,
     pub name: String,
     pub description: Option<String>,
-    pub single_sign_on: Option<StoredSingleSignOn>,
+    /// This domain's single sign-on configuration. Every domain has one — a create that
+    /// names none holds the one [`StoredSingleSignOn::requested`] fills — so every answer
+    /// that reports a domain reports it.
+    pub single_sign_on: StoredSingleSignOn,
     pub domain_execution_role: String,
     pub service_role: Option<String>,
     pub kms_key_identifier: Option<String>,
@@ -392,8 +404,8 @@ pub struct Domain {
     pub created_at_ms: i64,
     pub last_updated_at_ms: i64,
     /// When the status this domain currently reports stops being true: the instant
-    /// `CREATING` becomes `AVAILABLE`, or `DELETING` becomes gone. `None` for a
-    /// settled domain.
+    /// `DELETING` becomes gone. `None` for a settled domain, which is every domain that is
+    /// not being deleted.
     pub status_due_ms: Option<i64>,
     /// The projects stored in this domain, so they go with it when it is deleted.
     /// Bounded by [`MAX_PROJECTS_PER_DOMAIN`].
@@ -1551,6 +1563,38 @@ pub struct StoredSingleSignOn {
     pub sso_type: Option<String>,
     pub user_assignment: Option<String>,
     pub idc_instance_arn: Option<String>,
+}
+
+impl StoredSingleSignOn {
+    /// The configuration a domain HOLDS for the one a request named, member by member.
+    ///
+    /// Every domain has a single sign-on configuration, so what a request leaves out is
+    /// filled with what that member then means rather than left unset: the `type` of a
+    /// configuration nothing named is [`AUTH_TYPE_DISABLED`], which is what a domain with no
+    /// identity centre wired into it signs callers in with. The other two members describe an
+    /// identity centre's assignment and instance, so a configuration that names none has
+    /// none.
+    pub fn requested(
+        sso_type: Option<String>,
+        user_assignment: Option<String>,
+        idc_instance_arn: Option<String>,
+    ) -> Self {
+        Self {
+            sso_type: Some(sso_type.unwrap_or_else(|| AUTH_TYPE_DISABLED.to_string())),
+            user_assignment,
+            idc_instance_arn,
+        }
+    }
+}
+
+/// A stored domain's single sign-on configuration as the modelled `SingleSignOn` every
+/// answer that reports a domain carries it as, so no two of them report it differently.
+pub fn single_sign_on_output(sso: &StoredSingleSignOn) -> crate::ops::types::SingleSignOn {
+    crate::ops::types::SingleSignOn {
+        r#type: sso.sso_type.clone(),
+        user_assignment: sso.user_assignment.clone(),
+        idc_instance_arn: sso.idc_instance_arn.clone(),
+    }
 }
 
 /// One stored DataZone project.
@@ -3496,10 +3540,9 @@ impl ComAmazonawsDatazoneDatazoneState {
     }
 
     /// Materialise every domain lifecycle step the clock already owes at `now`: a
-    /// `CREATING` domain whose span has elapsed becomes `AVAILABLE`, a `DELETING` one
-    /// disappears together with its projects, a `CREATING` listing whose span has
-    /// elapsed becomes `ACTIVE`, and an asset ownership transfer whose span has elapsed
-    /// lands.
+    /// `DELETING` domain whose span has elapsed disappears together with its projects, a
+    /// `CREATING` listing whose span has elapsed becomes `ACTIVE`, and an asset ownership
+    /// transfer whose span has elapsed lands.
     ///
     /// This is the ONLY write a reporting operation makes, and it writes exactly what
     /// was already owed at this instant whether or not anybody called.
@@ -3514,20 +3557,13 @@ impl ComAmazonawsDatazoneDatazoneState {
             let Some(domain) = self.domains.get_mut(&id) else {
                 continue;
             };
-            let due_at = domain.status_due_ms.unwrap_or(now);
-            match domain.status.as_str() {
-                DOMAIN_STATUS_CREATING => {
-                    domain.status = DOMAIN_STATUS_AVAILABLE.to_string();
-                    domain.status_due_ms = None;
-                    domain.last_updated_at_ms = due_at;
-                }
-                DOMAIN_STATUS_DELETING => {
-                    // The deletion the earlier DeleteDomain call started has
-                    // completed: the domain and the projects under it are gone.
-                    self.domains.remove(&id);
-                }
-                // No other status carries a due instant.
-                _ => domain.status_due_ms = None,
+            if domain.status == DOMAIN_STATUS_DELETING {
+                // The deletion the earlier DeleteDomain call started has completed: the
+                // domain and the projects under it are gone.
+                self.domains.remove(&id);
+            } else {
+                // No other status a stored domain holds carries a due instant.
+                domain.status_due_ms = None;
             }
         }
         // The publish a `CreateListingChangeSet` started has finished: the listing is

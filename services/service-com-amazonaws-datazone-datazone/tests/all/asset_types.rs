@@ -17,7 +17,7 @@
 //! 2. A name is unique WITHIN a domain: a duplicate is refused with `ConflictException`
 //!    and leaves the stored type alone, while the same name in another domain is fine.
 //! 3. The documented prerequisites are enforced: an unknown domain or owning project is
-//!    refused, and a domain that has not finished creating cannot take an asset type.
+//!    refused, and a domain that is not available cannot take an asset type.
 //! 4. An asset type is stored under its domain, so it disappears when the domain does.
 
 use crate::harness::{Answer, Emulator, SETTLED};
@@ -478,19 +478,20 @@ struct RefusalCase {
 enum DomainChoice {
     Available,
     Unknown,
-    StillCreating,
+    NotAvailable,
 }
 
 #[tokio::test]
 async fn create_asset_type_enforces_its_documented_prerequisites() {
-    let dz = Emulator::new();
+    let (dz, engine) = Emulator::with_engine();
     let domain = dz.available_domain("prerequisites-domain").await;
     let project = dz.project(&domain, "Owner").await;
-    // A domain that has NOT settled yet: the creation the clock owes is still due.
-    let creating = dz
-        .create_domain(json!({ "name": "still-creating" }))
+    // A domain that is NOT available: a delete of it is in flight.
+    let unavailable = dz
+        .create_domain(json!({ "name": "being-deleted" }))
         .await
         .s("id");
+    crate::harness::park_domain_unavailable(&engine, &unavailable);
 
     let cases = vec![
         RefusalCase {
@@ -519,8 +520,8 @@ async fn create_asset_type_enforces_its_documented_prerequisites() {
             code: "ValidationException",
         },
         RefusalCase {
-            label: "a domain that has not finished creating",
-            domain: DomainChoice::StillCreating,
+            label: "a domain that is not available",
+            domain: DomainChoice::NotAvailable,
             body: json!({
                 "name": "AnyType",
                 "owningProjectIdentifier": project.clone(),
@@ -566,7 +567,7 @@ async fn create_asset_type_enforces_its_documented_prerequisites() {
             // A well-formed `DomainId` (^dzd[-_][a-zA-Z0-9_-]{1,36}$) that was never
             // created, so the refusal comes from the handler and not the router.
             DomainChoice::Unknown => "dzd_nosuchdomain".to_string(),
-            DomainChoice::StillCreating => creating.clone(),
+            DomainChoice::NotAvailable => unavailable.clone(),
         };
         let answer = dz.create_asset_type(&target, case.body).await;
         assert_eq!(

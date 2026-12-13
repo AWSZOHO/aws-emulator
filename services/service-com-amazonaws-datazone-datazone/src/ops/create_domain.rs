@@ -5,12 +5,20 @@
 //! Mints a domain and PERSISTS it in [`crate::state`], keyed by the `dzd_…` id it
 //! returns, so `GetDomain`/`ListDomains` answer from the stored record.
 //!
-//! The domain is returned `CREATING` — the status the real service reports for a
-//! domain it has just accepted — and settles to `AVAILABLE` once the clock passes the
-//! instant recorded in `status_due_ms` (see `crate::state::settle_clock`).
+//! The domain this call answers with is `AVAILABLE`: the service reports the domain it
+//! accepted as ready in the create's own answer, so a caller that goes straight on to use it
+//! is not told to wait and a caller that polls for readiness sees it on the first read. The
+//! one domain lifecycle step this emulator leaves in flight is the DELETE's
+//! (`crate::ops::delete_domain`).
 //!
 //! `clientToken` is the operation's `@idempotencyToken`: a repeat carrying a token
 //! already seen returns the domain that token created rather than a second domain.
+//!
+//! Every domain HAS a single sign-on configuration, so the one this create names is stored
+//! member by member and what the request left out is filled with what that member then
+//! means: a request describing no configuration at all describes the one a domain with no
+//! identity centre wired into it has (`crate::state::StoredSingleSignOn::requested`), which
+//! is what this response and every later read of the domain report.
 //!
 //! Two things are settled about the request BEFORE anything is read or written, in the
 //! order the service settles them (see `crate::state::domain_admission`):
@@ -184,11 +192,7 @@ fn domain_output(domain: &crate::state::Domain) -> CreateDomainOutput {
         root_domain_unit_id: Some(domain.root_domain_unit_id.clone()),
         name: Some(domain.name.clone()),
         description: domain.description.clone(),
-        single_sign_on: domain.single_sign_on.as_ref().map(|sso| SingleSignOn {
-            r#type: sso.sso_type.clone(),
-            user_assignment: sso.user_assignment.clone(),
-            idc_instance_arn: sso.idc_instance_arn.clone(),
-        }),
+        single_sign_on: Some(crate::state::single_sign_on_output(&domain.single_sign_on)),
         domain_execution_role: Some(domain.domain_execution_role.clone()),
         arn: Some(domain.arn.clone()),
         kms_key_identifier: domain.kms_key_identifier.clone(),
@@ -240,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             caller_region, caller_user_id, caller_user_profile, first_unassumable_role, now_ms,
             required_member_message, root_domain_unit, unable_to_assume_role_message, Domain,
             StoredSingleSignOn, DEFAULT_DOMAIN_VERSION, DOMAIN_EXECUTION_ROLE_MEMBER,
-            DOMAIN_STATUS_CREATING, LIFECYCLE_SETTLE_MS,
+            DOMAIN_STATUS_AVAILABLE,
         };
 
         // The member this SERVICE requires though the model leaves it optional: a domain is
@@ -336,25 +340,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             managed_account_id: ::engine::emulator_account_id().to_string(),
             name: input.name,
             description: input.description,
-            single_sign_on: input.single_sign_on.map(|sso| StoredSingleSignOn {
-                sso_type: sso.r#type,
-                user_assignment: sso.user_assignment,
-                idc_instance_arn: sso.idc_instance_arn,
-            }),
+            // A domain always HAS a single sign-on configuration, so the one this create
+            // named is stored member by member and what it left out is filled with what
+            // that member then means — a request naming no configuration at all describes
+            // the one a domain with no identity centre has.
+            single_sign_on: input.single_sign_on.map_or_else(
+                || StoredSingleSignOn::requested(None, None, None),
+                |sso| {
+                    StoredSingleSignOn::requested(
+                        sso.r#type,
+                        sso.user_assignment,
+                        sso.idc_instance_arn,
+                    )
+                },
+            ),
             // The role the request named, resolved above: the member is REQUIRED on
             // `GetDomainOutput` (smithy_query operation="GetDomain") because a stored
             // domain always has one, and this service requires the request to name it.
             domain_execution_role,
             service_role: input.service_role,
             kms_key_identifier: input.kms_key_identifier,
-            status: DOMAIN_STATUS_CREATING.to_string(),
+            status: DOMAIN_STATUS_AVAILABLE.to_string(),
             domain_version: input
                 .domain_version
                 .unwrap_or_else(|| DEFAULT_DOMAIN_VERSION.to_string()),
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             created_at_ms: now,
             last_updated_at_ms: now,
-            status_due_ms: Some(now + LIFECYCLE_SETTLE_MS),
+            // The domain is usable the moment this call answers, so there is no later
+            // instant at which the status it reports stops being true.
+            status_due_ms: None,
             projects: std::collections::BTreeMap::new(),
             // A domain is born holding the metadata form types the SERVICE defines: the
             // `amazon.datazone.` namespace is service-owned, so those types are registered
