@@ -1011,4 +1011,302 @@ mod tests {
             "expected the refused updates to have changed nothing, got {body}"
         );
     }
+
+    /// `DELETE /memberships/{membershipIdentifier}/analysistemplates/{analysisTemplateIdentifier}`.
+    async fn delete_analysis_template(
+        emulator: &Emulator,
+        membership_id: &str,
+        template_id: &str,
+    ) -> (u16, Value) {
+        emulator
+            .cleanrooms(
+                "DELETE",
+                &format!("/memberships/{membership_id}/analysistemplates/{template_id}"),
+                None,
+            )
+            .await
+    }
+
+    /// A `SyntheticDataParameters` the model admits: `MLSyntheticDataParameters$epsilon`
+    /// (range 0.0001..10), `maxMembershipInferenceAttackScore` (range 0.5..1) and the
+    /// smallest `ColumnClassificationDetails$columnMapping` the model allows (len 5..1000),
+    /// carrying both `SyntheticDataColumnType` values.
+    fn synthetic_data_parameters() -> Value {
+        let columns: Vec<Value> = ["age", "income", "region", "clicks", "converted"]
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                json!({
+                    "columnName": name,
+                    "columnType": if index < 2 { "NUMERICAL" } else { "CATEGORICAL" },
+                    "isPredictiveValue": index == 4,
+                })
+            })
+            .collect();
+        json!({
+            "mlSyntheticDataParameters": {
+                "epsilon": 1.5,
+                "maxMembershipInferenceAttackScore": 0.75,
+                "columnClassification": { "columnMapping": columns },
+            }
+        })
+    }
+
+    /// Every template id the collaboration listing reports, in the order it pages them.
+    async fn listed_collaboration_template_ids(
+        emulator: &Emulator,
+        case: &str,
+        collaboration_id: &str,
+    ) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let query = match token.as_deref() {
+                // One row per page, so a deletion is walked through the tokens too.
+                Some(token) => format!("maxResults=1&nextToken={token}"),
+                None => "maxResults=1".to_string(),
+            };
+            let (status, body) =
+                list_collaboration_analysis_templates(emulator, collaboration_id, &query).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected ListCollaborationAnalysisTemplates 200, got {status} with {body}"
+            );
+            let page = body["collaborationAnalysisTemplateSummaries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for summary in &page {
+                ids.push(summary["id"].as_str().unwrap_or_default().to_string());
+            }
+            token = body["nextToken"].as_str().map(str::to_string);
+            if token.is_none() {
+                return ids;
+            }
+        }
+    }
+
+    /// RULE: the collaboration listing reports exactly the templates the collaboration
+    /// holds when the call is made — a template deleted through the membership that
+    /// created it leaves the listing while every other row keeps its creation order — and
+    /// each summary's `isSyntheticData` follows whether the template it projects carries
+    /// `syntheticDataParameters`.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH of the collaboration's
+    /// templates is deleted (first, middle or last in creation order) and which position
+    /// the synthetic-data template holds, so the summary flag differs within every page.
+    #[tokio::test]
+    async fn the_collaboration_listing_reports_what_the_collaboration_still_holds() {
+        // (row label, index of the template this row deletes, index of the template
+        // created with synthetic-data parameters).
+        let rows: [(&str, usize, usize); 4] = [
+            ("the first of three", 0, 0),
+            ("the middle of three", 1, 2),
+            ("the last of three", 2, 1),
+            ("none of the three", 3, 0),
+        ];
+
+        for (case, deleted_index, synthetic_index) in rows {
+            let emulator = Emulator::new();
+            let (collaboration_id, membership_id) =
+                collaboration_and_membership(&emulator, "cat-held-collab").await;
+
+            let mut created: Vec<Value> = Vec::new();
+            for index in 0..3usize {
+                let mut body = json!({
+                    "name": format!("held_{index}"),
+                    "format": "SQL",
+                    "source": { "text": format!("SELECT id FROM source_{index}") },
+                });
+                if index == synthetic_index {
+                    body["syntheticDataParameters"] = synthetic_data_parameters();
+                }
+                created.push(create_template(&emulator, &membership_id, body).await);
+            }
+
+            // Before any deletion the listing is the collaboration's templates in creation
+            // order, each flagged by what it carries.
+            let before = listed_collaboration_template_ids(&emulator, case, &collaboration_id).await;
+            let all_ids: Vec<String> = created
+                .iter()
+                .map(|template| template["id"].as_str().unwrap_or_default().to_string())
+                .collect();
+            assert_eq!(
+                before, all_ids,
+                "case {case:?}: expected every created template in creation order, got {before:?}"
+            );
+
+            if let Some(target) = created.get(deleted_index) {
+                let target_id = target["id"].as_str().unwrap_or_default().to_string();
+                let target_arn = target["arn"].as_str().unwrap_or_default().to_string();
+                let (status, deleted) =
+                    delete_analysis_template(&emulator, &membership_id, &target_id).await;
+                assert_eq!(
+                    status, 204,
+                    "case {case:?}: expected DeleteAnalysisTemplate 204, got {status} with {deleted}"
+                );
+
+                // The deleted template is reachable through neither collaboration-scoped
+                // read.
+                let (status, refused) =
+                    get_collaboration_analysis_template(&emulator, &collaboration_id, &target_arn)
+                        .await;
+                assert_eq!(
+                    status, 404,
+                    "case {case:?}: expected the deleted template to be gone, got {status} with {refused}"
+                );
+                assert_eq!(
+                    error_code(&refused),
+                    "ResourceNotFoundException",
+                    "case {case:?}: expected ResourceNotFoundException, got {refused}"
+                );
+            }
+
+            let expected_ids: Vec<String> = all_ids
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != deleted_index)
+                .map(|(_, id)| id.clone())
+                .collect();
+            let after = listed_collaboration_template_ids(&emulator, case, &collaboration_id).await;
+            assert_eq!(
+                after, expected_ids,
+                "case {case:?}: expected the surviving templates in creation order {expected_ids:?}, got {after:?}"
+            );
+
+            // Each surviving summary still projects its stored template, synthetic-data
+            // flag included.
+            let (status, body) =
+                list_collaboration_analysis_templates(&emulator, &collaboration_id, "").await;
+            assert_eq!(status, 200, "case {case:?}: the whole listing answered {body}");
+            let summaries = body["collaborationAnalysisTemplateSummaries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for summary in &summaries {
+                let id = summary["id"].as_str().unwrap_or_default();
+                let index = all_ids
+                    .iter()
+                    .position(|created_id| created_id == id)
+                    .unwrap_or_else(|| panic!("case {case:?}: unlisted id {id} in {body}"));
+                assert_eq!(
+                    summary["isSyntheticData"].as_bool(),
+                    Some(index == synthetic_index),
+                    "case {case:?}: isSyntheticData of {id} follows its syntheticDataParameters, got {summary}"
+                );
+                assert_eq!(
+                    summary["name"].as_str(),
+                    created[index]["name"].as_str(),
+                    "case {case:?}: expected the summary of {id} to project the stored template {}, got {summary}",
+                    created[index]
+                );
+            }
+        }
+    }
+
+    /// RULE: a `nextToken` no call of this listing handed out resumes nothing — HTTP 400
+    /// `ValidationException` naming the member it is about — and a request refused this
+    /// way reports nothing about the collaboration and changes nothing, so the listing
+    /// afterwards is what it was before.
+    ///
+    /// The rows span the ways a token can name no row of this listing: one that is not a
+    /// token this service encodes at all, one naming an id nothing minted, and one handed
+    /// out by the listing of ANOTHER collaboration.
+    #[tokio::test]
+    async fn a_next_token_this_listing_never_handed_out_is_refused() {
+        let emulator = Emulator::new();
+        let (collaboration_id, membership_id) =
+            collaboration_and_membership(&emulator, "cat-token-collab").await;
+        let (other_collaboration, other_membership) =
+            collaboration_and_membership(&emulator, "cat-token-collab-other").await;
+
+        for index in 0..2usize {
+            create_template(
+                &emulator,
+                &membership_id,
+                json!({
+                    "name": format!("paged_{index}"),
+                    "format": "SQL",
+                    "source": { "text": format!("SELECT id FROM source_{index}") },
+                }),
+            )
+            .await;
+        }
+        let elsewhere = create_template(
+            &emulator,
+            &other_membership,
+            json!({
+                "name": "elsewhere",
+                "format": "SQL",
+                "source": { "text": "SELECT id FROM other_source" },
+            }),
+        )
+        .await;
+
+        let held = listed_collaboration_template_ids(&emulator, "before", &collaboration_id).await;
+
+        // (row label, the `nextToken` the request carries).
+        let rows: Vec<(&str, String)> = vec![
+            ("not a token this service encodes", "nottoken".to_string()),
+            (
+                "a token naming an id nothing minted",
+                crate::state::encode_page_token("00000000-0000-4000-8000-000000000000"),
+            ),
+            (
+                "a token naming a template of another collaboration",
+                crate::state::encode_page_token(elsewhere["id"].as_str().unwrap_or_default()),
+            ),
+        ];
+
+        for (case, token) in &rows {
+            let (status, refused) = list_collaboration_analysis_templates(
+                &emulator,
+                &collaboration_id,
+                &format!("nextToken={token}"),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {refused}"
+            );
+            assert_eq!(
+                refused["fieldList"][0]["name"].as_str(),
+                Some("nextToken"),
+                "case {case:?}: the refusal must name the member it is about, got {refused}"
+            );
+            assert!(
+                error_message(&refused).contains("nextToken"),
+                "case {case:?}: expected the message to name nextToken, got {:?}",
+                error_message(&refused)
+            );
+        }
+
+        // The other collaboration's token resumes ITS listing, so the refusals above are
+        // about the row the token names and not about the token's form.
+        let (status, body) = list_collaboration_analysis_templates(
+            &emulator,
+            &other_collaboration,
+            &format!(
+                "nextToken={}",
+                crate::state::encode_page_token(elsewhere["id"].as_str().unwrap_or_default())
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "the other collaboration's own token must resume its listing, got {status} with {body}"
+        );
+
+        // Every refusal left the listing as it was.
+        let after = listed_collaboration_template_ids(&emulator, "after", &collaboration_id).await;
+        assert_eq!(
+            after, held,
+            "expected the refused requests to have changed nothing, got {after:?}"
+        );
+    }
 }
