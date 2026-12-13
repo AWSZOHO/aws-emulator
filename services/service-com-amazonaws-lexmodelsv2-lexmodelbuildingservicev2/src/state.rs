@@ -2232,6 +2232,21 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .filter(|slot| slot.is_in_intent(bot_id, bot_version, locale_id, intent_id))
     }
 
+    /// The stored slot the id names, mutably, but only when it is held by the intent the
+    /// request scopes it to — what an update replaces.
+    pub fn slot_mut(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        intent_id: &str,
+        slot_id: &str,
+    ) -> Option<&mut Slot> {
+        self.slots
+            .get_mut(&versioned_key(bot_version, slot_id))
+            .filter(|slot| slot.is_in_intent(bot_id, bot_version, locale_id, intent_id))
+    }
+
     /// Drop the one slot the id names, and answer the record that went — `None` when the
     /// intent the delete scopes it to holds no such slot, which is what a delete reports as
     /// a resource that is not there.

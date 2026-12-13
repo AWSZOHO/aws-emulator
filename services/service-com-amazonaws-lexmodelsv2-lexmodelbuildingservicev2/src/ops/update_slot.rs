@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSlot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSlot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSlot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! `UpdateSlot` replaces the settings of one stored slot: the slot is found under the
+//! intent of the locale of the bot version the request path names, every reference the
+//! new settings carry is resolved against that locale, and the stored record is then
+//! replaced member for member — the slot's identity (its id, where it lives and when it
+//! was created) is not the request's to change.
 //!
 //! ## Shape of an operation
 //!
@@ -203,18 +200,180 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSlot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSlotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSlot"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateSlotErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // A slot is updated where it is defined, so the request path is resolved outside
+        // in: the intent of the locale of the bot version is the parent the slot hangs
+        // off, and a parent that does not resolve leaves nothing to update.
+        if store
+            .intent(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.intent_id,
+            )
+            .is_none()
+        {
+            return Err(parent_missing());
+        }
+
+        // The slot itself is the resource this call names: an id that names no slot of
+        // that intent — one never minted, or one a delete has already taken away — is the
+        // service's statement that the resource is absent, reported on this operation's
+        // precondition channel because it models no not-found error.
+        if store
+            .slot(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.intent_id,
+                &input.slot_id,
+            )
+            .is_none()
+        {
+            return Err(slot_missing());
+        }
+
+        // "The slot type determines the values that can be entered into the slot": the new
+        // reference is resolved against the very locale the slot lives in, exactly as the
+        // create resolves it, so an update cannot leave the slot pointing at a slot type
+        // that resolves to nothing.
+        if let Some(slot_type_id) = input.slot_type_id.as_deref() {
+            if !store.slot_type_resolves(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                slot_type_id,
+            ) {
+                return Err(parent_missing());
+            }
+        }
+
+        // "Multiple value slots are only available in the en-US locale. If you set this
+        // value to true in any other locale, Amazon Lex throws a ValidationException."
+        if input
+            .multiple_values_setting
+            .as_ref()
+            .is_some_and(|setting| setting.allow_multiple_values)
+            && input.locale_id != crate::state::MULTIPLE_VALUES_LOCALE_ID
+        {
+            return Err(UpdateSlotErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(format!(
+                        "multipleValuesSetting.allowMultipleValues is only available in the {} locale",
+                        crate::state::MULTIPLE_VALUES_LOCALE_ID
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The new name has to stay unique in the intent that contains the slot, so a
+        // rename onto the name of ANOTHER slot of the same intent is refused and the
+        // stored slot is left as it was. The slot's own name is not a clash.
+        let name_clash = store
+            .slots_in_intent(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.intent_id,
+            )
+            .any(|slot| slot.slot_name == input.slot_name && slot.slot_id != input.slot_id);
+        if name_clash {
+            return Err(UpdateSlotErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::name_already_exists(
+                        crate::state::SLOT_RESOURCE_LABEL,
+                        &input.slot_name,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // Amazon Lex materializes the prompt's server-side defaults onto the prompt
+        // specification it STORES, so this write leaves behind the record a create would,
+        // and every later read of the slot reports them too.
+        let mut value_elicitation_setting = input.value_elicitation_setting;
+        crate::state::normalize_slot_value_elicitation_setting(&mut value_elicitation_setting);
+        let mut sub_slot_setting = input.sub_slot_setting;
+        if let Some(setting) = sub_slot_setting.as_mut() {
+            crate::state::normalize_sub_slot_setting(setting);
+        }
+
+        let Some(slot) = store.slot_mut(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &input.intent_id,
+            &input.slot_id,
+        ) else {
+            return Err(slot_missing());
+        };
+
+        // Every member of the request is the NEW value of that member, so the stored
+        // record is replaced rather than patched: what the request left out the updated
+        // slot no longer carries. The identity of the slot — its id, the intent it lives
+        // in and when it was created — is not the request's to change.
+        slot.slot_name = input.slot_name;
+        slot.description = input.description;
+        slot.slot_type_id = input.slot_type_id;
+        slot.value_elicitation_setting = value_elicitation_setting;
+        slot.obfuscation_setting = input.obfuscation_setting;
+        slot.multiple_values_setting = input.multiple_values_setting;
+        slot.sub_slot_setting = sub_slot_setting;
+        slot.last_updated_date_time = ::std::time::SystemTime::now();
+
+        // The response is read back off the record that was just stored, so what this
+        // call reports is what a later read reports.
+        Ok(UpdateSlotOutput {
+            slot_id: Some(slot.slot_id.clone()),
+            slot_name: Some(slot.slot_name.clone()),
+            description: slot.description.clone(),
+            slot_type_id: slot.slot_type_id.clone(),
+            value_elicitation_setting: Some(slot.value_elicitation_setting.clone()),
+            obfuscation_setting: slot.obfuscation_setting.clone(),
+            bot_id: Some(slot.bot_id.clone()),
+            bot_version: Some(slot.bot_version.clone()),
+            locale_id: Some(slot.locale_id.clone()),
+            intent_id: Some(slot.intent_id.clone()),
+            creation_date_time: Some(crate::state::to_date_time(slot.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                slot.last_updated_date_time,
+            )),
+            multiple_values_setting: slot.multiple_values_setting.clone(),
+            sub_slot_setting: slot.sub_slot_setting.clone(),
+        })
     }
+}
+
+/// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): a
+/// resource this write has to resolve is not one this control plane holds, and this
+/// operation models no not-found error to report it with — the same channel, and the same
+/// sentence, `UpdateIntent` and `CreateSlot` report an unresolvable reference through.
+fn parent_missing() -> UpdateSlotError {
+    UpdateSlotErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): the
+/// slot the request names is not one this control plane holds. The sentence is the one
+/// this service states for a resource it does not hold, the same text `DescribeSlot`
+/// answers through its own `ResourceNotFoundException`; which modelled error carries it is
+/// the operation's, and this one models only the precondition failure.
+fn slot_missing() -> UpdateSlotError {
+    UpdateSlotErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
 }
