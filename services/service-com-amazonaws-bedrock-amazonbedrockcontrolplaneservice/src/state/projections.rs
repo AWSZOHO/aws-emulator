@@ -212,25 +212,80 @@ pub fn guardrail_id_of(identifier: &str) -> &str {
     }
 }
 
+/// The router ID inside a prompt router ARN: the resource half of a
+/// `.../prompt-router/<id>` or `.../default-prompt-router/<id>` ARN, or the whole value when
+/// it is neither.
+///
+/// Built like [`guardrail_id_of`], and for the same reason: the id is what a message about
+/// the router names it by ([`duplicate_prompt_router_message`]), and a resource's ARN carries
+/// it after the last `/`.
+#[must_use]
+pub fn prompt_router_id_of(prompt_router_arn: &str) -> &str {
+    match prompt_router_arn.rsplit_once('/') {
+        Some((_, id)) => id,
+        None => prompt_router_arn,
+    }
+}
+
 /// The ARN of a guardrail in `region`:
 /// `arn:aws:bedrock:<region>:<account>:guardrail/<id>`.
 pub fn guardrail_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn("bedrock", region, &format!("guardrail/{id}"))
 }
 
-/// The ARN of a prompt router in `region`:
-/// `arn:aws:bedrock:<region>:<account>:default-prompt-router/<id>`.
+/// The ARN of a prompt router a CALLER created in `region`:
+/// `arn:aws:bedrock:<region>:<account>:prompt-router/<id>`.
 ///
-/// `default-prompt-router` is the resource type `PromptRouterArn` admits — its pattern
-/// is `^arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:default-prompt-router/[a-zA-Z0-9-:.]+$`
-/// (`smithy_query(query="shape",shape="PromptRouterArn")`) — so every router this
-/// emulator mints is addressable through the members that carry that shape, whatever
-/// `PromptRouterType` the router itself reports. `TaggableResourcesArn` spells the same
-/// resource `prompt-router/[a-z0-9]{12}`; `PromptRouterArn` is the shape every
-/// prompt-router operation carries, so it decides the form, and a minted id is 12
-/// base-36 digits so it satisfies the other spelling's id form too.
+/// `prompt-router` is the resource type this model declares for a router that is a resource
+/// of the account — `TaggableResourcesArn` spells it
+/// `…:prompt-router/[a-z0-9]{12}` and nothing else
+/// (`smithy_query(query="operation",operation="TagResource")`) — and a router
+/// `CreatePromptRouter` mints IS one: the operation takes `tags`, so the ARN it is published
+/// under has to be the one a tagging call may carry for it. A minted id is 12 base-36 digits,
+/// so it satisfies that spelling's id form.
+///
+/// `default-prompt-router` ([`default_prompt_router_arn`]) is the other resource type the
+/// model spells for this family, and it names the routers Amazon Bedrock publishes ITSELF:
+/// `PromptRouterType` is `[custom, default]`, `ListPromptRouters$type` defaults to `default`,
+/// and `PromptRouterArn`'s pattern spells that type's ids
+/// (`…:default-prompt-router/[a-zA-Z0-9-:.]+`, the `<provider>.<family>:<n>` form no caller
+/// can mint). So the resource type tells a router a caller created from a service default,
+/// which is what a client parsing the ARN classifies it by.
 pub fn prompt_router_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn("bedrock", region, &format!("default-prompt-router/{id}"))
+    ::engine::emulator_arn(
+        "bedrock",
+        region,
+        &format!("{PROMPT_ROUTER_RESOURCE_TYPE}/{id}"),
+    )
+}
+
+/// The ARN of a prompt router AMAZON BEDROCK PUBLISHES in `region`:
+/// `arn:aws:bedrock:<region>:<account>:default-prompt-router/<id>`, the spelling
+/// `PromptRouterArn`'s pattern states
+/// (`^arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:default-prompt-router/[a-zA-Z0-9-:.]+$`,
+/// `smithy_query(query="shape",shape="PromptRouterArn")`).
+///
+/// Beside [`prompt_router_arn`], which is the one a created router carries; see there for why
+/// the two differ.
+pub fn default_prompt_router_arn(region: &str, id: &str) -> String {
+    ::engine::emulator_arn(
+        "bedrock",
+        region,
+        &format!("{DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE}/{id}"),
+    )
+}
+
+/// Whether `value` is an ARN naming a prompt router of this service, under either resource
+/// type the model spells for the family: the one a created router carries
+/// ([`prompt_router_arn`]) and the one a published router carries
+/// ([`default_prompt_router_arn`]).
+///
+/// Stated once because every member that ADDRESSES a router admits both spellings, so two
+/// readings of "does this name a router" could drift.
+#[must_use]
+pub fn names_prompt_router_arn(value: &str) -> bool {
+    names_arn_of(value, PROMPT_ROUTER_RESOURCE_TYPE)
+        || names_arn_of(value, DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE)
 }
 
 /// One stored prompt router as the `PromptRouterSummary` a listing carries.
@@ -750,6 +805,25 @@ pub fn base_model_id_of(model_identifier: &str) -> &str {
     }
 }
 
+/// The UNVERSIONED model id inside a `BedrockModelId`: the id up to the first `:`-separated
+/// qualifier, which is the published model every one of its qualified spellings names a
+/// variant of.
+///
+/// `BedrockModelId` admits the id followed by up to two `:`-separated qualifiers
+/// (`^…([:][a-z0-9-]{1,63}){0,2}…$`,
+/// `smithy_query(query="operation",operation="GetFoundationModelAvailability")`), and those
+/// qualifiers name a version or a context width of the SAME published model
+/// ([`FoundationModelCatalog::qualified_model`]). So a report about the MODEL rather than
+/// about one of its variants names it by this id, and every spelling of one model is reported
+/// under one identifier.
+#[must_use]
+pub fn unversioned_model_id(model_id: &str) -> &str {
+    match model_id.split_once(':') {
+        Some((unversioned, _)) => unversioned,
+        None => model_id,
+    }
+}
+
 /// Whether `model` is offered with Provisioned Throughput, which is what decides whether
 /// a Provisioned Throughput can be created over it.
 ///
@@ -849,8 +923,9 @@ pub const APPLICATION_INFERENCE_PROFILE_RESOURCE_TYPE: &str = "application-infer
 pub const PROVISIONED_MODEL_RESOURCE_TYPE: &str = "provisioned-model";
 
 /// The ARN resource types a prompt router carries: the one `PromptRouterArn` spells, which
-/// is the one every router this service mints is addressed by ([`prompt_router_arn`]), and
-/// the one `TaggableResourcesArn` spells the same resource with.
+/// is the one the routers Amazon Bedrock PUBLISHES are addressed by
+/// ([`default_prompt_router_arn`]), and the one `TaggableResourcesArn` spells for a router
+/// that is a resource of the account ([`prompt_router_arn`]).
 pub const DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE: &str = "default-prompt-router";
 
 /// See [`DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE`].

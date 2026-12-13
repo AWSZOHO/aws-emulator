@@ -108,3 +108,59 @@ Model citations: Smithy services/service-com-amazonaws-bedrock-amazonbedrockcont
 5. Cause 6: GET /foundation-model-availability/amazon.titan-embed-text-v2 and check that $.modelId echoes the requested id (fixture bedrock-foundation-model-availability-and-agreement-offers, step task#1).
 6. Cause 7: GET /list-foundation-model-agreement-offers/{modelId} for a model with an agreement and check offers[0].termDetails is populated (same fixture, step task#3).
 7. Cause 8: GET /foundation-models/amazon.titan-embed-text-v2:0 and check modelDetails.modelName (fixture bedrock-foundation-model-reads-and-application-profile-source, steps task#4/task#5).
+
+## Resolution
+
+Causes 1-3 were already served when this was worked: every instant a record of this service holds
+is projected at millisecond resolution (`state::date_time`), and the automated-reasoning create, read
+and listing all report through it, so the six timestamp keys replay as fixed with nothing changed for
+them.
+
+Cause 5 — a prompt router a CALLER created is now published under the ARN form this model declares
+for a prompt router that is a resource of the ACCOUNT, `prompt-router/<12 base-36 digits>`
+(`TaggableResourcesArn`), while `default-prompt-router/<provider>.<family>:<n>` keeps naming the
+routers Amazon Bedrock publishes itself (`PromptRouterArn`). The resource type is therefore what tells
+a customer-created router from a service default. The two members that ADDRESS a router carry
+`PromptRouterArn`'s narrower pattern, so their input shapes are written out with the expression
+widened to the two resource types the same model spells for the family
+(`src/ops/types/prompt_router_addressing.rs`): the ARN the create hands back is the handle the read,
+the delete and a tagging call all take. Once that step matched, the fixture reached its duplicate-name
+step, so the conflict it makes is served as well: the modelled `ConflictException` carrying
+`A router named <name> already exists: <id>.`, the name from the request and the id from the stored
+router.
+
+Cause 6 — the availability read reports the standing of the PUBLISHED model, so it names that model
+by its unversioned id (`state::unversioned_model_id`): every `:`-qualified spelling of one model is
+answered under one identifier. The offers listing and the agreement calls keep naming the id the
+request carried; the replay reports no divergence on those members.
+
+Cause 7 — an offer states the terms it is made on: a priced row for every dimension the model's usage
+is metered on (decided by what the model produces), the licence document the acceptance binds the
+account to, and the refund policy of those charges
+(`src/state/foundation_models/agreement_terms.rs`). The same operation's refusal of a model the
+catalogue offers under NO agreement states that rather than reporting the identifier unreadable, on
+the whole agreement surface.
+
+Cause 8 — the catalogue row carries the display name AWS publishes for the model rather than one
+rendered from its id. That brand is longer than `BrandedName`'s twenty characters, which the recorded
+catalogue itself exceeds; the constraint is inert on a response member, so the row keeps the published
+brand and `tests/all/foundation_models.rs` bounds `modelName` below only.
+
+Residue, deliberately left:
+
+* Cause 4 (`ListInferenceProfiles`): the first ten summaries match position for position and the
+  order rule holds, but the positions past them do not. Nothing in this service's model states which
+  profiles exist, what each was published at, or in what order they are reported, and the replay
+  withholds the recorded list — it reports the diverging positions and no values — so there is
+  neither a rule to implement nor data to seed. Every per-profile value the listing reports is read
+  off the published model rows, whose branded `modelName` and `modelLifecycle.startOfLifeTime` are
+  the subject of the open issues
+  `20261212T071651Z-bedrock-listfoundationmodels-serves-an-emulator-authored-foundation-model.md` and
+  `20261208T011136Z-bedrock-listfoundationmodels-catalog-body-diverges-from-aws-in.md`, which name
+  them per model.
+* `$.offers[*].termDetails.legalTerm.url`: the offer names the Standard Contract for AWS Marketplace,
+  the published agreement an offer made without a custom licence is governed by. The recorded value is
+  AWS's own per-product licence document path, which the replay withholds and which no rule derives,
+  so naming a shaped path to a document that does not exist would send a caller to another product's
+  agreement instead.
+

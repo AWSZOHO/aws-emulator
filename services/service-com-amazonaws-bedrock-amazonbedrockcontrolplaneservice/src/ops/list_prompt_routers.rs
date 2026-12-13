@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // listing with neither a gap nor a repeat even when a router has been deleted
         // between two pages.
         if let Some(token) = input.next_token.as_deref() {
-            if !token.contains(":default-prompt-router/") {
+            if !crate::state::names_prompt_router_arn(token) {
                 return Err(ListPromptRoutersErrorModeled::ValidationException(
                     ValidationException {
                         message: Some(

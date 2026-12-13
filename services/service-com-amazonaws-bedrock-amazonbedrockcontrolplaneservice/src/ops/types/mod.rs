@@ -27,6 +27,10 @@ pub mod date_time_wire;
 // declaration both stay out of the rendered files; see the module's own note.
 pub mod catalog_reporting;
 
+// What the members that ADDRESS a prompt router admit: the two resource types this model
+// spells for the family. Hand-written, for the reason its own note states.
+pub mod prompt_router_addressing;
+
 pub mod archive_project_types;
 pub mod batch_delete_advanced_prompt_optimization_job_types;
 pub mod batch_delete_evaluation_job_types;
@@ -164,6 +168,8 @@ pub mod update_provisioned_model_throughput_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use catalog_reporting::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use prompt_router_addressing::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use archive_project_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -27,6 +27,11 @@
 //! 7. **A router Amazon Bedrock publishes is not the account's to delete**, so deleting one
 //!    is refused and that router stays readable and listed, while an ARN resolving to no
 //!    router at all is not found.
+//! 8. **A router a caller created is published under the account-resource ARN spelling**:
+//!    `prompt-router/<id>`, the resource type `TaggableResourcesArn` declares for a prompt
+//!    router of the account, and not the `default-prompt-router/<id>` the routers Amazon
+//!    Bedrock publishes carry — and that ARN is the handle the read, the delete and a
+//!    tagging call all take.
 //!
 //! Every expectation is derived from the model, cited per row
 //! (`smithy_query(query="operation",operation="CreatePromptRouter,GetPromptRouter")` /
@@ -58,9 +63,18 @@ const STEP: f64 = 5.0;
 /// The refusal a non-multiple gets, built from that rule.
 const NOT_A_MULTIPLE: &str = "Response quality difference must be a value multiple of 5";
 
-/// The ARN prefix every router minted for [`REGION`] carries
-/// (`PromptRouterArn`'s pattern: `…:bedrock:<region>:<account>:default-prompt-router/…`).
+/// The ARN prefix every router MINTED for `region` carries: the resource type
+/// `TaggableResourcesArn` spells for a prompt router of the account
+/// (`…:bedrock:<region>:<account>:prompt-router/…`,
+/// `smithy_query(query="operation",operation="TagResource")`).
 fn arn_prefix(region: &str) -> String {
+    format!("arn:aws:bedrock:{region}:{ACCOUNT}:prompt-router/")
+}
+
+/// The ARN prefix a router Amazon Bedrock PUBLISHES carries: the resource type
+/// `PromptRouterArn` spells (`…:bedrock:<region>:<account>:default-prompt-router/…`,
+/// `smithy_query(query="shape",shape="PromptRouterArn")`).
+fn published_arn_prefix(region: &str) -> String {
     format!("arn:aws:bedrock:{region}:{ACCOUNT}:default-prompt-router/")
 }
 
@@ -476,17 +490,21 @@ async fn a_name_is_unique_per_region() {
         );
         assert_eq!(
             again.error.as_deref(),
-            Some("ValidationException"),
-            "case {name:?}: expected ValidationException, got {:?}",
+            Some("ConflictException"),
+            "case {name:?}: a name held by a router that exists is the modelled conflict, got \
+             {:?}",
             again.error
         );
-        // The refusal names the name the request asked for, and nothing else about the
-        // request: Amazon Bedrock reports that the resource was not created because that
-        // name is taken.
-        let expected = format!(
-            "Failed to create the resource because the prompt router with name {name} \
-             already exists."
-        );
+        // The refusal names the name the request asked for and the ID of the router already
+        // holding it — the handle a caller acts on that router through — and nothing else
+        // about the request.
+        let held_by = first
+            .text("promptRouterArn")
+            .rsplit_once('/')
+            .expect("a minted router ARN carries its id")
+            .1
+            .to_string();
+        let expected = format!("A router named {name} already exists: {held_by}.");
         assert_eq!(
             again.body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),
@@ -675,7 +693,7 @@ async fn the_listing_reports_the_routers_of_the_region_and_type_asked_for() {
     let published_ids = ["amazon.nova:1", "anthropic.claude:1", "meta.llama:1"];
     let published: Vec<String> = published_ids
         .iter()
-        .map(|id| format!("{}{id}", arn_prefix(REGION)))
+        .map(|id| format!("{}{id}", published_arn_prefix(REGION)))
         .collect();
 
     // (case, region, query, the ARNs the listing must report)
@@ -700,7 +718,7 @@ async fn the_listing_reports_the_routers_of_the_region_and_type_asked_for() {
             "type=default",
             published_ids
                 .iter()
-                .map(|id| format!("{}{id}", arn_prefix(other_region)))
+                .map(|id| format!("{}{id}", published_arn_prefix(other_region)))
                 .collect(),
         ),
     ];
@@ -1128,7 +1146,7 @@ async fn deleting_a_router_that_resolves_to_none_is_not_found() {
         ),
         (
             "a published router of another region",
-            format!("{}anthropic.claude:1", arn_prefix("eu-central-1")),
+            format!("{}anthropic.claude:1", published_arn_prefix("eu-central-1")),
         ),
         ("a router this account already deleted", arn.clone()),
     ];
@@ -1162,6 +1180,93 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             Some("ValidationException"),
             "case {token:?}: expected ValidationException, got {:?}",
             reply.error
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_created_router_is_published_under_the_account_resource_spelling() {
+    // This model spells a prompt router's ARN with two resource types: `PromptRouterArn`'s
+    // `default-prompt-router/<id>`, whose ids are the `<provider>.<family>:<n>` form only
+    // Amazon Bedrock publishes, and the `prompt-router/[a-z0-9]{12}` that
+    // `TaggableResourcesArn` declares for a prompt router of the ACCOUNT
+    // (`smithy_query(query="shape",shape="PromptRouterArn")`,
+    // `query="operation",operation="TagResource"`). A router a caller created is a resource
+    // of the account — `CreatePromptRouter` takes `tags` — so it is published under the
+    // second, and that ARN is the handle every operation addressing it takes.
+    let emu = emulator();
+    for (index, region) in [REGION, "us-east-1", "ap-southeast-2"].iter().enumerate() {
+        let case = format!("created in {region}");
+        let created = create_in_region(
+            &emu,
+            region,
+            create_body(&format!("spelling probe {index}"), 5.0),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the create must answer 200, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = created.text("promptRouterArn");
+        let id = arn.strip_prefix(&arn_prefix(region)).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a created router must be published under {:?}, got {arn:?}",
+                arn_prefix(region)
+            )
+        });
+        assert!(
+            id.len() == 12 && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),
+            "case {case:?}: the id must be the `[a-z0-9]{{12}}` a prompt router of the account \
+             carries, got {id:?}"
+        );
+        assert!(
+            !arn.contains(":default-prompt-router/"),
+            "case {case:?}: the resource type must tell a created router from a published one, \
+             got {arn:?}"
+        );
+
+        // Every router the `default` listing reports carries the OTHER resource type, so the
+        // two classes are never confused by a client that parses the ARN.
+        for published in listed_arns(&list_in_region(&emu, region, "type=default").await) {
+            assert!(
+                published.starts_with(&published_arn_prefix(region)),
+                "case {case:?}: a published router must carry {:?}, got {published:?}",
+                published_arn_prefix(region)
+            );
+        }
+
+        // The ARN the create handed back is the handle the read, a tagging call and the
+        // delete all take.
+        let read = get_in_region(&emu, region, &arn).await;
+        assert_eq!(
+            (read.status, read.get("type")),
+            (200, json!("custom")),
+            "case {case:?}: the created ARN must read back the caller's own router, got {} {:?}",
+            read.status,
+            read.body
+        );
+        let tagged = emu
+            .call_in_region(
+                region,
+                "POST",
+                "/tagResource",
+                Some(json!({
+                    "resourceARN": arn,
+                    "tags": [{ "key": "owner", "value": "spelling-probe" }],
+                })),
+            )
+            .await;
+        assert_eq!(
+            tagged.status, 200,
+            "case {case:?}: the minted ARN must be the taggable spelling, got {} {:?}",
+            tagged.status, tagged.body
+        );
+        let removed = delete_in_region(&emu, region, &arn).await;
+        assert_eq!(
+            removed.status, 200,
+            "case {case:?}: the minted ARN must be the delete's handle, got {} {:?}",
+            removed.status, removed.body
         );
     }
 }

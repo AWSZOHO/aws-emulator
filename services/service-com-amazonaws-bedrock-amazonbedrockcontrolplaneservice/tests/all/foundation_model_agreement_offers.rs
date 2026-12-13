@@ -113,8 +113,8 @@ pub(crate) fn message(case: &str, reply: &Reply) -> String {
 
 /// Assert `reply` is the refusal this service answers an id that names no agreement-bearing
 /// model with: 400 `ValidationException`, the error class in the `x-amzn-errortype` header,
-/// carrying the fixed invalid-identifier sentence and no offers.
-fn assert_invalid_identifier(case: &str, reply: &Reply) {
+/// carrying `expected` and no offers.
+fn assert_refused(case: &str, reply: &Reply, expected: &str) {
     assert_eq!(
         (reply.status, code(reply)),
         (400, "ValidationException"),
@@ -125,8 +125,8 @@ fn assert_invalid_identifier(case: &str, reply: &Reply) {
     );
     assert_eq!(
         message(case, reply),
-        bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE,
-        "case {case}: the refusal must be the service's fixed sentence, got {:?}",
+        expected,
+        "case {case}: the refusal must be the service's sentence for its class, got {:?}",
         reply.body
     );
     assert!(
@@ -134,6 +134,17 @@ fn assert_invalid_identifier(case: &str, reply: &Reply) {
         "case {case}: a refusal reports no offers, got {:?}",
         reply.body
     );
+}
+
+/// The refusal for a value this surface cannot read as an agreement-bearing model id.
+fn assert_invalid_identifier(case: &str, reply: &Reply) {
+    assert_refused(case, reply, bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE);
+}
+
+/// The refusal for a model the catalog OFFERS under no agreement at all — one AWS publishes
+/// itself — which is a different diagnosis from an unreadable identifier.
+fn assert_agreement_not_supported(case: &str, reply: &Reply) {
+    assert_refused(case, reply, bedrock::state::AGREEMENT_NOT_SUPPORTED_MESSAGE);
 }
 
 /// Every model the account's own `ListFoundationModels` catalog reports.
@@ -176,10 +187,11 @@ async fn every_catalogued_model_is_answered_by_the_agreement_it_is_offered_under
 
         let reply = offers(&emulator, &model_id, None).await;
 
-        // A model AWS publishes itself carries no agreement to accept; every other
+        // A model AWS publishes itself carries no agreement to accept — which is the
+        // agreement-not-supported diagnosis, not an unreadable identifier; every other
         // provider's model is offered under that provider's own terms.
         if provider == bedrock::state::AWS_MODEL_PROVIDER {
-            assert_invalid_identifier(&case, &reply);
+            assert_agreement_not_supported(&case, &reply);
             refused += 1;
             continue;
         }
@@ -226,9 +238,10 @@ async fn every_catalogued_model_is_answered_by_the_agreement_it_is_offered_under
                 "case {case}: the offerToken must be the token of this model's offer, got \
                  {token:?}"
             );
-            // The terms an offer is made on: the three structures `TermDetails` requires
-            // are reported, and the price list, license document and support policy they
-            // would name are not invented here.
+            // The terms an offer is made on: the three structures `TermDetails` requires are
+            // reported, and each carries what the offer is published on — a price for every
+            // dimension the model's usage is metered on, the licence document the acceptance
+            // binds the account to and the refund policy of those charges.
             for term in ["usageBasedPricingTerm", "legalTerm", "supportTerm"] {
                 assert!(
                     offer["termDetails"].get(term).is_some(),
@@ -236,15 +249,40 @@ async fn every_catalogued_model_is_answered_by_the_agreement_it_is_offered_under
                     offer["termDetails"]
                 );
             }
-            assert_eq!(
-                offer["termDetails"]["usageBasedPricingTerm"]
-                    .get("rateCard")
-                    .and_then(Value::as_array)
-                    .map(Vec::len),
-                Some(0),
-                "case {case}: the usage-based pricing term must report its rate card, got {:?}",
+            let rate_card = offer["termDetails"]["usageBasedPricingTerm"]
+                .get("rateCard")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                !rate_card.is_empty(),
+                "case {case}: the usage-based pricing term must price the model's metered \
+                 dimensions, got {:?}",
                 offer["termDetails"]
             );
+            for rate in &rate_card {
+                for member in ["dimension", "price", "unit", "description"] {
+                    let value = rate.get(member).and_then(Value::as_str).unwrap_or_default();
+                    assert!(
+                        !value.is_empty(),
+                        "case {case}: a priced dimension must state its {member}, got {rate:?}"
+                    );
+                }
+            }
+            for (term, member) in [
+                ("legalTerm", "url"),
+                ("supportTerm", "refundPolicyDescription"),
+            ] {
+                let value = offer["termDetails"][term]
+                    .get(member)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                assert!(
+                    !value.is_empty(),
+                    "case {case}: {term} must state its {member}, got {:?}",
+                    offer["termDetails"][term]
+                );
+            }
         }
 
         // Reading twice changes nothing: this operation is @readonly, and an offer is
@@ -314,9 +352,11 @@ async fn the_offer_type_narrows_the_listing_to_offers_of_that_type() {
 }
 
 /// RULE: a `modelId` that names no model offered under an agreement is refused 400
-/// `ValidationException` with the fixed invalid-identifier sentence — never an empty success
-/// — whichever `offerType` the request carries, and the qualified form of an
-/// agreement-bearing id names that same published model.
+/// `ValidationException` — never an empty success — whichever `offerType` the request
+/// carries, and for the REASON it names none: a value this surface cannot read as an
+/// agreement-bearing model id carries the fixed invalid-identifier sentence, while a model
+/// the catalog OFFERS under no agreement carries the agreement-not-supported one. The
+/// qualified form of an agreement-bearing id names that same published model.
 #[tokio::test]
 async fn an_id_that_names_no_agreement_bearing_model_is_refused_as_invalid() {
     let emulator = emulator();
@@ -337,22 +377,26 @@ async fn an_id_that_names_no_agreement_bearing_model_is_refused_as_invalid() {
     );
 
     // One axis per row: a provider the catalog has no model of, a model id of a provider it
-    // does carry, a well-formed id whose model was never published, and — the other half of
-    // the rule — models AWS publishes itself, which the catalog carries and offers under no
-    // agreement. The AWS-published rows are read off the catalog rather than written out, so
-    // they are not one chosen id.
-    let mut rows: Vec<(String, String)> = vec![
+    // does carry, a well-formed id whose model was never published — each a value this
+    // surface cannot read as an agreement-bearing model id — and, the other half of the
+    // rule, models AWS publishes itself, which the catalog carries and offers under no
+    // agreement, so their refusal states that instead. The AWS-published rows are read off
+    // the catalog rather than written out, so they are not one chosen id.
+    let mut rows: Vec<(String, String, &str)> = vec![
         (
             "a provider the catalog carries no model of".to_string(),
             "acme.model-v1".to_string(),
+            bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE,
         ),
         (
             "a model the catalog does not carry from a provider it does".to_string(),
             "anthropic.claude-9-opus-20990101-v9:0".to_string(),
+            bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE,
         ),
         (
             "a model id with a deployment suffix".to_string(),
             "meta.llama3-1-8b-instruct-v1:0/abcdef123456".to_string(),
+            bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE,
         ),
     ];
     let aws_published: Vec<&bedrock::state::FoundationModel> = CATALOG
@@ -368,14 +412,15 @@ async fn an_id_that_names_no_agreement_bearing_model_is_refused_as_invalid() {
         rows.push((
             format!("the AWS-published model {}", model.model_id),
             model.model_id.to_string(),
+            bedrock::state::AGREEMENT_NOT_SUPPORTED_MESSAGE,
         ));
     }
 
-    for (case, model_id) in rows {
+    for (case, model_id, expected) in rows {
         for offer_type in OFFER_TYPES {
             let case = format!("{case} with offerType {offer_type:?}");
             let reply = offers(&emulator, &model_id, offer_type).await;
-            assert_invalid_identifier(&case, &reply);
+            assert_refused(&case, &reply, expected);
         }
     }
 }
@@ -686,7 +731,7 @@ async fn a_request_naming_no_offer_of_an_agreement_bearing_model_accepts_nothing
             offer_token: token.clone(),
             status: 400,
             code: "ValidationException",
-            message: bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
+            message: bedrock::state::AGREEMENT_NOT_SUPPORTED_MESSAGE.to_string(),
         });
     }
     // A model this service recognises and offers no longer is offered under nothing at all,
@@ -868,30 +913,42 @@ fn ids_past_end_of_life() -> Vec<&'static str> {
     ids
 }
 
-/// The `modelId`s this surface can read as the identifier of NO agreement-bearing model, one
-/// group of rows per reason an id names none — and each id in both forms `BedrockModelId`
-/// admits, the bare id and the `:`-qualified form its pattern allows up to two qualifiers of
+/// The `modelId`s this surface reports NO agreement of, one group of rows per reason an id
+/// names none — with the sentence that reason is refused with — and each id in both forms
+/// `BedrockModelId` admits, the bare id and the `:`-qualified form its pattern allows up to
+/// two qualifiers of
 /// (`smithy_query(query="operation",operation="CreateFoundationModelAgreement")`).
-fn ids_naming_no_agreement_bearing_model() -> Vec<(String, String)> {
-    let mut rows: Vec<(String, String)> = Vec::new();
-    let mut push = |reason: &str, model_id: &str| {
-        rows.push((format!("{reason} {model_id}"), model_id.to_string()));
+fn ids_naming_no_agreement_bearing_model() -> Vec<(String, String, &'static str)> {
+    let mut rows: Vec<(String, String, &'static str)> = Vec::new();
+    let mut push = |reason: &str, model_id: &str, expected: &'static str| {
+        rows.push((
+            format!("{reason} {model_id}"),
+            model_id.to_string(),
+            expected,
+        ));
         // One more qualifier than the id already carries, while the pattern still admits it:
         // a variant of the same model, so it names no agreement-bearing model either.
         if model_id.matches(':').count() < 2 {
             rows.push((
                 format!("{reason} {model_id} with a version qualifier"),
                 format!("{model_id}:24k"),
+                expected,
             ));
         }
     };
     // Offered no longer: the model is offered under nothing at all, so no agreement of it
-    // exists to be offered or accepted.
+    // exists to be offered or accepted, and the id is one this surface cannot read as an
+    // agreement-bearing model's.
     for retired in ids_past_end_of_life() {
-        push("the model offered no longer", retired);
+        push(
+            "the model offered no longer",
+            retired,
+            bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE,
+        );
     }
-    // Published by AWS itself: reached under no provider's terms, so there is no agreement of
-    // it either. Read off the catalog rather than written out.
+    // Published by AWS itself: a model the catalog OFFERS, reached under no provider's terms,
+    // so there is no agreement of it — which is the agreement-not-supported diagnosis. Read
+    // off the catalog rather than written out.
     let aws_published: Vec<&'static str> = CATALOG
         .iter()
         .filter(|model| !bedrock::state::model_offered_under_agreement(model))
@@ -903,7 +960,11 @@ fn ids_naming_no_agreement_bearing_model() -> Vec<(String, String)> {
         aws_published.len()
     );
     for published in aws_published {
-        push("the AWS-published model", published);
+        push(
+            "the AWS-published model",
+            published,
+            bedrock::state::AGREEMENT_NOT_SUPPORTED_MESSAGE,
+        );
     }
     // Naming no model of this catalog at all: a provider it carries no model of, a model of a
     // provider it does carry, and a deployment-suffixed id.
@@ -915,6 +976,7 @@ fn ids_naming_no_agreement_bearing_model() -> Vec<(String, String)> {
         rows.push((
             format!("the id naming no catalogued model {unknown}"),
             unknown.to_string(),
+            bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE,
         ));
     }
     rows
@@ -922,10 +984,11 @@ fn ids_naming_no_agreement_bearing_model() -> Vec<(String, String)> {
 
 /// RULE: the foundation-model agreement surface answers about the TERMS a model is offered
 /// under, so a `modelId` that names no model this service offers under a provider's own terms
-/// — offered no longer, published by AWS itself, or naming no catalogued model at all — is a
-/// value it cannot read as the identifier of an agreement-bearing model: 400
-/// `ValidationException` with the fixed invalid-identifier sentence, from EVERY operation
-/// that takes the member, and never a report that a resource is missing.
+/// — offered no longer, published by AWS itself, or naming no catalogued model at all — is
+/// refused 400 `ValidationException` by EVERY operation that takes the member, for the REASON
+/// it names none (a model the catalog offers under no agreement has none; any other value is
+/// one this surface cannot read as an agreement-bearing model id), and never as a report that
+/// a resource is missing.
 #[tokio::test]
 async fn no_agreement_operation_reads_an_id_that_names_no_agreement_bearing_model() {
     let emulator = emulator();
@@ -935,22 +998,22 @@ async fn no_agreement_operation_reads_an_id_that_names_no_agreement_bearing_mode
     let offered = agreement_models()[0];
     let token = offer_token_of(&emulator, offered.model_id).await;
 
-    for (case, model_id) in ids_naming_no_agreement_bearing_model() {
+    for (case, model_id, expected) in ids_naming_no_agreement_bearing_model() {
         // Listing the offers of it, with every `offerType` a request can carry.
         for offer_type in OFFER_TYPES {
             let case = format!("{case}: offers with offerType {offer_type:?}");
             let reply = offers(&emulator, &model_id, offer_type).await;
-            assert_invalid_identifier(&case, &reply);
+            assert_refused(&case, &reply, expected);
         }
         // Accepting an agreement of it.
         let accepting = format!("{case}: accepting an agreement");
         let reply = accept(&emulator, &model_id, &token).await;
-        assert_invalid_identifier(&accepting, &reply);
-        // And withdrawing one: the id is unreadable here for the same reason, so the answer
-        // is the same input fault rather than an agreement reported missing.
+        assert_refused(&accepting, &reply, expected);
+        // And withdrawing one: the id names no agreement here for the same reason, so the
+        // answer is the same input fault rather than an agreement reported missing.
         let withdrawing = format!("{case}: withdrawing an agreement");
         let reply = withdraw(&emulator, &model_id).await;
-        assert_invalid_identifier(&withdrawing, &reply);
+        assert_refused(&withdrawing, &reply, expected);
     }
 
     // The same surface goes on serving the model that IS offered under a provider's terms, so
@@ -994,20 +1057,21 @@ async fn an_id_naming_no_agreement_bearing_model_is_refused_before_anything_else
 
     // The rows differ along what ELSE is wrong with the request: the token names an offer of
     // no model, or it names an offer of a model that is not the one named.
-    for (case, model_id) in ids_naming_no_agreement_bearing_model() {
+    for (case, model_id, expected) in ids_naming_no_agreement_bearing_model() {
         for (axis, carried) in [
             ("a token that names no offer", "not-an-offer-token"),
             ("the token of an offered model's offer", token.as_str()),
         ] {
             let case = format!("{case} with {axis}");
             let reply = accept(&emulator, &model_id, carried).await;
-            assert_invalid_identifier(&case, &reply);
+            assert_refused(&case, &reply, expected);
         }
-        // The withdrawal reads the identifier before it looks for the agreement, so an id it
-        // cannot read is that input fault and not an agreement this account does not hold.
+        // The withdrawal reads the identifier before it looks for the agreement, so an id
+        // naming no agreement-bearing model is that input fault and not an agreement this
+        // account does not hold.
         let case = format!("{case} withdrawn while the account holds no agreement");
         let reply = withdraw(&emulator, &model_id).await;
-        assert_invalid_identifier(&case, &reply);
+        assert_refused(&case, &reply, expected);
     }
 
     // None of those requests accepted anything: the offered model's terms are still

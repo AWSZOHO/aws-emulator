@@ -8,6 +8,12 @@ use super::*;
 mod published_routing;
 pub use published_routing::*;
 
+/// The TERMS a published model's agreement offer is made on. Here rather than in this file
+/// so one file holds one concern; every name it declares is re-exported, so a handler still
+/// reaches it as `crate::state::…`.
+mod agreement_terms;
+pub use agreement_terms::*;
+
 /// One foundation model Amazon Bedrock offers, as this control plane reports it.
 ///
 /// Every field is `&'static` because the catalog is PUBLISHED data rather than anything a
@@ -673,9 +679,13 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         NO_FEATURES,
         "2023-09-28T00:00:00Z",
     )),
+    // The display name this row is published under is the one AWS publishes for the model,
+    // which is longer than the twenty characters `BrandedName` declares: a published brand is
+    // not derivable from the model id, and the constraint is inert on a response member (the
+    // validating walk runs on operation INPUTS), so the row carries the published name.
     FoundationModel {
         model_id: "amazon.titan-embed-text-v2:0",
-        model_name: "Titan Embed Text V2",
+        model_name: "Titan Text Embeddings V2",
         provider_name: "Amazon",
         model_family: "Titan",
         input_modalities: IN_TEXT,
@@ -1772,40 +1782,86 @@ impl FoundationModelCatalog {
         BaseModelIdentity::Unknown
     }
 
-    /// The model whose AGREEMENT a `modelId` handed to the foundation-model agreement
-    /// surface names — `ListFoundationModelAgreementOffers` and
-    /// `CreateFoundationModelAgreement` — or `None` when the id names no model this service
-    /// can act on the agreement of.
+    /// What a `modelId` handed to the foundation-model AGREEMENT surface names —
+    /// `ListFoundationModelAgreementOffers`, `CreateFoundationModelAgreement` and
+    /// `DeleteFoundationModelAgreement`.
     ///
     /// That surface asks ONE question of the member, so it is read here once: does this id
     /// name a model the published catalog offers under a provider's own terms
     /// ([`model_offered_under_agreement`])? Only such a model has an agreement for an offer
     /// to be an offer of and for a request to accept.
     ///
-    /// Every other reading is the same answer, because what the member can name here is
-    /// narrower than what the catalogue resolves: a model AWS publishes itself is reached
-    /// under no provider's terms, a model this service recognises and offers no longer is
-    /// offered under nothing at all, and an id naming no model of the catalogue names
-    /// nothing. None of the three is a value this surface can read as the identifier of an
-    /// agreement-bearing model, which is the INPUT fault this service states once
-    /// ([`INVALID_MODEL_IDENTIFIER_MESSAGE`]) — and `modelId` is a `BedrockModelId`, whose
-    /// pattern admits no ARN
+    /// The two ways an id names no such model are DIFFERENT diagnoses, which is why this
+    /// reports them apart: a model the catalogue offers under NO agreement — one AWS
+    /// publishes itself — is a model this surface does not act on, while a value naming no
+    /// offered model at all (a model offered no longer, an id naming nothing) is a value this
+    /// surface cannot read as an agreement-bearing model id, the INPUT fault this service
+    /// states once ([`INVALID_MODEL_IDENTIFIER_MESSAGE`]). `modelId` is a `BedrockModelId`,
+    /// whose pattern admits no ARN
     /// (`smithy_query(query="operation",operation="ListFoundationModelAgreementOffers")`), so
-    /// no request to this surface carries the one spelling that reports a resource missing.
-    /// Telling a model that is GONE from one that was never there is what the CATALOGUE
-    /// reads report ([`Self::resolve_base_model`], [`unoffered_foundation_model`]); this
-    /// surface answers about the TERMS a model is offered under rather than about a resource,
-    /// so it reports neither.
+    /// no request to this surface carries the one spelling that reports a resource missing:
+    /// telling a model that is GONE from one that was never there is what the CATALOGUE reads
+    /// report ([`Self::resolve_base_model`], [`unoffered_foundation_model`]), while this
+    /// surface answers about the TERMS a model is offered under rather than about a resource.
     #[must_use]
-    pub fn agreement_bearing_model(&self, model_id: &str) -> Option<&FoundationModel> {
+    pub fn agreement_subject(&self, model_id: &str) -> AgreementSubject<'_> {
         match self.resolve_base_model(model_id) {
             BaseModelIdentity::Offered(model) if model_offered_under_agreement(model) => {
-                Some(model)
+                AgreementSubject::UnderAgreement(model)
             }
+            BaseModelIdentity::Offered(_) => AgreementSubject::NotUnderAgreement,
+            _ => AgreementSubject::Unreadable,
+        }
+    }
+
+    /// The model whose AGREEMENT a `modelId` names, or `None` when the id names no model
+    /// this service can act on the agreement of ([`Self::agreement_subject`], which tells
+    /// the two reasons for that `None` apart).
+    #[must_use]
+    pub fn agreement_bearing_model(&self, model_id: &str) -> Option<&FoundationModel> {
+        match self.agreement_subject(model_id) {
+            AgreementSubject::UnderAgreement(model) => Some(model),
             _ => None,
         }
     }
 }
+
+/// What a `modelId` handed to the foundation-model agreement surface names
+/// ([`FoundationModelCatalog::agreement_subject`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgreementSubject<'a> {
+    /// A model the catalogue offers under its provider's own terms: the agreement an offer
+    /// is an offer of, and a request accepts, exists.
+    UnderAgreement(&'a FoundationModel),
+    /// A model the catalogue offers under NO agreement — one AWS publishes itself — so this
+    /// surface has no agreement of it to report or act on.
+    NotUnderAgreement,
+    /// A value this surface cannot read as the identifier of an agreement-bearing model.
+    Unreadable,
+}
+
+impl AgreementSubject<'_> {
+    /// The sentence a refusal about this subject carries, or `None` for a model that IS
+    /// under an agreement — which is nothing to refuse.
+    #[must_use]
+    pub fn refusal_message(self) -> Option<&'static str> {
+        match self {
+            Self::UnderAgreement(_) => None,
+            Self::NotUnderAgreement => Some(AGREEMENT_NOT_SUPPORTED_MESSAGE),
+            Self::Unreadable => Some(INVALID_MODEL_IDENTIFIER_MESSAGE),
+        }
+    }
+}
+
+/// What this control plane answers a call on the foundation-model agreement surface naming a
+/// model the catalogue offers under no agreement at all.
+///
+/// RECORDED behaviour, and a FIXED sentence: Amazon Bedrock reports that the MODEL has no
+/// agreement rather than that the identifier could not be read, and quotes no part of the
+/// request in it — so the sentence has no variable part to fill in. Stated once beside the
+/// offers it is refused against, for the reason [`INVALID_MODEL_IDENTIFIER_MESSAGE`] is
+/// stated once: one sentence for one class.
+pub const AGREEMENT_NOT_SUPPORTED_MESSAGE: &str = "Agreement not supported for this model";
 
 /// Whether this account reaches every model the catalog offers without asking for access to
 /// one model at a time.
@@ -3612,11 +3668,11 @@ pub fn model_offered_under_agreement(model: &FoundationModel) -> bool {
 /// [`OFFER_TYPE_ALL`] and [`OFFER_TYPE_PUBLIC`] admit the same one offer per model, and a
 /// request naming no `offerType` gets every offer the model has.
 ///
-/// The TERMS a model is offered on are the provider's published document, price list and
-/// support policy, none of which this emulator carries — and every member of `LegalTerm`,
-/// `SupportTerm`, `ValidityTerm` and `DimensionalPriceRate` is optional
-/// (`smithy_query(query="shape",shape="TermDetails")`) — so the term structures an offer
-/// carries are present and name no document, price or duration rather than inventing one.
+/// The TERMS the offer is made on — the price of each dimension the model's usage is metered
+/// on, the licence document the acceptance binds the account to and the refund policy of
+/// those charges — are published for the model the offer is OF
+/// ([`model_offer_term_details`]), so a caller that reads a price or a licence before
+/// accepting an agreement finds the terms it would be accepting.
 #[must_use]
 pub fn model_agreement_offers(model: &FoundationModel, offer_type: Option<&str>) -> Vec<Offer> {
     if !model_offered_under_agreement(model) {
@@ -3632,17 +3688,8 @@ pub fn model_agreement_offers(model: &FoundationModel, offer_type: Option<&str>)
     let offer_id = model_offer_id(model.model_id);
     vec![Offer {
         offer_token: model_offer_token(model.model_id, &offer_id),
+        term_details: model_offer_term_details(model),
         offer_id: Some(offer_id),
-        term_details: TermDetails {
-            usage_based_pricing_term: PricingTerm {
-                rate_card: Vec::new(),
-            },
-            legal_term: LegalTerm { url: None },
-            support_term: SupportTerm {
-                refund_policy_description: None,
-            },
-            validity_term: None,
-        },
     }]
 }
 

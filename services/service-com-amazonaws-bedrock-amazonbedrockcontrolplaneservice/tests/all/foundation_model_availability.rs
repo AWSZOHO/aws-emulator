@@ -9,8 +9,9 @@
 //! PUBLISHED model** — the catalog row the id resolves to and whether the terms that model is
 //! offered under are still outstanding — **and nothing about the request beyond the model it
 //! names**: the same identifier is answered alike whatever region the request addresses, a
-//! `:`-qualified id names the published model it is a variant of, and every member the
-//! response carries is a value its own modelled enum declares.
+//! `:`-qualified id names the published model it is a variant of and is answered under that
+//! model's unversioned id, and every member the response carries is a value its own modelled
+//! enum declares.
 //!
 //! `tests/all/foundation_model_catalogue_resolution.rs` pins the standing itself against the
 //! agreement offers it is read off, in one region and by bare model id. These rows pin what
@@ -206,9 +207,9 @@ async fn availability_answers_one_identifier_alike_in_every_region() {
                     );
                     assert_eq!(
                         reply.text("modelId"),
-                        identifier,
-                        "case {case:?} in {region}: the response must name the model the request \
-                         asked about, got {:?}",
+                        bedrock::state::unversioned_model_id(model.model_id),
+                        "case {case:?} in {region}: the response must name the published model \
+                         the request asked about, got {:?}",
                         reply.body
                     );
                     let expected = expected_standing(model);
@@ -318,8 +319,60 @@ async fn a_qualified_model_id_reports_the_standing_of_the_model_it_qualifies() {
             );
             assert_eq!(
                 reply.text("modelId"),
-                identifier,
-                "case {identifier}: the response must name the id the request carried, got {:?}",
+                bedrock::state::unversioned_model_id(model.model_id),
+                "case {identifier}: the response must name the published model the qualified id \
+                 is a variant of, got {:?}",
+                reply.body
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_spelling_of_one_model_is_answered_under_its_unversioned_id() {
+    // `BedrockModelId` admits the model id followed by up to two `:`-separated qualifiers
+    // (`smithy_query(query="operation",operation="GetFoundationModelAvailability")`), and
+    // those qualifiers name a version or a context width of the SAME published model. A
+    // standing is a fact about that model, so every spelling of it is answered under one
+    // identifier: the id up to the first qualifier.
+    let emu = emulator();
+    // Rows: every catalogued model whose id carries no qualifier, one that carries one and
+    // one that carries two — the three shapes the member's pattern admits — each read in the
+    // bare form the catalog publishes it under and with one more qualifier appended.
+    let mut rows: Vec<&bedrock::state::FoundationModel> = Vec::new();
+    for qualifiers in [0usize, 1, 2] {
+        if let Some(model) = CATALOG
+            .iter()
+            .find(|model| model.model_id.matches(':').count() == qualifiers)
+        {
+            rows.push(model);
+        }
+    }
+    assert_eq!(
+        rows.len(),
+        3,
+        "the catalog must carry a model id of each qualifier count, got {}",
+        rows.len()
+    );
+
+    for model in rows {
+        let expected = bedrock::state::unversioned_model_id(model.model_id);
+        let mut spellings = vec![model.model_id.to_string()];
+        if model.model_id.matches(':').count() < 2 {
+            spellings.push(format!("{}:24k", model.model_id));
+        }
+        for spelling in spellings {
+            let reply = availability(&emu, REGION, &spelling).await;
+            assert_eq!(
+                reply.status, 200,
+                "case {spelling:?}: a catalogued model must be answered 200, got {} {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.text("modelId"),
+                expected,
+                "case {spelling:?}: the standing must be reported under the published model's \
+                 unversioned id, got {:?}",
                 reply.body
             );
         }

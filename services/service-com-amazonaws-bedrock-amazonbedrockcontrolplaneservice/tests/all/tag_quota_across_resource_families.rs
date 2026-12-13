@@ -56,9 +56,9 @@ const ROUTED_FALLBACK_MODEL: &str = "amazon.nova-lite-v1:0";
 
 /// Create a prompt router and hand back the ARN a TAGGING call addresses it by.
 ///
-/// A router is minted under `PromptRouterArn`'s `default-prompt-router/<id>` spelling, and
-/// `TaggableResourcesArn` spells the same router `prompt-router/<id>`, so that second
-/// spelling is the one a tagging call can carry for it.
+/// A router a caller created is minted under the `prompt-router/<id>` spelling
+/// `TaggableResourcesArn` declares for a prompt router of the account, so the ARN the create
+/// hands back IS the one a tagging call carries for it.
 async fn given_prompt_router(emu: &Emulator, index: usize) -> String {
     let reply = emu
         .call(
@@ -80,13 +80,12 @@ async fn given_prompt_router(emu: &Emulator, index: usize) -> String {
         reply.status, reply.body
     );
     let minted = reply.text("promptRouterArn");
-    let addressed = minted.replace(":default-prompt-router/", ":prompt-router/");
-    assert_ne!(
-        addressed, minted,
-        "case setup {index}: a minted router ARN carries the default-prompt-router spelling, \
+    assert!(
+        minted.contains(":prompt-router/"),
+        "case setup {index}: a minted router ARN carries the taggable prompt-router spelling, \
          got {minted:?}"
     );
-    addressed
+    minted
 }
 
 /// Create an application inference profile and hand back its `inferenceProfileArn`.

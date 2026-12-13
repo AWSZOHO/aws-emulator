@@ -212,25 +212,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // Which agreement-bearing model this id names, read exactly as the offers listing
-        // reads it ([`crate::state::FoundationModelCatalog::agreement_bearing_model`]):
-        // `modelId` is a `BedrockModelId`, so it names a base model by its id alone, in the
-        // qualified form that pattern admits — the id followed by the `:`-separated
-        // qualifiers, which name a variant of the same published model. An id that names no
-        // model offered under a provider's own terms names no agreement for this request to
-        // accept, which is the INPUT fault this service states once.
-        let Some(model) = store
-            .foundation_models
-            .agreement_bearing_model(&input.model_id)
-            .copied()
-        else {
-            return Err(
-                CreateFoundationModelAgreementErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // reads it ([`crate::state::FoundationModelCatalog::agreement_subject`]): `modelId`
+        // is a `BedrockModelId`, so it names a base model by its id alone, in the qualified
+        // form that pattern admits — the id followed by the `:`-separated qualifiers, which
+        // name a variant of the same published model. An id that names no model offered
+        // under a provider's own terms names no agreement for this request to accept, and is
+        // refused for the REASON it names none: a model the catalogue offers under NO
+        // agreement has none to accept, while a value naming no offered model at all cannot
+        // be read as an agreement-bearing model id.
+        let subject = store.foundation_models.agreement_subject(&input.model_id);
+        let model = match subject {
+            crate::state::AgreementSubject::UnderAgreement(model) => *model,
+            _ => {
+                return Err(
+                    CreateFoundationModelAgreementErrorModeled::ValidationException(
+                        ValidationException {
+                            message: subject.refusal_message().map(str::to_string),
+                        },
+                    )
+                    .into(),
+                );
+            }
         };
 
         // The TERMS being accepted are the terms of the offer the token names, so a token

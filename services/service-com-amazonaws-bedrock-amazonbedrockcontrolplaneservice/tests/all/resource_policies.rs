@@ -395,12 +395,13 @@ async fn a_further_put_replaces_the_policy_the_resource_holds() {
 #[tokio::test]
 async fn both_arn_spellings_of_one_resource_address_the_same_policy() {
     // A policy is attached to the RESOURCE, not to one spelling of its ARN: a prompt
-    // router is addressable as `default-prompt-router/<id>` and as `prompt-router/<id>`
+    // router a caller created is minted under `prompt-router/<id>` and is also addressable
+    // under the `default-prompt-router/<id>` spelling this model declares for the family
     // (the two spellings this service's ARN resolution reads), so a put under either
     // spelling is the policy the other spelling reports.
     let emu = emulator();
     let router = prompt_router_arn(&emu, "two-spellings").await;
-    let other_spelling = router.replace(":default-prompt-router/", ":prompt-router/");
+    let other_spelling = router.replace(":prompt-router/", ":default-prompt-router/");
     let documents = admitted_documents();
 
     for (case, written, read_through) in [
@@ -442,7 +443,7 @@ async fn an_arn_naming_no_resource_of_this_account_is_refused_and_attaches_nothi
     // select another guardrail there.
     let router = prompt_router_arn(&emu, "held-router").await;
     let router_id = router
-        .rsplit_once(":default-prompt-router/")
+        .rsplit_once(":prompt-router/")
         .expect("a prompt router ARN carries its id")
         .1
         .to_string();
@@ -453,11 +454,11 @@ async fn an_arn_naming_no_resource_of_this_account_is_refused_and_attaches_nothi
         ("another vendor's resource", format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:endpoint/x")),
         (
             "the same prompt router id in another region",
-            format!("arn:aws:bedrock:eu-west-1:{ACCOUNT}:default-prompt-router/{router_id}"),
+            format!("arn:aws:bedrock:eu-west-1:{ACCOUNT}:prompt-router/{router_id}"),
         ),
         (
             "the same prompt router id in another account",
-            format!("arn:aws:bedrock:{REGION}:000000000001:default-prompt-router/{router_id}"),
+            format!("arn:aws:bedrock:{REGION}:000000000001:prompt-router/{router_id}"),
         ),
         (
             "a guardrail id nothing minted",
@@ -939,7 +940,7 @@ async fn a_delete_under_either_arn_spelling_removes_the_one_policy() {
     // spelling reports — the same two spellings this service's ARN resolution reads.
     let emu = emulator();
     let router = prompt_router_arn(&emu, "delete-two-spellings").await;
-    let other_spelling = router.replace(":default-prompt-router/", ":prompt-router/");
+    let other_spelling = router.replace(":prompt-router/", ":default-prompt-router/");
     let document = admitted_documents()[0].1.clone();
 
     for (case, written, deleted_through, read_through) in [
@@ -986,7 +987,7 @@ async fn an_arn_naming_no_resource_of_this_account_is_not_found_on_the_delete() 
     put_policy(&emu, &held, &document).await;
     let router = prompt_router_arn(&emu, "held-router-for-delete").await;
     let router_id = router
-        .rsplit_once(":default-prompt-router/")
+        .rsplit_once(":prompt-router/")
         .expect("a prompt router ARN carries its id")
         .1
         .to_string();
@@ -1000,11 +1001,11 @@ async fn an_arn_naming_no_resource_of_this_account_is_not_found_on_the_delete() 
         ),
         (
             "the same prompt router id in another region",
-            format!("arn:aws:bedrock:eu-west-1:{ACCOUNT}:default-prompt-router/{router_id}"),
+            format!("arn:aws:bedrock:eu-west-1:{ACCOUNT}:prompt-router/{router_id}"),
         ),
         (
             "the same prompt router id in another account",
-            format!("arn:aws:bedrock:{REGION}:000000000001:default-prompt-router/{router_id}"),
+            format!("arn:aws:bedrock:{REGION}:000000000001:prompt-router/{router_id}"),
         ),
         (
             "a guardrail id nothing minted",

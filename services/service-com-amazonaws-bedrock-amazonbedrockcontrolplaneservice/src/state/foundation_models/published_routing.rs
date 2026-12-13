@@ -26,8 +26,8 @@ pub const PUBLISHED_ROUTING_QUALITY_DIFFERENCE: f64 = 0.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefaultPromptRouter {
     /// The resource half of the router's `PromptRouterArn`, whose pattern admits
-    /// `[a-zA-Z0-9-:.]+` there ([`prompt_router_arn`]). Spelled `<provider>.<family>:<n>`,
-    /// the form AWS publishes a default router's ARN under.
+    /// `[a-zA-Z0-9-:.]+` there ([`default_prompt_router_arn`]). Spelled
+    /// `<provider>.<family>:<n>`, the form AWS publishes a default router's ARN under.
     pub id: &'static str,
     /// The BRAND the router is published under: the publisher's own name for the model
     /// line it routes within — a third-party provider's name for that provider's line, and
@@ -183,7 +183,7 @@ pub fn default_prompt_routers(region: &str) -> Vec<PromptRouterSummary> {
                 description: Some(default_prompt_router_description(router)),
                 created_at: published_at,
                 updated_at: published_at,
-                prompt_router_arn: prompt_router_arn(region, router.id),
+                prompt_router_arn: default_prompt_router_arn(region, router.id),
                 models,
                 fallback_model: target(router.fallback_model)?,
                 status: PROMPT_ROUTER_AVAILABLE.to_string(),

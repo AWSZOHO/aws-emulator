@@ -141,20 +141,23 @@ impl Started {
 
     /// The access key id it published, for a suite that signs a request itself rather than
     /// through [`Self::signed`].
-    #[allow(dead_code)]
     pub(crate) fn key(&self) -> &str {
         &self.key
     }
 
     /// The secret it published, for the same reason. Never written to a file or a log by this
     /// harness.
-    #[allow(dead_code)]
     pub(crate) fn secret(&self) -> &str {
         &self.secret
     }
 
     /// Sign `request` with the published credentials, for `signing_name` in `region` — the
     /// signature an SDK puts on the same call, which the emulator's front door verifies.
+    ///
+    /// A request that already declares its own `x-amz-content-sha256` is signed over THAT
+    /// digest rather than over the bytes read again: the header is what the service verifies
+    /// the body against, and a client that states one (an Amazon S3 call, a chunked upload)
+    /// has the signature cover the value it stated.
     pub(crate) fn signed(
         &self,
         mut request: http::Request<Vec<u8>>,
@@ -188,19 +191,21 @@ impl Started {
             .map(|(name, value)| {
                 (
                     name.as_str().to_string(),
-                    value.to_str().expect("a text header").to_string(),
+                    value.to_str().unwrap_or_default().to_string(),
                 )
             })
             .collect();
-        let signable = SignableRequest::new(
-            &method,
-            &uri,
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str())),
-            SignableBody::Bytes(request.body()),
-        )
-        .expect("the request is signable");
+        let declared = headers
+            .iter()
+            .find(|(name, _)| name == "x-amz-content-sha256")
+            .map(|(_, value)| value.clone());
+        let borrowed = headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()));
+        let bytes = SignableBody::Bytes(request.body());
+        let body = declared.map_or(bytes, SignableBody::Precomputed);
+        let signable =
+            SignableRequest::new(&method, &uri, borrowed, body).expect("the request is signable");
         let (instructions, _) = sign(signable, &params)
             .expect("the request signs")
             .into_parts();

@@ -17,6 +17,10 @@
 //!
 //! For a row the catalog carries:
 //!
+//! * `modelId` is that row's UNVERSIONED id ([`crate::state::unversioned_model_id`]): the
+//!   standing is a fact about the published model, and the `:`-separated qualifiers
+//!   `BedrockModelId` admits name a version or a context width of that same model, so the
+//!   answer names the model rather than echoing the spelling the request used.
 //! * `regionAvailability` is [`crate::state::AVAILABILITY_AVAILABLE`]: the published catalog
 //!   is the same in every region this emulator serves, so a model it carries is offered in
 //!   the region the request addressed.
@@ -248,8 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
         Ok(GetFoundationModelAvailabilityOutput {
-            // The id the request named, which is the model this standing is about.
-            model_id: input.model_id.clone(),
+            // The model this standing is about, named by its UNVERSIONED id: a standing is a
+            // fact about the published model, and the `:`-separated qualifiers a request may
+            // carry name a version or a context width of that one model
+            // ([`crate::state::unversioned_model_id`]), so every spelling of it is reported
+            // under one identifier rather than echoed back as it was spelled.
+            model_id: crate::state::unversioned_model_id(model.model_id).to_string(),
             agreement_availability: AgreementAvailability {
                 status: agreement_status.to_string(),
                 // Optional, and nothing about this read failed.

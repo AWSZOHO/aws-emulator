@@ -59,13 +59,14 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         Some(router)
     }
 
-    /// Mint a fresh prompt router id: the resource half of a
-    /// `default-prompt-router/<id>` ARN, unique within this store.
+    /// Mint a fresh prompt router id: the resource half of a `prompt-router/<id>` ARN,
+    /// unique within this store.
     ///
     /// Built like a guardrail id, and for the same two reasons: the leading half is this
     /// store's mint count so two ids can never collide, and the trailing half is drawn
-    /// from the creation instant so an id is not a guessable sequence number. `[a-z0-9]+`
-    /// is inside the `[a-zA-Z0-9-:.]+` the `PromptRouterArn` pattern admits there.
+    /// from the creation instant so an id is not a guessable sequence number. Twelve
+    /// base-36 digits, which is the `[a-z0-9]{12}` `TaggableResourcesArn` spells for a
+    /// prompt router of the account ([`prompt_router_arn`]).
     pub fn mint_prompt_router_id(&mut self, now: SystemTime) -> String {
         self.minted_prompt_routers += 1;
         minted_id(self.minted_prompt_routers, now)
@@ -1205,13 +1206,13 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// spells its own bare-name alternative `@length(min: 20)`, which no minted profile id
     /// reaches, so the ARN is the one spelling a tagging call can carry for it.)
     ///
-    /// Two families are addressable under two ARN spellings, and both spellings name the
-    /// same resource: a prompt router is `default-prompt-router/<id>` to `PromptRouterArn`
-    /// and `prompt-router/<id>` here, and an imported model is `imported-model/<id>` to
-    /// `ImportedModelArn` and `custom-model/imported/<id>` here. The second spelling is
-    /// read back to the first — the one the store is keyed by — in the region the ARN
-    /// itself carries, so neither spelling reaches another region's resource.
-    ///
+    /// Two families are addressable under two ARN spellings: a prompt router carries
+    /// `prompt-router/<id>` when a caller created it and `default-prompt-router/<id>` when
+    /// Amazon Bedrock published it ([`prompt_router_arn`], [`default_prompt_router_arn`]),
+    /// and an imported model is `imported-model/<id>` to `ImportedModelArn` and
+    /// `custom-model/imported/<id>` here. A spelling that is not the one the store is keyed
+    /// by is read back to it in the region the ARN itself carries, so neither spelling
+    /// reaches another region's resource.    ///
     /// An Automated Reasoning policy is addressable under either spelling its own
     /// `AutomatedReasoningPolicyArn` admits, and each spelling names its own REVISION: the
     /// unversioned ARN names the policy's draft and the `:<version>` suffix names one
@@ -1264,14 +1265,23 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
                 None => TaggedResource::AutomatedReasoningPolicy(policy_arn),
             });
         }
-        if resource_arn.contains(":default-prompt-router/") {
-            return self
-                .prompt_routers
-                .contains_key(resource_arn)
-                .then(|| TaggedResource::PromptRouter(resource_arn.to_string()));
-        }
-        if let Some((_, id)) = resource_arn.rsplit_once(":prompt-router/") {
-            let arn = prompt_router_arn(arn_region(resource_arn).unwrap_or(region), id);
+        // Either spelling of a prompt router ARN, read back to the one the store is keyed
+        // by: the `prompt-router/<id>` of a router this account created
+        // ([`prompt_router_arn`]), and the `default-prompt-router/<id>` of a router Amazon
+        // Bedrock publishes, which names no resource of the account — nothing mints or
+        // holds one — so an ARN under it resolves to the router the account holds with that
+        // id or to nothing at all. The value has to BE one of the two ARNs this service
+        // would mint for that id in the region it carries, so an ARN of another account
+        // names none of this account's routers.
+        if let Some((_, id)) = resource_arn
+            .rsplit_once(&format!(":{DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE}/"))
+            .or_else(|| resource_arn.rsplit_once(&format!(":{PROMPT_ROUTER_RESOURCE_TYPE}/")))
+        {
+            let named_region = arn_region(resource_arn).unwrap_or(region);
+            let arn = prompt_router_arn(named_region, id);
+            if resource_arn != arn && resource_arn != default_prompt_router_arn(named_region, id) {
+                return None;
+            }
             return self
                 .prompt_routers
                 .contains_key(&arn)

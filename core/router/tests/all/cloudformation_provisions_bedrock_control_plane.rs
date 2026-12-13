@@ -687,8 +687,9 @@ async fn an_intelligent_prompt_router_resolves_in_bedrock() {
          {outputs:?}"
     );
     assert!(
-        arn.contains(":default-prompt-router/"),
-        "case {case:?}: expected the modelled prompt-router ARN form, got {arn:?}"
+        arn.contains(":prompt-router/"),
+        "case {case:?}: expected the ARN form a prompt router of the account carries, got \
+         {arn:?}"
     );
 
     let (status, reported) =

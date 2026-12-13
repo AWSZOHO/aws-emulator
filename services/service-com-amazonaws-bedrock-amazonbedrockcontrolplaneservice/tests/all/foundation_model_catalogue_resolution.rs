@@ -637,8 +637,8 @@ async fn availability(emu: &Emulator, model_id: &str) -> Reply {
 /// The offers `ListFoundationModelAgreementOffers` reports for a catalogued model.
 ///
 /// EMPTY for a model AWS publishes itself: there is no agreement of such a model for an
-/// offer to be an offer of, so that operation refuses its id as one naming no
-/// agreement-bearing model rather than answering with an empty list. Which answer each
+/// offer to be an offer of, so that operation refuses its id as naming a model whose
+/// agreement it does not support rather than answering with an empty list. Which answer each
 /// model gets is decided here from the catalog itself, so neither branch is a status this
 /// helper merely tolerates.
 async fn offers(emu: &Emulator, model_id: &str) -> Vec<Value> {
@@ -657,10 +657,10 @@ async fn offers(emu: &Emulator, model_id: &str) -> Vec<Value> {
             (
                 400,
                 "ValidationException",
-                bedrock::state::INVALID_MODEL_IDENTIFIER_MESSAGE
+                bedrock::state::AGREEMENT_NOT_SUPPORTED_MESSAGE
             ),
-            "case {model_id}: a model offered under no agreement must be refused as an \
-             identifier naming no agreement-bearing model, got {} {} {:?}",
+            "case {model_id}: a model the catalog offers under no agreement must be refused \
+             as one whose agreement is not supported, got {} {} {:?}",
             reply.status,
             code(&reply),
             reply.body
@@ -691,8 +691,9 @@ async fn availability_reports_the_standing_the_agreement_offers_describe() {
         );
         assert_eq!(
             reply.text("modelId"),
-            case,
-            "case {case}: the response must name the model it is about, got {:?}",
+            bedrock::state::unversioned_model_id(case),
+            "case {case}: the response must name the published model it is about, by its \
+             unversioned id, got {:?}",
             reply.body
         );
         assert_eq!(

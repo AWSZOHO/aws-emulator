@@ -11,10 +11,81 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrock-amazonbedrockcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#DeletePromptRouterRequest")]
+/// `DeletePromptRouterRequest`, with its schema written out instead of derived, for the
+/// reason `GetPromptRouterInput` is: the `promptRouterArn` label admits BOTH resource types
+/// this model spells for a prompt router, so a router a caller created can be deleted by the
+/// ARN the create handed out — see `types/prompt_router_addressing.rs`.
 #[derive(Debug, Clone, Default)]
 pub struct DeletePromptRouterInput {
     pub prompt_router_arn: String,
+}
+
+#[allow(non_upper_case_globals)]
+impl DeletePromptRouterInput {
+    const SHAPE_ID: &'static str = "com.amazonaws.bedrock#DeletePromptRouterRequest";
+    const NAMESPACE: &'static str = "com.amazonaws.bedrock";
+
+    pub const M_PROMPT_ROUTER_ARN: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.bedrock#DeletePromptRouterRequest$promptRouterArn",
+                Self::NAMESPACE,
+                "promptRouterArn",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "promptRouterArn",
+            0,
+        )
+        // `@httpLabel`: this member travels in the URI, not the body.
+        .with_http_label()
+        .with_traits(&PROMPT_ROUTER_ARN_LABEL_TRAITS);
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            Self::SHAPE_ID,
+            Self::NAMESPACE,
+            "DeletePromptRouterRequest",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[&Self::M_PROMPT_ROUTER_ARN],
+    )
+    .with_http(::aws_smithy_schema::traits::HttpTrait::new(
+        "DELETE",
+        "/prompt-routers/{promptRouterArn}",
+        ::std::option::Option::None,
+    ));
+}
+
+pub static DELETE_PROMPT_ROUTER_INPUT_SCHEMA: &::aws_smithy_schema::Schema =
+    &DeletePromptRouterInput::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for DeletePromptRouterInput {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        serializer.write_string(&Self::M_PROMPT_ROUTER_ARN, self.prompt_router_arn.as_str())?;
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for DeletePromptRouterInput {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut prompt_router_arn: Option<String> = None;
+        deserializer.read_struct(&Self::SCHEMA, &mut |member, d| {
+            if member.member_index() == Some(0) {
+                prompt_router_arn = Some(d.read_string(&Self::M_PROMPT_ROUTER_ARN)?);
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            // `@required`: absent is a refusal, not a default.
+            prompt_router_arn: prompt_router_arn
+                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("promptRouterArn"))?,
+        })
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrock#DeletePromptRouterResponse")]

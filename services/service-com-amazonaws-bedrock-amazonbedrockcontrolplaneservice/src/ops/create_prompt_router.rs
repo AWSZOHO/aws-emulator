@@ -2,10 +2,12 @@
 
 //! @op CreatePromptRouter
 //!
-//! Mints a prompt router and PERSISTS it in [`crate::state`]: the
-//! `default-prompt-router/<id>` ARN for the signing region, the request's name,
-//! description, target models, fallback model, routing criteria and tags, and the
-//! creation instant. The ARN the caller is told is read back out of the stored record,
+//! Mints a prompt router and PERSISTS it in [`crate::state`]: the `prompt-router/<id>` ARN
+//! for the signing region ([`crate::state::prompt_router_arn`] — the resource type this
+//! model spells for a router that is a resource of the account, as against the
+//! `default-prompt-router/<id>` the routers Amazon Bedrock publishes itself carry), the
+//! request's name, description, target models, fallback model, routing criteria and tags, and
+//! the creation instant. The ARN the caller is told is read back out of the stored record,
 //! so it is the ARN `GetPromptRouter` answers for.
 //!
 //! Two refusals this operation makes that the modelled constraints do not:
@@ -19,9 +21,9 @@
 //!
 //! A replay of the same `clientRequestToken` answers with the router that token already
 //! minted (`@idempotencyToken`), and a name another router already holds in the same
-//! region is refused with 400 `ValidationException` naming that name
-//! ([`crate::state::duplicate_prompt_router_message`]) — the resource is not created
-//! because the name is taken, which is what Amazon Bedrock reports for it.
+//! region is refused with the modelled 400 `ConflictException`, naming that name and the id
+//! of the router holding it ([`crate::state::duplicate_prompt_router_message`]): the name is
+//! taken by a resource that exists, which is what Amazon Bedrock reports for it.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -227,10 +229,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let name_key = (region.clone(), input.prompt_router_name.clone());
-        if store.prompt_router_names.contains_key(&name_key) {
-            return Err(validation(crate::state::duplicate_prompt_router_message(
-                &input.prompt_router_name,
-            )));
+        if let Some(held_by) = store.prompt_router_names.get(&name_key) {
+            // The name is held by a router that EXISTS, which is this operation's modelled
+            // `ConflictException` rather than an input fault, and the refusal names the
+            // router holding it by its id — the handle a caller acts on it through
+            // ([`crate::state::duplicate_prompt_router_message`]).
+            return Err(CreatePromptRouterErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::duplicate_prompt_router_message(
+                        &input.prompt_router_name,
+                        crate::state::prompt_router_id_of(held_by),
+                    )),
+                },
+            )
+            .into());
         }
 
         // The account's prompt router quota. Enforcing it here is also what bounds this

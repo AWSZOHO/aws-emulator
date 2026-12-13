@@ -191,25 +191,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which agreement-bearing model this id names, read exactly as the offers listing
         // and the acceptance read it
-        // ([`crate::state::FoundationModelCatalog::agreement_bearing_model`]): `modelId` is a
+        // ([`crate::state::FoundationModelCatalog::agreement_subject`]): `modelId` is a
         // `BedrockModelId`, so it names a base model by its id alone, in the qualified form
         // that pattern admits — the id followed by the `:`-separated qualifiers, which name a
         // variant of the same published model. An id that names no model offered under a
-        // provider's own terms names no agreement this request could delete, which is the
-        // INPUT fault this service states once rather than a resource it reports missing.
-        let Some(model) = store
-            .foundation_models
-            .agreement_bearing_model(&input.model_id)
-            .copied()
-        else {
-            return Err(
-                DeleteFoundationModelAgreementErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // provider's own terms names no agreement this request could delete, and is refused
+        // for the REASON it names none rather than reported as a resource missing.
+        let subject = store.foundation_models.agreement_subject(&input.model_id);
+        let model = match subject {
+            crate::state::AgreementSubject::UnderAgreement(model) => *model,
+            _ => {
+                return Err(
+                    DeleteFoundationModelAgreementErrorModeled::ValidationException(
+                        ValidationException {
+                            message: subject.refusal_message().map(str::to_string),
+                        },
+                    )
+                    .into(),
+                );
+            }
         };
 
         // Withdrawing an agreement is a call on the Agreement API, and that surface is one

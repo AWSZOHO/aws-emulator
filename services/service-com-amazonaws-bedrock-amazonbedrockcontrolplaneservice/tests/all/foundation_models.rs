@@ -488,9 +488,21 @@ fn every_catalog_row_carries_only_values_the_model_declares() {
             ("modelName", model.model_name),
             ("providerName", model.provider_name),
         ] {
+            // Every branded name is non-empty. The UPPER bound `BrandedName` declares is the
+            // model's, and AWS publishes a display name past it for some rows (the recorded
+            // catalog brands `amazon.titan-embed-text-v2:0` "Titan Text Embeddings V2", 24
+            // characters): a response member carries the brand AWS publishes, and the
+            // constraint is inert there because the validating walk runs on operation INPUTS.
+            // So `providerName`, which the catalog publishes inside the bound, keeps it, and
+            // `modelName` is held to the lower end alone.
+            let admitted = if member == "modelName" {
+                *BRANDED_NAME_LENGTH.start()..=usize::MAX
+            } else {
+                BRANDED_NAME_LENGTH
+            };
             assert!(
-                BRANDED_NAME_LENGTH.contains(&name.len()),
-                "case {case:?}: {member} must satisfy BrandedName's length {BRANDED_NAME_LENGTH:?}, \
+                admitted.contains(&name.len()),
+                "case {case:?}: {member} must satisfy BrandedName's length {admitted:?}, \
                  got {name:?} ({} characters)",
                 name.len()
             );
