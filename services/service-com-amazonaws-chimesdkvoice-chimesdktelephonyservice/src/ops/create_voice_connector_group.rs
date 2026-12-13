@@ -5,7 +5,8 @@
 //! stored record. The group's routing is CHECKED against the Voice Connector store: a
 //! `VoiceConnectorItems` entry naming a connector no record holds is an unresolved
 //! reference (404), not a malformed request, so the group is created only when every
-//! connector it routes to exists.
+//! connector it routes to exists. A routing priority outside the range a group's positions
+//! span is a `BadRequestException` (400), and nothing is created for it.
 //!
 //! ## Shape of an operation
 //!
@@ -206,6 +207,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if items.len() > crate::state::MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP {
             return Err(CreateVoiceConnectorGroupErrorModeled::ResourceLimitExceededException(
                 crate::state::voice_connector_items_limit_reached(items.len()),
+            )
+            .into());
+        }
+        // A priority ORDERS the connectors a group routes to, so it names one of the group's
+        // own positions: a value outside that range is refused and no group is created. The
+        // same rule, from the same place, as the group's update.
+        if items
+            .iter()
+            .any(|(_, priority)| crate::state::voice_connector_item_priority_out_of_range(*priority))
+        {
+            return Err(CreateVoiceConnectorGroupErrorModeled::BadRequestException(
+                crate::state::voice_connector_item_priority_rejected(),
             )
             .into());
         }

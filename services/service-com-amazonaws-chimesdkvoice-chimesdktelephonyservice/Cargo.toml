@@ -28,6 +28,11 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 # Hex codec for the minted id and the opaque ListVoiceConnectors NextToken.
 hex = { workspace = true }
+# Reads an entry of a Voice Connector's termination allow list as the CIDR block that member
+# is documented to carry, rather than splitting the notation by hand. Already in this
+# workspace's lock file. A reader over text: it opens nothing and reaches nothing off this
+# process.
+ipnet = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

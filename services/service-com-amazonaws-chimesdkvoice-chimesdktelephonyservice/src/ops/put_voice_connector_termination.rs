@@ -5,7 +5,8 @@
 //! as that connector's whole termination configuration: every member the request named, and
 //! this service's default for each member it did not. Returns the configuration as it now
 //! stands, so a following `GetVoiceConnectorTermination` reports the same values. A
-//! connector id no record holds is a `NotFoundException` (404).
+//! connector id no record holds is a `NotFoundException` (404), and an allowed-host entry that
+//! is no CIDR block is a `BadRequestException` (400) that writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -178,6 +179,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // `CidrAllowedList` carries address RANGES ("The IP addresses allowed to make calls,
+        // in CIDR format"), and the model declares no pattern on the plain string list it
+        // targets, so the format is the service's to enforce: an entry that names no range is
+        // refused 400 and the connector's stored configuration is left exactly as it was.
+        if let Some(malformed) = crate::state::first_malformed_cidr_block(&input.termination) {
+            return Err(
+                PutVoiceConnectorTerminationErrorModeled::BadRequestException(
+                    crate::state::invalid_cidr_address(malformed),
+                )
+                .into(),
+            );
+        }
 
         // The write REPLACES the connector's whole termination configuration, and the answer
         // projects what was STORED rather than the request, so the defaults this write

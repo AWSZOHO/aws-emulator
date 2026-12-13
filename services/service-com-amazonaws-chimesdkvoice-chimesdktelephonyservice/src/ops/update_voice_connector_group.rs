@@ -6,8 +6,8 @@
 //! stands. The members the input does not carry — the group's id, its ARN and its creation
 //! time — survive the write; `UpdatedTimestamp` moves. A group id no record holds is a
 //! `NotFoundException` (404), a routing reference no connector holds is the unresolved
-//! reference (404), and more references than one group may route to is a
-//! `BadRequestException` (400).
+//! reference (404), and more references than one group may route to — or a routing priority
+//! outside the range a group's positions span — is a `BadRequestException` (400).
 //!
 //! ## Shape of an operation
 //!
@@ -215,6 +215,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if items.len() > crate::state::MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP {
             return Err(UpdateVoiceConnectorGroupErrorModeled::BadRequestException(
                 crate::state::voice_connector_items_limit_rejected(items.len()),
+            )
+            .into());
+        }
+        // A priority ORDERS the connectors a group routes to, so it names one of the group's
+        // own positions: a value outside that range is refused and the stored routing — the
+        // priorities a later read reports among them — is left as it was. The same rule, from
+        // the same place, as the group's create.
+        if items
+            .iter()
+            .any(|(_, priority)| crate::state::voice_connector_item_priority_out_of_range(*priority))
+        {
+            return Err(UpdateVoiceConnectorGroupErrorModeled::BadRequestException(
+                crate::state::voice_connector_item_priority_rejected(),
             )
             .into());
         }

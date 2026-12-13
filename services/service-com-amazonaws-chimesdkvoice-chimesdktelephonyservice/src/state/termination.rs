@@ -17,7 +17,7 @@
 //! record holds no termination settings, which is a MISS for the read of that sub-resource
 //! rather than an empty report — the two sentences below word the two ways that miss happens.
 
-use crate::ops::types::{NotFoundException, Termination};
+use crate::ops::types::{BadRequestException, NotFoundException, Termination};
 
 /// The calls-per-second ceiling a stored configuration carries when the write named none.
 ///
@@ -84,8 +84,54 @@ pub fn termination_not_found(voice_connector_id: &str) -> NotFoundException {
     ))
 }
 
+/// Whether `entry` is a well-formed CIDR block — an IP address followed by the prefix length
+/// of the network it names.
+///
+/// Read by the maintained IP-network parser rather than by splitting the notation here, so
+/// every way an entry can fail to be one address range (an octet or a group out of range, a
+/// prefix length past the address family's width, a bare address with no prefix at all, text
+/// that is no address) is one answer.
+fn is_cidr_block(entry: &str) -> bool {
+    entry.parse::<::ipnet::IpNet>().is_ok()
+}
+
+/// The first entry of `requested`'s allowed-host list that is not a well-formed CIDR block, in
+/// the order the request wrote them, or `None` when every entry is one.
+///
+/// `Termination$CidrAllowedList` is "The IP addresses allowed to make calls, in CIDR format"
+/// (`smithy_query(query="shape", shape="Termination")`) and targets a plain `StringList` the
+/// model declares no pattern on, so the FORMAT that documentation names is enforced by the
+/// service: an entry that names no address range can never match a peer, and a write carrying
+/// one is refused whole ([`invalid_cidr_address`]) rather than replacing a connector's stored
+/// list with it.
+pub fn first_malformed_cidr_block(requested: &Termination) -> Option<&str> {
+    requested
+        .cidr_allowed_list
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find(|entry| !is_cidr_block(entry))
+        .map(String::as_str)
+}
+
+/// `BadRequestException`'s payload for a termination write whose allowed-host list holds an
+/// entry that is no CIDR block; `entry` is that entry, as the request wrote it.
+///
+/// The fixed text is the sentence the wire states for exactly this refusal, recorded in the
+/// `chime-sdk-voice.termination-put-malformed-cidr-rejected` unit of the
+/// `simparity-behavioral-aws-v1` corpus; the only variable part is the offending entry, taken
+/// from the request. The `Code` is the generic [`super::BAD_REQUEST_CODE`], like every other
+/// `BadRequestException` of this service whose recording shows no `Code` of its own.
+pub fn invalid_cidr_address(entry: &str) -> BadRequestException {
+    super::bad_request(format!("Invalid CIDR address: {entry}"))
+}
+
 impl TerminationRecord {
     /// The record a `PutVoiceConnectorTermination` request asks for.
+    ///
+    /// Every entry of the allowed-host list a stored record carries is a CIDR block: a write
+    /// carrying one that is not is refused before anything is stored
+    /// ([`first_malformed_cidr_block`]).
     ///
     /// The write REPLACES the connector's whole termination configuration — the operation
     /// carries one `Termination` structure and no member-wise patch — so every member of the

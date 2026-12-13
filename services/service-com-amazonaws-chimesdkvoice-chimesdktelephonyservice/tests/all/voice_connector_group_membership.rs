@@ -39,10 +39,12 @@ use crate::voice_connector_lifecycle::{call, emulator, Reply};
 /// (`smithy_query(query="operation", operation="DeleteVoiceConnector")`).
 const REFERENCED_CLASS: &str = "BadRequestException";
 
-/// The highest and the lowest priority a `VoiceConnectorItem` may carry.
-/// Source: `smithy_query(query="shape", shape="VoiceConnectorItem")`, member `Priority`
-/// (`@range(min: 1, max: 99)`, default 1).
-const PRIORITY_BOUNDS: (i32, i32) = (1, 99);
+/// The highest and the lowest priority one of a group's `VoiceConnectorItem`s may carry: a
+/// priority names one of the group's own routing positions, so the range it spans is the
+/// per-group item ceiling — "Limit: 3 VoiceConnectorItems per Voice Connector group"
+/// (`smithy_query(query="shape", shape="VoiceConnectorItem")`), the bound
+/// `voice_connector_group_item_priority` pins.
+const PRIORITY_BOUNDS: (i32, i32) = (1, MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP as i32);
 
 /// The name `seed_connectors` gives the connector it created at `index`, which is what a
 /// read of that connector must report back.
@@ -322,7 +324,7 @@ async fn clearing_every_reference_lets_the_same_delete_succeed() {
             // The group keeps routing to the spare connector, so the write that clears the
             // reference is a narrowing of the routing, not only an emptying of it.
             let rewritten =
-                write_group(&router, group_id, "group-rewritten", &[(spare.clone(), 7)]).await;
+                write_group(&router, group_id, "group-rewritten", &[(spare.clone(), 2)]).await;
             assert_eq!(
                 rewritten.status, 202,
                 "case {label:?}: expected HTTP 202 rewriting group {group_id}, got {} with body {:?}",

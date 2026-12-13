@@ -393,7 +393,7 @@ async fn a_group_whose_references_resolve_is_created_and_reads_back() {
                 "VoiceConnectorItems": [
                     { "VoiceConnectorId": connectors[0], "Priority": 1 },
                     { "VoiceConnectorId": connectors[1], "Priority": 2 },
-                    { "VoiceConnectorId": connectors[2], "Priority": 99 },
+                    { "VoiceConnectorId": connectors[2], "Priority": 3 },
                 ],
             }),
         ),
@@ -418,9 +418,7 @@ async fn a_group_whose_references_resolve_is_created_and_reads_back() {
         );
         assert_eq!(
             group["VoiceConnectorGroupArn"],
-            json!(format!(
-                "arn:aws:chime:us-east-1:000000000000:vcg/{id}"
-            )),
+            json!(format!("arn:aws:chime::000000000000:vcg/{id}")),
             "case {case:?}: expected the ARN derived from the minted id, got {group}"
         );
         // Every referenced connector is reported back, in the order the request named

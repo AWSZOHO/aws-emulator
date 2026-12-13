@@ -133,7 +133,7 @@ async fn absent_after(
     let items: Vec<Value> = connectors
         .iter()
         .enumerate()
-        .map(|(index, id)| json!({ "VoiceConnectorId": id, "Priority": (index as i64) + 3 }))
+        .map(|(index, id)| json!({ "VoiceConnectorId": id, "Priority": (index as i64) + 1 }))
         .collect();
     let (id, _) = create_group(
         router,

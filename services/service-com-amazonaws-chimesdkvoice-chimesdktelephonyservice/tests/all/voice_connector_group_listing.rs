@@ -225,8 +225,8 @@ async fn the_listing_follows_creates_updates_and_deletes() {
         "Name": "routing-rewritten",
         "CallDistributionType": CALL_DISTRIBUTION_TYPES[0],
         "VoiceConnectorItems": [
-            { "VoiceConnectorId": connectors[2], "Priority": 11 },
-            { "VoiceConnectorId": connectors[0], "Priority": 22 },
+            { "VoiceConnectorId": connectors[2], "Priority": 1 },
+            { "VoiceConnectorId": connectors[0], "Priority": 2 },
         ],
     });
     let case = "the routing is rewritten";

@@ -74,7 +74,7 @@ async fn an_update_replaces_the_routing_and_reads_back() {
             }),
             json!({
                 "Name": "group-after",
-                "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[1], "Priority": 7 }],
+                "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[1], "Priority": 2 }],
             }),
         ),
         (
@@ -154,7 +154,7 @@ async fn an_update_replaces_the_routing_and_reads_back() {
             json!({ "Name": "group-empty" }),
             json!({
                 "Name": "group-filled",
-                "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[2], "Priority": 99 }],
+                "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[2], "Priority": 3 }],
             }),
         ),
     ];

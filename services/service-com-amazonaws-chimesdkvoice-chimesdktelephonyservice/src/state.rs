@@ -56,7 +56,8 @@ pub use outbound_host::{announced_outbound_host, is_outbound_host};
 mod termination;
 
 pub use termination::{
-    termination_not_found, voice_connector_termination_not_found, TerminationRecord,
+    first_malformed_cidr_block, invalid_cidr_address, termination_not_found,
+    voice_connector_termination_not_found, TerminationRecord,
 };
 
 /// A Voice Connector's TERMINATION CREDENTIALS — the SIP credential set the routes under a
@@ -118,6 +119,12 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4_ONLY";
 /// The `arnNamespace` this service's ARNs carry (`OPERATIONS.md`, `## Wire protocol`).
 pub const ARN_NAMESPACE: &str = "chime";
 
+/// The Region field of an ARN whose resource is pinned to NO Region: empty, which is the
+/// value the shared ARN builder writes an empty Region field from
+/// (`::engine::emulator_arn`). Named here so the resources that span Regions read as what
+/// they are rather than as a missing Region.
+pub const REGIONLESS: &str = "";
+
 /// The resource TYPE of a Voice Connector's ARN: `arn:aws:chime:<region>:<account>:vc/<id>`,
 /// as [`VoiceConnectorRecord::new`] derives it. It is the one resource type this service
 /// mints, so it is the one an ARN has to carry for this store to say whether the resource
@@ -125,8 +132,9 @@ pub const ARN_NAMESPACE: &str = "chime";
 pub const VOICE_CONNECTOR_RESOURCE_TYPE: &str = "vc";
 
 /// The resource TYPE of a Voice Connector GROUP's ARN:
-/// `arn:aws:chime:<region>:<account>:vcg/<id>`, as [`VoiceConnectorGroupRecord::new`]
-/// derives it — the group counterpart of [`VOICE_CONNECTOR_RESOURCE_TYPE`].
+/// `arn:aws:chime::<account>:vcg/<id>`, as [`VoiceConnectorGroupRecord::new`] derives it —
+/// the group counterpart of [`VOICE_CONNECTOR_RESOURCE_TYPE`]. A group is not pinned to one
+/// Region, so its ARN carries no Region at all; see [`VoiceConnectorGroupRecord::new`].
 pub const VOICE_CONNECTOR_GROUP_RESOURCE_TYPE: &str = "vcg";
 
 /// How many tags one resource of THIS service carries at once: the bound its own model
@@ -407,6 +415,50 @@ fn voice_connector_items_limit_message(requested: usize) -> String {
     )
 }
 
+/// The HIGHEST routing priority one of a group's items may carry: the per-group item ceiling
+/// ([`MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP`]).
+///
+/// A group's priorities ORDER the connectors it routes to — "Calls are routed to hosts in
+/// priority order, with 1 as the highest priority"
+/// (`smithy_query(query="shape", shape="VoiceConnectorItem")`) — so the range a priority may
+/// take is the number of positions a group HAS, which is that ceiling. The member's own
+/// `@range(min: 1, max: 99)` is wider than the group it orders, and the list shape declares no
+/// `@length`, so the service enforces the tighter bound itself
+/// ([`voice_connector_item_priority_rejected`]).
+pub const MAX_VOICE_CONNECTOR_ITEM_PRIORITY: i32 = MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP as i32;
+
+/// The LOWEST routing priority one of a group's items may carry: the highest priority there
+/// is, which is the floor the member's own `@range` starts at too.
+pub const MIN_VOICE_CONNECTOR_ITEM_PRIORITY: i32 = 1;
+
+/// Whether `priority` lies outside the range a group's routing admits
+/// ([`MIN_VOICE_CONNECTOR_ITEM_PRIORITY`]..=[`MAX_VOICE_CONNECTOR_ITEM_PRIORITY`]).
+///
+/// The ONE place that question is answered, so the two operations that write a group's routing
+/// — its create and its update — cannot admit different priorities into one store.
+#[must_use]
+pub fn voice_connector_item_priority_out_of_range(priority: i32) -> bool {
+    !(MIN_VOICE_CONNECTOR_ITEM_PRIORITY..=MAX_VOICE_CONNECTOR_ITEM_PRIORITY).contains(&priority)
+}
+
+/// `BadRequestException`'s payload for a group write naming a routing priority outside that
+/// range: the refusal states the range it enforces and nothing of the request, so a group's
+/// stored routing is left as it was.
+///
+/// The fixed text is the sentence the wire states for exactly this refusal, recorded in the
+/// `chime-sdk-voice.group-update-member-priority-above-three-rejected` unit of the
+/// `simparity-behavioral-aws-v1` corpus; the two numbers in it are the bounds this service
+/// enforces, read from the constants above rather than written out, so the sentence cannot
+/// state a range the check does not apply. The `Code` is the generic [`BAD_REQUEST_CODE`],
+/// like every other `BadRequestException` of this service whose recording shows no `Code` of
+/// its own.
+pub fn voice_connector_item_priority_rejected() -> BadRequestException {
+    bad_request(format!(
+        "VoiceConnectorItems priorities should be between \
+         {MIN_VOICE_CONNECTOR_ITEM_PRIORITY} and {MAX_VOICE_CONNECTOR_ITEM_PRIORITY}"
+    ))
+}
+
 /// `BadRequestException`'s payload for a delete of a Voice Connector group that something
 /// is still attached to: the group names the resources it routes to, and those have to be
 /// removed before the group is.
@@ -583,9 +635,12 @@ impl VoiceConnectorGroupRecord {
     /// returns this resource reports the same value.
     ///
     /// The group carries no Region member of its own (`smithy_query(query="shape",
-    /// shape="VoiceConnectorGroup")`), and a group may hold connectors from several Regions,
-    /// so its ARN is stamped with the Region a connector is created in when a request names
-    /// none ([`DEFAULT_AWS_REGION`]).
+    /// shape="VoiceConnectorGroup")`) and spans Regions — "You can include Voice Connectors
+    /// from different AWS Regions in a group" — so the ARN names NO Region: its Region field
+    /// is empty, between the namespace and the account id, which is what the shared ARN
+    /// builder writes for an empty `region`. The per-Region Voice Connector's ARN
+    /// ([`VoiceConnectorRecord::new`]) keeps the Region that connector was created in, because
+    /// that resource IS pinned to one.
     pub fn new(
         voice_connector_group_id: String,
         name: String,
@@ -595,7 +650,7 @@ impl VoiceConnectorGroupRecord {
     ) -> Self {
         let voice_connector_group_arn = ::engine::emulator_arn(
             ARN_NAMESPACE,
-            DEFAULT_AWS_REGION,
+            REGIONLESS,
             &format!("{VOICE_CONNECTOR_GROUP_RESOURCE_TYPE}/{voice_connector_group_id}"),
         );
         Self {

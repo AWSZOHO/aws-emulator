@@ -179,7 +179,7 @@ fn associated_rows(connectors: &[String]) -> Vec<(String, Value)> {
             "one item, a connector two groups share".to_string(),
             json!({
                 "Name": "group-sharing-a-connector",
-                "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[2], "Priority": 99 }],
+                "VoiceConnectorItems": [{ "VoiceConnectorId": connectors[2], "Priority": 3 }],
             }),
         ),
     ]
