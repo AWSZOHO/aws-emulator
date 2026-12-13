@@ -141,24 +141,21 @@ pub const VOLUME_CONFIGURATIONS_SUBJECT: &str = "volumeConfigurations";
 /// launch carries no configuration for — and for one whose configuration describes no volume
 /// to create at all.
 ///
-/// The fixed text states the rule `Volume$configuredAtLaunch` and
+/// The sentence states the rule `Volume$configuredAtLaunch` and
 /// `RunTaskRequest$volumeConfigurations` state together — such a volume is configured by the
-/// launch, under the name the task definition gave it — in the words Amazon ECS words the
-/// SAME class of refusal for the same operation in: "Network Configuration must be provided
-/// when networkMode 'awsvpc' is specified." ([`AWSVPC_NETWORK_CONFIGURATION_REQUIRED_MESSAGE`],
-/// the one such sentence this crate holds from a recorded `RunTask` refusal). The only
-/// variable part is the volume's name, read off the stored revision this launch runs.
+/// launch — and Amazon ECS words it about the task definition rather than about one volume of
+/// it: the WHOLE sentence is fixed text for this error class, interpolating nothing from the
+/// request, neither the volume's name nor the revision it was declared in. A launch is
+/// refused for the first such volume whatever the revision called it, so the sentence a
+/// client matches on is the same one every time.
 ///
 /// `TaskVolumeConfiguration$managedEBSVolume` ("the configuration for the Amazon EBS volume
 /// that Amazon ECS creates and manages on your behalf") is the only thing one of these
 /// carries beside the name, so a configuration without it is a launch that provided no volume
 /// configuration for that volume and earns this same sentence rather than a second one.
-pub fn missing_volume_configuration_message(volume_name: &str) -> String {
-    format!(
-        "Volume Configuration must be provided when the volume '{volume_name}' is \
-         configuredAtLaunch."
-    )
-}
+pub const MISSING_VOLUME_CONFIGURATION_MESSAGE: &str =
+    "Task definition has configuredAtLaunch volume but no volume configuration provided at \
+     runtime.";
 
 /// The refusal a launch earns for a `volumeConfigurations` entry that names no volume the
 /// task definition configured at launch.
@@ -247,7 +244,7 @@ fn asks_for_a_reserved_tag(managed: &TaskManagedEBSVolumeConfiguration) -> bool 
 /// The rule, which the model cannot express because `volumeConfigurations` is optional on
 /// every launch: a volume the task definition declared `configuredAtLaunch` is configured BY
 /// THE LAUNCH, matched by name, so every such volume has to be named by a configuration
-/// ([`missing_volume_configuration_message`]) that describes a volume to create (the same
+/// ([`MISSING_VOLUME_CONFIGURATION_MESSAGE`]) that describes a volume to create (the same
 /// sentence: a configuration carrying no `managedEBSVolume` configures nothing), and every
 /// configuration has to name one
 /// ([`unmatched_volume_configuration_message`]). The volume each configuration describes also
@@ -279,10 +276,10 @@ pub fn volume_configuration_violation(
     {
         let name = volume.name.as_deref().unwrap_or_default();
         let Some(configuration) = configured.get(name) else {
-            return Some(missing_volume_configuration_message(name));
+            return Some(MISSING_VOLUME_CONFIGURATION_MESSAGE.to_string());
         };
         let Some(managed) = configuration.managed_ebs_volume.as_ref() else {
-            return Some(missing_volume_configuration_message(name));
+            return Some(MISSING_VOLUME_CONFIGURATION_MESSAGE.to_string());
         };
         if managed.size_in_gi_b.is_none() && managed.snapshot_id.is_none() {
             return Some(VOLUME_SIZE_REQUIRED_MESSAGE.to_string());
@@ -859,6 +856,60 @@ mod tests {
         }
     }
 
+    /// The sentence a launch that configures none of its at-launch volumes is refused with,
+    /// spelled out here rather than read off the constant under test: a test that asks the
+    /// code for the wording it checks cannot tell the right sentence from a reworded one.
+    const UNCONFIGURED_VOLUME_REFUSAL: &str =
+        "Task definition has configuredAtLaunch volume but no volume configuration provided \
+         at runtime.";
+
+    /// A launch that leaves a `configuredAtLaunch` volume unconfigured, in each of the three
+    /// forms that leaves it so: no list at all, a list naming some other volume, and a
+    /// configuration of the right name that describes no volume to create.
+    fn launches_leaving_the_volume_unconfigured(
+        name: &str,
+    ) -> Vec<(&'static str, Vec<TaskVolumeConfiguration>)> {
+        vec![
+            ("no configuration at all", Vec::new()),
+            (
+                "a configuration naming another volume",
+                vec![configuration("configured-elsewhere", Some(4), None, &[])],
+            ),
+            (
+                "a configuration carrying no managedEBSVolume",
+                vec![TaskVolumeConfiguration {
+                    name: name.to_string(),
+                    managed_ebs_volume: None,
+                }],
+            ),
+        ]
+    }
+
+    /// RULE: a launch that configures a volume the task definition declared
+    /// `configuredAtLaunch` is refused with ONE fixed sentence about the task definition —
+    /// the same text whatever the revision named that volume, and whatever form the missing
+    /// configuration took — so the sentence carries no part of the request.
+    #[test]
+    fn the_unconfigured_volume_refusal_is_one_fixed_sentence() {
+        // The names span the forms `Volume$name` allows ("up to 255 letters (uppercase and
+        // lowercase), numbers, underscores, and hyphens" — smithy_query query="shape"
+        // shape="Volume", member `name`): a one-letter name, one with both separators, one
+        // of mixed case, and the longest one allowed.
+        let longest = "v".repeat(255);
+        for name in ["d", "ebs", "my_data-volume", "MixedCase_0", longest.as_str()] {
+            for (form, configurations) in launches_leaving_the_volume_unconfigured(name) {
+                let refusal =
+                    volume_configuration_violation(&[at_launch(name)], &configurations);
+                assert_eq!(
+                    refusal.as_deref(),
+                    Some(UNCONFIGURED_VOLUME_REFUSAL),
+                    "case {form:?} for volume {name:?}: expected {UNCONFIGURED_VOLUME_REFUSAL:?}, \
+                     got {refusal:?}"
+                );
+            }
+        }
+    }
+
     /// One row of the table below: a stored revision's volumes, the launch's configurations
     /// and the refusal the pair earns. A named struct rather than a tuple, so the row reads
     /// at its use site and the table's type stays simple.
@@ -908,13 +959,13 @@ mod tests {
                 case: "a volume configured at launch and no configuration at all",
                 volumes: vec![at_launch("data")],
                 configurations: Vec::new(),
-                refusal: Some(missing_volume_configuration_message("data")),
+                refusal: Some(MISSING_VOLUME_CONFIGURATION_MESSAGE.to_string()),
             },
             ConfigurationRow {
                 case: "a configuration naming another volume",
                 volumes: vec![at_launch("data")],
                 configurations: vec![configuration("other", Some(4), None, &[])],
-                refusal: Some(missing_volume_configuration_message("data")),
+                refusal: Some(MISSING_VOLUME_CONFIGURATION_MESSAGE.to_string()),
             },
             ConfigurationRow {
                 case: "a configuration carrying no managedEBSVolume",
@@ -923,7 +974,7 @@ mod tests {
                     name: "data".to_string(),
                     managed_ebs_volume: None,
                 }],
-                refusal: Some(missing_volume_configuration_message("data")),
+                refusal: Some(MISSING_VOLUME_CONFIGURATION_MESSAGE.to_string()),
             },
             ConfigurationRow {
                 case: "a configuration for a revision that configured no volume at launch",

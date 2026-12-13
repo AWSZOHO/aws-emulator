@@ -290,15 +290,12 @@ fn managed_volume(
     json!([{ "name": name, "managedEBSVolume": managed }])
 }
 
-/// The sentence a launch earns for a `configuredAtLaunch` volume it configures nothing for —
-/// worded as Amazon ECS words the same class of refusal for the same operation ("Network
-/// Configuration must be provided when networkMode 'awsvpc' is specified.").
-fn missing_configuration(volume_name: &str) -> String {
-    format!(
-        "Volume Configuration must be provided when the volume '{volume_name}' is \
-         configuredAtLaunch."
-    )
-}
+/// The sentence a launch earns for a `configuredAtLaunch` volume it configures nothing for.
+/// Amazon ECS words it about the task definition, so the WHOLE sentence is fixed text: it
+/// names neither the volume nor the revision, and every row below expects the same one.
+const MISSING_CONFIGURATION: &str =
+    "Task definition has configuredAtLaunch volume but no volume configuration provided at \
+     runtime.";
 
 /// The sentence a launch earns for a configuration that names no `configuredAtLaunch`
 /// volume of the revision it runs — `RunTaskRequest$volumeConfigurations`: "The `name` of
@@ -445,19 +442,19 @@ async fn a_launch_that_does_not_configure_its_at_launch_volume_is_refused() {
             "no volumeConfigurations at all",
             AT_LAUNCH_FAMILY,
             None,
-            missing_configuration(AT_LAUNCH_VOLUME),
+            MISSING_CONFIGURATION.to_string(),
         ),
         (
             "an empty volumeConfigurations list",
             AT_LAUNCH_FAMILY,
             Some(json!([])),
-            missing_configuration(AT_LAUNCH_VOLUME),
+            MISSING_CONFIGURATION.to_string(),
         ),
         (
             "a configuration naming another volume",
             AT_LAUNCH_FAMILY,
             Some(managed_volume("other", Some(4), None, &[])),
-            missing_configuration(AT_LAUNCH_VOLUME),
+            MISSING_CONFIGURATION.to_string(),
         ),
         (
             "a configuration for a revision whose volume is not configured at launch",
@@ -471,7 +468,7 @@ async fn a_launch_that_does_not_configure_its_at_launch_volume_is_refused() {
             Some(managed_volume(HOST_VOLUME, Some(4), None, &[])),
             // The volume the revision DID configure at launch is unconfigured either way,
             // and that is the first thing the launch is refused for.
-            missing_configuration(AT_LAUNCH_VOLUME),
+            MISSING_CONFIGURATION.to_string(),
         ),
         (
             "a managed volume with neither a size nor a snapshot",
@@ -483,7 +480,7 @@ async fn a_launch_that_does_not_configure_its_at_launch_volume_is_refused() {
             "a configuration carrying no managedEBSVolume at all",
             AT_LAUNCH_FAMILY,
             Some(json!([{ "name": AT_LAUNCH_VOLUME }])),
-            missing_configuration(AT_LAUNCH_VOLUME),
+            MISSING_CONFIGURATION.to_string(),
         ),
         (
             "more configurations than one launch may carry",
