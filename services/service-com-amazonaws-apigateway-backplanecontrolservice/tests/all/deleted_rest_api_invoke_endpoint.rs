@@ -32,12 +32,13 @@
 //! harness ([`Gateway`]) and the data plane on the published invoke address — so what is
 //! asserted is what a client of that URL sees.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::execute_api_data_plane::{
     deploy, invoke_on_host, json_template, mock_method, mock_resource, Invoked,
 };
 use crate::rest_api_lifecycle::{create_api, string_member, Gateway};
+use crate::stage_serves_the_deployed_snapshot::gateway_body;
 use crate::stage_variable_value_refusal::create_stage;
 
 /// The region the api's own invoke host is addressed in; any region is served.
@@ -51,13 +52,30 @@ const OWN_ENDPOINT: &str = "127.0.0.1:9297";
 const DATA_PLANE_PREFIX: &str = "/_aws/execute-api";
 
 /// The refusal the endpoint owes every request made at it once the api is gone: the status and
-/// The refusal the endpoint owes every request made at it once the api is gone: the status and
 /// the body VERBATIM, separator included and with nothing after the document, which is the
 /// gateway response's own default template (`{"message":$context.error.messageString}`) rendered
-/// for this class (the rendering `crate::stage_serves_the_deployed_snapshot`'s `gateway_body`
-/// and `crate::gateway_response_wire_rendering` pin). Entirely fixed text — the one member
-/// `message` and the literal value, with nothing of the request or the state in it.
-const FORBIDDEN: (u16, &str) = (403, r#"{"message":"Forbidden"}"#);
+/// for this class.
+///
+/// The bytes are NOT written out a second time here: they come from the one helper this crate
+/// renders a default gateway-response template with
+/// ([`crate::stage_serves_the_deployed_snapshot::gateway_body`], whose rendering
+/// `crate::gateway_response_wire_rendering` pins against the wire), so this suite cannot drift
+/// from what the endpoint sends. Entirely fixed text — the one member `message` and the literal
+/// value, with nothing of the request or the state in it.
+fn forbidden_answer() -> (u16, String) {
+    (
+        FORBIDDEN_STATUS,
+        gateway_body(
+            FORBIDDEN_MEMBER,
+            &Value::String(FORBIDDEN_MESSAGE.to_owned()).to_string(),
+        ),
+    )
+}
+
+/// The status that refusal carries, and the member and the sentence its document holds.
+const FORBIDDEN_STATUS: u16 = 403;
+const FORBIDDEN_MEMBER: &str = "message";
+const FORBIDDEN_MESSAGE: &str = "Forbidden";
 
 /// The exception class that refusal names in the header a client classifies an answer by.
 const FORBIDDEN_EXCEPTION: &str = "ForbiddenException";
@@ -128,10 +146,11 @@ async fn fetch(
 /// Assert `answered` is the endpoint's own `Forbidden` gateway response, whole: the status, the
 /// body verbatim, the exception class and the media type.
 fn forbidden(case: &str, answered: &Invoked) {
+    let expected = forbidden_answer();
     assert_eq!(
-        (answered.status, answered.body.as_str()),
-        FORBIDDEN,
-        "case {case:?}: expected the endpoint's own {FORBIDDEN:?}, got {} with {:?}",
+        (answered.status, answered.body.clone()),
+        expected,
+        "case {case:?}: expected the endpoint's own {expected:?}, got {} with {:?}",
         answered.status,
         answered.body
     );
@@ -365,8 +384,8 @@ async fn an_endpoint_this_plane_never_served_is_not_claimed_by_it() {
             let case = format!("{addressing:?}: the endpoint of {unminted:?}");
             let answered = fetch(&gateway, addressing, unminted, "GET", "/live/status").await;
             assert_ne!(
-                (answered.status, answered.body.as_str()),
-                FORBIDDEN,
+                (answered.status, answered.body.clone()),
+                forbidden_answer(),
                 "case {case:?}: an id this plane never served must not be answered as its own \
                  endpoint, got {} with {:?}",
                 answered.status,

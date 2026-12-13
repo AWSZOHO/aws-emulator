@@ -378,7 +378,12 @@ fn authorization_body(sentence: &str) -> String {
 /// A body a DEVELOPER's own `responseTemplates` entry rendered is served exactly as the
 /// template wrote it ([`CUSTOM_REFUSAL_BODY`]), which is the contrast the rows below read the
 /// two renderings apart by.
-fn gateway_body(member: &str, quoted_value: &str) -> String {
+///
+/// `pub(crate)` because it is the ONE place this crate's suites render those bytes: a suite
+/// that asserts an uncustomized gateway response calls it rather than spelling the document
+/// out a second time, so the rendering is stated once (`crate::deleted_rest_api_invoke_endpoint`
+/// reads its `Forbidden` envelope from here).
+pub(crate) fn gateway_body(member: &str, quoted_value: &str) -> String {
     format!(
         "{{{member}:{quoted_value}}}",
         member = Value::String(member.to_owned()),
