@@ -37,6 +37,12 @@ use super::*;
 /// published none would order a page by nothing: the decision then refuses
 /// rather than assuming an attribute, so no request reaches the paging
 /// arithmetic with an attribute the list does not publish.
+///
+/// A list asking for more than one ordering of one page asks HERE for each of
+/// them, so the attribute every member of such a request is ordered by is the
+/// one this decision names: `ListEntities` asks once for its generic `Sort` and
+/// once for the per-type `EntityTypeSort`, both against the set the type being
+/// listed publishes.
 pub fn sort_attribute(
     published: &[&str],
     asked: Option<String>,

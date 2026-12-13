@@ -335,10 +335,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The attribute this member asks for is the SAME `Sort$SortBy`
+            // decision the generic member above made, over the same set the type
+            // being listed publishes (`sorted` is `input.entity_type` by the
+            // refusal just above), so it is made in the one place that decision
+            // lives rather than defaulted again here: an absent member takes the
+            // first attribute this list publishes, one outside them is refused.
+            // The set a type publishes covers that type's own sort enum, which
+            // the boundary already held this member to, so the attribute is
+            // decided and no request the model admits is refused here.
+            let type_sort_by = match crate::state::sort_attribute(
+                &sort_attributes,
+                type_sort_by.map(str::to_string),
+            ) {
+                Ok(sort_by) => sort_by,
+                Err(fault) => {
+                    return Err(ListEntitiesErrorModeled::ValidationException(fault).into())
+                }
+            };
             orders.push(PageOrder {
-                by: type_sort_by
-                    .unwrap_or(crate::state::ENTITY_SORT_BY[0])
-                    .to_string(),
+                by: type_sort_by,
                 descending: crate::state::sorts_descending(
                     type_sort_order.unwrap_or(crate::state::DEFAULT_SORT_ORDER),
                 ),
