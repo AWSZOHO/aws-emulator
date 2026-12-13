@@ -894,7 +894,8 @@ pub fn deduped_resources<T: MonitorResource + Clone>(list: &[T]) -> Vec<T> {
 
 /// What an `UpdateMonitor` request asks for, as ONE fixed-size value a later
 /// replay can be compared against: the SHA-256 digest, hex encoded, of the
-/// identities of its four resource lists in request order.
+/// identities its four resource lists name, each list taken as the SET the update
+/// applies ([`hash_list`]).
 ///
 /// A digest rather than the serialized lists themselves, because this value is
 /// retained in the store next to the `clientToken` that applied it
@@ -932,13 +933,23 @@ pub fn update_fingerprint(input: &UpdateMonitorInput) -> String {
     ::hex::encode(hasher.finalize())
 }
 
-/// Feed one resource list's length-prefixed identities into `hasher`.
+/// Feed one resource list into `hasher` as the SET an update applies: the
+/// length-prefixed identities it names, each one once and in one fixed order
+/// whatever order the request named them in.
+///
+/// An update edits every such list as a set keyed by an entry's identity
+/// ([`Monitor::apply_update`], [`merged_resources`]), so the order of its entries
+/// and an entry it names twice make no difference to the record the update leaves
+/// behind. The digest a remembered `clientToken` is compared against describes
+/// that same change, so it is taken over the identity SET too — otherwise a retry
+/// of the very change the token applied would be read as a different one and
+/// refused.
 fn hash_list<T: MonitorResource>(hasher: &mut ::sha2::Sha256, list: &[T]) {
     use ::sha2::Digest;
 
-    hasher.update(list.len().to_le_bytes());
-    for entry in list {
-        let (resource_type, identifier) = identity_ref(entry);
+    let identities: BTreeSet<(&str, &str)> = list.iter().map(identity_ref).collect();
+    hasher.update(identities.len().to_le_bytes());
+    for (resource_type, identifier) in identities {
         hasher.update(resource_type.len().to_le_bytes());
         hasher.update(resource_type.as_bytes());
         hasher.update(identifier.len().to_le_bytes());

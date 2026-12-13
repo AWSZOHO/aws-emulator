@@ -270,9 +270,10 @@ pub fn performance_monitor_not_found(
 
 /// What an `UpdatePerformanceMonitor` request asks for, as ONE fixed-size value a
 /// later replay can be compared against: the SHA-256 digest, hex encoded, of the
-/// identities of its two target lists in request order — the performance-monitor
-/// counterpart of [`update_fingerprint`], for the same reason it is a digest rather
-/// than the lists themselves.
+/// identities its two target lists name, each list taken as the SET the update
+/// applies ([`hash_list`]) — the performance-monitor counterpart of
+/// [`update_fingerprint`], for the same reason it is a digest rather than the lists
+/// themselves.
 pub fn target_update_fingerprint(input: &UpdatePerformanceMonitorInput) -> String {
     use ::sha2::Digest;
 
