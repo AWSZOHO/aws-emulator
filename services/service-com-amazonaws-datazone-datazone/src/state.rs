@@ -4366,6 +4366,7 @@ impl ResourceKind {
             Self::GlossaryTerm => GLOSSARY_TERM_NOT_FOUND_MESSAGE.to_string(),
             Self::MetadataGenerationRun => METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE.to_string(),
             Self::LineageNode => LINEAGE_NODE_NOT_FOUND_MESSAGE.to_string(),
+            Self::LineageEvent => LINEAGE_EVENT_NOT_FOUND_MESSAGE.to_string(),
             Self::Subscription => SUBSCRIPTION_NOT_FOUND_MESSAGE.to_string(),
             Self::AssetFilter => ASSET_FILTER_NOT_FOUND_MESSAGE.to_string(),
             _ => format!("{} not found", self.as_str()),

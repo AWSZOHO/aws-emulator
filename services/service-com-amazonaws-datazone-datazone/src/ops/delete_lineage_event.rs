@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteLineageEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteLineageEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteLineageEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes one data lineage event of a domain from this store
+//! (`crate::state::LineageEvent`), so the identifier it was recorded under names no event
+//! afterwards: `GetLineageEvent` misses it and `ListLineageEvents` no longer reports it.
+//!
+//! A MUTATION, and the only other write on this path is the clock's own: the processing
+//! that was already due at this instant (`crate::state::settle_lineage_events`) is
+//! materialised first, as every handler here does, so the status the removal reports is the
+//! status a read at the same instant would have reported.
+//!
+//! What is removed is the EVENT record. The lineage NODES its processing contributed are
+//! resources of their own, addressed by their own identifiers and reported by the node
+//! operations, so they stay: this operation's contract reaches the named event and nothing
+//! else.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +156,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteLineageEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteLineageEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteLineageEvent"))
+        use crate::state::{not_permitted_message, now_ms, ResourceKind, DOMAIN_STATUS_DELETING};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteLineageEventErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, as it does for every domain-scoped call: a permission
+        // is held ON a domain, so a caller holds none on an identifier this store serves no
+        // domain for, and the request is denied before any resource is resolved rather than
+        // reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DeleteLineageEventErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // Resolved exactly the way `GetLineageEvent` resolves the same event — through the
+        // live domain, then that domain's own event map — so an event that cannot be read
+        // cannot be deleted either, and both answer the one not-found text for this kind. A
+        // domain already on its way out is gone as far as its contents go.
+        let removed = store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)
+            .and_then(|domain| domain.lineage_events.remove(&input.identifier))
+            .ok_or_else(|| {
+                DeleteLineageEventErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::LineageEvent.not_found_message(),
+                    },
+                )
+            })?;
+
+        // Read off the record that was removed, so the answer reports the event this call
+        // actually took out of the store and the processing it had reached by this instant.
+        Ok(DeleteLineageEventOutput {
+            id: Some(removed.id),
+            domain_id: Some(removed.domain_id),
+            processing_status: Some(removed.processing_status),
+        })
     }
 }

@@ -484,3 +484,16 @@ pub const NOT_OPEN_LINEAGE_EVENT_MESSAGE: &str =
 /// fixed text: nothing the caller sent appears in it.
 pub const LINEAGE_EVENT_CONFLICT_MESSAGE: &str =
     "Conflict exception occurred while processing Lineage Event.";
+
+/// The `ResourceNotFoundException` message DataZone answers for a data lineage EVENT it
+/// cannot find — [`super::ResourceKind::LineageEvent`]'s not-found text, recorded from the
+/// service and worded the way a missing lineage NODE's is
+/// ([`super::LINEAGE_NODE_NOT_FOUND_MESSAGE`]): the resource is named by its API type name,
+/// and nothing the caller sent appears in it.
+///
+/// Fixed text with no variable part, so an identifier nothing recorded, one a delete has
+/// removed and one recorded in another domain are all answered with exactly this sentence.
+/// Every handler that resolves an event by its identifier (`GetLineageEvent`,
+/// `DeleteLineageEvent`) answers this one text, so they cannot drift.
+pub const LINEAGE_EVENT_NOT_FOUND_MESSAGE: &str =
+    "The given Lineage Event doesn't exist. Try creating Lineage Event before accessing it.";
