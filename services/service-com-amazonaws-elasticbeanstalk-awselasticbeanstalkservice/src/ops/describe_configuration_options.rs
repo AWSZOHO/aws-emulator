@@ -4,9 +4,10 @@
 //! Implemented: reports the configuration options the platform version behind the
 //! request's configuration set — a stored configuration template or a stored
 //! environment — or the platform version the request names outright defines, from
-//! this service's published option catalog (`crate::state::
-//! published_configuration_options`). This is the ONLY file to touch for this
-//! operation.
+//! this service's described option catalog (`crate::state::
+//! described_configuration_options`), which carries every option that version
+//! defines, the ones a configuration sets on a named resource included. This is
+//! the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -417,12 +418,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // specified options." A request that restricts to nothing restricts
         // nothing: the whole catalog is reported.
         let specifications = input.options.as_deref().unwrap_or_default();
+        // Every option the platform version DEFINES is described, including the
+        // ones a configuration sets on a NAMED resource of the environment: the
+        // specification's `ResourceName` names that resource rather than an
+        // option the version defines, so it narrows nothing here — and a name no
+        // resource of the environment's stack could carry names no resource at
+        // all, so a specification stating one selects nothing (see
+        // `ConfigurationOption::is_named_by`).
+        //
         // The Amazon SQS daemon's options belong to a platform version that can
         // run a WORKER environment, which the store's catalog decides — the same
         // catalog a configuration set for this platform version resolves its
         // settings against.
         let options = store
-            .published_option_catalog(stack)
+            .described_option_catalog(stack)
             .into_iter()
             .filter(|option| {
                 specifications.is_empty()

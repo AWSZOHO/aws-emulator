@@ -15,11 +15,11 @@
 //! "General options for all environments" and per-platform tables), the same
 //! reference the namespaces, the defaults and the value sets beside it come
 //! from. The two Auto Scaling group sizes' sentences are the ones the recorded
-//! wire responses carry verbatim.
+//! wire responses carry verbatim, as is the scheduled action's own minimum.
 //!
 //! The unit test at the bottom pins the invariant that makes the member
-//! reportable at all: every option any platform version this service publishes
-//! defines has a sentence here, so no published option description goes out
+//! reportable at all: every option any platform version this service DESCRIBES
+//! has a sentence here, so no published option description goes out
 //! without one.
 
 use super::*;
@@ -64,6 +64,45 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
         OPTION_MIN_SIZE,
         "Minimum number of instances you want running. Must be a positive integer no greater \
          than MaxSize.",
+    ),
+    // aws:autoscaling:scheduledaction — one time-based scaling action of that
+    // same group, named by the ResourceName the setting carries. The sentence
+    // for the minimum instance count is the one the recorded wire responses
+    // carry verbatim, and the rest are the option reference's own.
+    (
+        NAMESPACE_SCHEDULED_ACTION,
+        "DesiredCapacity",
+        "The number of Amazon EC2 instances the Auto Scaling group should have running.",
+    ),
+    (
+        NAMESPACE_SCHEDULED_ACTION,
+        "EndTime",
+        "The date and time when this scheduled scaling action stops, in ISO-8601 format.",
+    ),
+    (
+        NAMESPACE_SCHEDULED_ACTION,
+        OPTION_MAX_SIZE,
+        "The maximum number of Amazon EC2 instances in the Auto Scaling group.",
+    ),
+    (
+        NAMESPACE_SCHEDULED_ACTION,
+        OPTION_MIN_SIZE,
+        "The minimum number of Amazon EC2 instances in the Auto Scaling group.",
+    ),
+    (
+        NAMESPACE_SCHEDULED_ACTION,
+        "Recurrence",
+        "The recurring schedule for this scheduled scaling action, in Unix cron syntax format.",
+    ),
+    (
+        NAMESPACE_SCHEDULED_ACTION,
+        "StartTime",
+        "The date and time when this scheduled scaling action starts, in ISO-8601 format.",
+    ),
+    (
+        NAMESPACE_SCHEDULED_ACTION,
+        "Suspend",
+        "Whether this scheduled scaling action is suspended rather than run on its schedule.",
     ),
     // aws:autoscaling:trigger — the CloudWatch alarm the group scales on.
     (
@@ -732,14 +771,15 @@ pub fn option_description(namespace: &str, option_name: &str) -> Option<&'static
 mod tests {
     use super::*;
 
-    /// Every option any platform version this service publishes defines carries
-    /// a sentence, so no published option description reaches the wire without
-    /// its `Description` member.
+    /// Every option any platform version this service DESCRIBES carries a
+    /// sentence, so no published option description reaches the wire without
+    /// its `Description` member — the options a configuration sets on a named
+    /// resource of the environment included.
     #[test]
     fn every_published_option_has_a_description() {
         for stack in SOLUTION_STACKS {
             for worker in [false, true] {
-                for option in published_configuration_options(Some(stack), worker) {
+                for option in described_configuration_options(Some(stack), worker) {
                     assert!(
                         option_description(option.namespace, option.name).is_some(),
                         "case {:?}/{:?} (stack {:?}): every published option carries a \

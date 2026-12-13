@@ -81,8 +81,10 @@ const MAX_SIZE: &str = "MaxSize";
 /// properties passed to the application), which the catalogue therefore
 /// publishes no description for.
 const APP_ENV: &str = "aws:elasticbeanstalk:application:environment";
-/// A namespace whose options are scoped to a resource of their own, which this
-/// service's catalogue likewise does not publish.
+/// A namespace whose options are each set on a resource the configuration NAMES.
+/// `DescribeConfigurationOptions` describes them, and a setting of one belongs to
+/// that named resource rather than to the configuration set, so the catalogue the
+/// set resolves against states none of their names.
 const SCHEDULED: &str = "aws:autoscaling:scheduledaction";
 
 /// The launch-configuration namespace and the option in it that names the IAM
@@ -412,7 +414,8 @@ async fn every_desired_value_is_evaluated_against_its_options_published_restrict
             requirement: None,
         },
         RestrictionCase {
-            case: "an option scoped to a resource of its own",
+            case: "an option set on a resource the configuration names, which the set's \
+                   catalogue therefore states no restriction of",
             namespace: SCHEDULED,
             option_name: MIN_SIZE,
             value: "not-a-number".to_string(),

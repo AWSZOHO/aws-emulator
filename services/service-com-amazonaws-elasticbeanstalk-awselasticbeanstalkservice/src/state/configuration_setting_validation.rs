@@ -19,10 +19,16 @@
 //! The published description of an option states what values it takes — a
 //! numeric range, a length, a regular expression, a value set — and
 //! [`super::configuration_option_catalog`] is where this service holds those
-//! restrictions, so the evaluation is made against the SAME catalog
-//! `DescribeConfigurationOptions` publishes for the platform version the
-//! configuration set runs: a value a caller can read the restriction for cannot
+//! restrictions, so the evaluation is made against the catalog the configuration
+//! SET resolves against ([`published_configuration_options`]) for the platform
+//! version that set runs: a value a caller can read the restriction for cannot
 //! be accepted here and refused there, or the other way round.
+//!
+//! An option each set on a resource the configuration NAMES
+//! ([`RESOURCE_SCOPED_CONFIGURATION_OPTIONS`]) is not part of that catalog: it
+//! belongs to the named resource rather than to the set, so a setting of one is
+//! resolved and left as written, the same as a setting in a namespace whose
+//! option names the caller chooses.
 //!
 //! One restriction is stated in terms of ANOTHER option rather than of a
 //! constant: `MinSize` is "minimum number of instances you want running. Must be
@@ -306,10 +312,10 @@ pub fn configuration_validation_messages(
         }
         // The option NAME is resolved the same way, where the namespace STATES
         // its names: a namespace the catalog publishes options of holds the
-        // platform's own option names, and the catalog
-        // `DescribeConfigurationOptions` publishes for this platform version is
-        // the set of them — so a name that is not among them names no
-        // configuration option of that namespace, whatever value it carries.
+        // platform's own option names, and the catalog a configuration set for
+        // this platform version resolves against is the set of them — so a name
+        // that is not among them names no configuration option of that
+        // namespace, whatever value it carries.
         //
         // A namespace the catalog publishes NO option of states no names, so a
         // setting in one of those is resolved whatever it is called and carries

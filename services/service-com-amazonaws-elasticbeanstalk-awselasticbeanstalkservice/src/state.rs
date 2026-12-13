@@ -3590,6 +3590,18 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         published_configuration_options(stack, self.supports_worker_tier(stack))
     }
 
+    /// The whole option catalog the platform version `stack` DESCRIBES — the
+    /// catalog `DescribeConfigurationOptions` reports: the one above plus the
+    /// options a configuration sets on a NAMED resource of the environment,
+    /// which that version defines just the same. See
+    /// [`described_configuration_options`].
+    pub fn described_option_catalog(
+        &self,
+        stack: Option<&SolutionStack>,
+    ) -> Vec<&'static ConfigurationOption> {
+        described_configuration_options(stack, self.supports_worker_tier(stack))
+    }
+
     /// The RESOLVED option settings of a configuration set whose platform
     /// version is named by `solution_stack_name` and `platform_arn` and whose
     /// own written settings are `written`. See [`resolved_option_settings`]:

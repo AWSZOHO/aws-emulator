@@ -51,9 +51,10 @@ type Option3 = (&'static str, &'static str, &'static str);
 ///
 /// Source: Elastic Beanstalk's "general options for all environments" reference. The
 /// namespaces whose option names the CALLER chooses (the environment properties, the template
-/// parameters) and the ones scoped to a resource of their own are not here: the catalogue
-/// describes no option of those, so it states none of their names and resolves whatever a
-/// setting in one is called — `all/configuration_setting_validation.rs` covers that half.
+/// parameters) and the ones whose options are each set on a resource the configuration NAMES
+/// are not here: the catalogue a configuration SET resolves against describes no option of
+/// those, so it states none of their names and resolves whatever a setting in one is called —
+/// `all/configuration_setting_validation.rs` covers that half.
 const GENERAL_OPTIONS: &[Option3] = &[
     // aws:autoscaling:asg — the Auto Scaling group.
     ("aws:autoscaling:asg", "Availability Zones", "Any"),

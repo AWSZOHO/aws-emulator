@@ -15,6 +15,11 @@
 //! overriding its default and resolves back to it instead of vanishing from the
 //! set.
 //!
+//! An option that version describes as one a configuration sets on a NAMED
+//! resource of the environment (a scheduled scaling action) is in the set only
+//! where the configuration names that resource, so a set that names none
+//! reports no default of it.
+//!
 //! The defaults every assertion here is made against are read over the WIRE from
 //! `DescribeConfigurationOptions` — the operation that owns the catalogue — so
 //! nothing below restates a default value, and a configuration set resolved
@@ -85,9 +90,16 @@ fn borrowed(settings: &[Setting]) -> Vec<(&str, &str, &str, &str)> {
 }
 
 /// The option catalogue `DescribeConfigurationOptions` publishes for `stack`, as
-/// `(Namespace, OptionName) -> DefaultValue` for EVERY option it publishes — the
-/// empty string for one it publishes no `DefaultValue` for, which is the value
-/// in force for it: none.
+/// `(Namespace, OptionName) -> DefaultValue` for every option it publishes FOR
+/// THE SET — the empty string for one it publishes no `DefaultValue` for, which
+/// is the value in force for it: none.
+///
+/// The options a configuration sets on a NAMED resource of the environment are
+/// left out: the catalogue describes them, but one of them belongs to a
+/// configuration only where that configuration names the resource it is set on,
+/// so a set that names none has no default of it in force. WHICH they are is
+/// read from the service (`eb::state::option_scoped_to_a_named_resource`)
+/// rather than listed here.
 ///
 /// This is the catalogue a configuration set for that platform version resolves
 /// against, read from the operation that owns it rather than from a list written
@@ -104,6 +116,9 @@ async fn published_defaults(
     .await;
     option_descriptions(&answer)
         .into_iter()
+        .filter(|option| {
+            !eb::state::option_scoped_to_a_named_resource(&option.namespace, &option.name)
+        })
         .map(|option| {
             (
                 (option.namespace, option.name),
@@ -117,7 +132,10 @@ async fn published_defaults(
 /// `wanted` accepts, as `(Namespace, OptionName)`.
 ///
 /// The catalogue is what says which option is of the KIND a test is about — one
-/// it gives no default for, say — so no test names such an option itself.
+/// it gives no default for, say — so no test names such an option itself. The
+/// options set on a named resource are skipped for the reason
+/// [`published_defaults`] skips them: they are not part of the set a read
+/// resolves.
 async fn published_option_named(
     emulator: &Emulator,
     stack: &str,
@@ -132,6 +150,9 @@ async fn published_option_named(
     .await;
     let found = option_descriptions(&answer)
         .into_iter()
+        .filter(|option| {
+            !eb::state::option_scoped_to_a_named_resource(&option.namespace, &option.name)
+        })
         .find(|option| wanted(option))
         .unwrap_or_else(|| {
             panic!("case {case:?}: the published catalogue has no option of this kind")

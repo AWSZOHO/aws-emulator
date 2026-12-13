@@ -6,7 +6,8 @@
 //! RULE under test: `DescribeConfigurationSettings` reports the effective option
 //! set of the platform version the configuration set is for — every option that
 //! version SUPPLIES to the environment it provisions and every option its
-//! published catalogue DEFINES, whoever wrote it — each at the value in force:
+//! published catalogue DEFINES for the set, whoever wrote it — each at the value
+//! in force:
 //! the setting the configuration itself holds, else the `DefaultValue` the
 //! catalogue publishes for it, else no value at all. Beside that list, the
 //! answer attributes every one of those options: `OptionSource` names the LAYER
@@ -19,10 +20,10 @@
 //! that resource in `ResourceName`.
 //!
 //! So the membership of the list is decided by what the platform version
-//! defines, not by which of its options happen to carry a default, and a client
-//! that looks an option up by (`Namespace`, `OptionName`) finds every option the
-//! platform has, with the value it is running at and the source that put it
-//! there.
+//! defines for the set, not by which of its options happen to carry a default,
+//! and a client that looks an option up by (`Namespace`, `OptionName`) finds
+//! every option the platform holds for it, with the value it is running at and
+//! the source that put it there.
 //!
 //! The catalogue each assertion is made against is read over the WIRE from
 //! `DescribeConfigurationOptions` — the operation that owns it — so no option
@@ -244,6 +245,15 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
         .await;
         let published: Vec<(OptionKey, InForce)> = option_descriptions(&catalogue)
             .into_iter()
+            // The catalogue also describes the options a configuration sets on
+            // a NAMED resource of the environment (a scheduled scaling action).
+            // One of those belongs to the resource the configuration names, not
+            // to the set as a whole, so a set that names none holds no setting
+            // of it — WHICH they are is read from the service rather than listed
+            // here.
+            .filter(|option| {
+                !eb::state::option_scoped_to_a_named_resource(&option.namespace, &option.name)
+            })
             .map(|option| {
                 (
                     (

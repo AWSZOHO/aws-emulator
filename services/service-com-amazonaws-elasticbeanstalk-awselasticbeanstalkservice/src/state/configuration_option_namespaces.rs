@@ -42,13 +42,17 @@ use super::*;
 ///
 /// Each entry is a namespace whose options are the caller's OWN names (the
 /// environment properties and the template parameters passed to the
-/// application), are scoped to a resource of their own (a scheduled action), or
-/// belong to a resource this emulator provisions no behaviour for (the database
-/// instance, the proxy's static files, the traffic split of an immutable
-/// deployment, and the load balancers' listeners and policies). The platform
-/// resolves a specification naming one of them, so this service does too.
+/// application), or belong to a resource this emulator provisions no behaviour
+/// for (the database instance, the proxy's static files, the traffic split of an
+/// immutable deployment, and the load balancers' listeners and policies). The
+/// platform resolves a specification naming one of them, so this service does
+/// too.
+///
+/// A namespace whose options are scoped to a resource of their OWN is not one of
+/// them: the platform states those option names itself, so the catalog
+/// describes them ([`super::configuration_option_catalog::
+/// RESOURCE_SCOPED_CONFIGURATION_OPTIONS`]) and the walk below reaches them.
 pub const UNDESCRIBED_CONFIGURATION_NAMESPACES: &[&str] = &[
-    "aws:autoscaling:scheduledaction",
     "aws:cloudformation:template:parameter",
     "aws:elasticbeanstalk:application:environment",
     "aws:elasticbeanstalk:environment:proxy:staticfiles",
@@ -128,11 +132,11 @@ pub fn platform_defines_namespace(namespace: &str) -> bool {
 }
 
 /// Every option any platform version this service publishes can define: the
-/// general catalog, the Amazon SQS daemon's, each platform category's runtime
-/// options and the proxy option of a platform whose category names none. The one
-/// walk over all of the catalog's tables, so a question asked of "what a
-/// platform version can define" is asked of the whole published set rather than
-/// of a sample of it.
+/// general catalog, the Amazon SQS daemon's, the options scoped to a named
+/// resource of the environment, each platform category's runtime options and the
+/// proxy option of a platform whose category names none. The one walk over all
+/// of the catalog's tables, so a question asked of "what a platform version can
+/// define" is asked of the whole published set rather than of a sample of it.
 pub fn every_publishable_option() -> impl Iterator<Item = &'static ConfigurationOption> {
     use super::configuration_option_catalog::{
         LINUX_CONFIGURATION_OPTIONS, PLATFORM_CATEGORY_CONFIGURATION_OPTIONS,
@@ -140,6 +144,7 @@ pub fn every_publishable_option() -> impl Iterator<Item = &'static Configuration
     GENERAL_CONFIGURATION_OPTIONS
         .iter()
         .chain(WORKER_TIER_CONFIGURATION_OPTIONS)
+        .chain(RESOURCE_SCOPED_CONFIGURATION_OPTIONS)
         .chain(LINUX_CONFIGURATION_OPTIONS)
         .chain(
             PLATFORM_CATEGORY_CONFIGURATION_OPTIONS

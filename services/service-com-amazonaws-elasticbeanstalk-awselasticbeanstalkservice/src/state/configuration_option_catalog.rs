@@ -48,6 +48,17 @@ pub const BOOLEAN_FALSE: &str = BOOLEAN_VALUE_OPTIONS[0];
 /// The `true` of that pair. See [`BOOLEAN_FALSE`].
 pub const BOOLEAN_TRUE: &str = BOOLEAN_VALUE_OPTIONS[1];
 
+/// How long the name of a resource of the environment's Amazon CloudFormation
+/// stack can be: a stack addresses each of its resources by that resource's
+/// LOGICAL ID, which is alphanumeric and at most 255 characters long.
+///
+/// `OptionSpecification$ResourceName` is modelled `@length 1..256`, so a name of
+/// 256 characters is one the API ACCEPTS and no resource of that stack can
+/// carry. That is why a specification stating such a name is answered rather
+/// than refused: it names no resource, and so no option set on one — see
+/// [`ConfigurationOption::is_named_by`].
+pub const MAX_STACK_RESOURCE_NAME: usize = 255;
+
 /// One configuration option a platform version defines — one
 /// `ConfigurationOptionDescription` before it reaches the wire.
 ///
@@ -175,12 +186,25 @@ impl ConfigurationOption {
     ///
     /// `ResourceName` is "a unique resource name for a time-based scaling
     /// configuration option": it names the resource an option is SET on, not an
-    /// option the catalog DEFINES, so it never restricts which option is
+    /// option the catalog DEFINES, so it never restricts WHICH option is
     /// described — and a specification that states it ALONE names no option of
     /// the catalog at all, so it selects nothing rather than everything.
+    ///
+    /// A `ResourceName` no resource of the environment's stack could carry
+    /// ([`MAX_STACK_RESOURCE_NAME`]) names no resource, and so no option set on
+    /// one: such a specification selects nothing, whatever namespace and option
+    /// name stand beside it. It is answered rather than refused because the
+    /// modelled length of the member (`@length 1..256`) admits it.
     pub fn is_named_by(&self, specification: &OptionSpecification) -> bool {
         let namespace = specification.namespace.as_deref();
         let option_name = specification.option_name.as_deref();
+        if specification
+            .resource_name
+            .as_deref()
+            .is_some_and(|name| name.chars().count() > MAX_STACK_RESOURCE_NAME)
+        {
+            return false;
+        }
         if namespace.is_none() && option_name.is_none() {
             return false;
         }
@@ -1199,6 +1223,98 @@ pub const WORKER_TIER_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .service_owned(),
 ];
 
+/// The namespace of the TIME-BASED scaling actions an environment's Auto
+/// Scaling group runs on a schedule, as the published option reference names it.
+/// Every option in it configures ONE such action, named by the `ResourceName` of
+/// the setting that configures it.
+pub const NAMESPACE_SCHEDULED_ACTION: &str = "aws:autoscaling:scheduledaction";
+
+/// The options a platform version defines that a configuration sets on a NAMED
+/// resource of the environment rather than on the environment as a whole: the
+/// scheduled scaling actions of its Auto Scaling group, each identified by the
+/// `ResourceName` the setting carries — "a unique resource name for a time-based
+/// scaling configuration option".
+///
+/// A platform version DEFINES these exactly as it defines every other option:
+/// their namespace, their names, their value types, their change severities and
+/// their restrictions are the platform's own, not the caller's, so its published
+/// catalog DESCRIBES them and `DescribeConfigurationOptions` reports one
+/// description per option of them ([`described_configuration_options`]).
+///
+/// They are NOT part of the catalog a configuration SET is resolved against
+/// ([`published_configuration_options`]): an option of one named action belongs
+/// to a configuration only where that configuration names the action, so there
+/// is no single setting of it — and no default to put in force — for a
+/// configuration that names none.
+///
+/// Same source as [`GENERAL_CONFIGURATION_OPTIONS`], the published
+/// configuration-option reference: each instance count is bounded by
+/// [`MAX_PUBLISHED_ASG_SIZE`], the bound that reference states for an Auto
+/// Scaling group size, and only the suspension carries a default, since an
+/// action a configuration has not scheduled has no time, no recurrence and no
+/// size of its own.
+pub const RESOURCE_SCOPED_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
+    ConfigurationOption::new(
+        NAMESPACE_SCHEDULED_ACTION,
+        "DesiredCapacity",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    )
+    .with_range(0, MAX_PUBLISHED_ASG_SIZE),
+    ConfigurationOption::new(
+        NAMESPACE_SCHEDULED_ACTION,
+        "EndTime",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_SCHEDULED_ACTION,
+        OPTION_MAX_SIZE,
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    )
+    .with_range(0, MAX_PUBLISHED_ASG_SIZE),
+    ConfigurationOption::new(
+        NAMESPACE_SCHEDULED_ACTION,
+        OPTION_MIN_SIZE,
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    )
+    .with_range(0, MAX_PUBLISHED_ASG_SIZE),
+    ConfigurationOption::new(
+        NAMESPACE_SCHEDULED_ACTION,
+        "Recurrence",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_SCHEDULED_ACTION,
+        "StartTime",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_SCHEDULED_ACTION,
+        "Suspend",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        BOOLEAN_FALSE,
+    )
+    .boolean(),
+];
+
+/// Whether the option `(namespace, option_name)` is one a configuration sets on
+/// a NAMED resource of the environment — see
+/// [`RESOURCE_SCOPED_CONFIGURATION_OPTIONS`]. The one place that question is
+/// answered, so the catalog that describes such an option and the resolution
+/// that leaves it out of a configuration set cannot disagree about which options
+/// they are.
+#[must_use]
+pub fn option_scoped_to_a_named_resource(namespace: &str, option_name: &str) -> bool {
+    RESOURCE_SCOPED_CONFIGURATION_OPTIONS
+        .iter()
+        .any(|option| option.namespace == namespace && option.name == option_name)
+}
+
 /// The web server the Linux platforms proxy through, where the platform offers
 /// a choice of two ("ProxyServer: nginx or apache").
 pub(super) const PROXY_NGINX_OR_APACHE: ConfigurationOption = ConfigurationOption::new(
@@ -1586,6 +1702,27 @@ pub fn published_configuration_options(
         .chain(runtime)
         .chain(worker)
         .collect();
+    options.sort_by_key(|option| option.key());
+    options
+}
+
+/// The configuration options the platform version `stack` DESCRIBES — what
+/// `DescribeConfigurationOptions` reports for it — in the same stable order
+/// (by namespace, then by option name).
+///
+/// Every option that version defines is described: the catalog a configuration
+/// set for it resolves against ([`published_configuration_options`]) plus the
+/// options a configuration sets on a NAMED resource of the environment
+/// ([`RESOURCE_SCOPED_CONFIGURATION_OPTIONS`]), which the platform defines just
+/// the same — a client reads an option's value type, its bounds and its change
+/// severity out of this catalog before it writes the option, whether or not the
+/// option is addressed to a resource of its own.
+pub fn described_configuration_options(
+    stack: Option<&SolutionStack>,
+    supports_worker_tier: bool,
+) -> Vec<&'static ConfigurationOption> {
+    let mut options = published_configuration_options(stack, supports_worker_tier);
+    options.extend(RESOURCE_SCOPED_CONFIGURATION_OPTIONS.iter());
     options.sort_by_key(|option| option.key());
     options
 }
