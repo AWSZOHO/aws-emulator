@@ -493,10 +493,11 @@ impl Owner {
                 ec2_network_plumbing::readiness(ctx, region, kind, physical_resource_id).await
             }
             // `RunInstances` answers the instance `pending`, in which nothing runs on it, so
-            // this arm waits for Amazon EC2 to report it `running`
-            // ([`ec2_instance::readiness`]).
+            // this arm waits for Amazon EC2 to report it `running` — and applies the one
+            // declared property that call serves only on an instance that is up, which is why
+            // it is handed the declaration ([`ec2_instance::readiness`]).
             Self::Ec2Instance => {
-                ec2_instance::readiness(ctx, region, physical_resource_id).await
+                ec2_instance::readiness(ctx, region, physical_resource_id, declared).await
             }
             // `RequestSpotFleet` answers the request `submitted`, in which the fleet has placed
             // nothing, so this arm waits for Amazon EC2 to report it `active`

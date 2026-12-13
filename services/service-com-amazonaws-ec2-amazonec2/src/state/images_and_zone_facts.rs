@@ -2562,8 +2562,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// disagree with the catalog. The KEYS are parameter names, which is the member read as
     /// Parameter Store spells it ([`super::public_ssm_parameter_name_of`]), and the member
     /// holds ONE name per image while AWS publishes some images under more than one, so both
-    /// names of a published pair ([`super::PUBLIC_SSM_PARAMETER_ALIASES`]) resolve to that
-    /// image's id here.
+    /// names of a published pair ([`super::published_parameter_pairs`] — Amazon's own families
+    /// and the Ubuntu releases Canonical publishes under their codename as well as their
+    /// number) resolve to that image's id here.
     ///
     /// Only an image `account` can see resolves: a parameter whose image has been
     /// deregistered or recycled names no AMI, the same way the describe reports none.
@@ -2587,7 +2588,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // Both names of a published pair resolve to the one AMI they name, whichever of them
         // the image's own member reports: the version-independent name the member carries and
         // the kernel-pinned name published beside it are two ways of asking for that build.
-        for (version_independent, published_as) in super::PUBLIC_SSM_PARAMETER_ALIASES {
+        for (version_independent, published_as) in super::published_parameter_pairs() {
             let Some(image_id) = resolved
                 .get(*version_independent)
                 .or_else(|| resolved.get(*published_as))
@@ -2845,6 +2846,11 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
     // The distributions AWS publishes beside its own, discovered by owner and name pattern
     // rather than through an alias hierarchy.
     specs.extend(super::published_distribution_specs());
+    // The Ubuntu Server builds Canonical publishes from its own account, each under the
+    // parameter of its own `/aws/service/canonical/ubuntu/` hierarchy — the hierarchy a client
+    // that cannot hardcode an Ubuntu AMI id resolves one through
+    // ([`super::published_ubuntu_server_specs`]).
+    specs.extend(super::published_ubuntu_server_specs());
     specs.extend(pcs_sample_image_specs());
     // The images a service publishes a METADATA hierarchy about rather than a bare alias.
     specs.extend(super::published_image_metadata_specs());

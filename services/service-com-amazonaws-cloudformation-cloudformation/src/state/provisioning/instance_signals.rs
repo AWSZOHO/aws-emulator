@@ -423,7 +423,9 @@ async fn serving_instances(
             .await
         }
         Signalling::Instance => {
-            match ec2_instance::readiness(ctx, region, &gate.physical_resource_id).await? {
+            // The gate asks only what state the instance is in, so it hands that read no
+            // declaration: nothing of a declaration is applied on this path.
+            match ec2_instance::readiness(ctx, region, &gate.physical_resource_id, None).await? {
                 Readiness::Ready => Ok(vec![gate.physical_resource_id.clone()]),
                 // Still coming up, or in a state no instance serves from — or a call that
                 // service refused about it: it has signalled nothing.

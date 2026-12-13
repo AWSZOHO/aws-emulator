@@ -60,11 +60,13 @@
 //!
 //! A declared property this module does not apply is REFUSED
 //! ([`refuse_unmapped_properties`]), so an instance is never reported created with less than
-//! its declaration asked for. What is left is exactly the properties `RunInstances` has no
-//! member for, each of which is another call: `SourceDestCheck` is a
+//! its declaration asked for. The properties `RunInstances` has no member for are each applied
+//! by the call that does apply them ([`beyond_the_launch`]): `SourceDestCheck` is a
 //! `ModifyInstanceAttribute`, an attached `Volumes` entry an `AttachVolume`, an
 //! `SsmAssociations` entry a Systems Manager association, and
-//! `PropagateTagsToVolumeOnCreation` the tagging of the volumes a launch creates.
+//! `PropagateTagsToVolumeOnCreation` the tagging of the volumes a launch creates — so every
+//! property the type publishes reaches the service that owns the instance, and none of them
+//! fails a resource the owning service would have served.
 //!
 //! ## What the stack waits for
 //!
@@ -89,6 +91,8 @@ use crate::state::provisioner::compute_fleet::{ec2_list_element, push_ec2_member
 use crate::state::provisioner::ec2_in_place::{retag_ec2_resource, update_ec2_instance};
 use crate::state::provisioner::tags_of;
 use crate::state::StoredResource;
+
+mod beyond_the_launch;
 
 /// The resource type this module provisions.
 pub(super) const EC2_INSTANCE: &str = "AWS::EC2::Instance";
@@ -129,13 +133,17 @@ const INSTANCE_PROPERTIES: &[&str] = &[
     "PlacementGroupName",
     "PrivateDnsNameOptions",
     "PrivateIpAddress",
+    "PropagateTagsToVolumeOnCreation",
     "RamdiskId",
     "SecurityGroupIds",
     "SecurityGroups",
+    "SourceDestCheck",
+    "SsmAssociations",
     "SubnetId",
     "Tags",
     "Tenancy",
     "UserData",
+    "Volumes",
 ];
 
 /// The properties that are `RunInstances`'s own SCALAR members under the SAME name, each
@@ -529,13 +537,13 @@ pub(super) async fn create(
             message: "RunInstances answered no instanceId".to_string(),
         })?
         .to_string();
-    tag_resource(
-        ctx,
-        region,
-        &instance_id,
-        &tags_of(&resource.properties, propagated),
-    )
-    .await?;
+    let tags = tags_of(&resource.properties, propagated);
+    tag_resource(ctx, region, &instance_id, &tags).await?;
+    // The properties that are members of no `RunInstances` parameter, each applied by the call
+    // that applies it ([`beyond_the_launch`]) — so the instance a client reads back is the one
+    // the whole declaration asked for. A `Volumes` entry is attached once that service reports
+    // the instance running, which is where [`readiness`] applies it.
+    beyond_the_launch::apply_at_launch(ctx, region, resource, &instance_id, &tags).await?;
     Ok(Created {
         physical_resource_id: Some(instance_id),
         attributes: published_attributes(&answered),
@@ -580,6 +588,10 @@ pub(super) async fn retag(
 /// Terminate the instance a stack launched, addressed by the id Amazon EC2 minted for it —
 /// this resource's physical id, which is what `Ref` returns for the type.
 ///
+/// The State Manager associations the declaration gave the node are removed first
+/// ([`beyond_the_launch::delete_associations`]): they address the node by its id, so they are
+/// unmade while that id still names an instance.
+///
 /// An instance that service no longer holds is already in the state the delete asks for
 /// ([`NOT_FOUND_SUFFIX`], which `InvalidInstanceID.NotFound` carries), and one a termination
 /// has already been asked for is answered by that service as the termination already under
@@ -589,6 +601,7 @@ pub(super) async fn delete(
     region: &str,
     resource: &StoredResource,
 ) -> Result<(), Refusal> {
+    beyond_the_launch::delete_associations(ctx, region, resource).await?;
     match call_query(
         ctx,
         EC2_SIGNING_NAME,
@@ -616,10 +629,18 @@ pub(super) async fn delete(
 /// finds an instance it can really use. A state no wait brings a NEW instance out of (either
 /// state of a termination, a stopped instance, or an instance that service holds none of)
 /// fails the resource with what that service reports rather than waiting the window out.
+///
+/// The one declared property that cannot be applied until the instance is up is applied here:
+/// "attaches an Amazon EBS volume to a running or stopped instance" (`AttachVolume`), so a
+/// declared `Volumes` entry is attached the moment that service reports the instance running
+/// ([`beyond_the_launch::attach_declared_volumes`]) and before the resource is reported
+/// created. `declared` is the declaration the wait is about, and a caller that has none — the
+/// signal gate, which asks only what state the instance is in — attaches nothing.
 pub(super) async fn readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     physical_resource_id: &str,
+    declared: Option<&Value>,
 ) -> Result<Readiness, Refusal> {
     let Some(described) = describe(ctx, region, physical_resource_id).await? else {
         return Ok(Readiness::Failed(format!(
@@ -627,7 +648,18 @@ pub(super) async fn readiness(
         )));
     };
     match instance_state(&described).as_deref() {
-        Some(INSTANCE_STATE_RUNNING) => Ok(Readiness::Ready),
+        Some(INSTANCE_STATE_RUNNING) => {
+            if let Some(declared) = declared {
+                beyond_the_launch::attach_declared_volumes(
+                    ctx,
+                    region,
+                    declared,
+                    physical_resource_id,
+                )
+                .await?;
+            }
+            Ok(Readiness::Ready)
+        }
         Some(INSTANCE_STATE_PENDING) => Ok(Readiness::Pending(INSTANCE_STATE_PENDING.to_string())),
         Some(other) => Ok(Readiness::Failed(format!(
             "Amazon EC2 reports instance {physical_resource_id} in state {other}"

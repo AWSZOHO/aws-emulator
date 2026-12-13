@@ -13,7 +13,9 @@
 //!
 //! Amazon publishes some AMIs under MORE than one public name — a family's kernel-pinned name
 //! and the version-independent name of the same family, which resolve to the same AMI while
-//! that kernel is the family's default ([`super::PUBLIC_SSM_PARAMETER_ALIASES`]) — and the
+//! that kernel is the family's default, and the Ubuntu releases Canonical publishes under a
+//! release's codename as well as its number ([`published_parameter_pairs`], the two tables read
+//! as one) — and the
 //! member carries ONE name, so the one it carries is the version-independent name of the
 //! pair: the name that goes on resolving to the family's current build whichever kernel that
 //! build is on, which is what makes the member a name a client can store and keep reading.
@@ -50,12 +52,29 @@ fn under_namespace(parameter_name: &str) -> String {
         .to_string()
 }
 
+/// Every published PAIR of public parameter names the catalog carries: `(the name an image's
+/// member reports, the other name the same AMI is published under)`.
+///
+/// Two tables, read as one, because the reason a pair exists is the same either way — AWS
+/// publishes one AMI under more than one public name: Amazon's own families under a
+/// kernel-pinned name beside the version-independent one ([`super::PUBLIC_SSM_PARAMETER_ALIASES`]),
+/// and Canonical's Ubuntu releases under the release's codename beside its number
+/// ([`super::UBUNTU_PUBLIC_SSM_PARAMETER_ALIASES`]). Every reader of the pairs — which name the
+/// member reports, which names a describe's filter selects on, and which names Parameter Store
+/// resolves — walks this one iterator, so no catalog can publish a pair one of them does not
+/// know about.
+pub(super) fn published_parameter_pairs(
+) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    super::PUBLIC_SSM_PARAMETER_ALIASES
+        .iter()
+        .chain(super::UBUNTU_PUBLIC_SSM_PARAMETER_ALIASES)
+}
+
 /// Of the public parameters that resolve to ONE AMI, the name that pins no version: the
 /// version-independent name Amazon publishes the family's current build under, or
 /// `parameter_name` itself for an image published under a single name.
 fn version_independent_parameter_name(parameter_name: &str) -> &str {
-    super::PUBLIC_SSM_PARAMETER_ALIASES
-        .iter()
+    published_parameter_pairs()
         .find(|(_, published_as)| *published_as == parameter_name)
         .map_or(parameter_name, |(version_independent, _)| {
             *version_independent
@@ -87,7 +106,7 @@ pub fn public_ssm_parameter_name_of(reported: &str) -> String {
 pub fn associated_public_ssm_parameter_names(reported: &str) -> Vec<String> {
     let parameter_name = public_ssm_parameter_name_of(reported);
     let mut names = vec![under_namespace(reported)];
-    for (version_independent, published_as) in super::PUBLIC_SSM_PARAMETER_ALIASES {
+    for (version_independent, published_as) in published_parameter_pairs() {
         let other = if *version_independent == parameter_name {
             published_as
         } else if *published_as == parameter_name {

@@ -668,6 +668,12 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
         spec.name.starts_with("al2023-ami-minimal-") && spec.name.ends_with("-x86_64")
     });
     let sda1_catalog = catalog_names_where(|spec| spec.root_device_name == "/dev/sda1");
+    // The same rows that restore a root volume at all: an instance-store-backed image carries
+    // no block device mapping, so it is selected by the root device NAME and not by a filter
+    // over the mapping.
+    let sda1_mapping_catalog = catalog_names_where(|spec| {
+        spec.root_device_name == "/dev/sda1" && spec.root_device_type == "ebs"
+    });
     // The Windows builds of the catalog, read off the one member that says an image is one.
     let windows_catalog =
         catalog_names_where(|spec| spec.platform.as_deref() == Some(IMAGE_PLATFORM_WINDOWS));
@@ -716,11 +722,12 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
             vec!["legacy-i386-image"],
         ),
         (
-            // Every published Windows AMI — the NitroTPM-preconfigured builds included —
-            // restores its root volume at the Windows root device name.
+            // Every image of the catalog that restores its root volume at `/dev/sda1`: the
+            // published Windows AMIs, the NitroTPM-preconfigured builds included, and the
+            // Ubuntu Server builds, whose root device is that one too.
             "block-device-mapping.device-name",
             vec!["/dev/sda1".into()],
-            borrowed(&windows_catalog),
+            borrowed(&sda1_mapping_catalog),
         ),
         ("block-device-mapping.device-name", vec!["/dev/sdh".into()], vec![]),
         (

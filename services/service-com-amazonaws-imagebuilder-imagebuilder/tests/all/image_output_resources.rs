@@ -922,7 +922,9 @@ async fn a_pipeline_run_produces_an_ami_and_a_container_build_produces_none() {
 }
 
 /// RULE: a read of an image AWS publishes reports the Amazon-owned EC2 AMI that backs it in
-/// the Region the read is served in; an entry EC2 publishes no image under reports none.
+/// the Region the read is served in; where nothing answers for one, it reports none — the leg
+/// [`a_published_base_image_reports_no_ami_where_no_ec2_answers`] pins, EC2 publishing a build
+/// of every operating system this catalog's entries name.
 #[tokio::test]
 async fn a_published_base_image_reports_the_amazon_owned_ami_that_backs_it() {
     let (router, _engine) = emulator_with_ec2();
@@ -954,10 +956,12 @@ async fn a_published_base_image_reports_the_amazon_owned_ami_that_backs_it() {
             true,
         ),
         (
-            "a base image EC2 publishes no image for",
+            // The published catalog carries the Ubuntu Server builds Canonical publishes, so
+            // this entry's own name pattern resolves one like every other entry's.
+            "the Ubuntu Server 20.04 LTS base image",
             "ubuntu-server-20-lts-x86",
             REGION,
-            false,
+            true,
         ),
     ];
 
