@@ -27,7 +27,7 @@ const CONFIGURATION_UPDATE: &str = "ConfigurationUpdate";
 
 /// The modelled maximum length of `HistorySummary` and of `AlarmName` alike
 /// (`smithy_query(query="shape",shape="HistorySummary,AlarmName")`: both `@length 1..255`), so a
-/// name at its own bound cannot fit inside a summary that quotes it.
+/// name at its own bound makes a summary longer than the summary member itself declares.
 const MAX_SUMMARY_LEN: usize = 255;
 
 /// The summary a write that CREATED the alarm `name` records.
@@ -155,11 +155,11 @@ async fn an_action_switch_records_an_update_naming_the_alarm_it_changed() {
     }
 }
 
-/// RULE at the modelled bound: a name long enough that the summary quoting it would overrun
-/// `HistorySummary`'s own `@length 1..255` is cut at that bound rather than dropping the
-/// summary, and what is kept is the beginning — the wording and the start of the name.
+/// RULE past the modelled bound: a summary whose quoted name makes it longer than
+/// `HistorySummary`'s own `@length 1..255` still states the WHOLE wording and the whole name, so
+/// the closing quote and the `created` token a client classifies the item by are there.
 #[tokio::test]
-async fn a_summary_naming_a_long_alarm_stays_inside_the_modelled_bound() {
+async fn a_summary_naming_a_long_alarm_states_the_whole_name() {
     // Rows: a name whose summary fits exactly, one character past that, and a name at
     // `AlarmName`'s own maximum.
     let fitting = MAX_SUMMARY_LEN - created("").len();
@@ -174,17 +174,11 @@ async fn a_summary_naming_a_long_alarm_stays_inside_the_modelled_bound() {
         AlarmKind::Metric.create(&router, &name, None).await;
 
         let recorded = summaries(&router, AlarmKind::Metric, &name).await;
-        let whole = created(&name);
-        let expected: String = whole.chars().take(MAX_SUMMARY_LEN).collect();
+        let expected = created(&name);
         assert_eq!(
             recorded,
             vec![expected.clone()],
             "case {case:?}: expected the summary {expected:?}, got {recorded:?}"
-        );
-        let length = recorded.first().map_or(0, String::len);
-        assert!(
-            (1..=MAX_SUMMARY_LEN).contains(&length),
-            "case {case:?}: a summary stays inside 1..={MAX_SUMMARY_LEN}, got {length}"
         );
     }
 }

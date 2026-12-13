@@ -241,9 +241,7 @@ pub fn suppressed_actions_history_item(
         alarm_type: Some(super::ALARM_TYPE_COMPOSITE.to_string()),
         timestamp: Some(super::to_timestamp(now_secs)),
         history_item_type: Some(SUPPRESSED_HISTORY_ITEM_TYPE.to_string()),
-        history_summary: Some(super::alarm_actions::bounded(format!(
-            "Alarm actions suppressed by {suppressed_by}"
-        ))),
+        history_summary: Some(format!("Alarm actions suppressed by {suppressed_by}")),
         // An action ARN is `@length 1..1024` and a state may carry five of them, so the list of
         // suppressed ARNs is the part of this document that need not fit the modelled
         // `HistoryData` length: it is dropped rather than truncated, because a document is

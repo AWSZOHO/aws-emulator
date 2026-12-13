@@ -41,9 +41,10 @@
 //!   `PutMetricStream` through [`RefusingAValueFirst`], so the two members CloudWatch judges
 //!   as parameter VALUES are judged before the model's own shape checks, and every operation
 //!   whose model declares none of this service's parameter faults and whose input carries a
-//!   bounded COLLECTION through [`StatingTheSubmittedCollection`], so a collection over its
-//!   modelled maximum is refused in the request-validation class, quoting the collection the
-//!   request carried. Every read whose response can carry a FLOATING-POINT member is served
+//!   constrained member through [`StatingTheSubmittedValue`], so a boundary refusal quotes the
+//!   value the request carried — the whole value where the framework's walk elided it, the
+//!   collection itself where that walk stored its own size summary, and the collection with the
+//!   element shape's whole constraint set where one of its ELEMENTS broke a constraint. Every read whose response can carry a FLOATING-POINT member is served
 //!   through [`RenderingFloatsForTheWire`] as well, so such a member leaves this service in the
 //!   form the protocol of the request writes one in ([`decimal_floats`]).
 //!   The key itself is read through the protocol THIS REQUEST is served in, so a call in any
@@ -100,7 +101,7 @@ use query_compatible_errors::{
     QueryCompatibleErrors, MISSING_PARAMETER, PARAMETER_VALUE, VALIDATION,
 };
 use request_protocol::{ReportingTheRequestId, TheProtocolOfTheRequest};
-use submitted_collection_refusal::StatingTheSubmittedCollection;
+use submitted_collection_refusal::StatingTheSubmittedValue;
 
 /// This service's model-derived half as it is SERVED: the generated entry, serving each
 /// request in the protocol that request itself names, under the error envelope an `awsQuery`
@@ -151,7 +152,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// on the body the client sent ([`RefusingAnOversizedPayload`]), and the operations whose
     /// model declares none of this service's parameter faults and whose input carries a bounded
     /// COLLECTION, which state the collection a refused request carried
-    /// ([`StatingTheSubmittedCollection`]). Each is built from the SAME
+    /// ([`StatingTheSubmittedValue`]). Each is built from the SAME
     /// shared engine as the generated table's and keyed by the routing key the protocol resolves,
     /// so the operation served is the modelled one, and each is METERED ([`Metering`]) like every
     /// other operation of this service and answers a failure under the class this
@@ -173,7 +174,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `$table`, each served the way
 /// every operation of this service is ([`served`]) and each wrapped in
-/// [`StatingTheSubmittedCollection`], keyed by its operation shape name — the routing key
+/// [`StatingTheSubmittedValue`], keyed by its operation shape name — the routing key
 /// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
 ///
 /// What that wrapper states is the VALUE half of a constraint clause as the REQUEST carried it:
@@ -182,14 +183,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 ///
 /// A macro rather than a loop because each operation is its own TYPE: the wrapper reads the
 /// request through the wrapped operation's own input schema, which only a type can name.
-macro_rules! stating_the_submitted_collection {
+macro_rules! stating_the_submitted_value {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
                 served(
                     &$engine,
-                    StatingTheSubmittedCollection::new(
+                    StatingTheSubmittedValue::new(
                         crate::ops::$module::$operation::new(Arc::clone(&$engine)),
                     ),
                 ),
@@ -202,14 +203,14 @@ macro_rules! stating_the_submitted_collection {
 /// renderer that writes one in the form the protocol of the request asks for
 /// ([`decimal_floats`]) sits inside the collection wording, because it decides only how the
 /// answer to a served request is written.
-macro_rules! stating_the_submitted_collection_and_rendering_floats {
+macro_rules! stating_the_submitted_value_and_rendering_floats {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
                 served(
                     &$engine,
-                    StatingTheSubmittedCollection::new(RenderingFloatsForTheWire::new(
+                    StatingTheSubmittedValue::new(RenderingFloatsForTheWire::new(
                         crate::ops::$module::$operation::new(Arc::clone(&$engine)),
                     )),
                 ),
@@ -443,24 +444,29 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             ),
         );
         // Every operation whose own refusals are NOT recorded naming one of this service's
-        // parameter faults and whose input carries a collection the model bounds or whose
-        // ELEMENTS it constrains: such an operation refuses a collection over that maximum, and
-        // a constraint one of a collection's elements broke, in the request-validation class —
-        // quoting the collection the request carried and stating the element shape's whole set
-        // at the collection member ([`submitted_collection_refusal`], which holds that rule).
-        // That class is a property of the OPERATION as its recordings show it rather than of
-        // the error list its model declares: the anomaly-detector LISTING declares the
-        // parameter faults and is still recorded answering the request-validation class for its
-        // id list over the modelled maximum, so it is served here. The operations left out of
-        // this list are the ones it cannot reach — either they are mounted above with a policy
-        // that words their own parameter fault, so a collection over its cap is one of THOSE
-        // ([`collection_cap_refusal`], which that policy and the seam behind this list word),
-        // or their input declares no such collection at all, so there is no collection to
-        // refuse. The anomaly-detector WRITE and DELETE are of the first kind: what each of
-        // them submits is a METRIC's dimension set, whose cap this service enforces beyond the
-        // model as the per-metric dimension maximum and states in the parameter fault, which is
-        // the recorded class for a dimension collection.
-        stating_the_submitted_collection!(
+        // parameter faults and whose input declares a member a boundary refusal of it could not
+        // quote the way AWS quotes one: a scalar whose modelled maximum is longer than the echo
+        // ceiling the framework's own walk elides at, a collection the model bounds, or a
+        // collection whose ELEMENTS it constrains. Such an operation quotes the whole value the
+        // request carried, the collection itself where the walk has only a size summary of one,
+        // and the collection with the element shape's whole constraint set where one of its
+        // elements broke a constraint ([`submitted_collection_refusal`], which holds that rule
+        // and leaves the CLASS of the refusal to the chain that words one).
+        //
+        // That class is a property of the OPERATION as its recordings show it rather than of the
+        // error list its model declares: the anomaly-detector LISTING declares the parameter
+        // faults and is still recorded answering the request-validation class for its id list,
+        // so it is served here.
+        //
+        // The operations left out are the ones this list cannot reach or has nothing to add to:
+        // the ones mounted above with a policy that words their own parameter fault, so a
+        // collection over its cap is one of THOSE ([`collection_cap_refusal`], which that policy
+        // and the seam behind this list word) — the anomaly-detector WRITE and DELETE are of that
+        // kind, since what each submits is a METRIC's dimension set, whose cap this service
+        // enforces beyond the model as the per-metric dimension maximum — and the ones whose
+        // input declares neither a member longer than that ceiling nor a collection of
+        // constrained scalars, which carry no value the framework's own clause quotes short.
+        stating_the_submitted_value!(
             overridden,
             engine,
             delete_alarms::DeleteAlarms,
@@ -476,37 +482,33 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_o_tel_enrichment::UpdateOTelEnrichment,
             create_resource_metrics_configuration::CreateResourceMetricsConfiguration,
             update_resource_metrics_configuration::UpdateResourceMetricsConfiguration,
+            delete_resource_metrics_configuration::DeleteResourceMetricsConfiguration,
+            get_resource_metrics_configuration::GetResourceMetricsConfiguration,
+            // The three operations that address a resource by `ResourceARN` (`@length 1..1024`).
+            tag_resource::TagResource,
+            untag_resource::UntagResource,
+            list_tags_for_resource::ListTagsForResource,
+            // The three that name a dataset by `DatasetIdentifier` (`@length 1..2048`).
+            associate_dataset_kms_key::AssociateDatasetKmsKey,
+            disassociate_dataset_kms_key::DisassociateDatasetKmsKey,
+            get_dataset::GetDataset,
+            // The reads and writes whose input declares a collection of constrained scalars
+            // (`AlarmMuteRuleStatuses`) or a member past that ceiling (`StateReason`,
+            // `InsightRuleDefinition`, `DefinitionPath`).
+            list_alarm_mute_rules::ListAlarmMuteRules,
+            set_alarm_state::SetAlarmState,
+            put_insight_rule::PutInsightRule,
+            put_metric_data_query_definition::PutMetricDataQueryDefinition,
         );
         // The two of that set whose RESPONSE reports an alarm, and so can carry a
         // floating-point member — a reported alarm's `Threshold` — are served through the
         // renderer that writes one in the form the request's own protocol asks for as well
         // ([`decimal_floats`]).
-        stating_the_submitted_collection_and_rendering_floats!(
+        stating_the_submitted_value_and_rendering_floats!(
             overridden,
             engine,
             describe_alarms::DescribeAlarms,
             describe_alarms_for_metric::DescribeAlarmsForMetric,
-        );
-        // The two DATASET operations this issue's recordings reach carry no bounded collection
-        // at all; they are served through the same wrapper for its OTHER half: a clause about a
-        // value the framework's walk ELIDED quotes the value the request carried in full, which
-        // is what AWS's own clause quotes — the dataset identifier past its modelled maximum is
-        // the recorded case. The STATE SWITCH is mounted with them for that same half, its own
-        // state reason being the other recorded case.
-        //
-        // What a clause quotes is a property of the CLAUSE rather than of any one operation, so
-        // the wrapper holds for every operation; WHICH operations are served through it is
-        // bounded by what the release can link, because the wrapper reads the request through
-        // each operation's own input schema and so is a distinct type per operation. The
-        // operations mounted here and above are the ones whose refusals are recorded, which is
-        // where the rule is pinned; an operation this file mounts with a policy of its own is
-        // left to that policy, where this layer would otherwise answer ahead of it.
-        stating_the_submitted_collection!(
-            overridden,
-            engine,
-            disassociate_dataset_kms_key::DisassociateDatasetKmsKey,
-            get_dataset::GetDataset,
-            set_alarm_state::SetAlarmState,
         );
         Self {
             metered: the_way_every_operation_is_served(Arc::clone(&engine), TheModelledOperation),

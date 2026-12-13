@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service refuses a COLLECTION the model does not admit — one carrying more entries
-//! than the maximum its own member declares, and one whose ELEMENTS broke a constraint of their
-//! own shape — on the operations whose own refusals are not recorded naming one of this service's
-//! parameter faults.
+//! How this service states the VALUE half of a boundary refusal's clause — the value the
+//! REQUEST carried — on the operations served through [`StatingTheSubmittedValue`].
 //!
 //! Which CLASS a boundary refusal carries is a property of the OPERATION — the rule the rest of
 //! [`super`] words its refusals by. An operation recorded answering one of this service's
@@ -12,52 +10,67 @@
 //! request-validation layer in front of the service
 //! (`super::query_compatible_errors::VALIDATION`) — the class the framework's own constraint
 //! walk already answers, and the one a handler-side precondition of this service is refused
-//! under (`crate::scaffolded::Scaffolded::validation_error`) — so a client branches on one
-//! class whichever layer refused its request. What a model DECLARES does not decide it: the
+//! under (`crate::scaffolded::Scaffolded::validation_error`) — so a client branches on one class
+//! whichever layer refused its request. What a model DECLARES does not decide it: the
 //! anomaly-detector listing declares the parameter faults and is recorded answering the
-//! request-validation class for its id list over the modelled maximum, so it is one of the
-//! operations mounted with this wrapper.
+//! request-validation class for its id list, so it is one of the operations mounted with this
+//! wrapper.
 //!
-//! What this layer adds to that class is the VALUE half of the clause, which AWS states as the
-//! value the REQUEST carried and the framework's walk states as its own rendering of one. Two
-//! renderings differ from the caller's:
+//! What this layer adds to that class is the one half neither the framework nor the refusal seam
+//! can state, because only the request holds it. Three kinds of clause need it, and all three
+//! are the same defect — a clause quoting text no caller sent:
 //!
-//! * the walk length-checks a collection AT THE MEMBER and has no rendering for a list or a map,
-//!   so it stores its own summary of one (`<n> items`): text no caller sent and none can repair
-//!   against, where AWS quotes the collection the request carried
-//!   (`service_common::validation_message::quoting_the_submitted_collection`);
-//! * the walk ELIDES a long value into the clause at a ceiling of its own — a prefix plus
-//!   `... [<n> bytes]` — which is wire text AWS never emits: an AWS clause quotes the value the
-//!   request carried however long it was
+//! * a SCALAR value longer than the framework's own echo ceiling. The framework's constraint
+//!   walk stores a byte-bounded prefix plus `... [<n> bytes]` on the violation
+//!   (`vendor/smithy-schema-server/src/constraints.rs`), while an AWS constraint clause quotes
+//!   the value the request carried HOWEVER LONG it was — the message is the only place the
+//!   rejected value is reported back, so a caller that logs or re-parses it to repair its input
+//!   has to see its own bytes. The whole value is read back out of the request and restored by
+//!   the one shared rule for it
 //!   (`service_common::validation_message::quoting_the_whole_submitted_value`).
+//! * a COLLECTION whose own `@length` was broken. The walk length-checks a collection AT THE
+//!   MEMBER and has no rendering for a list or a map, so it stores its own summary of one
+//!   (`<n> items`): text no caller sent and none can repair against, where AWS quotes the
+//!   collection the request carried
+//!   (`service_common::validation_message::quoting_the_submitted_collection`).
+//! * a constraint one of a collection's ELEMENTS broke. The framework checks an element's own
+//!   shape per element and reports it AT that element (`<collection>.<position>.member`) with
+//!   the one constraint that failed, where AWS reports it at the COLLECTION member, quotes the
+//!   collection that member held and names the element shape's WHOLE declared set — so two
+//!   offending elements, and two constraints of one element, are ONE validation error about one
+//!   member, and a caller is told every rule the element has to satisfy rather than the first
+//!   one it broke. Both halves are the shared renderer's
+//!   (`service_common::validation_message::aws_validation_refusal_over_elements_stating`, which
+//!   owns the grouping, and `element_set_requirement`, which owns the sentence around the set);
+//!   what is this service's is the DIALECT a requirement is stated in — the value set it
+//!   publishes for an enumerated element shape (`super::published_enum_values`) and the
+//!   expression it quotes for a `@pattern` (`super::published_pattern`).
 //!
-//! Both are read back out of the request by the one shared collector that renders a submitted
-//! value (`service_common::validation::refusing_violations_with_mapped_echoes`, which owns every
-//! bound on what one clause may quote) and restored by those shared rules. Only that half is
-//! this layer's: the envelope, the clauses, the requirements and the member paths are the
-//! shared renderer's and the framework's, so this and the walk behind it cannot drift — and a
-//! refusal this service words ITSELF over those violations is still worded by the one chain that
-//! words every such refusal (`super::the_service_wide_wording`), over the restored values.
+//! The collection a clause quotes and the value a scalar clause quotes both come from the one
+//! shared collector that renders a submitted value
+//! (`service_common::validation::refusing_violations_with_mapped_echoes`, which owns every bound
+//! on what one clause may quote). Only that half is this layer's: the envelope, the clauses, the
+//! requirements and the member paths are the shared renderer's and the framework's, so this and
+//! the walk behind it cannot drift.
 //!
-//! The other difference is WHERE a constraint one of a collection's ELEMENTS broke is stated.
-//! The framework checks an element's own shape per element and reports it AT that element
-//! (`<collection>.<position>.member`) with the one constraint that failed, where AWS reports it
-//! at the COLLECTION member, quotes the collection that member held and names the element
-//! shape's WHOLE set — so two offending elements, and two constraints of one element, are ONE
-//! validation error about one member. Both halves are the shared renderer's
-//! (`service_common::validation_message::aws_validation_refusal_over_elements_stating`, which
-//! owns the grouping, and `element_set_requirement`, which owns the sentence around the set);
-//! what is this service's is the SET a clause enumerates for an enumerated element shape, which
-//! is the set it publishes for that type (`super::published_enum_values`).
+//! WHICH wording the restored clauses are then stated in is still the operation's: the chain
+//! this service words a boundary refusal with (`super::the_service_wide_wording`) is asked
+//! first, over the SAME restored violations, so a refusal that belongs to one of this service's
+//! own parameter faults keeps that class and that sentence and only its quoted value changes;
+//! everything it words nothing for keeps the request-validation class above. A clause GROUPED at
+//! a collection member is the one case decided here rather than there, because no per-violation
+//! seam can group clauses.
 //!
 //! The clause needs the REQUEST, and `Service::override_refusal` is handed the violations alone
 //! — so the wording lives in a wrapper round the operation, the one place the request is still
 //! in hand. It holds for every collection and every value of every operation it is mounted on,
-//! at any depth: the alarm names a mute rule targets is the recorded case for the collection,
-//! and the actions an alarm writer takes, the names an alarm read or a state switch lists and
-//! the dimensions a metric's alarms are looked up by are the same rule; the dataset identifier
-//! a dataset operation names is the recorded case for the whole value, and an alarm's
-//! description, a resource ARN and every other value of those operations are the same rule.
+//! at any depth: the alarm names a mute rule targets, the ids an anomaly-detector read narrows
+//! by and the metric names a resource metrics configuration selects are the recorded collection
+//! cases, and the actions an alarm writer takes, the names an alarm read or a state switch lists
+//! and the dimensions a metric's alarms are looked up by are the same rule; the ARN a tagging
+//! call addresses a resource by, the description an alarm is written with and the identifier a
+//! dataset call names are the recorded whole-value cases, and every other value of those
+//! operations is the same rule.
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{Violation, ViolationKind};
@@ -67,8 +80,8 @@ use smithy_server_runtime::{
 };
 use std::collections::HashMap;
 
-/// One modelled operation, served so that a collection over its modelled maximum is refused in
-/// the class and the words AWS refuses one with ([the module docs](self)).
+/// One modelled operation, served so that a boundary refusal of it quotes the value the request
+/// carried, in the class and the words AWS refuses one with ([the module docs](self)).
 ///
 /// Nothing else is re-implemented: a request this layer has no wording for is handed to the
 /// generated [`ErasedOperation::run`], which owns deserialize -> validate -> handle -> serialize
@@ -76,18 +89,18 @@ use std::collections::HashMap;
 /// deserializer and constraint walk over the same input schema, so this and the walk behind it
 /// cannot find a different set. The cost is DELIBERATE: such a request is read twice, because
 /// the framework hands no already-built input to an operation.
-pub struct StatingTheSubmittedCollection<O> {
+pub struct StatingTheSubmittedValue<O> {
     operation: O,
 }
 
-impl<O> StatingTheSubmittedCollection<O> {
+impl<O> StatingTheSubmittedValue<O> {
     /// Wrap the operation, already constructed from the shared engine.
     pub fn new(operation: O) -> Self {
         Self { operation }
     }
 }
 
-impl<O> ErasedOperation for StatingTheSubmittedCollection<O>
+impl<O> ErasedOperation for StatingTheSubmittedValue<O>
 where
     O: Operation + ErasedOperation,
 {
@@ -131,14 +144,13 @@ where
 /// value where the walk elided one — or `None` when neither half differs from the walk's own
 /// text, which leaves the request to the sequence behind this layer.
 ///
-/// Every violation this service ENFORCES is stated, in the shared renderer's envelope, with the
-/// collection each clause is about quoted as the request carried it (`lists`, the collections
-/// that request held, keyed by the member path the walk reports each at): a request that breaks
-/// a collection's maximum and something else is one refusal naming both, which is what the
-/// envelope's clause count is for. A constraint this service does not enforce on the wire
-/// (`super::is_unenforced_constraint`) is left out of the clauses, so a refusal never states a
-/// requirement this service does not apply, and a request whose only violations are those is
-/// left to the sequence behind this layer.
+/// Every violation this service ENFORCES is stated, with the value half of each clause restored
+/// to what the request carried (`lists`, the collections that request held, keyed by the member
+/// path the walk reports each at): a request that breaks a collection's maximum and something
+/// else is one refusal naming both, which is what the envelope's clause count is for. A
+/// constraint this service does not enforce on the wire (`super::is_unenforced_constraint`) is
+/// left out of the clauses, so a refusal never states a requirement this service does not apply,
+/// and a request whose only violations are those is left to the sequence behind this layer.
 ///
 /// WHICH wording a refusal takes is not decided here: a refusal this service words itself for
 /// the class of one of its violations is worded by the one chain that words every such refusal
@@ -162,6 +174,9 @@ fn submitted_value_refusal(
         .iter()
         .map(|(violation, echo)| as_the_request_carried_it(violation, echo))
         .collect();
+    // A request whose clauses the framework already quotes as AWS quotes them needs nothing from
+    // this layer: it is left to the sequence behind it, which is where every ordinary refusal of
+    // this service is worded.
     let restored_a_value = enforced
         .iter()
         .zip(&restored)
@@ -176,7 +191,7 @@ fn submitted_value_refusal(
         }
     }
     // The whole envelope, the grouping and every clause are the shared renderer's; only the
-    // CLASS, the quoted collection and the value set an element clause enumerates are this
+    // CLASS, the quoted value and the requirement set an element clause states are this
     // layer's. The `@pattern` rendering is the one dialect this service states a pattern
     // requirement in, whichever layer refused the request (`super::unanchored_pattern_refusal`).
     let message = service_common::validation_message::aws_validation_refusal_over_elements_stating(
@@ -220,49 +235,106 @@ fn as_the_request_carried_it(violation: &Violation, echo: &SubmittedEcho) -> Vio
 
 /// Whether `violation` is an ELEMENT of a collection this layer states the element shape's set
 /// at ([`element_set_requirement`]).
+///
+/// A violation this service refuses with a sentence OF ITS OWN is never one
+/// ([`words_its_own_sentence`]): that sentence is not a constraint clause, so there is no clause
+/// to group and nothing for a nested requirement set to sit inside.
 fn is_a_stated_element(violation: &Violation, input_schema: &'static Schema) -> bool {
+    if words_its_own_sentence(violation) {
+        return false;
+    }
     service_common::validation::list_of_element(&violation.path)
         .is_some_and(|collection| element_set_requirement(collection, input_schema).is_some())
 }
 
+/// Whether this service refuses `violation` with a sentence of its OWN rather than with the
+/// constraint clause the request-validation layer in front of it writes — an alarm NAME over the
+/// one length an alarm's name may carry, whether it arrived as a member of its own or as an
+/// element of a list of them (`super::alarm_name_length_refusal`).
+///
+/// Asked of the chain that words such a refusal rather than restated here, so the one place that
+/// decides which violations this service words itself stays the one place.
+fn words_its_own_sentence(violation: &Violation) -> bool {
+    super::alarm_name_length_refusal(&Refusal::Invalid(vec![violation.clone()])).is_some()
+}
+
 /// The requirement a clause states at the collection member `collection` for a constraint one
-/// of its ELEMENTS broke, or `None` when this layer states none for that member.
+/// of its ELEMENTS broke, or `None` when the model declares no constraint set for that
+/// collection's elements.
 ///
-/// The set is the one the ELEMENT SHAPE declares, read off the operation's own input schema by
-/// the shared reading of it (`service_common::validation_message::element_constraint_set`) —
-/// the whole set, not just the constraint that happened to fail, which is what lets a caller
-/// repair the request — with an ENUMERATED element shape's values stated as this service
-/// enumerates a value set (`super::published_enum_values`). Every sentence is the framework's
-/// own, nested by the shared rule for it.
+/// The set is the one the ELEMENT SHAPE declares, read off the model
+/// ([`declared_element_constraints`]) — the whole set, not just the constraint that happened to
+/// fail, which is what lets a caller repair the request — and every sentence in it is the
+/// framework's own (`service_common::validation_message::requirement`), nested by the shared rule
+/// for it. What is this service's is the DIALECT each is stated in: an ENUMERATED element shape's
+/// values as this service enumerates a value set (`super::published_enum_values`), and a
+/// `@pattern` as the expression this service quotes for one
+/// (`super::published_pattern::quoted_pattern`).
 ///
-/// Keyed on the element shape being an ENUMERATED type and nothing else, so it holds for every
-/// such collection of every operation mounted with the wrapper above: the kinds of alarm an
-/// alarm read is narrowed by are the recorded case. A collection whose elements carry other
-/// constraints keeps the framework's own per-element clause, which is the class and the clause
-/// its own recordings carry (`super::empty_required_value_refusal` words the one such class
-/// this service restates).
+/// Keyed on the MODEL declaring a constraint set for the element shape and nothing else, so it
+/// holds for every such collection of every operation mounted with the wrapper above, at any
+/// depth: the kinds of alarm an alarm read is narrowed by, the names an alarm delete or a state
+/// switch lists, the ids an anomaly-detector read narrows by and the metric names a resource
+/// metrics configuration selects are the recorded cases.
 fn element_set_requirement(collection: &str, input_schema: &'static Schema) -> Option<String> {
-    let declared =
-        service_common::validation_message::element_constraint_set(&[input_schema], collection)?;
-    if !declared
-        .iter()
-        .any(|kind| matches!(kind, ViolationKind::EnumValue(_)))
-    {
-        return None;
-    }
-    let requirements: Vec<String> = declared
-        .into_iter()
-        .map(|kind| match kind {
-            ViolationKind::EnumValue(values) => service_common::validation_message::requirement(
-                ViolationKind::EnumValue(super::published_enum_values(&values)),
-            ),
-            other => service_common::validation_message::requirement(other),
-        })
-        .collect();
+    let declared = declared_element_constraints(collection, input_schema)?;
+    let requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
     Some(service_common::validation_message::element_set_requirement(
         &requirements,
     ))
 }
+
+/// One constraint of an element shape as a clause of THIS service states it: the framework's own
+/// sentence (`service_common::validation_message::requirement`) over the value set and the
+/// expression this service publishes for the constraint.
+fn stated_requirement(kind: ViolationKind) -> String {
+    match kind {
+        ViolationKind::EnumValue(values) => service_common::validation_message::requirement(
+            ViolationKind::EnumValue(super::published_enum_values(&values)),
+        ),
+        ViolationKind::Pattern(pattern) => service_common::validation_message::requirement(
+            ViolationKind::Pattern(super::published_pattern::quoted_pattern(&pattern)),
+        ),
+        other => service_common::validation_message::requirement(other),
+    }
+}
+
+/// Every constraint the ELEMENT shape of the collection member `collection` declares, in the
+/// order a clause states them, or `None` when the model declares none.
+///
+/// Read off the model by the one shared reading of it
+/// (`service_common::validation_message::element_constraint_set`), which looks a member up by the
+/// path the validating walk reports it at — the member path of a TOP-LEVEL collection of the
+/// operation's own input.
+///
+/// A collection declared by a STRUCTURE that is itself a list element is reached by its own
+/// member name instead ([`NESTED_COLLECTION_SHAPES`]): a member schema carries its target shape's
+/// name and nothing of that shape's members, so such a collection is not reachable from the input
+/// schema at all, and the walk spells its path through the element it sits in
+/// (`<list>.<position>.member.<collection>`). The lookup stays the shared one, and it answers
+/// `None` where two shapes declare one member name with DIFFERENT sets, so a set a clause states
+/// is always one the model really declares for that element.
+fn declared_element_constraints(
+    collection: &str,
+    input_schema: &'static Schema,
+) -> Option<Vec<ViolationKind>> {
+    if let Some(declared) =
+        service_common::validation_message::element_constraint_set(&[input_schema], collection)
+    {
+        return Some(declared);
+    }
+    let nested = collection.rsplit('.').next()?;
+    service_common::validation_message::element_constraint_set(NESTED_COLLECTION_SHAPES, nested)
+}
+
+/// The STRUCTURE shapes this service's operation inputs nest a constrained COLLECTION inside,
+/// for the one lookup that cannot go through an operation's own input schema
+/// ([`declared_element_constraints`]).
+///
+/// `ResourceMetricSelection` is the whole of that set: it is the element shape of the selection
+/// list the two resource-metrics writes take, and the metric names it selects are the only
+/// collection of constrained scalars any input of this service declares inside a list element.
+static NESTED_COLLECTION_SHAPES: &[&Schema] = &[&crate::ops::types::ResourceMetricSelection::SCHEMA];
 
 /// Whether `violation` is a COLLECTION carrying more entries than its member's modelled maximum.
 ///

@@ -1254,7 +1254,7 @@ fn action_history_item(
         alarm_type: Some(notification.alarm_type.clone()),
         timestamp: Some(super::to_timestamp(now_secs)),
         history_item_type: Some("Action".to_string()),
-        history_summary: Some(bounded(summary)),
+        history_summary: Some(summary),
         history_data: Some(history_data),
         alarm_contributor_attributes: None,
     }
@@ -1526,27 +1526,14 @@ fn insert(document: &mut Map<String, Value>, member: &str, value: Option<Value>)
     }
 }
 
-/// One history summary, inside the modelled `@length 1..255` of
-/// `AlarmHistoryItem$HistorySummary`.
-///
-/// An action ARN is `@length 1..1024`, so a summary naming one need not fit: the ARN is the
-/// variable part, and a summary that does not fit is cut at the bound rather than dropped,
-/// because the item's own `HistoryData` carries the whole ARN. The same holds for every other
-/// summary this store writes whose variable part is longer than the bound, which is why the one
-/// reading of that bound is shared.
-pub(super) fn bounded(summary: String) -> String {
-    /// The modelled maximum length of `AlarmHistoryItem$HistorySummary`.
-    const MAX_HISTORY_SUMMARY_LEN: usize = 255;
-
-    bounded_to(summary, MAX_HISTORY_SUMMARY_LEN)
-}
-
 /// `value` inside `max` BYTES, cut at a character boundary rather than inside one.
 ///
-/// The ONE cut this module makes: a history summary names an action ARN longer than its own
-/// bound ([`bounded`]), and the description a Systems Manager action hands that service carries
-/// an alarm's name and its state reason inside that member's own bound
-/// ([`ssm_ops_item_actions`]) — same rule, so one reading of it.
+/// The ONE cut this module makes, and it is made on a value this emulator hands ANOTHER service
+/// — the description a Systems Manager action composes from an alarm's name and its state reason,
+/// which has to fit that service's own member ([`ssm_ops_item_actions`]). Nothing a READ of this
+/// service reports is cut: an item's `HistorySummary` states its wording and the whole value from
+/// state that wording names, because a client classifies a history item by parsing that text and
+/// a summary cut mid-value carries neither the value nor the tokens around it.
 pub(super) fn bounded_to(value: String, max: usize) -> String {
     if value.len() <= max {
         return value;

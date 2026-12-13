@@ -229,12 +229,14 @@ fn states_an_original_value(value: &Value) -> bool {
 /// alarm it writes — a page of history that mixes several alarms (`DescribeAlarmHistory` can be
 /// called with no `AlarmName`) attributes each item to its own alarm from the summary alone.
 ///
-/// Bounded like every other summary this store writes: an alarm name is `@length 1..255`
-/// (`AlarmName`) while the summary holding it is `@length 1..255` too, so a name long enough to
-/// overrun the bound is cut at it rather than dropping the whole summary.
+/// Bounded by nothing it cuts: an alarm name is `@length 1..255` while the summary quoting it is
+/// `@length 1..255` too, so a name at its own maximum makes a summary longer than that member
+/// declares — and the summary still states the whole name, because the text is what a client
+/// parses to classify the item (the `created` token and the closing quote are part of it) and a
+/// summary cut mid-name carries neither the name nor the wording around it.
 pub fn configuration_update_history_summary(alarm_name: &str, is_update: bool) -> String {
     let what_the_write_did = if is_update { "updated" } else { "created" };
-    alarm_actions::bounded(format!("Alarm \"{alarm_name}\" {what_the_write_did}"))
+    format!("Alarm \"{alarm_name}\" {what_the_write_did}")
 }
 
 /// The JSON record of a METRIC alarm's configuration write.

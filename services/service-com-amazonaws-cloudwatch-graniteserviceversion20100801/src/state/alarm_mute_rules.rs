@@ -479,11 +479,12 @@ pub fn muted_actions_history_item(
         alarm_type: Some(alarm_type.to_string()),
         timestamp: Some(super::to_timestamp(now_secs)),
         history_item_type: Some(MUTED_HISTORY_ITEM_TYPE.to_string()),
-        // A rule's `Name` is `@length 1..255`, so a summary naming one need not fit the summary's
-        // own bound: it is cut at it by the one reading of that bound this store shares.
-        history_summary: Some(super::alarm_actions::bounded(format!(
+        // A rule's `Name` is `@length 1..255`, and the summary states it whole: the name is what
+        // attributes the mute to its rule, so it is reported rather than cut to the summary
+        // member's own maximum.
+        history_summary: Some(format!(
             "Alarm actions muted by alarm mute rule {rule_name}"
-        ))),
+        )),
         // An action ARN is `@length 1..1024` and a state may carry five of them, so the list of
         // muted ARNs is the part of this document that need not fit the modelled `HistoryData`
         // length: it is dropped rather than truncated, because a document is parsed rather than
