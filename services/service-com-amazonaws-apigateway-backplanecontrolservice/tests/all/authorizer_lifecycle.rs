@@ -26,7 +26,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::ops::create_authorizer::{
-    AUTH_TYPE_COGNITO_USER_POOLS, AUTH_TYPE_CUSTOM,
+    AUTH_TYPE_COGNITO_USER_POOLS, AUTH_TYPE_CUSTOM, AUTH_TYPE_JWT,
 };
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
     DEFAULT_AUTHORIZER_RESULT_TTL_SECONDS, MAX_AUTHORIZERS_PER_API,
@@ -99,6 +99,28 @@ pub(crate) fn token_request(name: &str) -> Value {
         "identitySource": "method.request.header.Auth",
         "authorizerUri": lambda_uri("authorize"),
     })
+}
+
+/// A `JWT` authorizer request carrying every member that type requires — the declaration it
+/// verifies a token against ([`crate::authorizer_jwt_configuration`] drives that member's
+/// own rules) — and `auth_type` where a row states one, so a row varies that member alone.
+fn jwt_request(name: &str, auth_type: Option<&str>) -> Value {
+    let mut request = json!({
+        "name": name,
+        "type": "JWT",
+        "identitySource": "method.request.header.Authorization",
+        "jwtConfiguration": {
+            "issuers": [{
+                "issuer": "https://issuer.example.com",
+                "audiences": ["api.example.com"],
+            }],
+            "defaultAlgorithms": ["RS256"],
+        },
+    });
+    if let Some(auth_type) = auth_type {
+        request["authType"] = json!(auth_type);
+    }
+    request
 }
 
 #[tokio::test]
@@ -311,8 +333,9 @@ async fn every_representation_of_an_authorizer_reports_its_auth_type() {
     // `Authorizer$authType` is an "optional customer-defined field, used in OpenAPI imports
     // and exports without functional impact", and what an OpenAPI document names a KIND of
     // authorization by is its `x-amazon-apigateway-authtype` — `custom` for an authorizer
-    // that calls a function of the developer's own and `cognito_user_pools` for one that
-    // authorizes against a user pool. So an authorizer created without the member carries
+    // that calls a function of the developer's own, `cognito_user_pools` for one that
+    // authorizes against a user pool and `jwt` for one that verifies the presented token
+    // against the issuers it declares. So an authorizer created without the member carries
     // the label its own `type` implies, one created WITH it carries exactly what the request
     // supplied, and every representation of the record — the create's answer,
     // `GetAuthorizer`, the `GetAuthorizers` item and the patched record `UpdateAuthorizer`
@@ -386,6 +409,16 @@ async fn every_representation_of_an_authorizer_reports_its_auth_type() {
                 "authType": "",
             }),
             expected: AUTH_TYPE_COGNITO_USER_POOLS,
+        },
+        Case {
+            name: "a JWT authorizer supplying no authType",
+            request: jwt_request("auth-type-jwt", None),
+            expected: AUTH_TYPE_JWT,
+        },
+        Case {
+            name: "a JWT authorizer supplying a label of the caller's own",
+            request: jwt_request("auth-type-jwt-caller", Some("oauth2")),
+            expected: "oauth2",
         },
     ];
 

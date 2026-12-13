@@ -318,11 +318,6 @@ const AUTHORIZATION_BY_AUTHORIZER: &[&str] = &["CUSTOM", AUTHORIZATION_COGNITO_U
 /// [`AUTHORIZATION_BY_AUTHORIZER`].
 const AUTHORIZATION_COGNITO_USER_POOLS: &str = "COGNITO_USER_POOLS";
 
-/// The `Authorizer$type` whose tokens come from a Cognito user pool, from the operation
-/// that creates one — referenced rather than re-declared, so the spelling cannot drift
-/// between the create and the export side.
-use super::create_authorizer::AUTHORIZER_TYPE_COGNITO_USER_POOLS as AUTHORIZER_TYPE_COGNITO;
-
 /// The prefix of a method request parameter mapping expression: a key "matching the
 /// pattern of method.request.{location}.{name}" (`Method$requestParameters`).
 const REQUEST_PARAMETER_PREFIX: &str = "method.request.";
@@ -1446,9 +1441,17 @@ fn authorizer_scheme(authorizer: &AuthorizerEntry, extensions: Extensions) -> Va
     scheme.insert("type".to_string(), Value::from(API_KEY_SCHEME_TYPE));
     scheme.insert("name".to_string(), Value::from(identity_header(authorizer)));
     scheme.insert("in".to_string(), Value::from(HEADER_LOCATION));
+    // The label the AUTHORIZER's own type names its kind of authorization by — the same one
+    // the record's `authType` carries, read from the one table of them
+    // ([`super::create_authorizer::implied_auth_type`]), so a scheme and the authorizer it
+    // was rendered from cannot name that kind differently. A type outside the catalog names
+    // no label, which a stored record cannot have.
     scheme.insert(
         AUTHTYPE_EXTENSION.to_string(),
-        Value::from(authtype(authorizer.r#type == AUTHORIZER_TYPE_COGNITO)),
+        Value::from(
+            super::create_authorizer::implied_auth_type(&authorizer.r#type)
+                .unwrap_or(AUTHTYPE_CUSTOM),
+        ),
     );
     if extensions.authorizers {
         scheme.insert(

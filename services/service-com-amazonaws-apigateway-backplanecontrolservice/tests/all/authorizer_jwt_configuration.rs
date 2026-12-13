@@ -29,6 +29,11 @@
 //!   audience or an empty one, no signing algorithm at all, two rules for one claim name, a
 //!   rule over a claim the authorizer reads itself, and a rule accepting an empty value.
 //!
+//! * `additionalClaims` rules each accept at most ONE value: "THE accepted value for the
+//!   claim ... When a value is specified, the claim must match it exactly ... When no value
+//!   is specified, the claim only has to be present" (`JwtAdditionalClaim$expectedValues`),
+//!   so a rule naming more is refused and nothing is stored for it.
+//!
 //! The cases assert those rules over SETS of inputs rather than one call: a table of
 //! declarations differing in how many issuers, audiences, algorithms and claim rules they
 //! carry and in the form of each issuer URL; the whole modelled `AuthorizerType` catalog
@@ -36,6 +41,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::AUTHORIZER_TYPE_VALUES;
+use service_com_amazonaws_apigateway_backplanecontrolservice::state::jwt_authorizer::MAX_EXPECTED_VALUES_PER_CLAIM;
 
 use crate::authorizer_lifecycle::{
     create_authorizer, created_authorizer, get_authorizer, lambda_uri, user_pool_arn,
@@ -141,7 +147,7 @@ async fn a_declared_jwt_configuration_is_stored_and_reported_by_every_reader() {
                                 "claimName": "tenant",
                                 "format": "SINGLE_STRING",
                                 "required": true,
-                                "expectedValues": ["acme", "globex"],
+                                "expectedValues": ["acme"],
                             },
                             {
                                 "claimName": "department",
@@ -337,7 +343,7 @@ async fn a_declaration_the_members_do_not_admit_is_refused_and_stores_nothing() 
                     "additionalClaims": [{
                         "claimName": "tenant",
                         "format": "SINGLE_STRING",
-                        "expectedValues": ["acme", ""],
+                        "expectedValues": [""],
                     }],
                 }],
                 "defaultAlgorithms": ["RS256"],
@@ -413,6 +419,117 @@ async fn a_rule_may_not_name_a_claim_the_authorizer_reads_itself() {
         "the admitted rule is reported as declared, got {:?}",
         created["jwtConfiguration"]
     );
+}
+
+#[tokio::test]
+async fn a_claim_rule_accepts_at_most_one_value_and_a_refused_one_stores_nothing() {
+    // `JwtAdditionalClaim$expectedValues` is "THE accepted value for the claim ... When a
+    // value is specified, the claim must match it exactly ... When no value is specified,
+    // the claim only has to be present" — one value, or none. Rows differ along how many
+    // values the rule carries (none, the empty list, the bound, and three counts past it),
+    // which issuer of the declaration carries the rule and which rule of that issuer does.
+    // Source: `smithy_query(query="doc", shape="JwtAdditionalClaim",
+    // member="expectedValues")`.
+    let accepted = ["north", "south", "east", "west"];
+    let issuer_url = "https://issuer.example.com/tenant";
+
+    let gateway = Gateway::new();
+    let (api, _) = create_api(&gateway, "claim-expected-values").await;
+    for count in 0..=accepted.len() {
+        let case = format!("a claim rule carrying {count} accepted values");
+        let values: Vec<&str> = accepted[..count].to_vec();
+        let configuration = json!({
+            "issuers": [
+                { "issuer": "https://first.example.com", "audiences": ["api"] },
+                {
+                    "issuer": issuer_url,
+                    "audiences": ["orders-api"],
+                    "additionalClaims": [
+                        {
+                            "claimName": "department",
+                            "format": "SINGLE_STRING",
+                            "expectedValues": ["sales"],
+                        },
+                        {
+                            "claimName": "tenant",
+                            "format": "SINGLE_STRING",
+                            "expectedValues": values,
+                        },
+                    ],
+                },
+            ],
+            "defaultAlgorithms": ["RS256"],
+        });
+        let request = jwt_request(&case, configuration);
+        if count <= MAX_EXPECTED_VALUES_PER_CLAIM {
+            let created = created_authorizer(&gateway, &api, &case, request).await;
+            assert_eq!(
+                created["jwtConfiguration"]["issuers"][1]["additionalClaims"][1]
+                    ["expectedValues"],
+                json!(values),
+                "case {case}: a rule within the bound is stored as declared, got {:?}",
+                created["jwtConfiguration"]
+            );
+            continue;
+        }
+        let answer = create_authorizer(&gateway, &api, request).await;
+        assert_failure(&answer, 400, BAD_REQUEST_EXCEPTION, &case);
+        assert_eq!(
+            answer.body["message"].as_str(),
+            Some(
+                format!(
+                    "Invalid number of expected values for claim tenant of issuer \
+                     {issuer_url}: {count}. Each additional claim should have at most 1 \
+                     expected value."
+                )
+                .as_str()
+            ),
+            "case {case}: the refusal names the rule, its issuer and the count, got {:?}",
+            answer.body
+        );
+    }
+    // Only the declarations within the bound were stored: a refused one left no record,
+    // so nothing a method could be attached to entered state.
+    let listed = gateway
+        .call("GET", &format!("/restapis/{api}/authorizers"), None)
+        .await;
+    let items = page_items(&listed.body, "after the refused claim rules");
+    assert_eq!(
+        items.len(),
+        MAX_EXPECTED_VALUES_PER_CLAIM + 1,
+        "only the declarations within the bound were stored, got {items:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_declaration_names_only_signing_algorithms_the_model_lists() {
+    // The catalog is the modelled `JwtSigningAlgorithm` enum: "valid values are `RS256`,
+    // `RS384`, `RS512`, `ES256`, `ES384`, and `ES512`. HMAC (`HS256`, `HS384`, `HS512`) and
+    // `none` are not valid values". Source: `smithy_query(query="shape",
+    // shape="com.amazonaws.apigateway#JwtSigningAlgorithm")`.
+    let gateway = Gateway::new();
+    let (api, _) = create_api(&gateway, "signing-algorithms").await;
+    for (case, algorithms) in [
+        ("an HMAC algorithm", vec!["HS256"]),
+        ("no signature at all", vec!["none"]),
+        ("the catalog in another case", vec!["rs256"]),
+        ("a value near a catalog entry", vec!["RS255"]),
+        ("the empty string", vec![""]),
+        ("a valid value beside one outside", vec!["RS256", "HS256"]),
+        ("one outside beside a valid value", vec!["HS256", "RS256"]),
+        ("two outside the catalog", vec!["HS384", "PS256"]),
+    ] {
+        let configuration = json!({
+            "issuers": [{ "issuer": "https://issuer.example.com", "audiences": ["api"] }],
+            "defaultAlgorithms": algorithms,
+        });
+        let answer = create_authorizer(&gateway, &api, jwt_request(case, configuration)).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+    }
 }
 
 #[tokio::test]

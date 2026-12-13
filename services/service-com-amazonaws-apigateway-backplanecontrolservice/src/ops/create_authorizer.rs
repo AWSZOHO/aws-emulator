@@ -294,6 +294,11 @@ pub const AUTH_TYPE_CUSTOM: &str = "custom";
 /// [`AUTH_TYPE_CUSTOM`] for why one label serves both readers.
 pub const AUTH_TYPE_COGNITO_USER_POOLS: &str = "cognito_user_pools";
 
+/// The `authType` of an authorization served by a native JWT authorizer — the authorizer
+/// that verifies a presented token itself against the issuers its own `jwtConfiguration`
+/// declares; see [`AUTH_TYPE_CUSTOM`] for why one label serves both readers.
+pub const AUTH_TYPE_JWT: &str = "jwt";
+
 /// The `authType` an authorizer whose request supplied none is stored with: the label its
 /// own `type` implies.
 ///
@@ -301,17 +306,17 @@ pub const AUTH_TYPE_COGNITO_USER_POOLS: &str = "cognito_user_pools";
 /// without functional impact", and what it is used AS in those documents is the
 /// `x-amazon-apigateway-authtype` of the security scheme the authorizer becomes — so the
 /// value the service fills in for a request that supplies none is the label that document
-/// names this kind of authorization by: `custom` for a Lambda authorizer (a `TOKEN` or a
-/// `REQUEST` one, which authorize by calling a function of the developer's own) and
-/// `cognito_user_pools` for one that authorizes against a user pool. A `JWT` authorizer
-/// authorizes by neither route — it verifies the presented token itself, against the issuers
-/// its own `jwtConfiguration` declares — so no such label is implied for it and the member
-/// stays as the request set it. A type outside the catalog implies nothing, which the
-/// boundary validator has already refused.
+/// names this kind of authorization by, one per value of the modelled `AuthorizerType`
+/// catalog: `custom` for a Lambda authorizer (a `TOKEN` or a `REQUEST` one, which authorize
+/// by calling a function of the developer's own), `cognito_user_pools` for one that
+/// authorizes against a user pool, and `jwt` for the native JWT authorizer, which verifies
+/// the presented token against the issuers it declares. A type outside the catalog implies
+/// nothing, which the boundary validator has already refused.
 pub fn implied_auth_type(authorizer_type: &str) -> Option<&'static str> {
     match authorizer_type {
         AUTHORIZER_TYPE_TOKEN | AUTHORIZER_TYPE_REQUEST => Some(AUTH_TYPE_CUSTOM),
         AUTHORIZER_TYPE_COGNITO_USER_POOLS => Some(AUTH_TYPE_COGNITO_USER_POOLS),
+        AUTHORIZER_TYPE_JWT => Some(AUTH_TYPE_JWT),
         _ => None,
     }
 }

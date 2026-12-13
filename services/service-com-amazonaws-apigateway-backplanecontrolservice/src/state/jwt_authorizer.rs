@@ -25,8 +25,9 @@
 //! * `additionalClaims` — "the additional claim rules for this issuer. Claim names must be
 //!   unique within the issuer" (`JwtIssuerInput$additionalClaims`), each naming a claim that
 //!   "cannot be empty and cannot be `iss`, `aud`, `exp`, `nbf`, `iat`, `scope`, or `scp`"
-//!   ([`RESERVED_CLAIM_NAMES`]) and carrying accepted values of which "the value cannot be
-//!   empty" (`JwtAdditionalClaim$expectedValues`).
+//!   ([`RESERVED_CLAIM_NAMES`]) and carrying at most ONE accepted value
+//!   ([`MAX_EXPECTED_VALUES_PER_CLAIM`]), of which "the value cannot be empty"
+//!   (`JwtAdditionalClaim$expectedValues`).
 //!
 //! `jwksUri` is the one member of the reported configuration no request supplies: "the JSON
 //! Web Key Set (JWKS) URI that API Gateway resolved from the issuer's OpenID Connect
@@ -35,10 +36,12 @@
 //! tree's one locator of a key set under an issuer
 //! ([`::service_common::openid_discovery::jwks_uri`]) answers where that document points.
 //!
-//! Every refusal here is the one sentence this service answers a configuration it does not
+//! Most refusals here are the one sentence this service answers a configuration it does not
 //! admit with ([`INVALID_REQUEST_INPUT`]), which is how the type-coherence rule beside it
-//! words every clause of its own; the emulator's resource guards keep their own wording,
-//! which names the member and the bound it broke.
+//! words every clause of its own; the number of accepted values a claim rule carries has a
+//! sentence of its own, which names the rule and the bound
+//! ([`too_many_expected_values`]), and the emulator's resource guards keep their own
+//! wording, which names the member and the bound it broke.
 
 use std::collections::BTreeSet;
 
@@ -58,6 +61,32 @@ use crate::ops::types::{
 /// `authorizationScopes` are matched against — so a rule over one of them would restate a
 /// check the authorizer already makes.
 pub const RESERVED_CLAIM_NAMES: &[&str] = &["iss", "aud", "exp", "nbf", "iat", "scope", "scp"];
+
+/// How many accepted values ONE additional claim rule may carry.
+///
+/// `JwtAdditionalClaim$expectedValues` documents the member in the singular — "THE accepted
+/// value for the claim. The value cannot be empty. When a value is specified, the claim must
+/// match it exactly, and the match is case-sensitive. When no value is specified, the claim
+/// only has to be present" — so a rule either names one value the claim has to equal or
+/// names none and only requires the claim's presence. A rule carrying two would leave the
+/// match undefined (any of them, or all of them), which is why the service refuses the
+/// configuration rather than storing one it could not evaluate.
+pub const MAX_EXPECTED_VALUES_PER_CLAIM: usize = 1;
+
+/// The refusal for an additional claim rule carrying more accepted values than a claim can
+/// be matched against.
+///
+/// The fixed text is everything but the claim the rule names, the issuer it was declared
+/// under and the number of values submitted: API Gateway states WHICH rule of WHICH issuer
+/// is at fault and how many values it carried, and then the bound the member publishes.
+#[must_use]
+pub fn too_many_expected_values(issuer: &str, claim_name: &str, submitted: usize) -> String {
+    format!(
+        "Invalid number of expected values for claim {claim_name} of issuer {issuer}: \
+         {submitted}. Each additional claim should have at most \
+         {MAX_EXPECTED_VALUES_PER_CLAIM} expected value."
+    )
+}
 
 /// The scheme an issuer URL is written in: "the value must be an absolute `https` URL"
 /// (`JwtIssuerInput$issuer`).
@@ -205,7 +234,7 @@ fn stored_issuer(requested: &JwtIssuerInput) -> Result<JwtIssuerEntry, String> {
     {
         let mut named: BTreeSet<&str> = BTreeSet::new();
         for claim in &additional_claims {
-            require_claim_rule(claim)?;
+            require_claim_rule(&requested.issuer, claim)?;
             // "Claim names must be unique within the issuer": two rules over one claim
             // name are two answers to the same question about a token.
             if !named.insert(claim.claim_name.as_str()) {
@@ -220,9 +249,13 @@ fn stored_issuer(requested: &JwtIssuerInput) -> Result<JwtIssuerEntry, String> {
     })
 }
 
-/// Refuse an additional claim rule that names no claim the authorizer may check, or that
-/// accepts an empty value for one.
-fn require_claim_rule(claim: &JwtAdditionalClaim) -> Result<(), String> {
+/// Refuse an additional claim rule that names no claim the authorizer may check, that
+/// accepts an empty value for one, or that accepts more values than a claim can be matched
+/// against.
+///
+/// `issuer` is the issuer URL the rule was declared under, which the refusal of an
+/// over-numerous rule names beside the claim ([`too_many_expected_values`]).
+fn require_claim_rule(issuer: &str, claim: &JwtAdditionalClaim) -> Result<(), String> {
     bound_chars(
         "jwtConfiguration.issuers.additionalClaims.claimName",
         &claim.claim_name,
@@ -234,11 +267,16 @@ fn require_claim_rule(claim: &JwtAdditionalClaim) -> Result<(), String> {
     let Some(expected_values) = &claim.expected_values else {
         return Ok(());
     };
-    bound_entries(
-        "jwtConfiguration.issuers.additionalClaims.expectedValues",
-        expected_values.len(),
-        MAX_COLLECTION_ENTRIES,
-    )?;
+    // The member's own bound, which is tighter than the emulator's collection guard: a rule
+    // naming more than one accepted value is refused before its values are read at all,
+    // since no reading of them would match a claim.
+    if expected_values.len() > MAX_EXPECTED_VALUES_PER_CLAIM {
+        return Err(too_many_expected_values(
+            issuer,
+            &claim.claim_name,
+            expected_values.len(),
+        ));
+    }
     for value in expected_values {
         bound_chars(
             "jwtConfiguration.issuers.additionalClaims.expectedValues",
@@ -506,7 +544,7 @@ mod tests {
                     vec![issuer(
                         "https://one.example.com",
                         &["api"],
-                        vec![claim("tenant", Some(&["acme", ""]))],
+                        vec![claim("tenant", Some(&[""]))],
                     )],
                     &["RS256"],
                 ),
@@ -549,6 +587,50 @@ mod tests {
                 stored.as_ref().err().map(String::as_str),
                 Some(INVALID_REQUEST_INPUT),
                 "case {reserved:?}: a rule over a reserved claim is refused, got {stored:?}"
+            );
+        }
+    }
+
+    /// RULE: a claim rule names at most one accepted value, and a rule naming more is
+    /// refused with the sentence that names the rule, its issuer and the number submitted.
+    #[test]
+    fn a_claim_rule_names_at_most_one_accepted_value() {
+        // Rows differ along how many values a rule carries (none, the bound, past it),
+        // which issuer of a declaration carries the rule, and which rule of an issuer does.
+        let values: Vec<String> = (0..6).map(|index| format!("value-{index}")).collect();
+        for count in 0..=values.len() {
+            let accepted: Vec<&str> = values[..count].iter().map(String::as_str).collect();
+            let requested = configuration(
+                vec![
+                    issuer("https://first.example.com", &["api"], vec![]),
+                    issuer(
+                        "https://second.example.com/tenant",
+                        &["api"],
+                        vec![
+                            claim("department", Some(&["sales"])),
+                            claim("tenant", Some(&accepted)),
+                        ],
+                    ),
+                ],
+                &["RS256"],
+            );
+            let stored = stored_configuration(&requested);
+            if count <= MAX_EXPECTED_VALUES_PER_CLAIM {
+                assert!(
+                    stored.is_ok(),
+                    "case {count} accepted values: a rule within the bound is stored, \
+                     got {stored:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                stored.as_ref().err().map(String::as_str),
+                Some(
+                    too_many_expected_values("https://second.example.com/tenant", "tenant", count)
+                        .as_str()
+                ),
+                "case {count} accepted values: the refusal names the rule, its issuer and \
+                 the count, got {stored:?}"
             );
         }
     }
