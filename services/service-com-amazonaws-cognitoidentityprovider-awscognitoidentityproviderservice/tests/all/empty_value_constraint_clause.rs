@@ -11,7 +11,8 @@
 //! no value between the two halves whatever that value was
 //! (`sensitive_member_refusal_values.rs` is that mark's own suite). The `@length` FLOOR an
 //! EMPTY value falls short of is stated BEFORE the `@pattern` expression it does not match,
-//! whichever member carries it and whichever operation was called.** Everything else is
+//! except on the operation/member pairs whose own refusals are recorded the other way round
+//! (`refusal_clause_order_by_operation.rs` owns that table).** Everything else is
 //! unchanged: the envelope, the member path and the requirement are the ones every other
 //! clause carries, every requirement other than that floor is still stated behind the
 //! expression (`clause_order_states_the_expression_first.rs`), and an ABSENT member keeps the
@@ -27,6 +28,19 @@
 //! alone where the model declares no floor above zero, a ceiling), whether the model marks
 //! the member `@sensitive`, where the member sits (a top-level member and a member inside a
 //! list element), and the operation carrying it.
+//!
+//! The second table widens the same rule over the OPERATIONS that refuse an empty member and
+//! over more of the shapes they carry it in (a schema attribute's `Name` ->
+//! `CustomAttributeNameType`, `JobId` -> `UserImportJobIdType`, `PaginationToken` ->
+//! `SearchPaginationTokenType` and `PaginationKeyType`, `PoolName` -> `UserPoolNameType`,
+//! `Code` -> `ConfirmationCodeType`, a scope's `ScopeDescription` ->
+//! `ResourceServerScopeDescriptionType`, from
+//! `smithy_query(query="shape",shape="CustomAttributeNameType,UserImportJobIdType,\
+//! SearchPaginationTokenType,PaginationKeyType,UserPoolNameType,ConfirmationCodeType,\
+//! ResourceServerScopeDescriptionType")`): a member whose shape declares a floor and NO
+//! expression at all, a member nested in the first and in the second element of a submitted
+//! list, a request addressed by an access token rather than by a pool id, and the one
+//! operation/member pair recorded stating the expression ahead of the floor.
 //!
 //! The harness is the one `log_delivery_configuration.rs` builds for this service, reached
 //! through the test crate root rather than copied.
@@ -47,6 +61,24 @@ const WELL_FORMED_CLIENT_ID: &str = "1h57kf5cpq17m0eml12EXAMPLE";
 
 /// A `Username` inside `UsernameType`'s rules.
 const WELL_FORMED_USERNAME: &str = "jane.doe";
+
+/// An `AccessToken` inside `TokenModelType`'s `^[A-Za-z0-9-_=.]+$`, carried by the rows whose
+/// operation is addressed by the caller's own token rather than by a pool id.
+const WELL_FORMED_ACCESS_TOKEN: &str = "header.payload.signature";
+
+/// A `ScopeName` inside `ResourceServerScopeNameType`'s `@length` 1..256 and its
+/// `^[\x21\x23-\x2E\x30-\x5B\x5D-\x7E]+$`, carried beside each refused scope description.
+const WELL_FORMED_SCOPE_NAME: &str = "exampleScope";
+
+/// A `ResourceServerIdentifierType` and a `ResourceServerNameType` inside their own rules, so
+/// the only member a resource-server row refuses is the scope's description.
+const WELL_FORMED_RESOURCE_SERVER_IDENTIFIER: &str = "exampleResourceServer";
+const WELL_FORMED_RESOURCE_SERVER_NAME: &str = "example resource server";
+
+/// One custom scope of a resource server: a well-formed name and the description under test.
+fn scope(description: &str) -> Value {
+    json!({ "ScopeName": WELL_FORMED_SCOPE_NAME, "ScopeDescription": description })
+}
 
 /// A password a default pool's policy accepts, for the row that is served.
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
@@ -294,6 +326,172 @@ async fn a_quoted_value_keeps_its_half_and_the_order_it_is_stated_in() {
             expected: one_validation_error(
                 "Value null at 'clientId' failed to satisfy constraint: Member must not be null",
             ),
+        },
+    ];
+
+    for row in rows {
+        let (status, payload) = call(&router, row.operation, &row.body).await;
+        assert_eq!(
+            (status, error_code(&payload)),
+            (400, INVALID_PARAMETER),
+            "case {:?}: expected a 400 {INVALID_PARAMETER}, got {status} with {payload}",
+            row.case
+        );
+        let message = error_message(&payload);
+        assert_eq!(
+            message, row.expected,
+            "case {:?}: expected {:?}, got {message:?}",
+            row.case, row.expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_value_is_quoted_on_every_operation_that_refuses_one() {
+    let router = router();
+
+    // The expressions, as this service quotes one: the text each member's target shape
+    // declares, without the whole-value anchors
+    // (`smithy_query(query="shape",shape="CustomAttributeNameType,GroupNameType,\
+    // UserImportJobIdType,SearchPaginationTokenType,UserPoolNameType,ConfirmationCodeType,\
+    // PaginationKeyType,ClientIdType")`). `ResourceServerScopeDescriptionType` declares a
+    // `@length` and no expression at all, so its refusal carries the floor alone.
+    let custom_attribute_name_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
+    let group_name_expression = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
+    let import_job_id_expression = "import-[0-9a-zA-Z-]+";
+    let no_whitespace_expression = r"[\S]+";
+    let pool_name_expression = r"[\w\s+=,.@-]+";
+    let client_id_expression = r"[\w+]+";
+
+    let rows = vec![
+        Row {
+            case: "an empty schema attribute name inside the first submitted schema entry, on \
+                   the create of a pool",
+            operation: "CreateUserPool",
+            body: json!({
+                "PoolName": "empty-schema-name-pool",
+                "Schema": [{ "Name": "", "AttributeDataType": "String" }],
+            }),
+            expected: validation_errors(&[
+                quoted("", "schema.1.member.name", &at_least(1)),
+                quoted(
+                    "",
+                    "schema.1.member.name",
+                    &must_match(custom_attribute_name_expression),
+                ),
+            ]),
+        },
+        Row {
+            case: "an empty group name on the delete of a group",
+            operation: "DeleteGroup",
+            body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "GroupName": "" }),
+            expected: validation_errors(&[
+                quoted("", "groupName", &at_least(1)),
+                quoted("", "groupName", &must_match(group_name_expression)),
+            ]),
+        },
+        Row {
+            case: "an empty job id on the read of a user import job",
+            operation: "DescribeUserImportJob",
+            body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "JobId": "" }),
+            expected: validation_errors(&[
+                quoted("", "jobId", &at_least(1)),
+                quoted("", "jobId", &must_match(import_job_id_expression)),
+            ]),
+        },
+        Row {
+            case: "an empty pagination token on the listing of the caller's own devices, \
+                   addressed by an access token rather than by a pool id",
+            operation: "ListDevices",
+            body: json!({
+                "AccessToken": WELL_FORMED_ACCESS_TOKEN,
+                "Limit": 5,
+                "PaginationToken": "",
+            }),
+            expected: validation_errors(&[
+                quoted("", "paginationToken", &at_least(1)),
+                quoted("", "paginationToken", &must_match(no_whitespace_expression)),
+            ]),
+        },
+        Row {
+            case: "an empty scope description inside the first submitted scope, on the create \
+                   of a resource server, whose shape declares a floor and no expression",
+            operation: "CreateResourceServer",
+            body: json!({
+                "UserPoolId": WELL_FORMED_POOL_ID,
+                "Identifier": WELL_FORMED_RESOURCE_SERVER_IDENTIFIER,
+                "Name": WELL_FORMED_RESOURCE_SERVER_NAME,
+                "Scopes": [scope("")],
+            }),
+            expected: one_validation_error(&quoted(
+                "",
+                "scopes.1.member.scopeDescription",
+                &at_least(1),
+            )),
+        },
+        Row {
+            case: "an empty scope description inside the SECOND submitted scope, beside a \
+                   described one, on the update of a resource server",
+            operation: "UpdateResourceServer",
+            body: json!({
+                "UserPoolId": WELL_FORMED_POOL_ID,
+                "Identifier": WELL_FORMED_RESOURCE_SERVER_IDENTIFIER,
+                "Name": WELL_FORMED_RESOURCE_SERVER_NAME,
+                "Scopes": [scope("a described scope"), scope("")],
+            }),
+            expected: one_validation_error(&quoted(
+                "",
+                "scopes.2.member.scopeDescription",
+                &at_least(1),
+            )),
+        },
+        Row {
+            case: "an empty pool name on the update of a pool",
+            operation: "UpdateUserPool",
+            body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "PoolName": "" }),
+            expected: validation_errors(&[
+                quoted("", "poolName", &at_least(1)),
+                quoted("", "poolName", &must_match(pool_name_expression)),
+            ]),
+        },
+        Row {
+            case: "an empty confirmation code on the verification of an attribute",
+            operation: "VerifyUserAttribute",
+            body: json!({
+                "AccessToken": WELL_FORMED_ACCESS_TOKEN,
+                "AttributeName": "email",
+                "Code": "",
+            }),
+            expected: validation_errors(&[
+                quoted("", "code", &at_least(1)),
+                quoted("", "code", &must_match(no_whitespace_expression)),
+            ]),
+        },
+        Row {
+            case: "an empty pagination token on the listing of a pool's user import jobs",
+            operation: "ListUserImportJobs",
+            body: json!({
+                "UserPoolId": WELL_FORMED_POOL_ID,
+                "MaxResults": 10,
+                "PaginationToken": "",
+            }),
+            expected: validation_errors(&[
+                quoted("", "paginationToken", &at_least(1)),
+                quoted("", "paginationToken", &must_match(no_whitespace_expression)),
+            ]),
+        },
+        Row {
+            // The one row whose clauses are stated expression-first, that pair being one of
+            // the recorded ones (`refusal_clause_order_by_operation.rs`): the value half is
+            // this suite's rule either way, and it is quoted on a member the model MARKS,
+            // the app client id being the marked member this endpoint states anyway.
+            case: "an empty app client id on the add of a further client secret",
+            operation: "AddUserPoolClientSecret",
+            body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "ClientId": "" }),
+            expected: validation_errors(&[
+                quoted("", "clientId", &must_match(client_id_expression)),
+                quoted("", "clientId", &at_least(1)),
+            ]),
         },
     ];
 
