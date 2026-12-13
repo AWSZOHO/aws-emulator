@@ -266,12 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // The one address of this emulator whose whole path space is this api's invoke path,
         // opened with the api the way `super::create_api` opens it
-        // ([`crate::service::api_endpoint_socket`], which says why an api needs one beside the
-        // account's shared plane). It is the address an ARTIFACT of the api advertises — an
-        // exported definition's Server Object states ONE authority and no path of this
-        // emulator's own — so it is opened here and nothing that merely REPORTS the api has to
-        // open anything.
-        let _ = crate::service::api_endpoint_socket::ensure_published(
+        // ([`crate::service::api_endpoint_socket`], which says why an api needs one of its own).
+        // It is the address the api PUBLISHES — `Api$ApiEndpoint` names one api and carries no
+        // path of this emulator's own — and the one an ARTIFACT of the api advertises, so it is
+        // opened here and nothing that merely REPORTS the api has to open anything.
+        let own_endpoint = crate::service::api_endpoint_socket::ensure_published(
             &*self.engine,
             ctx.callback(),
             ctx.endpoint().as_str(),
@@ -300,12 +299,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::Api {
             // An imported api speaks HTTP, so its endpoint carries that protocol's
             // scheme — the same value `CreateApi` reports for an HTTP api: the address
-            // this emulator serves the api id this import minted at.
-            api_endpoint: match published_plane.as_deref() {
-                Some(authority) => {
+            // this emulator serves the api id this import minted at, which is that api's
+            // OWN address and carries no path of this emulator's own
+            // ([`crate::state::invoke_plane_transport::announced_own_endpoint`]).
+            api_endpoint: match (own_endpoint.as_deref(), published_plane.as_deref()) {
+                (Some(authority), _) => {
+                    crate::state::invoke_plane_transport::announced_own_endpoint(
+                        authority,
+                        crate::state::HTTP_PROTOCOL_TYPE,
+                    )
+                }
+                (None, Some(authority)) => {
                     crate::state::invoke_plane_transport::announced_endpoint(authority, &api_id)
                 }
-                None => crate::state::emulator_served_api_endpoint(
+                (None, None) => crate::state::emulator_served_api_endpoint(
                     &api_id,
                     &region,
                     crate::state::HTTP_PROTOCOL_TYPE,

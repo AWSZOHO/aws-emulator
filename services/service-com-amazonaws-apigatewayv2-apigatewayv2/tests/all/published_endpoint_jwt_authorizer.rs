@@ -438,26 +438,29 @@ async fn the_published_endpoint_is_dialable_and_its_jwt_authorizer_decides() {
     }
 }
 
-/// RULE: one socket serves every api of the account, so each api is published at the SAME
-/// dialable authority under its own path — and a request made at one api's published address
-/// is decided by THAT api's authorizer and served by THAT api's integration.
+/// RULE: each api of the account is published at an address of ITS OWN — two apis are never
+/// published at one value — and a request made at one api's published address is decided by
+/// THAT api's authorizer and served by THAT api's integration.
 #[tokio::test(flavor = "multi_thread")]
-async fn each_api_is_published_at_the_same_address_under_its_own_path() {
+async fn each_api_is_published_at_an_address_of_its_own() {
     let (emulator, engine) = served_emulator();
     let case = "two apis of one account, each holding its own published endpoint";
     let api = published_api(&emulator, &engine, case, "jwt-claims-echo-first").await;
     let twin = published_api(&emulator, &engine, case, "jwt-claims-echo-twin").await;
 
-    assert_eq!(
-        api.authority, twin.authority,
-        "case {case:?}: expected both apis published on one socket, got {:?} and {:?}",
-        api.authority, twin.authority
-    );
     assert_ne!(
-        api.base, twin.base,
-        "case {case:?}: expected each api published under its own path, got {:?} for both",
-        api.base
+        api.authority, twin.authority,
+        "case {case:?}: expected each api published at an address of its own, got {:?} for both",
+        api.authority
     );
+    for (which, published) in [("the api", &api), ("its twin", &twin)] {
+        assert!(
+            published.base.is_empty(),
+            "case {case:?}: expected {which} published with no path of the emulator's own, got \
+             {:?}",
+            published.base
+        );
+    }
 
     let admitted = token(ISSUER, AUDIENCE, Some(REQUIRED_SCOPE), 3600);
     for (which, published) in [("the api", &api), ("its twin", &twin)] {

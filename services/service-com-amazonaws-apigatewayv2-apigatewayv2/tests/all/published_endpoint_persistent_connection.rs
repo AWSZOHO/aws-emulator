@@ -194,12 +194,13 @@ async fn published(
         status, 201,
         "case {case:?}: CreateRoute answered {status} {route}"
     );
-    // `given_api` answers the published value with its scheme removed, which is the authority
-    // and the base path the api is named under.
-    let (authority, base) = announced.split_once('/').unwrap_or_else(|| {
-        panic!("case {case:?}: the published endpoint must name the api in its path, got {announced:?}")
-    });
-    let (authority, base) = (authority.to_string(), format!("/{base}"));
+    // `given_api` answers the published value with its scheme removed, which is the ADDRESS the
+    // api is served at on its own — the whole value, since no path of this emulator's own stands
+    // between it and the api's invoke path.
+    let (authority, base) = match announced.split_once('/') {
+        Some((authority, base)) => (authority.to_string(), format!("/{base}")),
+        None => (announced.clone(), String::new()),
+    };
     (emulator, engine, authority, base)
 }
 

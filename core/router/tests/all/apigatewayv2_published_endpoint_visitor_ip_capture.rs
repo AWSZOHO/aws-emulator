@@ -575,9 +575,9 @@ fn the_published_api_endpoint_captures_each_visitor_in_dynamodb() {
             "case {case:?}: expected the port the plane answers on, got {port:?} in {announced:?}"
         );
         assert!(
-            api.path.contains(&api.api_id),
-            "case {case:?}: an address several apis share names the api it serves in its path, \
-             got {announced:?} for {:?}",
+            api.path.is_empty(),
+            "case {case:?}: an address published for ONE api spends no path segment on saying \
+             which api it serves, got {announced:?} for {:?}",
             api.api_id
         );
     }

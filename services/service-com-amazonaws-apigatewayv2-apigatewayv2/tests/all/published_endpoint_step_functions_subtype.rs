@@ -1135,8 +1135,9 @@ async fn a_route_whose_role_lacks_the_grant_starts_nothing_at_the_published_addr
             ],
         )
         .await;
-    // The api is published on an address of its own data plane, with its id in the path: the
-    // front door's endpoint is not what a client was handed.
+    // The api is published on an address of its OWN data plane, which serves that one api: the
+    // front door's endpoint is not what a client was handed, and no path of the emulator's own
+    // stands between the value and the api's invoke path.
     assert_ne!(
         published.authority,
         SERVED_AT
@@ -1146,8 +1147,9 @@ async fn a_route_whose_role_lacks_the_grant_starts_nothing_at_the_published_addr
         published.authority
     );
     assert!(
-        published.base.ends_with(&published.api_id),
-        "case {case:?}: expected the api named in the published path, got {:?}",
+        published.base.is_empty(),
+        "case {case:?}: expected the api's own address and no path of the emulator's own, got \
+         {:?}",
         published.base
     );
 

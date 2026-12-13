@@ -9,13 +9,13 @@
 //! > URI of the API, of the form `{api-id}.execute-api.{region}.amazonaws.com`. The stage name
 //! > is typically appended to this URI to form a complete path to a deployed API stage"
 //! > (`Api$ApiEndpoint`) — so its AUTHORITY is an address this emulator ANSWERS ON: the
-//! > `host:port` of the socket that api's data plane is served on, which is an address literal
-//! > carrying the port the core assigned. AWS's own form is a NAME and AWS answers for it; a
-//! > name of this emulator's own minting is answered for by no resolver on the machine it runs
-//! > on, so none is published. What names the api is then the PATH: its own id behind the
-//! > reserved data-plane marker (`/_aws/execute-api/{api-id}`), the addressing this emulator
-//! > serves an api's data plane at — so appending `/{stageName}/{routePath}` to the published
-//! > value reaches the api's route.
+//! > `host:port` of the socket THAT ONE api's data plane is served on, which is an address
+//! > literal carrying the port the core assigned. AWS's own form is a NAME and AWS answers for
+//! > it; a name of this emulator's own minting is answered for by no resolver on the machine it
+//! > runs on, so none is published. The value names the api in its AUTHORITY, as AWS's form
+//! > does, and carries NO path of the emulator's own — so appending `/{stageName}/{routePath}`
+//! > to it is the complete invoke path, and a client that derives an ORIGIN or a `Host` from it
+//! > gets an api endpoint.
 //!
 //! The rows span what the rule generalises over: the Region the api was created in (including
 //! the emulator's own default, so no row can pass on a hardcoded Region), the operation that
@@ -316,8 +316,8 @@ async fn a_published_endpoint_names_the_api_under_an_address_this_emulator_answe
         );
         assert_eq!(
             path,
-            format!("{LOCAL_MARKER}/{}", api.api_id),
-            "case {case:?}: expected the api's own id behind the reserved data-plane path, so \
+            "",
+            "case {case:?}: expected the api's own address and no path of the emulator's own, so \
              appending the stage name to the published value is the whole invoke path, got {:?}",
             api.api_endpoint
         );
@@ -364,13 +364,13 @@ async fn a_published_endpoint_names_the_api_under_an_address_this_emulator_answe
     }
 }
 
-/// RULE: the id the published path carries is the api's OWN, settled when the api was minted —
-/// so two apis of one account are never published under one value, the only part that differs
-/// between two of them is the id, the Region the api was created in moves no part of the
-/// address a client dials, and neither a later request's Region and endpoint nor a rename moves
-/// the value.
+/// RULE: the address published is the api's OWN, settled when the api was minted — so two apis
+/// of one account are never published under one value, each is published on the interface the
+/// core binds its listeners on, the Region the api was created in moves no part of the address
+/// a client dials, and neither a later request's Region and endpoint nor a rename moves the
+/// value.
 #[tokio::test]
-async fn the_published_path_carries_the_apis_own_id() {
+async fn the_published_address_is_the_apis_own() {
     let case = "two apis in one Region and one in another, on one emulator";
     let emulator = emulator_served_on_a_port();
     let first_region = rows()[0].region;
@@ -406,39 +406,36 @@ async fn the_published_path_carries_the_apis_own_id() {
     .await;
     let host = |minted: &Minted| host_of(&published_parts(&minted.api_endpoint).0).to_string();
 
-    // Two apis of one account are never published under one value, and the only part that
-    // differs between two apis of the SAME Region is the one naming the api.
-    assert_ne!(
-        first.api_endpoint, second.api_endpoint,
-        "case {case:?}: expected two apis published under two values, got {:?} for both",
-        first.api_endpoint
-    );
-    assert_eq!(
-        first.api_endpoint.replacen(&first.api_id, &second.api_id, 1),
-        second.api_endpoint,
-        "case {case:?}: expected the api's id to be the only difference, got {:?} and {:?}",
-        first.api_endpoint,
-        second.api_endpoint
-    );
+    // Two apis of one account are never published under one value: each is published at the
+    // address its OWN data plane is served on.
+    for (which, minted) in [("second", &second), ("other", &other)] {
+        assert_ne!(
+            first.api_endpoint, minted.api_endpoint,
+            "case {case:?}: expected the {which} api published at an address of its own, got \
+             {:?} for both",
+            first.api_endpoint
+        );
+    }
     // And the Region the api was created in moves no part of the published value: what a
     // client dials is the address this emulator serves that api's plane on, which belongs to
     // this process and not to a Region.
-    assert_eq!(
-        first.api_endpoint.replacen(&first.api_id, &other.api_id, 1),
-        other.api_endpoint,
-        "case {case:?}: expected the api's id to be the only difference across Regions, got \
-         {:?} and {:?}",
-        first.api_endpoint,
-        other.api_endpoint
-    );
-    // The authority itself is one address of this emulator, dialable as it stands, for every
-    // api it serves.
-    for (which, minted) in [("first", &first), ("second", &second), ("other", &other)] {
+    for (which, region, minted) in [
+        ("first", first_region, &first),
+        ("second", first_region, &second),
+        ("other", second_region, &other),
+    ] {
+        assert!(
+            !minted.api_endpoint.contains(region),
+            "case {case:?}: the {which} api's published address must carry no Region, got {:?}",
+            minted.api_endpoint
+        );
+        // The authority itself is one address of this emulator, dialable as it stands, on the
+        // interface the core binds its listeners on.
         assert_eq!(
             host(minted),
             host(&first),
-            "case {case:?}: expected the {which} api published on an address of this emulator, \
-             got {:?}",
+            "case {case:?}: expected the {which} api published on the interface this emulator \
+             binds, got {:?}",
             minted.api_endpoint
         );
     }

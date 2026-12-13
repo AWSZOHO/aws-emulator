@@ -629,10 +629,9 @@ fn a_started_emulator_decides_the_jwt_audience_at_the_address_the_api_published(
         emulator.authority()
     );
     assert_eq!(
-        base_path,
-        format!("/_aws/execute-api/{api_id}"),
-        "the published value must name the api behind the reserved data-plane path, got \
-         {published:?}"
+        base_path, "",
+        "the published value is the api's own address and carries no path of the emulator's own \
+         (api {api_id}), got {published:?}"
     );
 
     // The invoke URL a client builds from the published value: the route path alone, which is

@@ -217,9 +217,9 @@ async fn the_published_address_serves_the_documented_execute_api_authority() {
     let deployed = deployed_api(&emulator, case, "documented-authority").await;
     let (authority, published_path) = announced_parts(&deployed.api_endpoint);
 
-    // The published address is an address OF THIS EMULATOR: the address the socket serving the
-    // api's data plane landed on, carrying the port it answers on, with the api named behind
-    // the reserved data-plane path — so a client dials it as it stands.
+    // The published address is an address OF THIS EMULATOR: the address the socket serving THIS
+    // api's data plane landed on, carrying the port it answers on, and no path of the emulator's
+    // own — so a client dials it as it stands and appends only the stage and route path.
     assert_eq!(
         (authority.as_str(), published_path.as_str()),
         (
@@ -228,7 +228,7 @@ async fn the_published_address_serves_the_documented_execute_api_authority() {
                 crate::published_invoke_socket_front_door::dialable_port(case, &authority)
             )
             .as_str(),
-            format!("/_aws/execute-api/{}", deployed.api_id).as_str()
+            ""
         ),
         "case {case:?}: the published endpoint must name an address of this emulator, got {:?}",
         deployed.api_endpoint
@@ -282,10 +282,16 @@ async fn the_published_address_serves_the_documented_execute_api_authority() {
             SERVED,
         ),
         (
+            // Deeper inside that same reserved zone is the same fact about the name: RFC 6761
+            // reserves `localhost` AND every name under it for the loopback interface, so a name
+            // there can lead only back to the interface the core binds on, whatever labels stand
+            // ahead of it. This address answers for THE ONE api it was opened for under every
+            // such name, and refuses every name in a zone somebody else's resolver could point
+            // here (the row above it).
             "the same api named deeper inside the loopback zone".to_string(),
             format!("{api}.execute-api.{REGION}.sub.localhost"),
             ROUTE_PATH.to_string(),
-            FORBIDDEN,
+            SERVED,
         ),
         (
             "the documented authority carrying the port the client connected on".to_string(),
@@ -300,13 +306,15 @@ async fn the_published_address_serves_the_documented_execute_api_authority() {
             SERVED,
         ),
         (
-            // An api's own endpoint whose id names no api of the account holds nothing at any
-            // path, which is the endpoint's own `404` rather than a refusal about the caller
-            // (`service::invoke::unresolved_endpoint_answer`).
+            // An authority naming ANOTHER api — whether or not the account holds it — is not
+            // this address's to answer: the address is ONE api's whole endpoint, so the
+            // endpoint refuses it here. What the `execute-api` endpoint SPACE answers for an
+            // api id nothing holds is the endpoint's own `404`, which the front door gives
+            // (see the test below) and `http_api_unresolved_endpoint_root` pins.
             "an api id the account does not hold".to_string(),
             format!("notthisapi0.execute-api.{REGION}.amazonaws.com"),
             ROUTE_PATH.to_string(),
-            NOT_FOUND,
+            FORBIDDEN,
         ),
         (
             "a host that is no execute-api endpoint at all".to_string(),
@@ -542,8 +550,9 @@ async fn the_published_endpoint_is_the_one_every_reader_reports() {
         deployed.api_id,
         "case {case:?}: GetApi must report the api the create minted, got {fetched}"
     );
-    // And the value is a URL whose authority a client can dial as it stands, with the api
-    // NAMED in the path under it, which is what makes the addressing above reachable at all.
+    // And the value is a URL whose authority a client can dial as it stands, naming the api in
+    // the ADDRESS itself and carrying no path of the emulator's own, which is what makes the
+    // addressing above reachable at all.
     let (authority, path) = announced_parts(&deployed.api_endpoint);
     assert!(
         authority.starts_with("127.0.0.1:") && authority.contains(':'),
@@ -552,10 +561,9 @@ async fn the_published_endpoint_is_the_one_every_reader_reports() {
         deployed.api_endpoint
     );
     assert_eq!(
-        path,
-        format!("/_aws/execute-api/{}", deployed.api_id),
-        "case {case:?}: the published endpoint names the api in its path, so appending the \
-         stage name to it is the whole invoke path, got {:?}",
+        path, "",
+        "case {case:?}: the published endpoint is the api's own address, so appending the stage \
+         name to it is the whole invoke path, got {:?}",
         deployed.api_endpoint
     );
 }

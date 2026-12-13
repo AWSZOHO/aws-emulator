@@ -241,17 +241,21 @@ pub(crate) fn assert_dialable_as_given(
          zone reserved for the loopback interface, which nothing on this machine resolves, got \
          {published:?}"
     );
-    // Whatever the authority, the value NAMES the api: in the host of the documented form, and
-    // in the reserved data-plane path of an address of this emulator.
-    let names_the_api = match host == documented {
-        true => base_path.is_empty(),
-        false => base_path == format!("/_aws/execute-api/{api_id}"),
+    // Whatever the authority, the value NAMES the api: in the host of the documented form, in
+    // the per-api ADDRESS this emulator publishes a served api at — which serves that one api,
+    // so no segment of the path is spent saying which api a request is for — and, at the SHARED
+    // endpoint the client itself is configured with, which every api of the account is answered
+    // on, in the reserved data-plane path.
+    let shared_endpoint = host != documented && authority == endpoint;
+    let names_the_api = match shared_endpoint {
+        false => base_path.is_empty(),
+        true => base_path == format!("/_aws/execute-api/{api_id}"),
     };
     assert!(
         names_the_api,
         "case {case:?}: the published value must name the api — in its host for the documented \
-         form, in the reserved data-plane path for an address of this emulator — got \
-         {published:?}"
+         form, in the address itself for the per-api address this emulator publishes, in the \
+         reserved data-plane path for the shared endpoint — got {published:?}"
     );
     (authority, base_path)
 }

@@ -51,16 +51,19 @@
 //! ## The api's OWN endpoint, beside the shared plane
 //!
 //! Naming the api in the PATH composes for a value a client APPENDS to — `Api$ApiEndpoint`, "the
-//! stage name is typically appended to this URI" — and composes for nothing else. An artifact
-//! that states ONE AUTHORITY and no path of this emulator's own, which is what an exported
-//! OpenAPI document's Server Object is, has no segment to spend on saying which api the request
-//! is for: a reader of it dials the authority and appends only the document's own base path. So
-//! an api that must be advertised in such an artifact is given a socket of its own
+//! stage name is typically appended to this URI" — and composes for nothing else. A value that
+//! states ONE AUTHORITY and no path of this emulator's own is what `Api$ApiEndpoint` IS ("of the
+//! form `{api-id}.execute-api.{region}.amazonaws.com`"), and what an exported OpenAPI document's
+//! Server Object is: a reader of either dials the authority and appends only its own path, and a
+//! client that derives an ORIGIN, a `Host`, a cookie domain or a certificate name from it needs
+//! a value with no path at all. So every api is given a socket of its own
 //! ([`InvokePlaneTransport::own_endpoint`], opened by
 //! [`crate::service::api_endpoint_socket::ensure_published`]) whose WHOLE path space is that one
-//! api's invoke path, and the artifact names that address ([`announced_own_endpoint`]) — the same
-//! reading a WEBSOCKET api's endpoint already follows, where the socket an api is served on IS
-//! that api's whole endpoint.
+//! api's invoke path, and THAT is the address the api publishes ([`announced_own_endpoint`]) —
+//! the same reading a WEBSOCKET api's endpoint already follows, where the socket an api is
+//! served on IS that api's whole endpoint. The account's shared plane above stays: it serves
+//! every api at the path this emulator's front door serves it at, and it is what an api
+//! announces where no socket of its own could be opened.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -157,6 +160,23 @@ impl InvokePlaneTransport {
             .map(|endpoint| endpoint.authority.clone())
     }
 
+    /// The api whose OWN endpoint is served at `authority`, or `None` for an address that is
+    /// no api's own.
+    ///
+    /// The address an api PUBLISHES is that api's data plane, however a request reaches this
+    /// process: a client that DIALS the socket is answered by it
+    /// ([`crate::service::api_endpoint_socket`]), and a request that arrives at this emulator's
+    /// front door naming the same address is placed on the same api
+    /// (`crate::service::invoke::resolve`), so the published value answers alike either way.
+    /// The account's shared plane above is NOT read here: that address serves every api, and
+    /// which one a request there is for is named in its path.
+    pub fn api_of_own_endpoint(&self, authority: &str) -> Option<&str> {
+        self.own_endpoints
+            .iter()
+            .find(|(_api_id, endpoint)| endpoint.authority == authority)
+            .map(|(api_id, _endpoint)| api_id.as_str())
+    }
+
     /// Remember the listener `api_id`'s own endpoint is served on, RECORD that this service
     /// answers at the address it landed on, and answer that `host:port` — the authority an
     /// artifact of that api advertises it at ([`announced_own_endpoint`]).
@@ -210,14 +230,18 @@ impl InvokePlaneTransport {
 /// is invoked over ([`crate::state::execute_api_scheme`]) over the `host:port` that socket
 /// landed on, and NO path at all.
 ///
-/// The counterpart of [`announced_endpoint`] for an artifact that can carry no path of this
-/// emulator's own. `Api$ApiEndpoint` is a value "the stage name is typically appended to", so an
-/// api named in the PATH of a shared address still composes; an exported OpenAPI document's
-/// Server Object is not that — a reader of it dials the url's authority and appends only the
-/// document's own base path, so every segment of the url is the API's. An address serving
-/// exactly ONE api needs no segment to say whose request it is, which is why that artifact names
-/// this socket ([`crate::service::api_endpoint_socket`], which serves the whole path space of
-/// this address as that api's invoke path).
+/// This is what an api PUBLISHES as its `Api$ApiEndpoint`, and what an artifact of the api
+/// advertises. `Api$ApiEndpoint` is "The URI of the API, of the form
+/// `{api-id}.execute-api.{region}.amazonaws.com`. The stage name is typically appended to this
+/// URI to form a complete path to a deployed API stage": the value names ONE api in its
+/// AUTHORITY and carries no path, so every segment a reader writes under it is the API's. An
+/// address serving exactly one api needs no segment to say whose request it is, which is why
+/// the socket this value names serves that api's whole path space
+/// ([`crate::service::api_endpoint_socket`]) — the same reading a WEBSOCKET api's endpoint
+/// already follows, where the socket an api is served on IS that api's whole endpoint. A value
+/// of this form is therefore usable wherever an ORIGIN or a `Host` is wanted (a CORS origin a
+/// client derives from it, a cookie domain, a certificate name), which a value carrying a path
+/// of the emulator's own is not.
 ///
 /// `authority` is the `host:port` the core's listener reports ([`authority_of`]), carried over
 /// unchanged, so the value is dialable as it stands.
@@ -228,20 +252,16 @@ pub fn announced_own_endpoint(authority: &str, protocol_type: &str) -> String {
     )
 }
 
-/// The `ApiEndpoint` an HTTP api announces on the socket this plane is published at: the
-/// address that socket landed on, with the api's own id behind the reserved data-plane path
+/// The `ApiEndpoint` an HTTP api announces on the ACCOUNT'S SHARED plane socket: the address
+/// that socket landed on, with the api's own id behind the reserved data-plane path
 /// ([`crate::state::api_data_plane_endpoint`], the one place that spells an announced URI over
 /// an address of this emulator).
 ///
-/// `Api$ApiEndpoint` is "The URI of the API, of the form
-/// `{api-id}.execute-api.{region}.amazonaws.com`. The stage name is typically appended to this
-/// URI to form a complete path to a deployed API stage" — a value whose whole purpose is that
-/// a client DIALS it. AWS's own form is a NAME, and AWS answers for it; a name of this
-/// emulator's own minting is answered for by no resolver on the machine it runs on, so what is
-/// published is the socket's own address and the api is named in the path under it — the path
-/// this socket serves ([`crate::service::invoke_plane_socket`]) and the one this emulator's
-/// front door serves the same api at. Appending `/{stage}/{route-path}` to the value is still
-/// the complete invoke path.
+/// The form for an address that serves EVERY api of the account, where a segment has to say
+/// which api a request is for: the api's own address ([`announced_own_endpoint`]) is what it
+/// publishes as its `Api$ApiEndpoint`, and this is what is announced where no socket of the
+/// api's own could be opened — the shared plane still serves it, and appending
+/// `/{stage}/{route-path}` to the value is still the complete invoke path.
 ///
 /// `authority` is the `host:port` the core's listener reports ([`authority_of`]), carried over
 /// unchanged: the port is the one this plane answers on, and the host is the address the core

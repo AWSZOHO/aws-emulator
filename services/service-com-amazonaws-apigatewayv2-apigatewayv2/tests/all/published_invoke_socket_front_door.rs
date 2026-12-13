@@ -410,10 +410,10 @@ pub(crate) fn member(case: &str, answer: &Value, name: &str) -> String {
 }
 
 /// The authority and base path a client builds the invoke URL from, asserted to be the address
-/// this emulator publishes an api's data plane at: the ADDRESS the socket serving that plane
+/// this emulator publishes an api's data plane at: the ADDRESS the socket serving THAT ONE api
 /// landed on — a loopback address literal carrying its port, which a client dials as given —
-/// with the api's own id behind the reserved data-plane path, so appending the stage name and
-/// route path to the published value is the complete path to a deployed stage of THIS api.
+/// and NO path of this emulator's own, so appending the stage name and route path to the
+/// published value is the complete path to a deployed stage of THIS api.
 pub(crate) fn announced_parts(case: &str, api_id: &str, announced: &str) -> (String, String) {
     let rest = announced.strip_prefix("https://").unwrap_or_else(|| {
         panic!("case {case:?}: an HTTP api must announce an https endpoint, got {announced:?}")
@@ -446,11 +446,10 @@ pub(crate) fn announced_parts(case: &str, api_id: &str, announced: &str) -> (Str
         "case {case:?}: a served emulator must announce an address a client can dial, got \
          {announced:?}"
     );
-    assert_eq!(
-        base,
-        format!("/_aws/execute-api/{api_id}"),
-        "case {case:?}: expected the api named behind the reserved data-plane path, got \
-         {announced:?}"
+    assert!(
+        base.is_empty(),
+        "case {case:?}: expected the api's own address and no path of the emulator's own, so a \
+         client appends only the stage and route path to it (api {api_id}), got {announced:?}"
     );
     (authority, base)
 }
@@ -527,18 +526,21 @@ async fn a_disabled_default_endpoint_refuses_at_the_address_it_published() {
         stage,
     )
     .await;
-    // One socket serves the account's apis, each under its own path, so the two published
-    // values differ in the api each names and are dialled on the one address.
+    // Each api is published at an address of its OWN, which serves that one api, so the two
+    // published values are two addresses and neither carries a path of the emulator's own.
     assert_ne!(
-        target.base, twin.base,
-        "case {case:?}: expected each api published under its own path, got {} for both",
-        target.base
-    );
-    assert_eq!(
         target.authority, twin.authority,
-        "case {case:?}: expected both apis published on one socket, got {} and {}",
-        target.authority, twin.authority
+        "case {case:?}: expected each api published at an address of its own, got {} for both",
+        target.authority
     );
+    for (label, api) in [("target", &target), ("twin", &twin)] {
+        assert!(
+            api.base.is_empty(),
+            "case {case:?}: expected the {label} api published with no path of the emulator's \
+             own, got {}",
+            api.base
+        );
+    }
 
     // Both apis are served by the function to begin with, in every form a client builds the
     // invoke URL in.
@@ -608,8 +610,14 @@ async fn a_disabled_default_endpoint_refuses_at_the_address_it_published() {
         );
     }
 
-    // And once the api is DELETED, the same address answers for no api at all: its root is the
-    // endpoint's own `404`, not the refusal of a caller's admission.
+    // And once the api is DELETED, the address it published is no longer one this emulator
+    // answers for any api: the record that said which api answers there is withdrawn with the
+    // socket, so a request naming that authority is placed on nothing — never on the api that is
+    // gone and never on another api of the account. (Whether the PORT is still accepting is the
+    // operating system's to say and is not asserted: the socket closes with the api, and a port
+    // the kernel has handed out again would answer for whoever holds it now.) What the
+    // `execute-api` endpoint SPACE answers for an api id it no longer holds — the endpoint's own
+    // `404` — is `http_api_unresolved_endpoint_root`'s subject.
     let (status, deleted) = control(
         &emulator,
         "DELETE",
@@ -621,13 +629,45 @@ async fn a_disabled_default_endpoint_refuses_at_the_address_it_published() {
         status, 204,
         "case {case:?}: DeleteApi answered {status} {deleted}"
     );
-    let answered = get(case, &target.authority, &format!("{}/", target.base)).await;
+    let (status, gone) = control(&emulator, "GET", &format!("/v2/apis/{}", target.api_id), None)
+        .await;
     assert_eq!(
-        (answered.status, answered.message().as_str()),
-        (NOT_FOUND, NOT_FOUND_MESSAGE),
-        "case {case:?}: expected {NOT_FOUND} {NOT_FOUND_MESSAGE:?} at the address of a deleted \
-         api, got {answered:?}"
+        status, 404,
+        "case {case:?}: GetApi on the deleted api must answer 404, got {status} {gone}"
     );
+    for path in ["/", route_path] {
+        let answered = crate::websocket_handshake_data_plane::send(
+            &emulator,
+            &target.authority,
+            "GET",
+            path,
+            &[],
+        )
+        .await;
+        assert_ne!(
+            answered.status,
+            SERVED,
+            "case {case:?}: expected the address a deleted api published to serve no api at \
+             {path}, got {}",
+            answered.summary()
+        );
+        assert!(
+            !answered.text.contains(MARKER),
+            "case {case:?}: nothing of the deleted api's function may answer at the address it \
+             published ({path}), got {}",
+            answered.summary()
+        );
+    }
+
+    // The twin's own address is untouched: closing one api's socket is that api's alone.
+    for (form, path) in twin.forms(route_path) {
+        let answered = get(case, &twin.authority, &path).await;
+        assert_eq!(
+            answered.status, SERVED,
+            "case {case:?}: expected the twin api still served at {form} ({path}) after the \
+             target was deleted, got {answered:?}"
+        );
+    }
 }
 
 /// The rate and burst the stage states for the metered route, and for every other route of it.

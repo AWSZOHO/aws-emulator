@@ -30,7 +30,9 @@
 //!
 //! An api that reports NO managed resource of the kind an override names is refused rather
 //! than reported configured: there is nothing the override could have been applied to, and a
-//! client reading the stack as complete would find the api serving its own defaults.
+//! client reading the stack as complete would find the api serving its own defaults. What the
+//! provider reports there is that it could not FIND what the declaration addressed
+//! ([`not_found_message`]).
 
 use super::*;
 
@@ -66,8 +68,6 @@ struct ManagedResource {
     /// The members of that PATCH whose value is a MAP of the caller's own keys, which keep
     /// them ([`lower_camel_members_except_data_keys`]), named as the model spells them.
     data_keys: &'static [&'static str],
-    /// What the refusal calls the resource, for an api that reports none it manages.
-    describes: &'static str,
 }
 
 /// The three kinds, in the order the type publishes their properties.
@@ -82,14 +82,12 @@ const MANAGED_RESOURCES: &[ManagedResource] = &[
         collection: "integrations",
         identified_by: "integrationId",
         data_keys: &[],
-        describes: "integration",
     },
     ManagedResource {
         property: "Route",
         collection: "routes",
         identified_by: "routeId",
         data_keys: &[],
-        describes: "route",
     },
     ManagedResource {
         property: "Stage",
@@ -99,7 +97,6 @@ const MANAGED_RESOURCES: &[ManagedResource] = &[
         // as the declaration spells them.
         identified_by: "stageName",
         data_keys: &["routeSettings", "stageVariables"],
-        describes: "stage",
     },
 ];
 
@@ -200,7 +197,15 @@ async fn apply_apigatewayv2_managed_overrides(
             continue;
         };
         let collection = managed_collection_uri(&api_id, managed);
-        let identifier = managed_identifier(ctx, region, &collection, managed, &resource.resource_type).await?;
+        let identifier = managed_identifier(
+            ctx,
+            region,
+            &collection,
+            managed,
+            &resource.resource_type,
+            &api_id,
+        )
+        .await?;
         let request = lower_camel_members_except_data_keys(&overrides, 0, managed.data_keys)?;
         call_rest_json(
             ctx,
@@ -239,15 +244,17 @@ fn managed_collection_uri(api_id: &str, managed: &ManagedResource) -> String {
 /// `apiGatewayManaged` for, which is what distinguishes the stage, route and integration
 /// quick create made from ones a client declared beside them.
 ///
-/// An api reporting none is a REFUSAL: there is nothing the declared override could be
-/// written onto, so the resource fails rather than being reported configured while the api
-/// serves its own defaults.
+/// An api reporting none is a REFUSAL, and it is the `NotFound` one
+/// ([`not_found_message`]): there is nothing of the api the declared override could be written
+/// onto, so the resource fails rather than being reported configured while the api serves its
+/// own defaults.
 async fn managed_identifier(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     collection: &str,
     managed: &ManagedResource,
     resource_type: &str,
+    api_id: &str,
 ) -> Result<String, Refusal> {
     let answered =
         call_rest_json(ctx, API_GATEWAY_SIGNING_NAME, region, "GET", collection, None).await?;
@@ -266,13 +273,22 @@ async fn managed_identifier(
         .filter(|identifier| !identifier.is_empty())
         .map(ToString::to_string)
         .ok_or_else(|| Refusal {
-            code: MISSING_PROPERTY_CODE.to_string(),
-            message: format!(
-                "the api this {resource_type} declares overrides for has no API \
-                 Gateway-managed {}; the resource was not created.",
-                managed.describes
-            ),
+            code: API_GATEWAY_NOT_FOUND.to_string(),
+            message: not_found_message(resource_type, api_id),
         })
+}
+
+/// How this type's provider words a refusal for an api that holds nothing the declared
+/// overrides could be written onto: the fixed sentence `Could not find <type> in with id:`
+/// followed by the api the declaration named.
+///
+/// The provider is looking for the resources API Gateway MANAGES for that api, so what it
+/// reports is that it could not FIND what the declaration addressed — the `NotFound` class of
+/// refusal ([`API_GATEWAY_NOT_FOUND`], whose code puts the failure there), never a fault in the
+/// request. The only variable part is the api id, which comes from the declaration's own
+/// [`MANAGED_OVERRIDES_API_ID`]; everything else is the sentence this provider words.
+fn not_found_message(resource_type: &str, api_id: &str) -> String {
+    format!("Could not find {resource_type} in with id: {api_id}")
 }
 
 #[cfg(test)]
@@ -283,6 +299,45 @@ mod tests {
     //! services in `core/router/tests/all/cloudformation_apigatewayv2_managed_overrides.rs`.
 
     use super::*;
+
+    /// RULE: an api that holds no API Gateway-managed resource of the kind the declaration
+    /// overrides is refused as one the provider could not FIND: the fixed sentence with the
+    /// resource type the declaration is of and the api id the declaration named, under the
+    /// error code whose class is `NotFound`.
+    #[test]
+    fn an_api_with_nothing_to_override_is_refused_as_not_found() {
+        // The rows differ along what the sentence interpolates: the api the declaration
+        // named, in the two forms an api id takes, and the type the declaration is of.
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                APIGATEWAYV2_MANAGED_OVERRIDES,
+                "e77k44w5b0",
+                "Could not find AWS::ApiGatewayV2::ApiGatewayManagedOverrides in with id: \
+                 e77k44w5b0",
+            ),
+            (
+                APIGATEWAYV2_MANAGED_OVERRIDES,
+                "abcdefghij0123456",
+                "Could not find AWS::ApiGatewayV2::ApiGatewayManagedOverrides in with id: \
+                 abcdefghij0123456",
+            ),
+        ];
+        for (resource_type, api_id, expected) in rows {
+            let message = not_found_message(resource_type, api_id);
+            assert_eq!(
+                &message, expected,
+                "case {api_id:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+        // And the code that refusal carries is the one whose `HandlerErrorCode` class is
+        // `NotFound`, so a client branching on the class tells a missing api from a bad
+        // request.
+        let class = crate::state::provisioning::handler_error_code(API_GATEWAY_NOT_FOUND);
+        assert_eq!(
+            class, "NotFound",
+            "case {API_GATEWAY_NOT_FOUND:?}: expected the NotFound class, got {class:?}"
+        );
+    }
 
     /// RULE: each kind of managed resource is addressed in its own collection under the api
     /// the declaration names, percent-encoded as a path segment.

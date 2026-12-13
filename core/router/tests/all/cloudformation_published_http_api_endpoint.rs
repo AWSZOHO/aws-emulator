@@ -312,14 +312,14 @@ fn emulator(served_base: Option<&str>) -> MultiServiceRouter {
 }
 
 /// The authority and base path an api of `api_id` must be published on, for an emulator served
-/// at `served_base`: the ADDRESS of the SOCKET this emulator publishes an api's data plane on,
-/// whose port this suite cannot predict, so the authority is left for
-/// [`assert_published_host`], with the api's own id behind the reserved data-plane path; and,
-/// for an emulator served on no port at all, the api's own documented `execute-api` host in the
-/// zone AWS publishes it in, carrying no port and no path.
+/// at `served_base`: the ADDRESS of the SOCKET this emulator publishes THAT ONE api's data plane
+/// on, whose port this suite cannot predict, so the authority is left for
+/// [`assert_published_host`], and no path of the emulator's own; and, for an emulator served on
+/// no port at all, the api's own documented `execute-api` host in the zone AWS publishes it in,
+/// carrying no port and no path either.
 fn expected_published_parts(served_base: Option<&str>, api_id: &str) -> (Option<String>, String) {
     match served_base {
-        Some(_base) => (None, format!("/_aws/execute-api/{api_id}")),
+        Some(_base) => (None, String::new()),
         None => (
             Some(format!("{api_id}.execute-api.{REGION}.amazonaws.com")),
             String::new(),

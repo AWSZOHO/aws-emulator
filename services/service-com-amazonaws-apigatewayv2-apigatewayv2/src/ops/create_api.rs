@@ -471,22 +471,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // And an HTTP api's OWN endpoint: the one address of this emulator whose whole path
         // space is this api's invoke path, opened for the id just minted exactly as a WEBSOCKET
         // api's socket is ([`crate::service::api_endpoint_socket`], which says why an api needs
-        // one beside the account's shared plane). It is the address an ARTIFACT of the api
-        // advertises — an exported definition's Server Object states ONE authority and no path
-        // of this emulator's own — so it is opened with the api and nothing that merely REPORTS
-        // the api has to open anything. A create refused below forgets it, so nothing stays
-        // listening for an api that was not created; an emulator that opens no socket at all
-        // (one driven in process) leaves the api without one, and its artifacts then state the
-        // endpoint form `Api$ApiEndpoint` documents.
-        if !is_websocket {
-            let _ = crate::service::api_endpoint_socket::ensure_published(
+        // one of its own). It is the address the api PUBLISHES as its `ApiEndpoint` — that value
+        // names ONE api, so no segment of it is spent saying which api a request is for — and
+        // the one an ARTIFACT of the api advertises. A create refused below forgets it, so
+        // nothing stays listening for an api that was not created; an emulator that opens no
+        // socket at all (one driven in process) leaves the api without one, and it then
+        // announces the endpoint form `Api$ApiEndpoint` documents.
+        let own_endpoint = if is_websocket {
+            ::std::option::Option::None
+        } else {
+            crate::service::api_endpoint_socket::ensure_published(
                 &*self.engine,
                 ctx.callback(),
                 ctx.endpoint().as_str(),
                 &api_id,
             )
-            .await;
-        }
+            .await
+        };
 
         let mut store = state.lock();
         // The transport this call was handed is kept as the one this api's routes are
@@ -515,14 +516,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let region = crate::state::request_region(ctx.parts());
-        let api_endpoint = match (announced_socket.as_deref(), published_plane.as_deref()) {
-            (Some(authority), _) => {
+        let api_endpoint = match (
+            announced_socket.as_deref(),
+            own_endpoint.as_deref(),
+            published_plane.as_deref(),
+        ) {
+            (Some(authority), _, _) => {
                 crate::state::websocket_transport::announced_endpoint(authority)
             }
-            (None, Some(authority)) => {
+            (None, Some(authority), _) => {
+                crate::state::invoke_plane_transport::announced_own_endpoint(
+                    authority,
+                    &input.protocol_type,
+                )
+            }
+            (None, None, Some(authority)) => {
                 crate::state::invoke_plane_transport::announced_endpoint(authority, &api_id)
             }
-            (None, None) => crate::state::emulator_served_api_endpoint(
+            (None, None, None) => crate::state::emulator_served_api_endpoint(
                 &api_id,
                 &region,
                 &input.protocol_type,

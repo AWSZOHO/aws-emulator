@@ -32,13 +32,17 @@
 //! field-name spelling this address exists for is written.
 //!
 //! What is this socket's own is WHICH requests it answers for: every request on it is an invoke
-//! of THE ONE api it was opened for. It is re-addressed onto that api's reserved data-plane
-//! endpoint ([`invoke_target`]) — the path this emulator's front door and the shared plane serve
-//! the same api at — so the stage, the deployment, the route, its authorization and its
-//! integration are decided by the same records, by [`super::invoke`], however the api was
+//! of THE ONE api it was opened for. A request that NAMES this address is handed to this
+//! emulator's front door AS SENT ([`invoke_target`]), which places it on this api by the
+//! authority it names (`super::invoke`, the OWN-ENDPOINT addressing) — so nothing the client
+//! signed over is rewritten and a signed invoke of an `AWS_IAM` route dialled here
+//! authenticates. A request naming THIS api's documented `execute-api` endpoint instead, whose
+//! host no allowlist of this emulator's addresses holds, is re-addressed onto the api's reserved
+//! data-plane endpoint. Either way the stage, the deployment, the route, its authorization and
+//! its integration are decided by the same records, by [`super::invoke`], however the api was
 //! addressed. Appending `/{stage}/{route-path}` to this address is therefore the complete invoke
-//! path, with no segment of this emulator's own in between, which is what makes the address one an
-//! exported definition can advertise whole.
+//! path, with no segment of this emulator's own in between, which is what makes the address one a
+//! client APPENDS to and one an exported definition can advertise whole.
 //!
 //! The api is read PER REQUEST, by the id its record is stored under, so a `DeleteApi` decides
 //! the next request on an already-open connection: an api the account no longer holds serves
@@ -105,6 +109,7 @@ pub async fn ensure_published<Eng: Send + Sync + 'static>(
     let listeners = shared.listeners();
     let handler = ApiOwnEndpoint {
         api_id: api_id.to_string(),
+        state: state.clone(),
         callback: callback.clone(),
         // The core's own TLS server, lent to this plaintext socket so the `https` half of the
         // address is terminated by the core rather than here. An emulator that could prepare
@@ -175,6 +180,12 @@ struct ApiOwnEndpoint {
     /// The api every request on this socket is an invoke of: the address is that api's whole
     /// endpoint, so the id is the socket's rather than anything the request carries.
     api_id: String,
+    /// This service's own store, read PER REQUEST for the one thing about this socket the
+    /// handler cannot know when it is built: the `host:port` the core's listener landed on, which
+    /// is recorded only once the bind has answered
+    /// ([`crate::state::invoke_plane_transport::InvokePlaneTransport::own_endpoint`]). It is what
+    /// tells a request that NAMES this address from one that reached it under another name.
+    state: ::engine::ServiceState<crate::state::ComAmazonawsApigatewayv2Apigatewayv2State>,
     /// The emulator the call that opened this socket was served by — the same router, the same
     /// engine, the same state. It is an IN-PROCESS handle: a request this socket accepts is
     /// dispatched inside this process and nothing here dials out, so the only address involved
@@ -188,6 +199,7 @@ impl NativeHandler for ApiOwnEndpoint {
     /// future, which is what the core's `'static` handler contract asks for.
     fn serve(&self, conn: ListenerConn) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let api_id = self.api_id.clone();
+        let state = self.state.clone();
         let callback = self.callback.clone();
         let upgrader = self.upgrader.clone();
         Box::pin(async move {
@@ -195,8 +207,13 @@ impl NativeHandler for ApiOwnEndpoint {
             else {
                 return;
             };
-            let readdress: Readdress =
-                Arc::new(move |parts: &::http::request::Parts| invoke_target(&api_id, parts));
+            let readdress: Readdress = Arc::new(move |parts: &::http::request::Parts| {
+                // The address this socket landed on, read under the store's lock and released
+                // before the request is placed: the record is written once, by the create that
+                // opened this socket, so what this reads cannot change under a request.
+                let own_authority = state.lock().invoke_plane_transport.own_endpoint(&api_id);
+                invoke_target(&api_id, own_authority.as_deref(), parts)
+            });
             super::websocket::endpoint_http::serve_readdressed(
                 callback,
                 conn,
@@ -212,14 +229,27 @@ impl NativeHandler for ApiOwnEndpoint {
     }
 }
 
-/// Where a request `parts` addresses goes on the api `api_id`'s own endpoint: that api's
-/// reserved data-plane endpoint on this emulator's front door, with the path the client asked
-/// for carried under it and the query string carried on unchanged.
+/// Where a request `parts` addresses goes on the api `api_id`'s own endpoint, whose own address
+/// is `own_authority` — `None` while the bind has not been recorded yet.
 ///
-/// The WHOLE path space of this address is the api's invoke path, because the address serves
-/// that api and nothing else: a client that dialled it writes `/{stage}/{route-path}` and
-/// nothing of this emulator's own, which is what lets an exported definition advertise the
-/// authority alone.
+/// Every request on this socket is an invoke of THE ONE api it was opened for; what differs is
+/// whether the request's `Host` NAMES this address:
+///
+/// * a request naming it — the value the api publishes as its `ApiEndpoint` — is handed on AS
+///   SENT, because this emulator's own front door places it on THIS api by the authority it
+///   names ([`super::invoke`], the OWN-ENDPOINT addressing, which reads the same registry this
+///   socket's address is held in and reads it BEFORE any addressing the PATH could carry). So
+///   every byte the client signed over — its target, its `Host`, its headers — reaches the router
+///   exactly as the client wrote it, and a signed invoke of an `AWS_IAM` route dialled at the
+///   published address authenticates, which a request whose target this socket rewrote could not;
+/// * every other request this address answers — one naming THIS api's documented `execute-api`
+///   endpoint (the addressing `Api$ApiEndpoint` names, for a client that resolves such a host to
+///   this port), one naming an address of this emulator by another spelling, and one naming no
+///   host at all — is RE-ADDRESSED onto THIS api's reserved data-plane endpoint on the front
+///   door, with the path the client asked for carried under it and the query string carried on
+///   unchanged. Nothing of the emulator's own addressing is read out of such a path: the api is
+///   the SOCKET's, so a marker naming another api is route-path text here and reaches no other
+///   api.
 ///
 /// The invoke path is carried under the api's own path as the api READS it: the segments that
 /// address nothing are resolved away first ([`super::invoke::addressed_path`]), because `.`/`..`
@@ -234,54 +264,74 @@ impl NativeHandler for ApiOwnEndpoint {
 /// every address of one api answer alike.
 ///
 /// A request whose `Host` names neither this emulator nor this api's own endpoint is refused
-/// before any of that ([`addresses_this_api`]), which keeps the core's DNS-rebinding guard
-/// binding on this address.
-fn invoke_target(api_id: &str, parts: &::http::request::Parts) -> Addressed {
-    if !addresses_this_api(api_id, parts) {
-        return Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE);
+/// before any of that ([`addressing`]), which keeps the core's DNS-rebinding guard binding on
+/// this address.
+fn invoke_target(
+    api_id: &str,
+    own_authority: Option<&str>,
+    parts: &::http::request::Parts,
+) -> Addressed {
+    match addressing(api_id, own_authority, parts) {
+        Addressing::ThisAddress => Addressed::AsSent,
+        Addressing::ThisApi => {
+            let query = parts
+                .uri
+                .query()
+                .map(|query| format!("?{query}"))
+                .unwrap_or_default();
+            super::data_plane::readdressed_within(
+                super::data_plane::Readdressing {
+                    label: crate::state::EXECUTE_API_LABEL,
+                    resource_id: api_id,
+                    within: &super::invoke::addressed_path(parts.uri.path()),
+                    query: &query,
+                },
+                (FORBIDDEN, FORBIDDEN_MESSAGE),
+            )
+        }
+        Addressing::Elsewhere => Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE),
     }
-    let query = parts
-        .uri
-        .query()
-        .map(|query| format!("?{query}"))
-        .unwrap_or_default();
-    super::data_plane::readdressed_within(
-        super::data_plane::Readdressing {
-            label: crate::state::EXECUTE_API_LABEL,
-            resource_id: api_id,
-            within: &super::invoke::addressed_path(parts.uri.path()),
-            query: &query,
-        },
-        (FORBIDDEN, FORBIDDEN_MESSAGE),
-    )
 }
 
-/// Whether the `Host` of `parts` is one this address may answer: an ADDRESS of this emulator —
-/// which is what this socket advertises and what a client holding an exported document dials —
-/// or THIS api's own `execute-api` endpoint in a zone a name of that form can only lead back to
-/// this process in.
+/// What the `Host` of a request on this address NAMES, which is what decides how the request is
+/// handed on ([`invoke_target`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Addressing {
+    /// THIS ADDRESS: the `host:port` this socket landed on, which is the value the api publishes.
+    ThisAddress,
+    /// Another name this address answers for the api it was opened for: THIS api's own documented
+    /// `execute-api` endpoint, an address of this emulator by another spelling, or no host at all.
+    ThisApi,
+    /// Anything else, including ANOTHER api's documented endpoint: this address is one api's
+    /// whole endpoint and answers for no other.
+    Elsewhere,
+}
+
+/// What the `Host` of `parts` names, for the api this address IS ([`Addressing`]).
 ///
 /// This is the core's DNS-rebinding guard, kept binding on a socket that serves every request it
-/// accepts by RE-ADDRESSING it: the shared endpoint applies the core's own `Host` allowlist only
-/// to a request handed on AS SENT ([`super::websocket::endpoint_http`]), and the exemption for a
-/// re-addressed one is written for a socket that stands for a name of the CALLER's own — a custom
-/// domain, whose host no allowlist of this emulator's addresses could hold. This socket is not
-/// that: it advertises this emulator's own `host:port`
-/// ([`crate::state::invoke_plane_transport::announced_own_endpoint`]), so admitting only names
-/// that lead back here loses nothing and keeps a page on a name somebody else's resolver points at
-/// this port from being served an api's data.
+/// accepts: a request handed on AS SENT is held to the core's own `Host` allowlist by the shared
+/// endpoint ([`super::websocket::endpoint_http`]), and a re-addressed one — whose host may be a
+/// name no allowlist of this emulator's addresses could hold — is admitted here only for the
+/// names that lead back to this api.
 ///
-/// The two admissible classes are the ones the SHARED plane admits, read the same way, so the two
-/// addresses of one api cannot drift on it: an address of the interface this emulator's listeners
-/// are bound on (`service_common::data_plane_addressing::names_the_loopback_interface` and
+/// THIS ADDRESS is the `host:port` the core's listener landed on, compared whole: the port is part
+/// of it, because one api of the account is published at one port and another api's is a different
+/// address. Every other admissible name is the api's all the same, and is re-addressed onto its
+/// own path rather than handed on: an address of the interface this emulator's listeners are bound
+/// on (`service_common::data_plane_addressing::names_the_loopback_interface` and
 /// `host_names_the_bound_interface`, the tree's one reading of that question — the loopback
 /// interface by any of its spellings, every name RFC 6761 reserves under it, and the address an
 /// operator bound), and the api's documented endpoint through the shared plane's own reading of
 /// such a host ([`super::invoke_plane_socket::addressed_api_id`], which admits only the zone AWS
 /// publishes it in and the loopback zone RFC 6761 reserves). A request naming NO host names
-/// nothing a resolver could point here and is admitted; one naming another api's endpoint is
-/// refused, because this address is one api's whole endpoint and answers for no other.
-fn addresses_this_api(api_id: &str, parts: &::http::request::Parts) -> bool {
+/// nothing a resolver could point here; one naming another api's endpoint is refused, because
+/// this address is one api's whole endpoint and answers for no other.
+fn addressing(
+    api_id: &str,
+    own_authority: Option<&str>,
+    parts: &::http::request::Parts,
+) -> Addressing {
     use ::service_common::data_plane_addressing as addressing;
 
     let Some(host) = parts
@@ -290,8 +340,20 @@ fn addresses_this_api(api_id: &str, parts: &::http::request::Parts) -> bool {
         .and_then(|value| value.to_str().ok())
         .or_else(|| parts.uri.host())
     else {
-        return true;
+        return Addressing::ThisApi;
     };
+    // THIS ADDRESS, compared whole and without the root dot a name may end with: the one host
+    // whose request is handed on as the client wrote it.
+    if own_authority.is_some_and(|own| host.trim_end_matches('.').eq_ignore_ascii_case(own)) {
+        return Addressing::ThisAddress;
+    }
+    // THIS api's own documented endpoint next: such a host is a NAME rather than an address of
+    // this emulator, including the spelling of it written over the zone RFC 6761 reserves for
+    // the loopback interface, so it is read as the name it is before any address is looked for
+    // in it.
+    if super::invoke_plane_socket::addressed_api_id(parts).as_deref() == Some(api_id) {
+        return Addressing::ThisApi;
+    }
     // The name itself: without the port, the root dot a name may end with, and the brackets an
     // IPv6 literal carries in an authority — so what is judged is the address it names.
     let named = addressing::host_only(host).trim_end_matches('.');
@@ -300,9 +362,9 @@ fn addresses_this_api(api_id: &str, parts: &::http::request::Parts) -> bool {
         || addressing::names_the_loopback_interface(addressed)
         || addressing::host_names_the_bound_interface(addressed)
     {
-        return true;
+        return Addressing::ThisApi;
     }
-    super::invoke_plane_socket::addressed_api_id(parts).as_deref() == Some(api_id)
+    Addressing::Elsewhere
 }
 
 #[cfg(test)]
@@ -313,30 +375,105 @@ mod tests {
     /// core-owned socket of this service re-addresses at.
     const SERVICE_ENDPOINT: &str = super::super::data_plane::SERVICE_ENDPOINT_HOST;
 
-    /// The api every row of the table below is the address of.
+    /// The api every row of the table below is the address of, and the `host:port` the socket
+    /// serving it landed on — the value that api publishes as its `ApiEndpoint`.
     const API_ID: &str = "abc1230000";
+    const OWN_AUTHORITY: &str = "127.0.0.1:34567";
 
-    fn parts(target: &str) -> ::http::request::Parts {
-        ::http::Request::builder()
-            .method("GET")
-            .uri(target)
+    /// A request for `target` carrying `host`.
+    fn parts_for(host: &str, target: &str) -> ::http::request::Parts {
+        let mut builder = ::http::Request::builder().method("GET").uri(target);
+        if !host.is_empty() {
+            builder = builder.header(::http::header::HOST, host);
+        }
+        builder
             .body(())
             .expect("the test request is well formed")
             .into_parts()
             .0
     }
 
-    /// RULE: every request on an api's own endpoint is placed on THAT api, with the path the
-    /// client wrote carried under the api's reserved data-plane endpoint and nothing of the
-    /// emulator's own addressing read out of it — and a target whose own syntax would leave
-    /// that endpoint is refused here, with no service asked about it.
+    /// What this address does with a request for `target` carrying `host`.
+    fn addressed_at(host: &str, target: &str) -> Addressed {
+        invoke_target(API_ID, Some(OWN_AUTHORITY), &parts_for(host, target))
+    }
+
+    /// The request placed on THIS api at `within`, which is what a re-addressed one becomes.
+    fn placed_on_this_api(within: &str) -> Addressed {
+        Addressed::At {
+            uri: format!(
+                "https://{SERVICE_ENDPOINT}/{}/{}/{API_ID}{within}",
+                crate::state::LOCAL_ENDPOINT_PREFIX,
+                crate::state::EXECUTE_API_LABEL
+            ),
+            host: SERVICE_ENDPOINT.to_string(),
+        }
+    }
+
+    /// RULE: a request that NAMES this address — the value the api published — is handed to the
+    /// front door AS SENT, its target, its `Host` and its headers untouched, because the front
+    /// door places it on this api by that authority; so nothing the client signed over is
+    /// rewritten.
     #[test]
-    fn a_request_on_an_apis_own_endpoint_is_placed_on_that_api() {
+    fn a_request_naming_this_address_is_handed_on_as_sent() {
         // The rows span what the reading generalises over: the api's root, a stage segment, a
         // stage and a route path under it, a trailing separator, a query string, the dot
-        // segments an api resolves away itself, the path that names the reserved data-plane
-        // marker (which is route path text here, because this address carries no addressing of
-        // the emulator's own), and the escaped dot segments no reader of this plane resolves.
+        // segments and escaped dot segments a target may carry, and the path that names the
+        // reserved data-plane marker — including ANOTHER api's, which is route-path text under
+        // this authority because the front door reads this address before any marker.
+        let targets: &[&str] = &[
+            "/",
+            "/prod",
+            "/prod/orders/7",
+            "/prod/",
+            "/prod/orders?limit=2",
+            "/prod/./orders",
+            "/prod/items/../orders",
+            "/prod//orders",
+            "/_aws/execute-api/zzz9990000/prod/orders",
+            "/%2e/orders",
+            "/%2e%2e/v2/apis",
+        ];
+        for target in targets {
+            // Written with the root dot a client may end a name with, which names one address.
+            for host in [OWN_AUTHORITY, &format!("{OWN_AUTHORITY}.")] {
+                let addressed = addressed_at(host, target);
+                assert_eq!(
+                    addressed,
+                    Addressed::AsSent,
+                    "case {host:?} {target:?}: expected the request handed on as sent, got \
+                     {addressed:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: every OTHER name this address answers for is answered as THIS api — its own
+    /// documented `execute-api` endpoint, an address of this emulator written another way, and a
+    /// request carrying no host at all — with the path the client wrote carried under the api's
+    /// reserved data-plane endpoint and nothing of the emulator's own addressing read out of it,
+    /// so no path can reach another api; and a target whose own syntax would leave that endpoint
+    /// is refused here, with no service asked about it.
+    #[test]
+    fn every_other_name_this_address_answers_is_placed_on_this_api() {
+        let documented = format!("{API_ID}.execute-api.us-west-2.amazonaws.com");
+        // The hosts: this api's documented endpoint, that endpoint over the loopback zone, and
+        // the addresses of this emulator that are not THIS socket's own — another port, the
+        // loopback name, a bracketed IPv6 literal, a host with no port — plus no host at all.
+        let hosts: Vec<String> = vec![
+            documented.clone(),
+            format!("{API_ID}.execute-api.us-west-2.localhost"),
+            "127.0.0.1:9297".to_string(),
+            "localhost:34567".to_string(),
+            "[::1]:34567".to_string(),
+            "127.0.0.1".to_string(),
+            String::new(),
+        ];
+        // The rows span what the reading generalises over: the api's root, a stage segment, a
+        // stage and a route path under it, a trailing separator, a query string, the dot
+        // segments an api resolves away itself, and the paths that name the reserved data-plane
+        // marker — ANOTHER api's among them, which is route path text here, because this
+        // address carries no addressing of the emulator's own.
         let served: &[(&str, &str)] = &[
             ("/", "/"),
             ("/prod", "/prod"),
@@ -347,49 +484,42 @@ mod tests {
             ("/prod/items/../orders", "/prod/orders"),
             ("/prod//orders", "/prod/orders"),
             ("/_aws/execute-api/other", "/_aws/execute-api/other"),
+            (
+                "/_aws/execute-api/zzz9990000/prod/orders",
+                "/_aws/execute-api/zzz9990000/prod/orders",
+            ),
         ];
-        for (target, within) in served {
-            let addressed = invoke_target(API_ID, &parts(target));
-            let expected = Addressed::At {
-                uri: format!(
-                    "https://{SERVICE_ENDPOINT}/{}/{}/{API_ID}{within}",
-                    crate::state::LOCAL_ENDPOINT_PREFIX,
-                    crate::state::EXECUTE_API_LABEL
-                ),
-                host: SERVICE_ENDPOINT.to_string(),
-            };
-            assert_eq!(
-                addressed, expected,
-                "case {target:?}: expected the request placed on {API_ID:?} as {expected:?}, \
-                 got {addressed:?}"
-            );
-        }
-        let refused: &[&str] = &[
-            "/%2e/orders",
-            "/%2e%2e/v2/apis",
-            "/prod/%2e%2e/%2e%2e/v2/apis",
-        ];
-        for target in refused {
-            let addressed = invoke_target(API_ID, &parts(target));
-            assert_eq!(
-                addressed,
-                Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE),
-                "case {target:?}: expected the endpoint's own refusal, got {addressed:?}"
-            );
+        for host in &hosts {
+            for (target, within) in served {
+                let addressed = addressed_at(host, target);
+                let expected = placed_on_this_api(within);
+                assert_eq!(
+                    addressed, expected,
+                    "case {host:?} {target:?}: expected the request placed on {API_ID:?} as \
+                     {expected:?}, got {addressed:?}"
+                );
+            }
+            // The escaped dot segments no reader of this plane resolves: a target that would
+            // leave the api's own path is refused here.
+            for target in [
+                "/%2e/orders",
+                "/%2e%2e/v2/apis",
+                "/prod/%2e%2e/%2e%2e/v2/apis",
+            ] {
+                let addressed = addressed_at(host, target);
+                assert_eq!(
+                    addressed,
+                    Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE),
+                    "case {host:?} {target:?}: expected the endpoint's own refusal, got \
+                     {addressed:?}"
+                );
+            }
         }
     }
 
     /// A request carrying `host`, for the host table below.
     fn parts_at(host: &str) -> ::http::request::Parts {
-        let mut builder = ::http::Request::builder().method("GET").uri("/prod/orders");
-        if !host.is_empty() {
-            builder = builder.header(::http::header::HOST, host);
-        }
-        builder
-            .body(())
-            .expect("the test request is well formed")
-            .into_parts()
-            .0
+        parts_for(host, "/prod/orders")
     }
 
     /// RULE: this address answers a request whose `Host` is an ADDRESS of this emulator — the one
@@ -421,11 +551,26 @@ mod tests {
             ("apigateway.us-west-2.amazonaws.com", false),
         ];
         for (host, answered) in cases {
-            let addressed = invoke_target(API_ID, &parts_at(host));
+            let addressed = invoke_target(API_ID, Some(OWN_AUTHORITY), &parts_at(host));
             let refused = addressed == Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE);
             assert_eq!(
                 !refused, *answered,
                 "case {host:?}: expected answered={answered}, got {addressed:?}"
+            );
+        }
+    }
+
+    /// RULE: a socket whose address has not been recorded yet answers every name it admits as
+    /// THIS api — there is no address to hand a request on as sent under, and the api is still
+    /// the socket's.
+    #[test]
+    fn with_no_address_recorded_yet_every_admitted_name_is_this_apis() {
+        for host in ["127.0.0.1:34567", "localhost:9297", ""] {
+            let addressed = invoke_target(API_ID, None, &parts_for(host, "/prod/orders"));
+            assert_eq!(
+                addressed,
+                placed_on_this_api("/prod/orders"),
+                "case {host:?}: expected the request placed on {API_ID:?}, got {addressed:?}"
             );
         }
     }

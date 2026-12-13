@@ -346,11 +346,18 @@ async fn an_override_for_an_api_with_no_managed_resource_of_that_kind_is_refused
         "case {case:?}: expected the stack to roll back to {ROLLBACK_COMPLETE}, got {status:?}"
     );
     let reasons = failure_reasons(&router, stack).await;
+    // The provider was looking for the resources API Gateway manages for the api the
+    // declaration named, and found none: what it reports is that it could not find what the
+    // declaration addressed, under the `NotFound` handler class.
+    let refusal = "Could not find AWS::ApiGatewayV2::ApiGatewayManagedOverrides in with id: ";
     assert!(
-        reasons
-            .iter()
-            .any(|reason| reason.contains("no API Gateway-managed stage")),
-        "case {case:?}: expected a resource failure naming the managed resource the override \
-         had nothing to be written onto, got {reasons:?}"
+        reasons.iter().any(|reason| {
+            reason
+                .split_once(refusal)
+                .is_some_and(|(_before, named)| !named.trim_start().is_empty())
+                && reason.contains("HandlerErrorCode: NotFound")
+        }),
+        "case {case:?}: expected a resource failure naming the api the override had nothing to \
+         be written onto, got {reasons:?}"
     );
 }

@@ -508,9 +508,9 @@ fn assert_announced_is_dialable(case: &str, api_id: &str, announced: &str) {
     );
     assert_eq!(
         base_path.trim_end_matches('/'),
-        format!("/_aws/execute-api/{api_id}"),
-        "case {case:?}: an api must be published with its own id behind the reserved data-plane \
-         path, got {announced:?}"
+        "",
+        "case {case:?}: an api must be published at its own address, with no path of the \
+         emulator's own (api {api_id}), got {announced:?}"
     );
 }
 

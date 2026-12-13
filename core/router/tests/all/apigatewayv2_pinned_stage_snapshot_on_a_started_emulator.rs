@@ -282,9 +282,9 @@ fn addressings(emulator: &Started, api_id: &str, announced: &str) -> Vec<Address
 }
 
 /// Assert the endpoint an api announced is an ADDRESS this emulator answers on — the address
-/// its data-plane socket landed on, carrying the port the core assigned — with the api's own id
-/// behind the reserved data-plane path, which is what makes the first addressing above dialable
-/// at all. Read once, before the rows run.
+/// its own data-plane socket landed on, carrying the port the core assigned — and carries no
+/// path of the emulator's own, which is what makes the first addressing above dialable at all.
+/// Read once, before the rows run.
 fn assert_announced_is_this_emulators(api_id: &str, announced: &str) {
     let (authority, base_path) = announced_parts(announced);
     let (host, port) = authority.rsplit_once(':').unwrap_or((authority.as_str(), ""));
@@ -296,9 +296,9 @@ fn assert_announced_is_this_emulators(api_id: &str, announced: &str) {
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|address| address.is_loopback())
             && port.parse::<u16>().is_ok()
-            && base_path.trim_end_matches('/') == format!("/_aws/execute-api/{api_id}"),
+            && base_path.trim_end_matches('/').is_empty(),
         "setup: an api must announce its own data plane on an address of this emulator's \
-         own, got {announced:?}"
+         own (api {api_id}), got {announced:?}"
     );
 }
 

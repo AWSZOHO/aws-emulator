@@ -83,11 +83,6 @@ const BAD_REQUEST_MESSAGE: &str = "Bad Request";
 /// The header AppConfig's own api binds `Configuration$ConfigurationVersion` onto.
 const CONFIGURATION_VERSION_HEADER: &str = "configuration-version";
 
-/// The path an api's endpoint is published under on the address this emulator serves that
-/// plane at: `/_aws/execute-api/{api-id}`, the api's own data-plane path.
-const ENDPOINT_PATH_MARKER: &str = "/_aws/execute-api";
-
-
 /// The state AppConfig reports for a deployment that has finished rolling out, and the longest
 /// a poll waits for one to reach it.
 ///
@@ -1466,11 +1461,10 @@ async fn every_field_of_an_answer_at_the_published_endpoint_carries_its_canonica
         "case {case:?}: expected the api to publish an address of its own data plane, got \
          {announced:?}"
     );
-    assert_eq!(
-        base_path,
-        format!("{ENDPOINT_PATH_MARKER}/{api_id}"),
-        "case {case:?}: expected the announced endpoint to name the api in its path, got \
-         {announced:?}"
+    assert!(
+        base_path.is_empty(),
+        "case {case:?}: expected the announced endpoint to be the api's own address, with no \
+         path of the emulator's own (api {api_id}), got {announced:?}"
     );
 
     for (row, deployed) in rows.iter().zip(&deployed) {

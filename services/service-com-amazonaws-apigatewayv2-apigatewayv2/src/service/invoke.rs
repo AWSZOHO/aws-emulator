@@ -503,7 +503,7 @@ struct Resolved<'s, 'r> {
 
 /// The HTTP api `addressed` addresses, or `None` when this data plane serves it not at all.
 ///
-/// FOUR addressings resolve, because a client reaches this emulator at a different address
+/// FIVE addressings resolve, because a client reaches this emulator at a different address
 /// than it reaches AWS at:
 ///
 /// * CUSTOM DOMAIN NAME, a host of the CALLER's own choosing: the `Host` names a `DomainName`
@@ -516,6 +516,14 @@ struct Resolved<'s, 'r> {
 ///   that host belongs to another api (an API Gateway REST api is reached on the same host
 ///   shape and its own service claims it), so reading its path as one of THIS service's
 ///   stages would make two services claim one request;
+/// * OWN-ENDPOINT style, the address an api of this account PUBLISHES as its `ApiEndpoint`
+///   on this emulator ([`crate::state::invoke_plane_transport`]): the `host:port` is one api's
+///   own, so that api is the address's and the whole path is the invoke path. It is read
+///   BEFORE every addressing the PATH carries, so no path written under an api's own address
+///   can place the request on another api; a client DIALS that address and is answered by the
+///   socket serving it (`crate::service::api_endpoint_socket`), and a request that reaches this
+///   emulator's front door naming it is placed on the same api here, so the published value
+///   answers alike however it is reached;
 /// * PATH-STYLE: the api id is the FIRST PATH SEGMENT and the invoke path is what follows
 ///   it. A client on this machine resolves the host above nowhere, so it reaches the
 ///   emulator's own endpoint and carries in the path what it cannot carry in the host. It
@@ -576,6 +584,27 @@ fn resolve<'s, 'r>(
             invoke_path: Cow::Owned(arrival.invoke_path),
             custom_domain: Some(arrival.domain_name),
             arrived_at: Some(arrival.request_path),
+        });
+    }
+    // OWN-ENDPOINT style FIRST of the addressings that name an api: the host is the ADDRESS one
+    // api of this account publishes as its `ApiEndpoint`
+    // ([`crate::state::invoke_plane_transport`]), so the api is the ADDRESS's and the whole path
+    // is the invoke path — exactly as the socket at that address serves it itself
+    // (`crate::service::api_endpoint_socket`, which hands a request naming it on as sent for
+    // that reason). It is read ahead of every addressing the PATH could carry, so no path a
+    // client writes under an api's own address can place the request on another api: that
+    // address is one api's whole endpoint, and nothing of this emulator's own addressing is read
+    // out of a path under it.
+    if let Some(api_id) = addressed
+        .host
+        .map(|host| host.trim_end_matches('.'))
+        .and_then(|host| store.invoke_plane_transport.api_of_own_endpoint(host))
+    {
+        return servable(store.apis.get(api_id)).map(|api| Resolved {
+            api,
+            invoke_path: Cow::Borrowed(addressed.path),
+            custom_domain: None,
+            arrived_at: None,
         });
     }
     // LOCAL-ENDPOINT style next, because its marker is unambiguous on any host.
