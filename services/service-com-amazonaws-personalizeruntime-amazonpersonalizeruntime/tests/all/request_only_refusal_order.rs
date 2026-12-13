@@ -164,14 +164,13 @@ fn num_results_past(max: usize) -> String {
     )
 }
 
-/// The refusal for an `inputList` past the maximum that applies to the request: the SAME
-/// dialect [`num_results_past`] states — the member path and the bound, never the number of
-/// entries the caller sent — with the requirement sentence a list's maximum states.
+/// The refusal for an `inputList` past the maximum that applies to the request: the sentence
+/// this plane answers for a list longer than it will rank — the member path and the maximum
+/// that applied, never the number of entries the caller sent — which is NOT the
+/// constraint-violation clause a modelled bound is refused in ([`num_results_past`] states
+/// that one for a numeric bound the handler measures).
 fn input_list_past(max: usize) -> String {
-    format!(
-        "Value at 'inputList' failed to satisfy constraint: Member must have length \
-         less than or equal to {max}"
-    )
+    format!("Length of 'inputList' cannot be greater than {max}")
 }
 
 /// The refusal for a member of the request's `promotions` entry that the request left out:

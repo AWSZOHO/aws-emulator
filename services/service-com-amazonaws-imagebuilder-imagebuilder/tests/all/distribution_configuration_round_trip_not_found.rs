@@ -9,19 +9,19 @@
 //! signed AWS SDK request observes.
 //!
 //! The rule under test: a distribution configuration the calling Region holds nothing under is
-//! reported, on EVERY route of that family that resolves one — its own read
-//! (`GetDistributionConfiguration`) and its update (`UpdateDistributionConfiguration`) among
-//! them — with the not-found error this service models for a resource it does not hold
-//! (`ResourceNotFoundException`, HTTP 404; the shape carries one `message` member and no text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), as the required resource it
-//! is, naming the kind its ARN identifies: "The following required resource
-//! 'DistributionConfiguration' cannot be found: '<arn>'." Its fixed text is "The following
-//! required resource '", "' cannot be found: '" and "'."; its variable parts are the kind the
-//! ARN identifies and that ARN as the request carried it, and nothing else of the request —
-//! the Region it was signed for, the client token, the tags the configuration carried, how many
-//! target Regions it distributed to — reaches the sentence. The sibling INFRASTRUCTURE
-//! configuration's own read is the recorded exception the boundary test pins: it quotes the ARN
-//! alone, "The resource ARN '<arn>' was not found."
+//! reported, on every route of that family that resolves one, with the not-found error this
+//! service models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404; the
+//! shape carries one `message` member and no text,
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), in the sentence THAT route
+//! carries: its own read (`GetDistributionConfiguration`) quotes the ARN alone, "The resource
+//! ARN '<arn>' was not found." — fixed text "The resource ARN '" and "' was not found.", the
+//! ARN its only variable part — while its update (`UpdateDistributionConfiguration`), which
+//! resolves the configuration as the resource its change REQUIRED, names the kind that ARN
+//! identifies, "The following required resource 'DistributionConfiguration' cannot be found:
+//! '<arn>'." Nothing else of the request — the Region it was signed for, the client token, the
+//! tags the configuration carried, how many target Regions it distributed to — reaches either
+//! sentence. The sibling INFRASTRUCTURE configuration's own read, which the boundary test pins,
+//! quotes the ARN alone too.
 //!
 //! The rows span what the rule generalises over: the form of the configuration name the modelled
 //! pattern admits (`DistributionConfigurationArn` is
@@ -52,7 +52,7 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the INFRASTRUCTURE configuration's own read carries: the ARN alone.
+/// The sentence a CONFIGURATION's own read carries: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -218,7 +218,7 @@ struct RoundTrip {
 /// identifies and quoting that ARN, whatever the configuration carried while it lived and
 /// whichever of the two routes asks for it.
 #[tokio::test]
-async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_its_own_routes() {
+async fn a_deleted_distribution_configuration_is_reported_by_its_route_s_own_sentence() {
     // The rows differ in the form of the name, the number of target Regions, the optional
     // members the create carried, and whether an update ran before the delete.
     let rows: &[RoundTrip] = &[
@@ -358,9 +358,9 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_its_own
             row.case
         );
 
-        // The two routes of the family whose whole subject is this ARN both report it as the
-        // required resource it is.
-        let expected = kind_sentence("DistributionConfiguration", &arn);
+        // The two routes of the family whose whole subject is this ARN each report it in their
+        // own sentence: the read quotes the ARN, the update names the kind it had to resolve.
+        let expected = arn_sentence(&arn);
         let read_message = assert_reports_missing(
             &router,
             &format!("{}: the read after the delete", row.case),
@@ -381,7 +381,7 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_its_own
             "PUT",
             "/UpdateDistributionConfiguration",
             Some(&update),
-            &expected,
+            &kind_sentence("DistributionConfiguration", &arn),
         )
         .await;
 
@@ -402,9 +402,9 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_its_own
         );
 
         // The sentence's fixed text is the same for every row: strip the ARN out of it and what
-        // is left is the template, the kind included.
+        // is left is the template.
         let skeleton = read_message.replace(arn.as_str(), "<arn>");
-        let template = kind_sentence("DistributionConfiguration", "<arn>");
+        let template = arn_sentence("<arn>");
         assert_eq!(
             skeleton, template,
             "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",

@@ -198,39 +198,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(replayed);
         }
 
-        // "Deletes a payment connector", addressed by the two ids its path carries. A
-        // connector is only meaningful under the manager that holds it, so this route
-        // resolves the PARENT first: a `paymentManagerId` this account holds no manager
-        // under is the modelled 404 naming that manager, under the label this surface
-        // names its parent manager by, because the connector the caller asked about
-        // could not exist until the manager that would own it does — reporting the
-        // connector instead would send the caller to create a connector whose parent is
-        // not there. Only once the manager resolves is the connector it does not hold the
-        // modelled 404 naming the connector, scoped by the pair the path addressed it by,
-        // so the caller can tell which half of the pair is the gap.
+        // "Deletes a payment connector", addressed by the two ids its path carries. The
+        // resource this route acts on is the CONNECTOR, so the connector is what it
+        // reports missing — named by BOTH ids the path addressed it by
+        // ([`crate::state::payment_connector_mutation_not_found`]) — whichever half of
+        // the pair resolved to nothing: a connector id is only meaningful under a manager,
+        // so a manager this account holds nothing under holds no such connector either,
+        // and the caller reads back the pair it asked to delete. The parent's own refusal
+        // belongs to the routes whose subject IS the manager — the connector COLLECTION
+        // it holds, which a create writes through.
+        let connector_pair_not_found = || {
+            DeletePaymentConnectorErrorModeled::ResourceNotFoundException(
+                crate::state::payment_connector_mutation_not_found(
+                    &input.payment_connector_id,
+                    &input.payment_manager_id,
+                ),
+            )
+        };
         let Some(manager) = store.payment_managers.get_mut(&input.payment_manager_id) else {
-            return Err(
-                DeletePaymentConnectorErrorModeled::ResourceNotFoundException(
-                    crate::state::connector_parent_payment_manager_not_found(
-                        &input.payment_manager_id,
-                    ),
-                )
-                .into(),
-            );
+            return Err(connector_pair_not_found().into());
         };
         let Some(record) = manager
             .payment_connectors
             .get_mut(&input.payment_connector_id)
         else {
-            return Err(
-                DeletePaymentConnectorErrorModeled::ResourceNotFoundException(
-                    crate::state::payment_connector_mutation_not_found(
-                        &input.payment_connector_id,
-                        &input.payment_manager_id,
-                    ),
-                )
-                .into(),
-            );
+            return Err(connector_pair_not_found().into());
         };
 
         // The deletion is ACCEPTED here (202) and the connector reports `DELETING` from

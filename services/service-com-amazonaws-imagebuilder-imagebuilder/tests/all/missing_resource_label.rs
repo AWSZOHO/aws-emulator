@@ -13,8 +13,8 @@
 //! gives the shape and no message text) and reports it as the required resource it is, naming
 //! the KIND that ARN identifies: "The following required resource '<Kind>' cannot be found:
 //! '<arn>'." — whichever route performed the lookup, except the routes recorded quoting the ARN
-//! alone, "The resource ARN '<arn>' was not found.", naming no kind: the INFRASTRUCTURE
-//! configuration's own read and its own delete.
+//! alone, "The resource ARN '<arn>' was not found.", naming no kind: the two CONFIGURATION
+//! families' own reads and the infrastructure family's own delete.
 //!
 //! The rows span what the rule generalises over: the kind the ARN names (every kind of the
 //! modelled `ImageBuilderArn` alternation whose read is implemented,
@@ -175,8 +175,8 @@ fn arn(region: &str, resource: &str) -> String {
 }
 
 /// RULE: the read of an ARN this Region holds nothing under names the KIND that ARN identifies,
-/// for every kind this service mints one for — the INFRASTRUCTURE configuration's read being the
-/// recorded exception, which quotes the ARN alone.
+/// for every VERSIONED kind this service mints one for — the two CONFIGURATION families' reads
+/// being the recorded exception, which quote the ARN alone.
 #[tokio::test]
 async fn a_read_of_an_absent_arn_names_the_kind_the_arn_identifies() {
     let router = emulator();
@@ -197,7 +197,7 @@ async fn a_read_of_an_absent_arn_names_the_kind_the_arn_identifies() {
         (
             "a distribution configuration nothing created",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={distribution}"),
-            kind_sentence("DistributionConfiguration", &distribution),
+            arn_sentence(&distribution),
         ),
         (
             "a component build version nothing created",
@@ -355,7 +355,7 @@ async fn every_lookup_of_a_gone_distribution_configuration_reports_it_missing() 
                 "GET",
                 read.clone(),
                 None,
-                kind.clone(),
+                arn_sentence(&stored),
             ),
             (
                 "DeleteDistributionConfiguration",

@@ -1162,22 +1162,23 @@ pub fn metadata_bounded_max(
 /// The refusal for a LIST member carrying more entries than the documented maximum that
 /// applies to this request.
 ///
-/// How many entries a list may carry is the requirement a `@length` maximum states, so the
-/// clause goes through the one place a handler-checked bound is worded
-/// ([`outside_documented_bound`]) and its requirement half is the framework's sentence for
-/// that class: a documented list maximum this crate measures reads exactly like a modelled
-/// one the boundary answers, and like the numeric maximum the sibling operation measures
-/// its own metadata-bounded member against. The clause names the member path and the bound
-/// and no byte of the list the request sent.
+/// How many entries a list may carry is a bound this plane measures in the HANDLER, because
+/// the maximum is the one the same request fixes rather than one the model carries, and the
+/// inference plane states that refusal in its own sentence: the member whose entries were
+/// counted, and the maximum entries it may carry. The sentence's fixed text is
+/// "Length of '", "' cannot be greater than "; its variable parts are the member path, as
+/// the API addresses it, and the maximum that applied to this request — never the entries
+/// the list carried, which are the value and are withheld like every other refused value.
+///
+/// It is the sentence the real service answers for this class, which is NOT the
+/// constraint-violation clause a MODELLED constraint is refused in
+/// ([`Denied::constraint`]): a bound the model states is measured at the boundary and
+/// reported in the framework's clause, while this one is the plane's own statement about
+/// how long a list it will rank.
 pub fn list_past_max(member_path: &str, max: usize) -> Denied {
-    // The bound class carries the maximum as the framework spells one, which is signed: no
-    // documented maximum of this service is anywhere near that width (the widest is
-    // [`MAX_NUM_RESULTS`]), so the saturating arm is unreachable rather than a bound chosen
-    // here.
-    outside_documented_bound(
-        member_path,
-        ViolationKind::MaxLength(i64::try_from(max).unwrap_or(i64::MAX)),
-    )
+    Denied::invalid(format!(
+        "Length of '{member_path}' cannot be greater than {max}"
+    ))
 }
 
 /// The metadata columns a request asked for, once the remaining request-only

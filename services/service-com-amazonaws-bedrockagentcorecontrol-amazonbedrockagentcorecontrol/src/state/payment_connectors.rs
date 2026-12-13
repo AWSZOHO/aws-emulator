@@ -131,12 +131,11 @@ pub fn payment_connector_not_found(payment_connector_id: &str) -> ResourceNotFou
 /// `/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}` —
 /// `DELETE` and `PATCH`, the operations the model leaves without `@readonly`
 /// (`smithy_query operation=DeletePaymentConnector,UpdatePaymentConnector`) —
-/// reports the pair it was asked to act on, so the caller can tell which half of
-/// the pair resolved to nothing. This is the sentence for the half that CAN be a
-/// gap once the parent resolves: a mutating route resolves the manager first, so
-/// a manager this account holds none under is reported as the missing resource by
-/// [`connector_parent_payment_manager_not_found`] instead, and this sentence is
-/// answered only for a manager that is there and a connector it does not hold. The labels are the `key=value` form this
+/// reports the pair it was asked to act on. The DELETE's subject is the connector
+/// itself, so this is the sentence it answers for EITHER gap, the recorded answer
+/// for a delete addressed by a manager this account holds nothing under: a manager
+/// that is not there holds no such connector either, and the caller reads back the
+/// pair it asked to delete. The labels are the `key=value` form this
 /// surface's other manager-scoped refusals carry
 /// ([`connector_parent_payment_manager_not_found`]'s `managerId=`,
 /// [`super::payment_manager_update_conflict`]'s), the text around the two
@@ -161,11 +160,13 @@ pub fn payment_connector_mutation_not_found(
 ///
 /// A route addressing the manager's connector COLLECTION
 /// (`/payments/managers/{paymentManagerId}/connectors`) acts on the manager
-/// itself — there is no connector id in it to report — and a route that MUTATES
-/// one connector of that manager resolves the manager before the connector, so an
-/// absent manager is this refusal there too: a connector cannot be there until
-/// the manager that would own it is, and a caller told to create the connector
-/// could not succeed while its parent is missing. This surface words that
+/// itself — there is no connector id in it to report — so an absent manager is
+/// this refusal there: a connector cannot be there until the manager that would own
+/// it is, and a caller told to create the connector could not succeed while its
+/// parent is missing. A route whose subject is ONE connector of that manager
+/// reports the connector it was addressed by instead
+/// ([`payment_connector_mutation_not_found`] on the delete,
+/// [`payment_connector_not_found`] on the read). This surface words that
 /// identifier as the labelled key/value pair its sibling payment-manager refusals
 /// carry
 /// ([`super::payment_manager_update_conflict`]'s `managerId=`), not as the bare

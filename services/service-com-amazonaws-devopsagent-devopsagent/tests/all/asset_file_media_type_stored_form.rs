@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What the FORM an asset file's content is stored in does to the media type its served
-//! `metadata` reports: it completes the document for a file whose own name names no media
-//! type, and nothing more.
+//! `metadata` reports: it is the whole of it, for every file nobody declared a type for.
 //!
 //! THE RULE: `AssetFile$metadata` is an open `Document`, and the one member this service
-//! maintains in it — `mimeType` — is the media type of the individual file: the one the
-//! name it is stored under names. A name that names none — no suffix at all, a suffix
-//! nothing publishes a media type for, or a name that is all suffix — says nothing about
-//! the file, so what completes the document then is the generic type of the form the
-//! content is held in: text is the markdown this plane's assets are authored in, opaque
-//! bytes are a binary stream. So the stored form moves the reported value only for such a
-//! file, never for one whose name names a type, and a media type the caller wrote into the
-//! file's own metadata document is reported instead of either.
+//! maintains in it — `mimeType` — is the media type of the individual file: the generic
+//! type of the FORM its content was stored in. Text is the markdown this plane's assets are
+//! authored in, opaque bytes are a binary stream. The name the file is stored under types
+//! nothing — a suffix a media-type registry publishes a type for, a suffix it publishes
+//! none for, a name that is all suffix and no suffix at all are reported alike — so the
+//! stored form moves the reported value for every such file, and a media type the caller
+//! wrote into the file's own metadata document is reported instead of it.
 //!
 //! Every row drives `CreateAssetFile`, `GetAssetFile`, `ListAssetFiles` and
 //! `UpdateAssetFile` through the same router the emulator serves, so the routes, status
@@ -188,10 +186,10 @@ struct FormRow {
 /// which this service maintains for no file stored under the name this row uses.
 const DECLARED_JSON: &str = "application/json";
 
-/// The rows this suite pins. The media types the named rows expect are the ones the IANA
-/// media-type registry publishes for those suffixes (`.css`, `.png`, `.json`, `.md`,
-/// `.gif`); the rest of the rows carry names that name none, so they expect the generic
-/// type of the form their content is held in.
+/// The rows this suite pins. Every row carries a path and a stored form: the reported media
+/// type is the generic type of that FORM, whatever the path's suffix reads as — the rows
+/// whose suffix the IANA media-type registry publishes a type for (`.css`, `.png`, `.json`,
+/// `.md`, `.gif`) are there to pin that the suffix changes nothing.
 fn rows() -> Vec<FormRow> {
     vec![
         FormRow {
@@ -206,14 +204,14 @@ fn rows() -> Vec<FormRow> {
             path: "config/data.json",
             content: json!({"text": "{\"stage\": \"published\", \"replicas\": 2}"}),
             described: None,
-            media_type: "application/json",
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         FormRow {
             case: "a JSON array held as text at a path that names a stylesheet",
             path: "rows.css",
             content: json!({"text": "[1, 2, 3]"}),
             described: None,
-            media_type: "text/css",
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         FormRow {
             case: "a bare scalar held as text at a path whose suffix names nothing",
@@ -241,7 +239,7 @@ fn rows() -> Vec<FormRow> {
             path: "pixels.png",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            media_type: "image/png",
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         FormRow {
             case: "bytes at a path whose suffix names nothing",
@@ -269,19 +267,18 @@ fn rows() -> Vec<FormRow> {
             path: "described/payload.gif",
             content: json!({"bytes": "BAUGBw=="}),
             described: Some(json!({"owner": "team"})),
-            media_type: "image/gif",
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
     ]
 }
 
-/// RULE: the `mimeType` this service maintains for a stored asset file is the media type
-/// the file's own name names, and the generic type of the FORM its content is held in — a
-/// text body is markdown, an opaque byte body is a binary stream — only where that name
-/// names no media type at all; a media type the caller wrote into the file's own metadata
-/// document is reported instead, and every operation that serves the document reports the
-/// same value.
+/// RULE: the `mimeType` this service maintains for a stored asset file is the generic type
+/// of the FORM its content is held in — a text body is markdown, an opaque byte body is a
+/// binary stream — whatever the name the file is stored under; a media type the caller wrote
+/// into the file's own metadata document is reported instead, and every operation that
+/// serves the document reports the same value.
 #[tokio::test]
-async fn the_stored_form_completes_the_document_of_a_file_whose_name_names_no_media_type() {
+async fn the_stored_form_completes_the_document_of_every_file_nobody_declared_a_type_for() {
     let router = new_router();
     let space = create_space(&router, "media-type-by-stored-form").await;
     let asset = create_multi_file_asset(&router, &space, "media type by stored form").await;
@@ -327,19 +324,18 @@ async fn the_stored_form_completes_the_document_of_a_file_whose_name_names_no_me
     }
 }
 
-/// RULE (where the form moves the value, and where it does not): a write that leaves the
-/// content of a file whose name names NO media type in the other form reports the generic
-/// type of the form it left, while a file whose name names one keeps it across the same
-/// write — at the same path and with the same described members.
+/// RULE (the form is what moves the value): a write that leaves the content of a file in
+/// the other form reports the generic type of the form it left — at the same path, with the
+/// same described members, and whatever that path's suffix reads as.
 #[tokio::test]
-async fn a_write_that_changes_the_form_moves_only_an_unnamed_files_media_type() {
+async fn a_write_that_changes_the_form_moves_the_reported_media_type() {
     let router = new_router();
     let space = create_space(&router, "media-type-follows-the-form").await;
     let asset = create_multi_file_asset(&router, &space, "media type follows the form").await;
 
     // Each case writes the file in one form and then rewrites it in the other: the first
-    // two under names that name no media type, so the form is what completes the document,
-    // and the last two under names that name one, which the form cannot move.
+    // two under names whose suffix no registry publishes a type for, the last two under
+    // names whose suffix one does — which changes nothing.
     let cases = [
         (
             "text then bytes, under a name that names nothing",
@@ -358,20 +354,20 @@ async fn a_write_that_changes_the_form_moves_only_an_unnamed_files_media_type() 
             MEDIA_TYPE_MARKDOWN,
         ),
         (
-            "text then bytes, under a name that names JSON",
+            "text then bytes, under a name whose suffix names JSON",
             "kept/as-json.json",
             json!({"text": "{\"first\": true}"}),
-            "application/json",
+            MEDIA_TYPE_MARKDOWN,
             json!({"bytes": "AAECAw=="}),
-            "application/json",
+            MEDIA_TYPE_OCTET_STREAM,
         ),
         (
-            "bytes then text, under a name that names an image",
+            "bytes then text, under a name whose suffix names an image",
             "kept/as-png.png",
             json!({"bytes": "AAECAw=="}),
-            "image/png",
+            MEDIA_TYPE_OCTET_STREAM,
             json!({"text": "# now text"}),
-            "image/png",
+            MEDIA_TYPE_MARKDOWN,
         ),
     ];
 

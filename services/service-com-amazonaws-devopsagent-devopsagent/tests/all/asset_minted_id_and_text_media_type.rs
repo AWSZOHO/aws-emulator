@@ -303,14 +303,9 @@ async fn a_created_asset_carries_the_planes_prefixed_opaque_identifier() {
     }
 }
 
-/// A media type a caller may declare for a file of its own (IANA `application/json`), and
-/// the one the registry publishes for a `.json` name. Written out here rather than read off
-/// the service.
-const MEDIA_TYPE_JSON: &str = "application/json";
-
-/// A media type a caller may declare for a file of its own (IANA `text/plain`), which the
-/// registry publishes for none of the names below, so a file reporting it can only be
-/// reporting what the caller described. Written out here rather than read off the service.
+/// A media type a caller may declare for a file of its own (IANA `text/plain`), which this
+/// service maintains for no stored file, so a file reporting it can only be reporting what
+/// the caller described. Written out here rather than read off the service.
 const MEDIA_TYPE_PLAIN_TEXT: &str = "text/plain";
 
 /// One stored file whose reported media type is asserted: how it was written, and the
@@ -325,19 +320,19 @@ struct MediaRow {
     media_type: &'static str,
 }
 
-/// RULE 2: the media type a stored asset file reports is not parsed out of its content: it is
-/// the media type the NAME the file is stored under names — falling back, for a name that
-/// names none, to the form the content is held in (text is the markdown this plane's assets
-/// are authored in, opaque bytes are a binary stream) — whatever the stored content parses
-/// as; a media type the caller described is kept instead.
+/// RULE 2: the media type a stored asset file reports is not parsed out of its content and
+/// is not read off its name: it is the generic media type of the FORM the content was stored
+/// in (text is the markdown this plane's assets are authored in, opaque bytes are a binary
+/// stream), whatever the stored content parses as and whatever the path's suffix reads as; a
+/// media type the caller described is kept instead.
 #[tokio::test]
 async fn a_stored_files_media_type_is_not_parsed_out_of_its_content() {
     // The rows differ along what the rule generalises over: the body variant the file
     // was written through, what its content would parse as (a JSON object, a JSON
     // array, a JSON scalar, text that is no JSON at all, empty), what the path's
     // suffix says about it, and whether the caller described a media type itself. The
-    // media types the named rows expect are the ones the IANA media-type registry
-    // publishes for those suffixes.
+    // rows at a `.json` name are there because the IANA media-type registry publishes a
+    // type for that suffix and the service reports the stored form anyway.
     let rows = vec![
         MediaRow {
             case: "text that is a JSON object, at a markdown name",
@@ -351,14 +346,14 @@ async fn a_stored_files_media_type_is_not_parsed_out_of_its_content() {
             path: "config.json",
             body: json!({"text": "{\"replicas\": 3}"}),
             described: None,
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaRow {
             case: "text that is a JSON array",
             path: "rows.json",
             body: json!({"text": "[1, 2, 3]"}),
             described: None,
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         MediaRow {
             case: "text that is a bare JSON scalar, at a name with no extension",
@@ -386,14 +381,14 @@ async fn a_stored_files_media_type_is_not_parsed_out_of_its_content() {
             path: "packed/manifest.json",
             body: json!({"bytes": aws_smithy_types::base64::encode(b"{\"packed\": true}")}),
             described: None,
-            media_type: MEDIA_TYPE_JSON,
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         MediaRow {
             case: "bytes that parse as nothing, at a markdown name",
             path: "binary.md",
             body: json!({"bytes": "AAECAw=="}),
             described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         MediaRow {
             case: "bytes at a name with no extension",

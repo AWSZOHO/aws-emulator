@@ -511,11 +511,7 @@ async fn an_entry_that_names_no_item_still_counts_towards_the_documented_list_bo
                 (
                     400,
                     "InvalidInputException",
-                    format!(
-                        "Value at 'inputList' failed to satisfy constraint: Member must have \
-                         length less than or equal to {max}"
-                    )
-                    .as_str()
+                    format!("Length of 'inputList' cannot be greater than {max}").as_str()
                 ),
                 "case {case}: {occurrences} entries are past the bound of {max}, so the \
                  request is refused for its length, got {refusal:?}"

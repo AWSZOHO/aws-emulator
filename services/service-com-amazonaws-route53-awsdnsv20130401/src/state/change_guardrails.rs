@@ -26,9 +26,6 @@
 //!   own list is applied OVER that set;
 //! * which guardrails the SERVICE manages itself ([`MANAGED_BY_ROUTE53`]) — a check Route 53
 //!   applies for its own sake is not one a request can turn on or off for a zone;
-//! * which guardrails APPLY to a zone at all ([`applies_to_zone`]) — a guardrail whose
-//!   documented scope is the public namespace is not a check a private hosted zone can be
-//!   held to, so no projection of such a zone reports it;
 //! * which guardrails the zone's TIER lets a request turn on or off ([`available_in_tier`]) —
 //!   "The tier of the hosted zone determines which guardrails it includes and which ones you
 //!   can turn on" (`ChangeGuardrail$Name`).
@@ -87,14 +84,10 @@ pub const MANAGED_BY_ROUTE53: &[&str] = &[NS_FORMAT_CHECK];
 /// guardrails are optional checks a request turns on.
 pub const ENABLED_BY_DEFAULT: &[&str] = &[NS_FORMAT_CHECK, NS_DELEGATION_AUTHORITY_CHECK];
 
-/// The guardrails whose documented scope is the PUBLIC namespace, which a private hosted
-/// zone is outside of.
-///
-/// `ChangeGuardrail$Name` on the delegation-authority check: "This guardrail applies only to
-/// public hosted zones." A private hosted zone is "visible only in the VPCs that you
-/// specify" (`HostedZoneConfig$PrivateZone`) and delegates nothing from the public
-/// namespace, so the check is not one its changes can be held to.
-pub const PUBLIC_ZONE_ONLY: &[&str] = &[NS_DELEGATION_AUTHORITY_CHECK];
+/// Whether `guardrail` is one Route 53 manages itself ([`MANAGED_BY_ROUTE53`]).
+pub fn is_managed(guardrail: &str) -> bool {
+    MANAGED_BY_ROUTE53.contains(&guardrail)
+}
 
 /// The set of guardrails a NEW hosted zone has turned on ([`ENABLED_BY_DEFAULT`]).
 pub fn on_a_new_zone() -> BTreeSet<String> {
@@ -102,17 +95,6 @@ pub fn on_a_new_zone() -> BTreeSet<String> {
         .iter()
         .map(|guardrail| (*guardrail).to_string())
         .collect()
-}
-
-/// Whether `guardrail` applies to a zone at all: every guardrail of the catalog applies to a
-/// public hosted zone, and a guardrail of [`PUBLIC_ZONE_ONLY`] applies to no private one.
-pub fn applies_to_zone(guardrail: &str, private_zone: bool) -> bool {
-    !(private_zone && PUBLIC_ZONE_ONLY.contains(&guardrail))
-}
-
-/// Whether `guardrail` is one Route 53 manages itself ([`MANAGED_BY_ROUTE53`]).
-pub fn is_managed(guardrail: &str) -> bool {
-    MANAGED_BY_ROUTE53.contains(&guardrail)
 }
 
 /// How the service words the refusal of a request naming a guardrail Route 53 manages

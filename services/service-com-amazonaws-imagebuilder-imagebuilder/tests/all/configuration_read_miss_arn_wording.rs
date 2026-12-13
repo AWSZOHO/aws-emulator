@@ -15,12 +15,11 @@
 //! calling Region resolves to nothing with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence it carries
-//! is the one that ROUTE's own recorded answer gives it: the INFRASTRUCTURE configuration's read
-//! quotes the ARN and names no kind, "The resource ARN '<arn>' was not found.", where every other
-//! route of this service — the DISTRIBUTION configuration's own read among them — names the kind
-//! its ARN identifies, "The following required resource '<Kind>' cannot be found: '<arn>'." — the
-//! sentence a resource some request REQUIRED a reference to is reported in, which the boundary
-//! test pins.
+//! is the one that ROUTE's own recorded answer gives it: a configuration's own read quotes the
+//! ARN and names no kind, "The resource ARN '<arn>' was not found.", where the routes that
+//! resolve a resource their request REQUIRED — a reference a create resolves, a tagging write,
+//! a mutation of a configuration — name the kind its ARN identifies, "The following required
+//! resource '<Kind>' cannot be found: '<arn>'.", which the boundary test pins.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, the
 //! form of the configuration name it carries (one character, hyphens, underscores and digits, a
@@ -235,9 +234,9 @@ struct Family {
 
 impl Family {
     /// The whole sentence this family's own READ has to carry for `arn`: the one recorded for
-    /// THAT route — the kind-naming sentence for the distribution configuration, as every other
-    /// route of that family carries, against the ARN quoted by itself for the infrastructure
-    /// configuration.
+    /// THAT route — the ARN quoted by itself for both configuration families, with the
+    /// kind-naming alternative kept here because which sentence a route carries is a fact of
+    /// that route.
     fn read_sentence(self, arn: &str) -> String {
         match self.read_kind {
             Some(kind) => kind_sentence(kind, arn),
@@ -255,7 +254,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_kind: Some("DistributionConfiguration"),
+    read_kind: None,
 };
 
 /// The infrastructure configuration, as the model addresses it.

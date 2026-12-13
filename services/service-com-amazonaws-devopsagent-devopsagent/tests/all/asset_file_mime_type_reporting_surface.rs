@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The media type an asset file's served `metadata` reports, as an INVARIANT over the
-//! files of one asset: the value tells the asset's files apart.
+//! files of one asset: the value tells the FORMS they were stored in apart, and nothing
+//! else.
 //!
 //! THE RULE (stated as the invariant it implies): the `mimeType` member this service
-//! maintains for a stored asset file describes that individual file — it is the media type
-//! the name the file is stored under names — so one and the same content stored under
-//! names that name DIFFERENT media types is reported as those different types, and under
-//! names that name THE SAME media type (a suffix written either way around) as one value.
-//! Files whose names name no media type at all share the generic type of the form their
-//! content is held in. Only a media type the caller wrote into the file's own metadata
-//! document is reported instead of the maintained one.
+//! maintains for a stored asset file describes that individual file — it is the generic
+//! media type of the FORM the file's content was stored in — so one and the same content
+//! stored under names that a media-type registry would tell apart is reported as ONE value,
+//! and two files differ exactly when the forms they were stored in differ. Only a media
+//! type the caller wrote into the file's own metadata document is reported instead of the
+//! maintained one.
 //!
 //! The catalog below is written out here rather than read off the service: each row names
 //! a path suffix together with the media type the IANA media-type registry publishes for
-//! it, and the rows span suffixes the asset plane's other suites store no file under
-//! (`.pdf`, `.svg`, `.css`, `.zip`, `.gif`) beside `.md` and `.json`, so the invariant is
-//! pinned past the cases that led to it.
+//! it — the value a path-suffix reader would answer — and the rows span suffixes the asset
+//! plane's other suites store no file under (`.pdf`, `.svg`, `.css`, `.zip`, `.gif`) beside
+//! `.md` and `.json`, so the invariant is pinned past the cases that led to it.
 //!
 //! Every row drives the operations through the same router the emulator serves, so the
 //! routes, status codes, protocol envelope and state are all exercised.
@@ -174,8 +174,8 @@ async fn listed_media_type(
 }
 
 /// One row: the suffix a file is stored under, and the media type the registry publishes
-/// for that suffix (`None` where it publishes none) — the value a file stored under that
-/// name must be reported as.
+/// for that suffix (`None` where it publishes none) — the value a path-suffix reader would
+/// report for a file stored under that name, and the value the service must not report.
 struct ExtensionRow {
     /// The extension, without its dot; the empty string for a path that has none.
     extension: &'static str,
@@ -230,110 +230,123 @@ const EXTENSION_ROWS: &[ExtensionRow] = &[
     },
 ];
 
-/// The path a row's file is stored at.
-fn row_path(row: &ExtensionRow) -> String {
+/// The path a row's file is stored at, under `prefix`.
+fn row_path_in(prefix: &str, row: &ExtensionRow) -> String {
     match row.extension {
-        "" => "surface/named-nothing".to_string(),
-        extension => format!("surface/file.{extension}"),
+        "" => format!("{prefix}/named-nothing"),
+        extension => format!("{prefix}/file.{extension}"),
     }
 }
 
-/// The media type a row's file must be reported as while its content is held as TEXT: the
-/// type the registry publishes for its name, or — where the name names none — the generic
-/// type of a text body, the markdown this plane's assets are authored in.
-fn implied_media_type(row: &ExtensionRow) -> &'static str {
-    row.named_by_the_suffix.unwrap_or("text/markdown")
+/// The media type a file whose content is held in the given form must be reported as: the
+/// generic type of THAT form — text is the markdown this plane's assets are authored in,
+/// opaque bytes are a binary stream.
+fn maintained_media_type(text_body: bool) -> &'static str {
+    if text_body {
+        "text/markdown"
+    } else {
+        "application/octet-stream"
+    }
 }
 
-/// INVARIANT: for one and the same content, two files are reported as the same media type
-/// exactly when the names they are stored under name the same media type — so the value
-/// tells the asset's files apart, and the create, the read and the listing all report it.
+/// INVARIANT: for one and the same content, every file of an asset is reported as the same
+/// media type however its name reads, and two files are reported as different media types
+/// exactly when the FORMS they were stored in differ — and the create, the read and the
+/// listing all report that one value.
 #[tokio::test]
-async fn one_content_under_many_names_is_reported_as_the_type_each_name_names() {
+async fn one_content_under_many_names_is_reported_as_the_form_it_was_stored_in() {
     let router = new_router();
     let space = create_space(&router, "mime-type-reporting-surface").await;
     let asset = create_bundle_asset(&router, &space, "reporting surface").await;
 
     // The rows are discriminating: the registry publishes several DIFFERENT media types
-    // for these suffixes, so a service reporting one value for every file could not
-    // answer them all.
+    // for these suffixes, so a service that read the suffix would tell these files apart.
     let published: std::collections::BTreeSet<&str> = EXTENSION_ROWS
         .iter()
         .filter_map(|row| row.named_by_the_suffix)
         .collect();
     assert!(
         published.len() > 1,
-        "the suffix catalog publishes only {published:?}, so it cannot tell files apart"
+        "the suffix catalog publishes only {published:?}, so it cannot tell a suffix reader apart"
     );
 
-    // One content for every row — text whose syntax is a JSON document — so nothing but
-    // the name the file is stored under can be the reason two rows differ.
-    let content = json!({"text": "{\"one\": \"content\"}"});
+    // One content per FORM — text whose syntax is a JSON document, and opaque bytes — each
+    // stored under every name of the catalog, so the only thing that can make two reported
+    // values differ is the form.
+    let forms: [(&str, bool, Value); 2] = [
+        ("text", true, json!({"text": "{\"one\": \"content\"}"})),
+        ("bytes", false, json!({"bytes": "AAECAw=="})),
+    ];
     let mut reported: BTreeMap<String, Value> = BTreeMap::new();
-    for row in EXTENSION_ROWS {
-        let path = row_path(row);
-        let case = format!("{path} created as text");
-        let uri = asset_file_uri(&space, &asset, &path);
-        let (status, created) = call(
-            &router,
-            "POST",
-            &uri,
-            Some(json!({"content": content.clone()})),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "case {case:?}: expected 201 from CreateAssetFile, got {status}: {created}"
-        );
-        let served = created["file"]["metadata"]["mimeType"].clone();
-        let implied = implied_media_type(row);
-        assert_eq!(
-            served,
-            json!(implied),
-            "case {case:?}: CreateAssetFile reported {served:?}, expected the type the name \
-             implies ({implied:?})"
-        );
+    for (form, text_body, content) in &forms {
+        for row in EXTENSION_ROWS {
+            let path = row_path_in(form, row);
+            let case = format!("{path} created as {form}");
+            let uri = asset_file_uri(&space, &asset, &path);
+            let (status, created) = call(
+                &router,
+                "POST",
+                &uri,
+                Some(json!({"content": content.clone()})),
+            )
+            .await;
+            assert_eq!(
+                status, 201,
+                "case {case:?}: expected 201 from CreateAssetFile, got {status}: {created}"
+            );
+            let served = created["file"]["metadata"]["mimeType"].clone();
+            let maintained = maintained_media_type(*text_body);
+            assert_eq!(
+                served,
+                json!(maintained),
+                "case {case:?}: CreateAssetFile reported {served:?}, expected the type of the \
+                 stored form ({maintained:?})"
+            );
 
-        // The read and the listing report what the create served.
-        let (status, read) = call(&router, "GET", &uri, None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from GetAssetFile, got {status}: {read}"
-        );
-        assert_eq!(
-            read["file"]["metadata"]["mimeType"], served,
-            "case {case:?}: GetAssetFile reported {:?} where the create reported {served:?}",
-            read["file"]["metadata"]["mimeType"]
-        );
-        let listed = listed_media_type(&router, &space, &asset, &case, &path).await;
-        assert_eq!(
-            listed, served,
-            "case {case:?}: ListAssetFiles reported {listed:?} where the create reported \
-             {served:?}"
-        );
+            // The read and the listing report what the create served.
+            let (status, read) = call(&router, "GET", &uri, None).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from GetAssetFile, got {status}: {read}"
+            );
+            assert_eq!(
+                read["file"]["metadata"]["mimeType"], served,
+                "case {case:?}: GetAssetFile reported {:?} where the create reported {served:?}",
+                read["file"]["metadata"]["mimeType"]
+            );
+            let listed = listed_media_type(&router, &space, &asset, &case, &path).await;
+            assert_eq!(
+                listed, served,
+                "case {case:?}: ListAssetFiles reported {listed:?} where the create reported \
+                 {served:?}"
+            );
 
-        reported.insert(path, served);
+            reported.insert(path, served);
+        }
     }
 
-    // THE INVARIANT ITSELF: two rows agree exactly when the media type their names imply
-    // is the same — the two JSON suffixes, and the rows whose names name none and so fall
-    // back to the same type. Every other pair must be told apart.
-    for left in EXTENSION_ROWS {
-        for right in EXTENSION_ROWS {
-            let (left_path, right_path) = (row_path(left), row_path(right));
-            if left_path >= right_path {
-                continue;
+    // THE INVARIANT ITSELF: two of these files agree exactly when the FORMS they were
+    // stored in agree — every pair of names within one form, and no pair across the two.
+    for (left_form, left_text, _) in &forms {
+        for (right_form, right_text, _) in &forms {
+            for left in EXTENSION_ROWS {
+                for right in EXTENSION_ROWS {
+                    let (left_path, right_path) =
+                        (row_path_in(left_form, left), row_path_in(right_form, right));
+                    if left_path >= right_path {
+                        continue;
+                    }
+                    let case = format!("{left_path} against {right_path}");
+                    let same_form = left_text == right_text;
+                    let same_value = reported[&left_path] == reported[&right_path];
+                    assert_eq!(
+                        same_value, same_form,
+                        "case {case:?}: reported {:?} and {:?} for one content per form, where \
+                         the stored forms are {left_form:?} and {right_form:?}",
+                        reported[&left_path], reported[&right_path],
+                    );
+                }
             }
-            let case = format!("{left_path} against {right_path}");
-            let (left_implied, right_implied) = (implied_media_type(left), implied_media_type(right));
-            let same_implied = left_implied == right_implied;
-            let same_value = reported[&left_path] == reported[&right_path];
-            assert_eq!(
-                same_value, same_implied,
-                "case {case:?}: reported {:?} and {:?} for one content, where the names imply \
-                 {left_implied:?} and {right_implied:?}",
-                reported[&left_path], reported[&right_path],
-            );
         }
     }
 }
@@ -355,7 +368,7 @@ async fn a_declared_media_type_is_what_every_operation_reports() {
     let described = json!({"mimeType": declared, "reviewed": true});
 
     for row in EXTENSION_ROWS {
-        let path = row_path(row);
+        let path = row_path_in("declared", row);
         let case = format!("{path} declared as {declared}");
         let uri = asset_file_uri(&space, &asset, &path);
 

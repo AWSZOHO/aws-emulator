@@ -2,22 +2,20 @@
 
 //! End-to-end coverage of ONE rule: a single-zone projection reports the TIER the zone is
 //! in and the status that zone is in for every feature of the `Features` container that
-//! applies to it — for a PRIVATE hosted zone as for a public one.
+//! applies to it — which, for a PRIVATE hosted zone, is none of them.
 //!
 //! `HostedZoneConfig$HostedZoneTier`: "If you don't specify a tier when you create a hosted
 //! zone, Route 53 uses `STANDARD`. Route 53 always returns this value" — so the tier is a
 //! member every projection carries, and being answered only inside its VPCs is no reason
-//! for a zone to report none. The same holds inside `HostedZone$Features`, "the features
-//! configuration for the hosted zone, including accelerated recovery settings and status
-//! information": the public-DNS fallback posture every zone is in, the status of Change
-//! History (which the zone's tier decides) and one entry per change guardrail are reported
-//! for a private zone too.
+//! for a zone to report none.
 //!
-//! Being private removes from the projection exactly what the service documents as
-//! public-only: the accelerated-recovery status, of a feature that cannot be configured on
-//! a private zone at all, and the delegation-authority guardrail, whose own documentation
-//! says it "applies only to public hosted zones"
-//! (`smithy_query(query="doc", shape="ChangeGuardrail", member="Name")`).
+//! `HostedZone$Features` is the other half of the rule, and it goes the other way: "the
+//! features configuration for the hosted zone, including accelerated recovery settings and
+//! status information" is a configuration of features of the PUBLIC namespace — accelerated
+//! recovery, which "cannot be configured" on a private zone, Change History, and the change
+//! guardrails that check what a zone publishes into that namespace. A private hosted zone is
+//! outside all of them, so its container is reported EMPTY, while a public zone of the same
+//! account reports a status for each.
 //!
 //! One zone read by one operation is ONE row of that class, so the table below spans it:
 //! private zones differing in label count, in the Region their VPC was created in and in
@@ -34,7 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
+    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD,
 };
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
@@ -134,23 +132,34 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.first("Config/HostedZoneTier"),
         reply.body
     );
+    // The container itself is reported for every zone — `<Features/>` and
+    // `<Features></Features>` are the same empty container.
+    assert!(
+        reply.body.contains("<Features"),
+        "case {label:?}: every projected zone carries its Features container; body {}",
+        reply.body
+    );
+    // The public-DNS fallback feature's status is reported by no single-zone projection: the
+    // account-wide listing is where a zone's posture is read.
     assert_eq!(
         reply.first("Features/PublicDNSFallbackStatus"),
-        Some(PUBLIC_DNS_FALLBACK_DISABLED),
-        "case {label:?}: every zone has a public-DNS fallback posture, got {:?} with body {}",
+        None,
+        "case {label:?}: no single-zone projection reports a fallback status, got {:?} with \
+         body {}",
         reply.first("Features/PublicDNSFallbackStatus"),
         reply.body
     );
+    // Every status inside the container is a status of a PUBLIC-namespace feature, so a
+    // private zone reports none of them and a public zone reports each.
+    let expected_change_history = (!row.private).then_some(CHANGE_HISTORY_DISABLED);
     assert_eq!(
         reply.first("ChangeHistory/Status"),
-        Some(CHANGE_HISTORY_DISABLED),
-        "case {label:?}: the Change History status the zone's tier decides is reported, got \
+        expected_change_history,
+        "case {label:?}: expected the Change History status {expected_change_history:?}, got \
          {:?} with body {}",
         reply.first("ChangeHistory/Status"),
         reply.body
     );
-    // The accelerated-recovery status is reported exactly where the feature can be
-    // configured: a private zone cannot have it, so its projection carries none.
     let accelerated = reply.first("Features/AcceleratedRecoveryStatus");
     let expected_accelerated = (!row.private).then_some(ACCELERATED_RECOVERY_DISABLED);
     assert_eq!(
@@ -160,11 +169,15 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.body
     );
     let reported = reported_guardrails(reply);
+    let expected_guardrails = if row.private {
+        Vec::new()
+    } else {
+        expected_guardrail_set(row.private, &GUARDRAILS_ON_A_NEW_ZONE)
+    };
     assert_eq!(
-        reported,
-        expected_guardrail_set(row.private, &GUARDRAILS_ON_A_NEW_ZONE),
-        "case {label:?}: expected one entry per guardrail that applies to the zone, each with \
-         the status the zone holds it in, got {reported:?} with body {}",
+        reported, expected_guardrails,
+        "case {label:?}: expected one entry per guardrail a zone of this kind reports, each \
+         with the status the zone holds it in, got {reported:?} with body {}",
         reply.body
     );
 }

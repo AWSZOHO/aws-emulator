@@ -8,17 +8,23 @@
 //! failed to satisfy constraint: <requirement>` — and states no byte of the value the
 //! request sent. It is the dialect `src/service.rs` hands the shared renderer for the
 //! refusals the BOUNDARY settles (the value is withheld for every member path, whatever
-//! constraint it broke), and a requirement a HANDLER checks — a documented bound the model
-//! does not carry, whether it bounds a member's VALUE or the number of entries it carries,
-//! a documented map key, a column the resolved Items dataset has to carry —
-//! is the same statement about the same request member, so it is stated the same way.
+//! constraint it broke), and a requirement a HANDLER checks — a documented bound on a
+//! member's VALUE the model does not carry, a documented map key, a column the resolved
+//! Items dataset has to carry — is the same statement about the same request member, so it
+//! is stated the same way.
+//!
+//! ONE requirement of this service is stated in a sentence of its own: how many entries
+//! `inputList` may carry, which the service answers as "Length of '<member>' cannot be
+//! greater than <max>" — the sentence the real service words that class in. It withholds
+//! the value exactly as a clause does, and the rows below name which of the two dialects
+//! each member's refusal carries.
 //!
 //! So one member cannot come back two ways, and two members measured against one documented
 //! bound cannot either: `numResults` below the `@range` minimum the model carries,
 //! `numResults` past the documented maximum it does not, and the `inputList` the sibling
-//! operation measures against that very maximum are all answered with the member, the
-//! requirement and nothing of the value, and a client that lifts the clause out of the
-//! message reads one dialect whichever side of the boundary refused it.
+//! operation measures against that very maximum all name the member they are about and
+//! state nothing of the value, and a client that lifts the sentence out of the message
+//! reads one dialect per member whichever side of the boundary refused it.
 //!
 //! The envelope is a separate choice and is NOT this rule: a boundary refusal carries AWS's
 //! `N validation error(s) detected: ` count in front of its clauses, so a row asserts the
@@ -104,11 +110,25 @@ fn at_most(bound: usize) -> String {
     format!("Member must have value less than or equal to {bound}")
 }
 
-/// The same sentence for the number of entries a LIST member may carry, which is the
-/// requirement a length maximum states
-/// (`aws_smithy_schema_server::ViolationKind::MaxLength`).
-fn length_at_most(bound: usize) -> String {
-    format!("Member must have length less than or equal to {bound}")
+/// The member whose maximum this service states in its own sentence rather than as a
+/// constraint clause ([`list_past`]).
+const INPUT_LIST_MEMBER: &str = "inputList";
+
+/// The whole sentence a refusal of `inputList` past the maximum that applied states: AWS's
+/// own wording for the number of entries a list may carry, naming the member and the
+/// maximum and no entry the request sent.
+fn list_past(max: usize) -> String {
+    format!("Length of '{INPUT_LIST_MEMBER}' cannot be greater than {max}")
+}
+
+/// What a refusal about `member` has to END with: the constraint-violation clause for every
+/// member this service measures, and the list sentence for [`INPUT_LIST_MEMBER`], whose
+/// `requirement` is that whole sentence.
+fn expected_tail(member: &str, requirement: &str) -> String {
+    if member == INPUT_LIST_MEMBER {
+        return requirement.to_string();
+    }
+    clause(member, requirement)
 }
 
 /// The same sentence for a bound from below.
@@ -241,7 +261,7 @@ fn rows() -> Vec<Clause> {
                 "inputList": input_list(MAX_NUM_RESULTS + 1),
             }),
             member: "inputList",
-            requirement: length_at_most(MAX_NUM_RESULTS),
+            requirement: list_past(MAX_NUM_RESULTS),
             code: HANDLER,
             submitted: vec![(MAX_NUM_RESULTS + 1).to_string()],
         },
@@ -254,7 +274,7 @@ fn rows() -> Vec<Clause> {
                 "inputList": input_list(MAX_NUM_RESULTS + 7),
             }),
             member: "inputList",
-            requirement: length_at_most(MAX_NUM_RESULTS),
+            requirement: list_past(MAX_NUM_RESULTS),
             code: HANDLER,
             submitted: vec![(MAX_NUM_RESULTS + 7).to_string()],
         },
@@ -268,7 +288,7 @@ fn rows() -> Vec<Clause> {
                 "metadataColumns": { METADATA_DATASET_ITEMS: [COLUMN_GENRE] },
             }),
             member: "inputList",
-            requirement: length_at_most(MAX_NUM_RESULTS_WITH_METADATA),
+            requirement: list_past(MAX_NUM_RESULTS_WITH_METADATA),
             code: HANDLER,
             submitted: vec![(MAX_NUM_RESULTS_WITH_METADATA + 1).to_string()],
         },
@@ -437,7 +457,7 @@ async fn every_constraint_clause_names_the_member_and_the_requirement_and_echoes
             row.case,
             row.code
         );
-        let expected = clause(row.member, &row.requirement);
+        let expected = expected_tail(row.member, &row.requirement);
         assert!(
             refusal.message.ends_with(&expected),
             "case {}: expected a clause {expected:?}, got {:?}",
@@ -522,13 +542,13 @@ async fn one_member_is_answered_in_one_dialect_on_both_sides_of_the_boundary() {
     }
 }
 
-/// The requirement the member `member` of a metadata-bounded operation breaks past `max`:
-/// the sentence for the bound CLASS that member's maximum belongs to — a count of results
-/// is a numeric maximum, a list of items to rerank a length one.
+/// The sentence the member `member` of a metadata-bounded operation is refused with past
+/// `max`: the clause for a count of results, and AWS's list sentence for the list of items
+/// to rerank ([`list_past`]).
 fn bounded_requirement(member: &str, max: usize) -> String {
     match member {
-        "inputList" => length_at_most(max),
-        _ => at_most(max),
+        INPUT_LIST_MEMBER => list_past(max),
+        _ => clause(member, &at_most(max)),
     }
 }
 
@@ -540,10 +560,10 @@ fn bounded_member(member: &str, size: usize) -> Value {
     }
 }
 
-/// How the bespoke sentence a handler-checked list maximum once came back as started. No
-/// refusal of this service states a requirement that way: one requirement class cannot come
-/// back in two dialects.
-const BESPOKE_LENGTH_SENTENCE: &str = "Length of '";
+/// How a clause that states a LENGTH requirement reads. The maximum number of entries
+/// `inputList` may carry is not stated that way: the service answers AWS's own sentence for
+/// that class ([`list_past`]), so no refusal of this service carries this requirement.
+const LENGTH_REQUIREMENT: &str = "Member must have length less than or equal to";
 
 #[tokio::test]
 async fn every_metadata_bounded_member_states_its_documented_maximum_in_one_dialect() {
@@ -581,7 +601,7 @@ async fn every_metadata_bounded_member_states_its_documented_maximum_in_one_dial
                 }
                 body[member] = bounded_member(member, size);
                 let refusal = emulator.refusal(route, body).await;
-                let expected = clause(member, &bounded_requirement(member, max));
+                let expected = bounded_requirement(member, max);
                 assert_eq!(
                     (
                         refusal.status,
@@ -593,9 +613,9 @@ async fn every_metadata_bounded_member_states_its_documented_maximum_in_one_dial
                      got {refusal:?}"
                 );
                 assert!(
-                    !refusal.message.contains(BESPOKE_LENGTH_SENTENCE),
+                    !refusal.message.contains(LENGTH_REQUIREMENT),
                     "case {case} {described} at {size}: no requirement of this service is \
-                     worded {BESPOKE_LENGTH_SENTENCE:?}, got {:?}",
+                     worded {LENGTH_REQUIREMENT:?}, got {:?}",
                     refusal.message
                 );
                 assert!(

@@ -8,12 +8,13 @@
 //! a signed AWS SDK request observes.
 //!
 //! The rule under test: which not-found sentence a refusal carries follows the ROUTE that
-//! looked the resource up. Every lookup of a distribution configuration — its own read, its
-//! delete, its update and a tagging write on it — reports one this service does not hold as the
-//! required resource that request named, naming the kind its ARN identifies: "The following
-//! required resource 'DistributionConfiguration' cannot be found: '<arn>'." The second test
-//! pins the sibling INFRASTRUCTURE configuration, whose read and DELETE both quote the ARN
-//! alone, "The resource ARN '<arn>' was not found."
+//! looked the resource up. A lookup that resolves a distribution configuration as a resource
+//! its request REQUIRED — its delete, its update and a tagging write on it — reports one this
+//! service does not hold as that required resource, naming the kind its ARN identifies: "The
+//! following required resource 'DistributionConfiguration' cannot be found: '<arn>'.", while
+//! the family's OWN read quotes the ARN alone, "The resource ARN '<arn>' was not found." The
+//! second test pins the sibling INFRASTRUCTURE configuration, whose read and DELETE both quote
+//! the ARN alone too.
 //!
 //! The rows span what the rule generalises over: which operation performs the lookup, why the
 //! ARN resolves to nothing (never created, deleted after an accepted update, a name that only
@@ -41,8 +42,8 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence a call addressed by the INFRASTRUCTURE configuration's own ARN on its read
-/// route, and on its delete route, is reported in: the ARN alone.
+/// The sentence a call addressed by a CONFIGURATION's own ARN on its read route, and the
+/// infrastructure family's delete route, is reported in: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -186,8 +187,9 @@ async fn create_distribution(router: &MultiServiceRouter, region: &str, name: &s
 }
 
 /// Every lookup of the distribution configuration `arn`, as (operation, method, uri, body,
-/// the sentence a configuration it cannot resolve is reported in) — every route of the family,
-/// its own read included, names the kind its ARN identifies.
+/// the sentence a configuration it cannot resolve is reported in) — the routes that resolve one
+/// as a resource their request required name the kind its ARN identifies, and the family's own
+/// read quotes the ARN alone.
 fn distribution_lookups(
     region: &str,
     arn: &str,
@@ -200,7 +202,7 @@ fn distribution_lookups(
             "GET",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
             None,
-            kind.clone(),
+            arn_sentence(arn),
         ),
         (
             "DeleteDistributionConfiguration".to_string(),

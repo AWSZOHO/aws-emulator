@@ -386,10 +386,12 @@ async fn a_duplicate_harness_name_is_refused_in_the_agents_own_sentence() {
     }
 }
 
-/// RULE 4: a route addressing a payment connector — nested under the manager that holds it —
-/// resolves the MANAGER first, so a `paymentManagerId` this account holds no manager under is
-/// the resource reported missing, under the label this surface names that parent by. Once the
-/// manager is there, the connector it does not hold is the one reported, scoped by the pair.
+/// RULE 4: a route addressing a payment connector — nested under the manager that holds it
+/// — reports the resource ITS route acts on. The UPDATE writes through the manager, so a
+/// `paymentManagerId` this account holds no manager under is the resource reported missing
+/// there, under the label this surface names that parent by; the DELETE acts on the connector
+/// and reports it, scoped by the pair the path addressed it by, for either gap. Once the
+/// manager is there, both report the connector it does not hold, scoped by the pair.
 ///
 /// The rows differ along the operation that mutates the connector (`PATCH` and `DELETE`, the
 /// two the model leaves without `@readonly`) and along the shape of the absent
@@ -397,7 +399,7 @@ async fn a_duplicate_harness_name_is_refused_in_the_agents_own_sentence() {
 /// `^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$`): the shortest it admits, an all-digit stem,
 /// interior hyphens and the longest stem its `{1,100}` repetition admits.
 #[tokio::test]
-async fn a_write_of_a_connector_under_a_manager_nothing_holds_names_the_manager() {
+async fn a_write_of_a_connector_under_a_manager_nothing_holds_reports_its_own_subject() {
     let emulator = Emulator::new();
 
     // A manager this account DOES hold, so the control rows below reach the connector.
@@ -456,12 +458,22 @@ async fn a_write_of_a_connector_under_a_manager_nothing_holds_names_the_manager(
                     body.as_ref(),
                 )
                 .await;
+            // The update writes through the manager and reports it; the delete's subject is
+            // the connector, which it reports by the pair whichever half is the gap.
+            let expected = if *operation == "DeletePaymentConnector" {
+                format!(
+                    "Payment connector not found: connectorId={connector_id}, \
+                     managerId={absent_manager}"
+                )
+            } else {
+                format!("Payment manager not found: managerId={absent_manager}")
+            };
             assert_refusal(
                 &format!("{case} ({operation})"),
                 &refused,
                 404,
                 "ResourceNotFoundException",
-                &format!("Payment manager not found: managerId={absent_manager}"),
+                &expected,
             );
         }
     }

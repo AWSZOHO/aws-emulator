@@ -4,18 +4,19 @@
 //! over HTTP.
 //!
 //! ONE RULE: a connector is addressed only through the manager that holds it
-//! (`/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`), so an
-//! operation that MUTATES the connector that route addresses — the ones the model leaves
-//! without `@readonly`, `DeletePaymentConnector` (`DELETE`) and `UpdatePaymentConnector`
-//! (`PATCH`) — resolves the MANAGER first: a `paymentManagerId` this account holds no
-//! manager under is the modelled 404 `ResourceNotFoundException` naming that manager under
-//! the label this surface names it by ("Payment manager not found: managerId=" and the id
-//! from the request URI), because the connector could not be there until its parent is. Only
-//! once the manager resolves is a connector it does not hold reported, as the same 404
-//! naming BOTH ids the path carried, each under the label this surface names it with: the
-//! fixed text "Payment connector not found: connectorId=", the `paymentConnectorId` from the
-//! request URI, the fixed text ", managerId=", and the `paymentManagerId` from the request
-//! URI. The `@readonly` read of the same pair (`GetPaymentConnector`) keeps its own
+//! (`/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`), and the
+//! sentence a write of that pair answers is a fact of the ROUTE. The DELETE
+//! (`DeletePaymentConnector`) acts on the CONNECTOR, so it reports the connector it was
+//! asked to delete for EITHER gap — a manager this account holds nothing under holds no such
+//! connector either — as the modelled 404 `ResourceNotFoundException` naming BOTH ids the
+//! path carried, each under the label this surface names it with: the fixed text "Payment
+//! connector not found: connectorId=", the `paymentConnectorId` from the request URI, the
+//! fixed text ", managerId=", and the `paymentManagerId` from the request URI. The UPDATE
+//! (`UpdatePaymentConnector`), which writes THROUGH the manager, resolves that manager
+//! first: a `paymentManagerId` this account holds no manager under is the same 404 naming
+//! that manager under its own label ("Payment manager not found: managerId=" and the id from
+//! the request URI), and only once it resolves is a connector it does not hold reported as
+//! the pair. The `@readonly` read of the same pair (`GetPaymentConnector`) keeps its own
 //! unlabelled sentence for both gaps, so a client branching on one wording is never answered
 //! the other.
 //!
@@ -284,17 +285,17 @@ fn assert_refusal(case: &str, operation: &str, answer: &Answer, expected: &str) 
     );
 }
 
-/// THE RULE: every write of one connector resolves the manager first — reporting a manager
-/// this account holds none under, under its own label — and reports a connector that manager
-/// does not hold by naming both ids under their labels.
+/// THE RULE: the DELETE of one connector reports the connector it was asked to delete,
+/// naming both ids under their labels, whichever half of the pair is the gap; the UPDATE,
+/// which writes through the manager, reports a manager this account holds none under under
+/// its own label and the pair once that manager resolves.
 ///
 /// The rows differ along WHICH half is the gap (the connector, the manager, both, and a
 /// connector this account holds addressed through a manager it does not), and along the
 /// shape of the two ids (the shortest each pattern admits, an underscore stem — which
 /// `PaymentConnectorId` admits where `PaymentManagerId` does not — interior hyphens, an
 /// all-digit stem, a stored id's stem with a different suffix, and the longest stem the
-/// `{1,100}` repetition admits). `DeletePaymentConnector` and `UpdatePaymentConnector` must
-/// answer every row identically.
+/// `{1,100}` repetition admits).
 #[tokio::test]
 async fn a_write_of_a_connector_nothing_resolves_names_the_pair_it_was_addressed_by() {
     let emulator = Emulator::new();
@@ -380,23 +381,26 @@ async fn a_write_of_a_connector_nothing_resolves_names_the_pair_it_was_addressed
     ];
 
     for (case, manager, connector, manager_held) in rows {
-        let expected = if manager_held {
+        // The delete is about the connector either way; the update resolves the manager
+        // first, so only a manager that is there leaves it reporting the pair.
+        let expected_delete = scoped_not_found(&connector, &manager);
+        let expected_update = if manager_held {
             scoped_not_found(&connector, &manager)
         } else {
             parent_manager_not_found(&manager)
         };
 
         let deleted = emulator.delete_connector(&manager, &connector).await;
-        assert_refusal(case, "DeletePaymentConnector", &deleted, &expected);
+        assert_refusal(case, "DeletePaymentConnector", &deleted, &expected_delete);
 
         let updated = emulator.update_connector(&manager, &connector).await;
-        assert_refusal(case, "UpdatePaymentConnector", &updated, &expected);
+        assert_refusal(case, "UpdatePaymentConnector", &updated, &expected_update);
 
         assert_eq!(
-            deleted.message(),
-            updated.message(),
-            "case {case:?}: both writes of the pair report the gap in one sentence, so the \
-             asking operation cannot appear in it, got {:?} against {:?}",
+            deleted.message() == updated.message(),
+            manager_held,
+            "case {case:?}: the two writes report one sentence exactly when the manager is \
+             there, got {:?} against {:?}",
             deleted.message(),
             updated.message()
         );
@@ -456,7 +460,7 @@ async fn a_read_of_the_same_pair_keeps_its_unlabelled_sentence() {
         ),
     ];
 
-    for (case, manager, connector, manager_held) in rows {
+    for (case, manager, connector, _manager_held) in rows {
         let read = emulator.get_connector(manager, connector).await;
         assert_refusal(
             case,
@@ -473,11 +477,7 @@ async fn a_read_of_the_same_pair_keeps_its_unlabelled_sentence() {
              got {:?} from both",
             read.message()
         );
-        let expected = if manager_held {
-            scoped_not_found(connector, manager)
-        } else {
-            parent_manager_not_found(manager)
-        };
+        let expected = scoped_not_found(connector, manager);
         assert_eq!(
             written.message(),
             expected,

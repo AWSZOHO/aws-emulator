@@ -8,20 +8,21 @@
 //!
 //! * a route that addresses ONE connector —
 //!   `/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}` — reports the
-//!   connector when the gap is the connector, with the `paymentConnectorId` the path
-//!   carried: a READ of it (the `@readonly` `GetPaymentConnector`) in the unlabelled
+//!   connector it was asked to act on, with the `paymentConnectorId` the path carried: a
+//!   READ of it (the `@readonly` `GetPaymentConnector`) in the unlabelled
 //!   "Payment connector not found: <paymentConnectorId>" whichever half of the pair is the
-//!   gap, and a WRITE of it (`UpdatePaymentConnector`, `DeletePaymentConnector`, which the
-//!   model leaves without `@readonly`) in the same sentence scoped by both ids the path
-//!   addressed it by, "Payment connector not found: connectorId=<paymentConnectorId>,
-//!   managerId=<paymentManagerId>", so a caller mutating a connector is told which half of
-//!   the pair resolved to nothing;
-//! * a WRITE resolves the PARENT manager first, so a `paymentManagerId` this account holds
-//!   no manager under is reported as the missing resource there, under the `managerId=`
-//!   label this surface names that parent by, exactly as on the route that addresses a
-//!   manager's connector COLLECTION — `/payments/managers/{paymentManagerId}/connectors`,
-//!   which carries no connector id at all: "Payment manager not found:
-//!   managerId=<paymentManagerId>";
+//!   gap, and the DELETE of it (`DeletePaymentConnector`, which the model leaves without
+//!   `@readonly`) in the same sentence scoped by both ids the path addressed it by,
+//!   "Payment connector not found: connectorId=<paymentConnectorId>,
+//!   managerId=<paymentManagerId>", for either gap — a manager this account holds nothing
+//!   under holds no such connector either;
+//! * the UPDATE of one connector writes THROUGH the manager, so it resolves that parent
+//!   first: a `paymentManagerId` this account holds no manager under is reported as the
+//!   missing resource there, under the `managerId=` label this surface names that parent by,
+//!   exactly as on the route that addresses a manager's connector COLLECTION —
+//!   `/payments/managers/{paymentManagerId}/connectors`, which carries no connector id at
+//!   all: "Payment manager not found: managerId=<paymentManagerId>"; once the manager
+//!   resolves it reports the pair like the delete;
 //! * a route that addresses the manager RESOURCE itself — `/payments/managers/{id}` —
 //!   keeps its own bare sentence, so neither wording spreads to the other.
 //!
@@ -278,10 +279,10 @@ fn connector_not_found_scoped(payment_connector_id: &str, payment_manager_id: &s
     )
 }
 
-/// The sentence every route that resolves the PARENT manager owes for a manager this account
-/// holds none under: the identifier under the label this surface names it by. The connector
-/// COLLECTION's route carries no connector id at all, and a WRITE of one connector resolves
-/// that parent before the connector, so both answer in these words.
+/// The sentence every route whose subject is the PARENT manager owes for a manager this
+/// account holds none under: the identifier under the label this surface names it by. The
+/// connector COLLECTION's route carries no connector id at all, and the UPDATE of one
+/// connector writes through that parent, so both answer in these words.
 fn connector_parent_manager_not_found(payment_manager_id: &str) -> String {
     format!("Payment manager not found: managerId={payment_manager_id}")
 }
@@ -313,9 +314,10 @@ fn assert_refusal(case: &str, operation: &str, answer: &Answer, expected: &str) 
 
 /// THE RULE for a route that addresses ONE connector: a READ reports the connector it was
 /// asked to read, by the `paymentConnectorId` the path carried, whether the gap is the
-/// connector, its parent manager, or both; a WRITE resolves the manager first, so it reports
-/// the parent manager under its own label when that is the gap and both ids under their
-/// labels once the manager is there.
+/// connector, its parent manager, or both; the DELETE reports the connector it was asked to
+/// delete for either gap, naming both ids under their labels; the UPDATE, which writes
+/// through the manager, reports the parent manager under its own label when that is the gap
+/// and both ids under their labels once the manager is there.
 ///
 /// The rows differ along WHICH id resolves to nothing (the connector, the manager, both),
 /// the shape of the connector id (the shortest `PaymentConnectorId` the model admits, an
@@ -323,7 +325,7 @@ fn assert_refusal(case: &str, operation: &str, answer: &Answer, expected: &str) 
 /// `PaymentManagerId`'s does not — interior hyphens, a stored connector's stem with a
 /// different suffix, and the longest stem the pattern's `{1,100}` repetition admits), and
 /// the operation addressing it (`GetPaymentConnector`, `UpdatePaymentConnector`,
-/// `DeletePaymentConnector`), where the two writes must answer identically.
+/// `DeletePaymentConnector`).
 #[tokio::test]
 async fn an_operation_addressing_one_connector_reports_the_connector_id_it_was_given() {
     let emulator = Emulator::new();
@@ -411,20 +413,25 @@ async fn an_operation_addressing_one_connector_reports_the_connector_id_it_was_g
             &read,
             &connector_not_found(&connector),
         );
-        let written = if manager_held {
+        let updated_expects = if manager_held {
             connector_not_found_scoped(&connector, &manager)
         } else {
             connector_parent_manager_not_found(&manager)
         };
         let updated = emulator.update_connector(&manager, &connector).await;
-        assert_refusal(case, "UpdatePaymentConnector", &updated, &written);
+        assert_refusal(case, "UpdatePaymentConnector", &updated, &updated_expects);
         let deleted = emulator.delete_connector(&manager, &connector).await;
-        assert_refusal(case, "DeletePaymentConnector", &deleted, &written);
+        assert_refusal(
+            case,
+            "DeletePaymentConnector",
+            &deleted,
+            &connector_not_found_scoped(&connector, &manager),
+        );
         assert_eq!(
-            deleted.message(),
-            updated.message(),
-            "case {case:?}: every write of the pair reports the gap in one sentence, so the \
-             asking operation cannot appear in it, got {:?} against {:?}",
+            deleted.message() == updated.message(),
+            manager_held,
+            "case {case:?}: the two writes report one sentence exactly when the manager is \
+             there, got {:?} against {:?}",
             deleted.message(),
             updated.message()
         );

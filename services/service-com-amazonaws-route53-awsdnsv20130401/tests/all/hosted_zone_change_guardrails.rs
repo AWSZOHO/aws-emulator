@@ -40,7 +40,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 
 use crate::hosted_zone_change_history::update_tier_ok;
 use crate::hosted_zone_features_envelope::{
-    expected_guardrail_set, update_comment, GUARDRAILS_ON_A_NEW_ZONE, PUBLIC_ZONE_ONLY_GUARDRAILS,
+    expected_guardrail_set, update_comment, GUARDRAILS_ON_A_NEW_ZONE,
 };
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
@@ -588,16 +588,16 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
 }
 
 // ---------------------------------------------------------------------------
-// The guardrail that applies only to a zone answered on the public internet
+// The guardrails are a PUBLIC-namespace feature, so a private zone reports none
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_private_zone_reports_every_guardrail_that_applies_to_it() {
-    // The same rule where the catalog stops: a private hosted zone is "visible only in the
-    // VPCs that you specify" and delegates nothing from the public namespace, so the
-    // guardrail whose documentation says it "applies only to public hosted zones" is
-    // reported for no projection of one — while every other guardrail of the catalog is,
-    // each with the status the zone holds it in.
+async fn a_private_zone_reports_no_change_guardrail_at_all() {
+    // The same rule where the catalog stops: a change guardrail checks what a zone publishes
+    // into the public namespace — one of them "applies only to public hosted zones" by its
+    // own documentation — and a private hosted zone is "visible only in the VPCs that you
+    // specify", outside that namespace, so no projection of one reports a guardrail entry:
+    // its whole `Features` container is empty.
     let router = router();
     let created = call(
         &router,
@@ -624,20 +624,11 @@ async fn a_private_zone_reports_every_guardrail_that_applies_to_it() {
         ("CreateHostedZone", created),
         ("GetHostedZone", get_zone(&router, &zone_id).await),
     ] {
-        assert_set(
-            "a private zone",
-            reader,
-            &reply,
-            true,
-            &GUARDRAILS_ON_A_NEW_ZONE,
-        );
         let reported = reported_set(&reply);
         assert!(
-            !reported
-                .iter()
-                .any(|(name, _)| PUBLIC_ZONE_ONLY_GUARDRAILS.contains(name)),
-            "read by {reader}: a private zone reports no entry for the guardrail that \
-             applies only to public hosted zones, got {reported:?} with body {}",
+            reported.is_empty(),
+            "read by {reader}: a private zone reports no change guardrail at all, got \
+             {reported:?} with body {}",
             reply.body
         );
     }

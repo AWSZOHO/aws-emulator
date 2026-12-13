@@ -12,10 +12,9 @@
 //! 1. What the REQUEST alone settles is checked FIRST, before anything is resolved:
 //!    `inputList`'s length against the bound the same request fixes ("If you are
 //!    including metadata in recommendations, the maximum is 50. Otherwise, the maximum
-//!    is 500." — a longer list is 400, stated as this member's own
-//!    constraint-violation clause, the one dialect this crate words a requirement a
-//!    handler measured a request member against in — see
-//!    [`crate::state::list_past_max`]), the `@required` `userId`, and the
+//!    is 500." — a longer list is 400, stated in the sentence this plane answers for a
+//!    list longer than it will rank, naming the member and the maximum that applied —
+//!    see [`crate::state::list_past_max`]), the `@required` `userId`, and the
 //!    `metadataColumns` rules that read
 //!    nothing else ("The map key is `ITEMS`", "The maximum number of columns you can
 //!    provide is 10" — see [`crate::state::requested_metadata_columns`]). The column cap

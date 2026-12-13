@@ -4,11 +4,10 @@
 //! REVISION of the asset, rather than the revision the asset is at.
 //!
 //! THE RULE: the `mimeType` member this service maintains for a file describes that
-//! individual file — the media type the name it is stored under names, and, for a name
-//! that names none, the generic type of the form the content is held in — so a read of an
-//! earlier revision reports the media type of the file THAT revision holds, and a file
-//! whose name names a media type keeps it across a write that changes the form its
-//! content is carried in.
+//! individual file — the generic media type of the FORM its content was stored in, whatever
+//! the name it is stored under reads as — so a read of an earlier revision reports the
+//! media type of the file THAT revision holds, and a write that changes the form its content
+//! is carried in moves the value the new revision reports.
 //!
 //! Every case drives `CreateAsset`, `CreateAssetFile`, `UpdateAssetFile` and the
 //! version-selected `GetAssetFile` / `ListAssetFiles` reads through the same router the
@@ -159,45 +158,41 @@ struct RevisionRow {
     updated_media_type: &'static str,
 }
 
-/// The rows this suite pins. They differ along what the rule generalises over: whether
-/// the file's own name names a media type, which form the content was created in, and
-/// which form the rewrite left it in.
+/// The rows this suite pins. They differ along what the rule generalises over: what the
+/// file's own name reads as, which form the content was created in, and which form the
+/// rewrite left it in.
 ///
-/// The media types named here are the ones the IANA media-type registry publishes for
-/// those suffixes (`.json`, `.png`); the rows with no suffix name none, so they report
-/// the generic type of the stored form.
+/// The rows at a `.json` or `.png` name are there because the IANA media-type registry
+/// publishes a type for those suffixes and the service reports the stored FORM anyway.
 fn rows() -> Vec<RevisionRow> {
     vec![
         RevisionRow {
-            case: "a named file rewritten from text into bytes",
+            case: "a file at a registered suffix rewritten from text into bytes",
             path: "revisions/config.json",
             created_content: json!({"text": "{\"stage\": \"draft\"}"}),
-            created_media_type: "application/json",
+            created_media_type: MEDIA_TYPE_MARKDOWN,
             updated_content: json!({"bytes": "AAECAw=="}),
-            // The file is still the file its name names, so the form the rewrite left
-            // moves nothing.
-            updated_media_type: "application/json",
+            // The form the rewrite left is what the new revision reports.
+            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         RevisionRow {
-            case: "a named file rewritten from bytes into text",
+            case: "a file at a registered suffix rewritten from bytes into text",
             path: "revisions/pixels.png",
             created_content: json!({"bytes": "AAECAw=="}),
-            created_media_type: "image/png",
+            created_media_type: MEDIA_TYPE_OCTET_STREAM,
             updated_content: json!({"text": "# not an image"}),
-            updated_media_type: "image/png",
+            updated_media_type: MEDIA_TYPE_MARKDOWN,
         },
         RevisionRow {
-            case: "an unnamed file rewritten from text into bytes",
+            case: "a file at a name with no suffix rewritten from text into bytes",
             path: "revisions/README",
             created_content: json!({"text": "read me"}),
             created_media_type: MEDIA_TYPE_MARKDOWN,
             updated_content: json!({"bytes": "BAUGBw=="}),
-            // Nothing about this file's name types it, so the revision reports the form
-            // its own content is held in.
             updated_media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         RevisionRow {
-            case: "an unnamed file rewritten from bytes into text",
+            case: "a file at a name with no suffix rewritten from bytes into text",
             path: "revisions/payload",
             created_content: json!({"bytes": "BAUGBw=="}),
             created_media_type: MEDIA_TYPE_OCTET_STREAM,

@@ -953,10 +953,9 @@ async fn a_delete_of_an_absent_connector_is_the_modelled_not_found() {
     );
 
     // A manager this account holds none of could hold no connector under the id the path
-    // carries either, and a write of one connector resolves its PARENT first: the manager is
-    // the resource reported missing, under the label this surface names that parent by,
-    // because a caller told to create the connector could not succeed while its manager is
-    // not there.
+    // carries either, and the subject of THIS route is the connector: it is the connector
+    // the caller asked to delete that is reported missing, named by both ids the path
+    // addressed it by.
     let absent_manager = "nosuchmanager-0123456789";
     let refused = emulator
         .delete_connector(absent_manager, &connector_id, None)
@@ -971,9 +970,12 @@ async fn a_delete_of_an_absent_connector_is_the_modelled_not_found() {
     );
     assert_eq!(
         text(&refused.body, "message"),
-        format!("Payment manager not found: managerId={absent_manager}"),
-        "case \"a delete under a manager this account holds none of\": expected the parent \
-         manager's own sentence, got {}",
+        format!(
+            "Payment connector not found: connectorId={connector_id}, \
+             managerId={absent_manager}"
+        ),
+        "case \"a delete under a manager this account holds none of\": expected the connector \
+         scoped by the pair the path carried, got {}",
         refused.body
     );
 }

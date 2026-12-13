@@ -9,7 +9,6 @@
 //! rendered into the modelled wire shape, so `Create`, `Get` and `List` cannot
 //! disagree about what a stored resource looks like.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
@@ -1699,12 +1698,12 @@ impl AssetFileRecord {
 
     /// The metadata document served for this file: the members the caller
     /// described it with, completed with the media type of THIS file
-    /// ([`file_media_type`]) through [`metadata_with_maintained`].
+    /// ([`stored_form_media_type`]) through [`metadata_with_maintained`].
     fn metadata_to_api(&self) -> Option<::aws_smithy_types::Document> {
-        let media_type = file_media_type(&self.path, &self.body);
+        let media_type = stored_form_media_type(&self.body);
         Some(metadata_with_maintained(
             self.metadata.as_ref(),
-            &[(METADATA_MIME_TYPE_FIELD, media_type.as_ref())],
+            &[(METADATA_MIME_TYPE_FIELD, media_type)],
         ))
     }
 
@@ -1922,37 +1921,19 @@ pub const ASSET_STATUS_ACTIVE: &str = "ACTIVE";
 /// content the service holds for that file.
 pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
-/// The media type of ONE stored file: what that individual file is.
+/// The media type of ONE stored file: the media type of the FORM its content was stored in.
 ///
-/// A file is typed by the file itself, so the media type reported for it is the one the
-/// name it is stored under names — the suffix of its own `path`, read through this tree's
-/// single reading of which media type a file suffix names
-/// (`service_common::web_media_type`) — and two files of one asset stored under names of
-/// different types are therefore reported as the different types they are.
+/// A file's content arrives in one of the two forms the model admits — TEXT or opaque
+/// BYTES — and that form is what this service knows the content to be: text is the markdown
+/// its assets are authored in, and bytes are an opaque stream. The NAME the file is stored
+/// under is NOT consulted: a path says where the file lives rather than what its bytes are,
+/// so a text-bodied file stored under a name whose suffix a media-type registry publishes a
+/// type for is still reported as the form it was stored in.
 ///
-/// A name that names no media type at all — no suffix, or a suffix nothing publishes a
-/// type for — says nothing about the file, so what is reported then is the generic type of
-/// the FORM the content is held in ([`stored_form_media_type`]).
-///
-/// This is only what the service maintains for a file nobody declared a type for: a
-/// media type the caller wrote into the file's own metadata document, on the create or on
-/// a later update, is the file's declared type and is reported instead
+/// This is only what the service maintains for a file nobody declared a type for: a media
+/// type the caller wrote into the file's own metadata document, on the create or on a later
+/// update, is the file's declared type and is reported instead
 /// ([`metadata_with_maintained`]).
-#[must_use]
-pub fn file_media_type(path: &str, body: &AssetFileBody) -> Cow<'static, str> {
-    match ::service_common::web_media_type::media_type_named_by_path(path) {
-        Some(named) => Cow::Owned(named),
-        None => Cow::Borrowed(stored_form_media_type(body)),
-    }
-}
-
-/// The generic media type of the FORM a file's content is held in: what is reported for a
-/// file whose own name names no media type ([`file_media_type`]).
-///
-/// A file's content is stored as one of the two forms the model admits — TEXT or opaque
-/// BYTES — so where nothing else types the file, that form is all this service knows the
-/// content to be: text is the markdown this service's assets are authored in, and bytes
-/// are an opaque stream.
 #[must_use]
 pub fn stored_form_media_type(body: &AssetFileBody) -> &'static str {
     match body {
