@@ -98,7 +98,7 @@ pub(crate) use registry_v2::addresses_the_registry_api;
 /// service has before dispatch.
 mod unreadable_body;
 
-/// The plumbing both pre-dispatch refusals of this service share, in
+/// The plumbing the pre-dispatch refusals of this service share, in
 /// `service/pre_dispatch_refusal.rs`: how a request refused BEFORE dispatch is answered —
 /// the decision re-derived from the request the router hands back, the sentence serialized
 /// in the protocol's own error envelope, and the request authenticated as the operation it
@@ -111,6 +111,15 @@ mod pre_dispatch_refusal;
 /// publishes. Reached from [`Service::override_operation`], where the operation is still
 /// known and the model-driven walk has not run.
 mod empty_batch_list;
+
+/// The ARN-syntax requirement ECR states for the KMS key a repository creation template
+/// names, in `service/template_kms_key.rs`: that member has to be a FULL key ARN, and ECR
+/// refuses every value that is not one with the one constraint it states about ARN syntax
+/// rather than with whichever modelled bound the value broke. Reached from
+/// [`Service::override_operation`] for the same reason the requirement above is: the
+/// operation is still known there, and the repository's own `kmsKey` — which takes an
+/// alias or a key id too — is spelled the same way on the wire.
+mod template_kms_key;
 
 /// This front door's AUDIT leg, in `service/management_events.rs`: every call this service
 /// serves is a management event of `ecr.amazonaws.com`, recorded in the account's event
@@ -194,8 +203,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// signing profile a signing rule names ([`ARN_EXPRESSIONS_ECR_WORDS_IN_PROSE`]) — is
 /// stated wherever the request carries it in prose naming the kind of ARN and the value
 /// that is not one ([`arn_constraint`]) rather than by quoting an expression. And a LIST
-/// ECR reads no value out of ([`element_constraint`]) has no one value to refuse, so its
-/// clause names the list itself and nests what each element must satisfy.
+/// ECR reads no ONE value out of ([`element_constraint`]) has no single value to refuse, so
+/// its clause names the list itself and nests what each element must satisfy.
 ///
 /// A violation kind neither wording knows (the enum is `#[non_exhaustive]`) keeps the
 /// framework's own clause, which states the same two facts in its own words.
@@ -209,8 +218,8 @@ fn clause(violation: &Violation) -> String {
             return stated(&member, &prose);
         }
     }
-    // A list ECR acts on no value of is refused as a WHOLE, so this is settled before the
-    // position of the member is looked at too; see [`element_constraint`].
+    // A list ECR reads no ONE value out of is refused as a WHOLE, so this is settled before
+    // the position of the member is looked at too; see [`element_constraint`].
     if let Some((collection, requirement)) = element_constraint(violation) {
         return stated(collection, &requirement);
     }
@@ -350,32 +359,39 @@ fn stated_expression(pattern: &str) -> String {
 /// of the authorization token." — and it is the only such list this model declares.
 const LISTS_ECR_ACTS_ON_NO_VALUE_OF: [&str; 1] = ["registryIds"];
 
-/// The clause's two halves for a violation at an ELEMENT of a list ECR acts on no value of
-/// ([`LISTS_ECR_ACTS_ON_NO_VALUE_OF`]): the LIST member, under the plural name it is
-/// declared with, and the element's requirement nested in the collection form
-/// `Member must satisfy constraint: [ … ]`.
+/// The clause's two halves for a violation at an ELEMENT of a list ECR reads no ONE value
+/// out of: the LIST member, under the name it is declared with, and the element's
+/// requirement nested in the collection form `Member must satisfy constraint: [ … ]`.
 ///
 /// Which half of a clause names WHAT follows from what ECR does with the value. A value
 /// ECR resolves to a resource is refused one value at a time, so the clause names that one
 /// value's parameter ([`member_at_fault`], the singular of the collection's name). A list
-/// ECR reads no value out of has no one value to refuse: the LIST is what it checks the
-/// shape of, so the clause names the list and states what each element has to satisfy
-/// inside it.
+/// ECR reads no one value out of has no single value to refuse: the LIST is what it checks
+/// the shape of, so the clause names the list and states what each element has to satisfy
+/// inside it. Two kinds of list are read that way:
+///
+/// * one this model marks `@deprecated`, which is ECR saying it acts on no value of it at
+///   all ([`LISTS_ECR_ACTS_ON_NO_VALUE_OF`]);
+/// * one whose elements are ENUMERATED OPTIONS, which is a SET of choices rather than a
+///   list of values each naming something: no element of it addresses a resource, so the
+///   value set each element has to come from is what the list as a whole failed.
 ///
 /// The nesting is [`::service_common::validation_message::element_set_requirement`], the
 /// tree's one spelling of that wrapper, so this cannot word it differently from the
 /// services that hand the whole refusal to that module. Inside it the requirement is the
-/// element's, in the `Member must …` wording ([`pattern_requirement`]) over the expression
-/// ECR publishes for the value class ([`as_stated`]) — ECR's own validation is still what
-/// caught the value, so the expression is ECR's published one rather than the model's
-/// source text.
+/// element's, in the `Member must …` wording ([`requirement`], [`pattern_requirement`])
+/// over the expression ECR publishes for the value class ([`as_stated`]) — ECR's own
+/// validation is still what caught the value, so the expression is ECR's published one
+/// rather than the model's source text.
 ///
-/// `None` for every other violation — one at an element of a list ECR DOES resolve, one on
-/// a collection ITSELF (its `@length`, its `@uniqueItems`), one on a scalar member — each
-/// of which keeps its own clause.
+/// `None` for every other violation — one at an element of a list ECR DOES resolve the
+/// values of, one on a collection ITSELF (its `@length`, its `@uniqueItems`), one on a
+/// scalar member — each of which keeps its own clause.
 fn element_constraint(violation: &Violation) -> Option<(&str, String)> {
     let collection = ::service_common::validation::list_of_element(&violation.path)?;
-    if !LISTS_ECR_ACTS_ON_NO_VALUE_OF.contains(&collection) {
+    let read_as_a_whole = LISTS_ECR_ACTS_ON_NO_VALUE_OF.contains(&collection)
+        || matches!(violation.kind, ViolationKind::EnumValue(_));
+    if !read_as_a_whole {
         return None;
     }
     let requirement = match &violation.kind {
@@ -706,6 +722,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // ([`empty_batch_list`]). Not a re-route either, for the same reason as above.
         if empty_batch_list::refuses(self.definition(), req) {
             return Some(&empty_batch_list::EMPTY_BATCH_LIST);
+        }
+        // The KMS key a repository creation template names is an ARN ECR reads in its own
+        // code, so a value that is not one is refused from that requirement rather than
+        // from the modelled bound it broke ([`template_kms_key`]). Decided here for the
+        // same reason as the refusal above: the seam the walk is worded through cannot tell
+        // this member from the repository's own `kmsKey`. Not a re-route either.
+        if template_kms_key::refuses(self.definition(), req) {
+            return Some(&template_kms_key::TEMPLATE_KMS_KEY);
         }
         None
     }

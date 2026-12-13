@@ -215,23 +215,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .image_tag_mutability
             .unwrap_or_else(|| crate::state::DEFAULT_IMAGE_TAG_MUTABILITY.to_string());
 
+        // The setting and the exclusion filters are one configuration, so each half
+        // requires the other: filters only come with a setting that has an exclusion to
+        // apply, and a `*_WITH_EXCLUSION` setting only comes with filters to apply. One
+        // rule decides it for every operation that writes this configuration, and it is
+        // decided BEFORE anything of the registry is looked at — a request ECR will not
+        // accept is refused for what it carries, not for the state it would have collided
+        // with.
+        let exclusion_filters = input
+            .image_tag_mutability_exclusion_filters
+            .unwrap_or_default();
+        crate::state::check_exclusion_filters(&image_tag_mutability, &exclusion_filters)
+            .map_err(|fault| invalid_parameter(fault.message().to_string()))?;
+
         // `EncryptionConfigurationForRepositoryCreationTemplate$encryptionType` is a
         // required member, so a template has a resolved encryption posture either way:
         // repositories created from a template that named no configuration are encrypted
         // with the service default type, as `CreateRepository` resolves it for a
         // repository, and that resolved value is what the template stores and reports.
+        // The key is resolved with it, so an empty `kmsKey` — which names no key — is
+        // stored as the absence it is (`crate::state::resolved_template_encryption`).
         let encryption = input
             .encryption_configuration
+            .map(crate::state::resolved_template_encryption)
             .unwrap_or_else(crate::state::default_template_encryption);
 
         // Only the KMS encryption types take a key of the caller's: AES256 encrypts with
         // Amazon S3-managed keys, so a `kmsKey` beside it cannot be honoured. The model
         // cannot express the pairing, so it is checked here — as `CreateRepository` does,
         // and stated in the same clause.
-        if encryption
-            .kms_key
-            .as_ref()
-            .is_some_and(|key| !key.is_empty())
+        if encryption.kms_key.is_some()
             && encryption.encryption_type == crate::state::S3_MANAGED_ENCRYPTION_TYPE
         {
             return Err(invalid_parameter(
@@ -294,9 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             encryption_config: encryption,
             resource_tags,
             image_tag_mutability,
-            image_tag_mutability_exclusion_filters: input
-                .image_tag_mutability_exclusion_filters
-                .unwrap_or_default(),
+            image_tag_mutability_exclusion_filters: exclusion_filters,
             repository_policy: input.repository_policy,
             lifecycle_policy: input.lifecycle_policy,
             applied_for: input.applied_for,

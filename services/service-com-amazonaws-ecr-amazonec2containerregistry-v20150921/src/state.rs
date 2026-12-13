@@ -2862,6 +2862,24 @@ pub fn default_template_encryption() -> EncryptionConfigurationForRepositoryCrea
     }
 }
 
+/// The encryption configuration a template STORES for the one a request named.
+///
+/// `KmsKeyForRepositoryCreationTemplate` is the one member of this service whose pattern
+/// admits the empty string (`^$|arn:aws[a-z0-9-]*:kms:…`), and that value names no key at
+/// all: a configuration carrying it is encrypted with the account's default key for the
+/// type exactly as one that carried no `kmsKey` member is. So the key a template holds is
+/// resolved ONCE, here, at the moment it is written down — the record never holds a key
+/// that is not one, and every operation that reports the template therefore reports the
+/// member only where a key was actually named.
+pub fn resolved_template_encryption(
+    configuration: EncryptionConfigurationForRepositoryCreationTemplate,
+) -> EncryptionConfigurationForRepositoryCreationTemplate {
+    EncryptionConfigurationForRepositoryCreationTemplate {
+        kms_key: configuration.kms_key.filter(|key| !key.is_empty()),
+        ..configuration
+    }
+}
+
 impl CreationTemplate {
     /// The `RepositoryCreationTemplate` every operation that reports this template
     /// returns, derived from the stored record alone.
@@ -3534,27 +3552,31 @@ pub fn honours_exclusion_filters(setting: &str) -> bool {
     matches!(setting, "IMMUTABLE_WITH_EXCLUSION" | "MUTABLE_WITH_EXCLUSION")
 }
 
-/// Refuse a tag-mutability configuration that pairs exclusion filters with a setting
-/// that has no exclusion to apply: `MUTABLE` lets every tag be overwritten and
-/// `IMMUTABLE` lets none, so a filter beside either could never be consulted. The model
-/// cannot express the pairing, so both the operations that write this configuration
-/// check it here, through one rule.
+/// Refuse a tag-mutability configuration whose setting and exclusion filters do not
+/// belong together. The setting and the list are ONE configuration, so each half requires
+/// the other:
 ///
-/// The refusal is stated in the clause every refused parameter of this service is stated
-/// in ([`exclusion_filters_not_allowed`]): the rule holds across two members, and the one
-/// the request may not have sent is the parameter at fault.
+/// * filters beside a setting that has no exclusion to apply are refused
+///   ([`exclusion_filters_not_allowed`]) — `MUTABLE` lets every tag be overwritten and
+///   `IMMUTABLE` lets none, so a filter beside either could never be consulted;
+/// * a `*_WITH_EXCLUSION` setting with no filters is refused
+///   ([`exclusion_filters_required`]) — such a setting is defined by the tags it excludes,
+///   and a list that names none leaves the exclusion it promises unspelled.
 ///
-/// The converse is NOT refused: a `*_WITH_EXCLUSION` setting carrying no filter excludes
-/// nothing, which is exactly its plain counterpart's behaviour rather than a
-/// contradiction.
+/// The model cannot express either half of the pairing (the list is optional at the shape
+/// level), so every operation that writes a tag-mutability configuration checks it here,
+/// through one rule, and the refusal is stated in the clause every refused parameter of
+/// this service is stated in — naming the filter list, which is the member the request
+/// either may not have sent or had to send.
 pub fn check_exclusion_filters(
     setting: &str,
     filters: &[ImageTagMutabilityExclusionFilter],
 ) -> Result<(), Fault> {
-    if !filters.is_empty() && !honours_exclusion_filters(setting) {
-        return Err(exclusion_filters_not_allowed(setting));
+    match (filters.is_empty(), honours_exclusion_filters(setting)) {
+        (false, false) => Err(exclusion_filters_not_allowed(setting)),
+        (true, true) => Err(exclusion_filters_required(setting)),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// The identity of a namespace prefix: a repository creation template's `prefix`, and a

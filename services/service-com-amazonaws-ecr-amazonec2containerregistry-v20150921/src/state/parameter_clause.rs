@@ -79,6 +79,23 @@ pub fn exclusion_filters_not_allowed(setting: &str) -> Fault {
     )
 }
 
+/// The refusal of a request that names an `imageTagMutability` setting whose exclusion the
+/// filter list has to spell and sends no filters with it: the list is again the parameter at
+/// fault — it is the one the request had to carry — and the constraint names the setting it
+/// was left out beside.
+///
+/// `setting` is the setting the request named, so the sentence states the caller's own
+/// `*_WITH_EXCLUSION` mode rather than one spelled into the message.
+pub fn exclusion_filters_required(setting: &str) -> Fault {
+    super::invalid_parameter_at(
+        EXCLUSION_FILTERS_PARAMETER,
+        &format!(
+            "ImageTagMutabilityExclusionFilters can't be null when imageTagMutability is \
+             set as {setting}"
+        ),
+    )
+}
+
 /// The member a refusal of an EMPTY image identifier names: the identifier STRUCTURE the
 /// request carries, named by the SHAPE it holds (`ImageIdentifier`, in the lower-camel
 /// spelling a parameter is named in) rather than by the input member that carries it —

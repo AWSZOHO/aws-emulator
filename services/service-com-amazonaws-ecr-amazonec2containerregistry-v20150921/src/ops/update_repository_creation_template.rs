@@ -204,12 +204,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only the KMS encryption types take a key of the caller's: AES256 encrypts with
         // Amazon S3-managed keys, so a `kmsKey` beside it cannot be honoured. The model
         // cannot express the pairing, so it is checked here — as the create does, and
-        // stated in the same clause.
-        if let Some(encryption) = input.encryption_configuration.as_ref() {
-            if encryption
-                .kms_key
-                .as_ref()
-                .is_some_and(|key| !key.is_empty())
+        // stated in the same clause. The configuration an update stores is resolved the
+        // way the create's is, so an empty `kmsKey` — which names no key — is stored as
+        // the absence it is (`crate::state::resolved_template_encryption`).
+        let encryption_configuration = input
+            .encryption_configuration
+            .map(crate::state::resolved_template_encryption);
+        if let Some(encryption) = encryption_configuration.as_ref() {
+            if encryption.kms_key.is_some()
                 && encryption.encryption_type == crate::state::S3_MANAGED_ENCRYPTION_TYPE
             {
                 return Err(invalid_parameter(
@@ -259,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(description) = input.description {
             template.description = Some(description);
         }
-        if let Some(encryption_configuration) = input.encryption_configuration {
+        if let Some(encryption_configuration) = encryption_configuration {
             template.encryption_config = encryption_configuration;
         }
         if let Some(resource_tags) = input.resource_tags {
