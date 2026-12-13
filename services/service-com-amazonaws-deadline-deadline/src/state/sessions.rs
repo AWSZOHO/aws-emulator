@@ -579,6 +579,28 @@ impl Session {
         }
     }
 
+    /// This session as a listing of ONE JOB's sessions reports it.
+    ///
+    /// The companion of [`Self::worker_summary`] for the other listing of sessions this
+    /// service serves: every member is the stored session's, built where the session is
+    /// stored so a listing and a read of the session itself cannot drift apart — the
+    /// session's own id, the fleet and worker running it, when it started, where its
+    /// lifecycle stands, and, only once they hold, when it ended, the lifecycle it was asked
+    /// to reach and the update it last recorded.
+    pub fn summary(&self) -> crate::ops::types::SessionSummary {
+        crate::ops::types::SessionSummary {
+            session_id: self.session_id.clone(),
+            fleet_id: self.fleet_id.clone(),
+            worker_id: self.worker_id.clone(),
+            started_at: crate::state::timestamp(self.started_at),
+            lifecycle_status: self.lifecycle_status.clone(),
+            ended_at: self.ended_at.map(crate::state::timestamp),
+            target_lifecycle_status: self.target_lifecycle_status.clone(),
+            updated_at: self.updated_at.map(crate::state::timestamp),
+            updated_by: self.updated_by.clone(),
+        }
+    }
+
     /// The ids of the actions this session is still waiting on, which is what a
     /// cancellation names.
     pub fn unfinished_action_ids(&self) -> Vec<String> {
@@ -636,6 +658,26 @@ impl crate::state::ComAmazonawsDeadlineDeadlineState {
             })
     }
 
+    /// Every session stored under the job `job_id` names in `farm_id`/`queue_id`: oldest
+    /// first with the session's own id breaking a tie, so paging over them is stable.
+    ///
+    /// A session hangs off the job it runs (see [`Session`]), exactly as the model's path
+    /// nests it, so the sessions of one job are the ones that job holds and no other's.
+    /// `None` when this emulator holds no such job under that path.
+    pub fn job_sessions(
+        &self,
+        farm_id: &str,
+        queue_id: &str,
+        job_id: &str,
+    ) -> Option<Vec<&Session>> {
+        let mut sessions: Vec<&Session> =
+            self.job(farm_id, queue_id, job_id)?.sessions.values().collect();
+        sessions.sort_by(|left, right| {
+            (left.started_at, &left.session_id).cmp(&(right.started_at, &right.session_id))
+        });
+        Some(sessions)
+    }
+
     /// Every session action of the job `job_id` names UNDER `farm_id`/`queue_id`, with the
     /// session that holds each one: oldest session first with the session's own id breaking a
     /// tie, and within a session the order it hands its worker the actions.
@@ -649,18 +691,8 @@ impl crate::state::ComAmazonawsDeadlineDeadlineState {
         queue_id: &str,
         job_id: &str,
     ) -> Option<Vec<(&Session, &SessionAction)>> {
-        let mut sessions: Vec<&Session> = self
-            .queue(farm_id, queue_id)?
-            .jobs
-            .get(job_id)?
-            .sessions
-            .values()
-            .collect();
-        sessions.sort_by(|left, right| {
-            (left.started_at, &left.session_id).cmp(&(right.started_at, &right.session_id))
-        });
         Some(
-            sessions
+            self.job_sessions(farm_id, queue_id, job_id)?
                 .into_iter()
                 .flat_map(|session| {
                     session
