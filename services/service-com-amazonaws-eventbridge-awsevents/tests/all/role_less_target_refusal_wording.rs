@@ -23,6 +23,10 @@
 //! resource-based policy, which is accepted carrying no role, and the same
 //! role-less target accepted once it names one.
 //!
+//! The cross-account class is asserted over a second table as well, crossing the
+//! RULE the target was submitted for with the FORM of the foreign ARN, so the one
+//! sentence it owes is pinned against the rule name AWS's wording omits.
+//!
 //! WHICH targets require a role at all is `tests/all/submitted_value_refusals.rs`'s
 //! table; this one is about the sentence each is refused with. The harness (the
 //! router over one engine and the `awsJson1_1` call) is that suite's.
@@ -176,6 +180,86 @@ async fn a_role_less_target_is_refused_in_the_wording_of_its_own_class() {
             row.case,
             row.arn
         );
+    }
+}
+
+/// The whole sentence a target of another account carrying no role is refused
+/// with, whatever rule it was submitted for: the member the request has to carry
+/// and the target it is missing on, with the rule named nowhere.
+///
+/// The rows differ along the RULE the target is submitted for — the shortest name
+/// `RuleName` admits, a name carrying every punctuation character of its pattern,
+/// and the longest name it admits (`RuleName`, `@length` 1..64, `@pattern`
+/// `^[\.\-_A-Za-z0-9]+$`, read off the `PutTargets` input) — and along the FORM of
+/// the foreign ARN: the service it names, a qualifier on the resource, another
+/// Region and another partition. None of them reaches the sentence, so a client
+/// matching this refusal class reads one string.
+#[tokio::test]
+async fn the_cross_account_refusal_never_names_the_rule_it_was_submitted_for() {
+    let router = emulator();
+    // `RuleName` is `@length` 1..64 with `@pattern` ^[\.\-_A-Za-z0-9]+$: the
+    // shortest name, one carrying each punctuation character the pattern admits,
+    // and the longest.
+    let rules = [
+        ("the shortest rule name", "r".to_string()),
+        ("a punctuated rule name", "orders.settle_v2-1".to_string()),
+        ("the longest rule name", "x".repeat(64)),
+    ];
+    // Foreign targets differing along the service, the resource form, the Region
+    // and the partition — the data stream, the one class worded about the rule, is
+    // the table above's row.
+    let targets = [
+        (
+            "a function of another account",
+            format!("arn:aws:lambda:{REGION}:{FOREIGN_ACCOUNT}:function:settle"),
+        ),
+        (
+            "an aliased function of another account",
+            format!("arn:aws:lambda:{REGION}:{FOREIGN_ACCOUNT}:function:settle:live"),
+        ),
+        (
+            "a topic of another account",
+            format!("arn:aws:sns:{REGION}:{FOREIGN_ACCOUNT}:settlements"),
+        ),
+        (
+            "a state machine of another account",
+            format!("arn:aws:states:{REGION}:{FOREIGN_ACCOUNT}:stateMachine:settle"),
+        ),
+        (
+            "a function of another account in another Region",
+            format!("arn:aws:lambda:us-east-1:{FOREIGN_ACCOUNT}:function:settle"),
+        ),
+        (
+            "a function of another account in another partition",
+            format!("arn:aws-us-gov:lambda:us-gov-west-1:{FOREIGN_ACCOUNT}:function:settle"),
+        ),
+    ];
+    for (rule_case, rule) in &rules {
+        given_rule(&router, rule, PATTERN).await;
+        for (target_case, arn) in &targets {
+            let (status, body) = call(
+                &router,
+                "PutTargets",
+                &json!({ "Rule": rule, "Targets": [{ "Id": "t1", "Arn": arn }] }),
+            )
+            .await;
+            let case = format!("{rule_case} with {target_case}");
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the role-less target to be refused, got {status} {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {code:?} in {body}"
+            );
+            let expected = member_refusal(arn).expect("the refusal this class owes");
+            let actual = message(&body);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 }
 
