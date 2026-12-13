@@ -192,12 +192,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         Ok(ListTagsForResourceOutput {
-            // `TagList` is `@length(min: 1, max: 50)`, so an empty list is not a value this
-            // member can carry: a resource carrying no tags — one created without the member,
-            // or one whose last key an untag removed — is reported by LEAVING the member out,
-            // the one representation of "no tags" the model admits. The same reading of the
-            // same constraint the creates make of the member on the way in.
-            tags: (!tags.is_empty()).then_some(tags),
+            // `TagList`'s `@length(min: 1, max: 50)` constrains a tag set a caller SUBMITS —
+            // the input member of the tag write and of the creates — and says nothing about
+            // how a report of "no tags" is serialized. A resolved resource always reports its
+            // tag set, so the member is PRESENT whenever this listing is served, holding
+            // exactly the pairs the shared directory keeps for the ARN and a zero-length list
+            // when it keeps none: that keeps "this resource carries no tags" readable and
+            // iterable, and distinct from "the service reported no tag set".
+            tags: Some(tags),
         })
     }
 }
@@ -208,12 +210,12 @@ mod tests {
     //! production front door dispatches through, so what is pinned is the wire body a
     //! client reads and never the shape of a Rust struct.
     //!
-    //! The RULE: a response member whose modelled target is a list bound at
-    //! `@length(min: 1)` has no empty value, so a reporting operation that computes an
-    //! EMPTY collection for it leaves the member OUT of the body rather than writing a
-    //! zero-length list; it is present, and holds exactly what state holds, whenever that
-    //! collection is non-empty. Here that member is `ListTagsForResourceResponse$Tags`,
-    //! which targets `TagList`
+    //! The RULE: a reporting operation serializes the collection member it computes as
+    //! PRESENT whenever it is served — holding exactly what state holds, and a zero-length
+    //! list when state holds nothing — because a `@length(min: 1)` bound on the member's
+    //! modelled target constrains a collection a caller SUBMITS, not the representation of
+    //! an empty report. Here that member is `ListTagsForResourceResponse$Tags`, which
+    //! targets `TagList`
     //! (`smithy_query(query="shape",shape="ListTagsForResourceResponse,TagList")`).
     //!
     //! The table spans what the rule generalises over: how a resource came to carry no tags
@@ -387,11 +389,10 @@ mod tests {
         left: &'static [(&'static str, &'static str)],
     }
 
-    /// RULE: the `Tags` member is absent exactly when the resource carries no tags — the
-    /// modelled `@length(min: 1)` on `TagList` admits no empty list — and otherwise carries
-    /// exactly the pairs state holds.
+    /// RULE: the `Tags` member is present on every served listing, holding exactly the pairs
+    /// state holds for the ARN and a zero-length list for a resource carrying no tags.
     #[tokio::test]
-    async fn an_empty_tag_set_is_reported_by_leaving_the_bounded_member_out() {
+    async fn an_empty_tag_set_is_reported_as_a_present_zero_length_member() {
         let router = emulator();
         // The scope the users and bots of every row below are minted under; it carries no
         // tags of its own, so no row reads another's state.
@@ -533,38 +534,39 @@ mod tests {
                 "case {case:?}: expected the listing to be served, got {status} with {body:?}"
             );
 
-            if row.left.is_empty() {
-                assert_eq!(
-                    body.get("Tags"),
-                    None,
-                    "case {case:?}: expected no Tags member for a resource carrying no tags, \
-                     got {body:?}"
-                );
-            } else {
-                let reported: BTreeMap<String, String> = body["Tags"]
-                    .as_array()
-                    .unwrap_or_else(|| {
-                        panic!("case {case:?}: expected a Tags list, got {body:?}")
-                    })
-                    .iter()
-                    .map(|tag| {
-                        (
-                            tag["Key"].as_str().unwrap_or_default().to_string(),
-                            tag["Value"].as_str().unwrap_or_default().to_string(),
-                        )
-                    })
-                    .collect();
-                let expected: BTreeMap<String, String> = row
-                    .left
-                    .iter()
-                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-                    .collect();
-                assert_eq!(
-                    reported, expected,
-                    "case {case:?}: expected the listing to report the tags state holds, got \
-                     {body:?}"
-                );
-            }
+            let listed = body.get("Tags").unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a Tags member on every served listing, got {body:?}"
+                )
+            });
+            let entries = listed.as_array().unwrap_or_else(|| {
+                panic!("case {case:?}: expected the Tags member to be a list, got {body:?}")
+            });
+            assert_eq!(
+                entries.len(),
+                row.left.len(),
+                "case {case:?}: expected the listing to report {} tags, got {body:?}",
+                row.left.len()
+            );
+            let reported: BTreeMap<String, String> = entries
+                .iter()
+                .map(|tag| {
+                    (
+                        tag["Key"].as_str().unwrap_or_default().to_string(),
+                        tag["Value"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
+            let expected: BTreeMap<String, String> = row
+                .left
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the listing to report the tags state holds, got \
+                 {body:?}"
+            );
         }
     }
 }

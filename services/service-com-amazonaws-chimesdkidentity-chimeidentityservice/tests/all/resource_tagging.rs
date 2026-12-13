@@ -5,9 +5,11 @@
 //! The RULE pinned here: a resource's tags are state. `TagResource` MERGES the pairs it
 //! carries into what the resource already has (a repeated key is re-valued, an untouched
 //! one kept), `UntagResource` removes exactly the keys it names and nothing else, and
-//! `ListTagsForResource` reports back the tags those two and the create left — and no
-//! `Tags` member at all for a resource carrying none, the modelled list being bound at
-//! `@length(min: 1)`. A tagging call keyed by a resource of this service
+//! `ListTagsForResource` reports back the tags those two and the create left — as a
+//! PRESENT `Tags` member on every served listing, holding a zero-length list for a
+//! resource carrying none, the modelled `@length(min: 1)` bound constraining a tag set a
+//! caller submits and not how an empty report is serialized. A tagging call keyed by a
+//! resource of this service
 //! that does not exist is refused with the modelled client error carrying the `NotFound`
 //! code, and one that would take a resource past the modelled maximum number of tags with
 //! the modelled resource-limit error. The tags a CREATE carries are the same state and the
@@ -88,20 +90,22 @@ async fn list(emulator: &Emulator, arn: &str) -> (u16, BTreeMap<String, String>)
     let (status, body) = emulator
         .call("GET", &format!("/tags?arn={}", uri_encode(arn)), None)
         .await;
-    let tags = body["Tags"]
-        .as_array()
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|tag| {
-                    Some((
-                        tag["Key"].as_str()?.to_string(),
-                        tag["Value"].as_str()?.to_string(),
-                    ))
-                })
-                .collect()
+    if status != 200 {
+        return (status, BTreeMap::new());
+    }
+    // A served listing always carries the member, empty when the resource holds no tags.
+    let entries = body["Tags"].as_array().unwrap_or_else(|| {
+        panic!("a served listing of {arn} reported no Tags list: {body:?}")
+    });
+    let tags = entries
+        .iter()
+        .filter_map(|tag| {
+            Some((
+                tag["Key"].as_str()?.to_string(),
+                tag["Value"].as_str()?.to_string(),
+            ))
         })
-        .unwrap_or_default();
+        .collect();
     (status, tags)
 }
 
@@ -242,6 +246,184 @@ async fn tags_round_trip_through_the_shared_tagging_routes() {
                 (status, &again),
                 (200, &tags),
                 "case {case:?} ({arn}): a second listing differed from the first"
+            );
+        }
+    }
+}
+
+/// One row of the member-presence table: how the resource came by the tag set it ends up
+/// with, and that set.
+struct MemberCase {
+    case: &'static str,
+    created_with: Vec<(String, String)>,
+    then_tagged: Vec<(String, String)>,
+    untagged: Vec<String>,
+    left: Vec<(String, String)>,
+}
+
+/// RULE: a served `ListTagsForResource` always carries its `Tags` member, holding exactly
+/// the pairs state keeps for the ARN — a zero-length list when it keeps none — so "no tags"
+/// is a value a client can read and iterate rather than an unanswered field. `TagList`'s
+/// `@length(min: 1, max: 50)` bounds a tag set a caller SUBMITS
+/// (`smithy_query(query="operation",operation="ListTagsForResource,TagResource")`).
+///
+/// The rows span how a resource comes to carry no tags (created without the member, tagged
+/// and fully untagged, untagged by a key it never carried), how many tags it is left with
+/// (none, one, several), and which kind of resource the ARN addresses.
+#[tokio::test]
+async fn a_served_tag_listing_always_carries_the_tags_member() {
+    let emulator = Emulator::new();
+
+    let rows: Vec<MemberCase> = vec![
+        MemberCase {
+            case: "created without the Tags member",
+            created_with: Vec::new(),
+            then_tagged: Vec::new(),
+            untagged: Vec::new(),
+            left: Vec::new(),
+        },
+        MemberCase {
+            case: "tagged and then fully untagged",
+            created_with: Vec::new(),
+            then_tagged: owned(&[("env", "dev")]),
+            untagged: keys(&["env"]),
+            left: Vec::new(),
+        },
+        MemberCase {
+            case: "every create-time tag untagged",
+            created_with: owned(&[("env", "dev"), ("team", "core")]),
+            then_tagged: Vec::new(),
+            untagged: keys(&["env", "team"]),
+            left: Vec::new(),
+        },
+        MemberCase {
+            case: "untagged by a key it never carried",
+            created_with: Vec::new(),
+            then_tagged: Vec::new(),
+            untagged: keys(&["absent"]),
+            left: Vec::new(),
+        },
+        MemberCase {
+            case: "left carrying one tag",
+            created_with: owned(&[("env", "dev"), ("team", "core")]),
+            then_tagged: Vec::new(),
+            untagged: keys(&["env"]),
+            left: owned(&[("team", "core")]),
+        },
+        MemberCase {
+            case: "left carrying several tags",
+            created_with: owned(&[("env", "dev")]),
+            then_tagged: owned(&[("team", "core"), ("tier", "gold")]),
+            untagged: Vec::new(),
+            left: owned(&[("env", "dev"), ("team", "core"), ("tier", "gold")]),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let MemberCase {
+            case,
+            created_with,
+            then_tagged,
+            untagged,
+            left,
+        } = row;
+        let create_tags: Vec<Value> = created_with
+            .iter()
+            .map(|(key, value)| json!({ "Key": key, "Value": value }))
+            .collect();
+        let mut instance_body = json!({
+            "Name": "member-presence",
+            "ClientRequestToken": format!("tok-member-{index}"),
+        });
+        let mut user_body = json!({
+            "AppInstanceUserId": format!("member-{index}"),
+            "Name": "member-presence",
+            "ClientRequestToken": format!("tok-member-{index}-u"),
+        });
+        if !create_tags.is_empty() {
+            instance_body["Tags"] = Value::Array(create_tags.clone());
+            user_body["Tags"] = Value::Array(create_tags);
+        }
+        let (status, body) = emulator
+            .call("POST", "/app-instances", Some(instance_body))
+            .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the app instance create to answer 201, got {status} \
+             {body:?}"
+        );
+        let instance = body["AppInstanceArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create reported no ARN: {body:?}"))
+            .to_string();
+        user_body["AppInstanceArn"] = json!(instance);
+        let (status, body) = emulator
+            .call("POST", "/app-instance-users", Some(user_body))
+            .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the user create to answer 201, got {status} {body:?}"
+        );
+        let user = body["AppInstanceUserArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create reported no ARN: {body:?}"))
+            .to_string();
+
+        for arn in [instance.as_str(), user.as_str()] {
+            if !then_tagged.is_empty() {
+                let (status, body) = tag(&emulator, arn, &then_tagged).await;
+                assert_eq!(
+                    status, 204,
+                    "case {case:?} ({arn}): expected the tag write to be served, got {status} \
+                     {body:?}"
+                );
+            }
+            if !untagged.is_empty() {
+                let (status, body) = untag(&emulator, arn, &untagged).await;
+                assert_eq!(
+                    status, 204,
+                    "case {case:?} ({arn}): expected the untag to be served, got {status} \
+                     {body:?}"
+                );
+            }
+
+            let (status, body) = emulator
+                .call("GET", &format!("/tags?arn={}", uri_encode(arn)), None)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} ({arn}): expected the listing to be served, got {status} \
+                 {body:?}"
+            );
+            let reported = body.get("Tags").unwrap_or_else(|| {
+                panic!(
+                    "case {case:?} ({arn}): expected a Tags member on the served listing, got \
+                     {body:?}"
+                )
+            });
+            let entries = reported.as_array().unwrap_or_else(|| {
+                panic!("case {case:?} ({arn}): expected Tags to be a list, got {body:?}")
+            });
+            assert_eq!(
+                entries.len(),
+                left.len(),
+                "case {case:?} ({arn}): expected the member to hold {} pairs, got {body:?}",
+                left.len()
+            );
+            let pairs: BTreeMap<String, String> = entries
+                .iter()
+                .filter_map(|entry| {
+                    Some((
+                        entry["Key"].as_str()?.to_string(),
+                        entry["Value"].as_str()?.to_string(),
+                    ))
+                })
+                .collect();
+            assert_eq!(
+                pairs,
+                as_map(&left),
+                "case {case:?} ({arn}): expected the member to hold the tags state keeps, got \
+                 {body:?}"
             );
         }
     }
