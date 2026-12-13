@@ -461,7 +461,7 @@ async fn a_refused_update_names_its_ground_and_changes_nothing() {
                 body
             },
             400,
-            "Lambda Authorizer Config is missing".to_string(),
+            "Lambda Authorizer Config missing".to_string(),
         ),
         (
             "a first additional provider without its configuration".to_string(),

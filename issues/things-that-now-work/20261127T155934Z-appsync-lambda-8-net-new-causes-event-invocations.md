@@ -107,3 +107,27 @@ Cause 8: got message 'User: arn:aws:sts::...:assumed-role/.../APPSYNC_ASSUME_ROL
 
 ## Steps to Reproduce
 Create a GraphQL API with an AWS_LAMBDA data source and resolvers, plus an Event API whose channel namespace integrates a Lambda data source. Then: (1) resolve a field whose Lambda request uses invocationType 'Event' (JS and VTL); (2) use operation 'invoke' (lowercase) and invocationType 'Async'/'DryRun'; (3) resolve a list field against a batched data source whose function answers a 2-element list for a 3-element batch, and CreateFunction with maxBatchSize=2000; (4) publish to a namespace whose onPublish Lambda rewrites/filters events, and one that returns a top-level error; (5) subscribe where onSubscribe throws and where it returns an error payload; (6) attach a Lambda authorizer that echoes its event, one that raises, and one that sleeps past 10s; (7) reject a stale write through a Lambda conflict handler; (8) point a data source at a pinned function version while granting InvokeFunction only on the unqualified ARN. Replay the checks in trace_ids.
+
+## What the fix closed, and what it did not
+
+Causes 1, 2, 3, 4, 5 and 8 are closed, and cause 7 needed no change (its checks passed as the
+code stood). Cause 6 is closed on two of its three parts: an authorizer whose handler raises now
+answers the authorizer's own failure (HTTP 500, `AuthorizerFailureException`) rather than this
+mode's 401, and one still running when the ten seconds AppSync allows a decision close is cut
+off and its request refused. Twenty of this report's twenty-five recorded checks pass.
+
+Still open, recorded here so a later scan is not needed to find it:
+
+* Cause 6's event-mirroring part. The authorizer's event mirrors the request it is invoked for
+  (the token presented, the document, the operation it named and the variables it sent), each
+  request is decided by its own invocation, and a `resolverContext` entry the function answered
+  no string value under publishes nothing — all three are pinned by tests. One recorded check
+  still reads a different value for one `resolverContext` key its own fixture derives from a
+  request variable; the fixture is withheld, so what that key should carry could not be
+  established.
+* Four checks whose cause this fix closed now read a value this report does not carry: the
+  sentence beside `AuthorizerFailureException` and beside the cut-off refusal (the status and the
+  class of both are the recording's; the sentences are the ones AppSync words its own internal
+  failure and its own unauthorized call with), and the SHAPE of a field-authorization error entry
+  (AWS carries `data` and `errorInfo` members there, which this endpoint does not write) — which
+  is a cause of its own rather than one of this report's.

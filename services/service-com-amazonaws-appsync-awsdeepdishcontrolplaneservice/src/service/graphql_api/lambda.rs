@@ -69,6 +69,12 @@ const ASSUMED_SESSION_NAME: &str = "APPSYNC_ASSUME_ROLE";
 /// the function returned, never how fast the host ran it.
 pub const INVOCATION_DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long an API's Lambda AUTHORIZER is given to answer, which is a span AWS states rather
+/// than a guard of this emulator's: AppSync cuts an authorization decision off after ten
+/// seconds and refuses the request it was taken for, so a function still running then decides
+/// nothing.
+pub const AUTHORIZER_DEADLINE: Duration = Duration::from_secs(10);
+
 /// The members Lambda's own error document carries for a handler that RAISED: "the error type"
 /// the runtime reports — which for an unhandled exception is the exception's class name — and
 /// the exception's own text.
@@ -213,11 +219,23 @@ const NO_LAMBDA: &str = "No AWS Lambda is mounted in this emulator, so the data 
 /// The invocation is SYNCHRONOUS — "RequestResponse (default) – Invoke the function
 /// synchronously. Keep the connection open until the function returns a response or times out"
 /// — because the field's value IS the function's answer, so there is nothing to resolve until
-/// the run ends.
+/// the run ends. It is given [`INVOCATION_DEADLINE`]; a caller whose own hop is bounded by a
+/// span AWS states for it invokes within that span instead ([`invoke_within`]).
 pub async fn invoke(
     callback: &EmbeddedEmulator,
     target: &FunctionTarget,
     event: &Json,
+) -> Result<Ran, Unreached> {
+    invoke_within(callback, target, event, INVOCATION_DEADLINE).await
+}
+
+/// [`invoke`] under `deadline`: the span this hop waits for the function's answer before the
+/// run is one that did not answer in time ([`Unreached::TimedOut`]).
+pub async fn invoke_within(
+    callback: &EmbeddedEmulator,
+    target: &FunctionTarget,
+    event: &Json,
+    deadline: Duration,
 ) -> Result<Ran, Unreached> {
     let payload = ::serde_json::to_vec(event).unwrap_or_default();
     let call = client(callback, &target.region)
@@ -225,9 +243,9 @@ pub async fn invoke(
         .function_name(&target.arn)
         .payload(::aws_smithy_types::Blob::new(payload))
         .send();
-    let answered = match ::tokio::time::timeout(INVOCATION_DEADLINE, call).await {
+    let answered = match ::tokio::time::timeout(deadline, call).await {
         Ok(answered) => answered,
-        Err(_elapsed) => return Err(Unreached::TimedOut(INVOCATION_DEADLINE)),
+        Err(_elapsed) => return Err(Unreached::TimedOut(deadline)),
     };
     let output = match answered {
         Ok(output) => output,
@@ -434,34 +452,61 @@ pub fn role_refusal(
     // of it names.
     let principal = session_principal(role_arn);
     if said == Decision::Denied {
-        return Some(iam::not_authorized_by_identity_policy(
+        return Some(invocation_refusal(&iam::not_authorized_by_identity_policy(
             &principal,
             INVOKE_FUNCTION_ACTION,
             function_arn,
             iam::IDENTITY_POLICY_EXPLICIT_DENY,
-        ));
+        )));
     }
     if said != Decision::Allowed {
-        return Some(iam::not_authorized_by_identity_policy(
+        return Some(invocation_refusal(&iam::not_authorized_by_identity_policy(
             &principal,
             INVOKE_FUNCTION_ACTION,
             function_arn,
             &iam::no_identity_policy_allows(INVOKE_FUNCTION_ACTION),
-        ));
+        )));
     }
     // "A permissions boundary sets the maximum permissions that an identity-based policy can
     // grant": a grant the boundary does not also allow is not a permission.
     let boundary = store.permissions_boundary_document(role_arn)?;
     (iam::identity_decision(::std::slice::from_ref(&boundary), &request) != Decision::Allowed)
         .then(|| {
-            iam::not_authorized_by_identity_policy(
+            invocation_refusal(&iam::not_authorized_by_identity_policy(
                 &principal,
                 INVOKE_FUNCTION_ACTION,
                 function_arn,
                 &iam::no_permissions_boundary_allows(INVOKE_FUNCTION_ACTION),
-            )
+            ))
         })
 }
+
+/// The sentence an invocation LAMBDA ITSELF would have refused is reported with, around the
+/// authorization `reason` it was refused for.
+///
+/// The permissions decision is taken HERE rather than by the Lambda the invocation would have
+/// been made to, but what the field reports is still an exception the SDK layer that makes the
+/// call raised: the call is refused by Lambda's own front door with the status an authorization
+/// refusal carries ([`AUTHORIZATION_REFUSAL_STATUS`]) and names no error that service's model
+/// declares, so it is rendered as that service's BASE exception around the refusal's own
+/// sentence, with the envelope naming the relayed call ([`refused_sentence`]) — the one
+/// rendering of such a refusal this hop has, so a client parses the class, the service and the
+/// status back out of it exactly as it does out of the one AWS states.
+fn invocation_refusal(reason: &str) -> String {
+    format!(
+        "{EXCEPTION_PACKAGE}{BASE_EXCEPTION}: {reason}{}",
+        ::service_common::relayed_refusal::relay_envelope(
+            ::service_common::relayed_refusal::RelayedCall::once(
+                RELAYED_SERVICE,
+                AUTHORIZATION_REFUSAL_STATUS
+            )
+        )
+    )
+}
+
+/// The HTTP status an invocation AWS does not admit is answered with: an authorization refusal
+/// is forbidden rather than unauthenticated, the caller having signed the call.
+const AUTHORIZATION_REFUSAL_STATUS: u16 = 403;
 
 /// The principal a SESSION of `role_arn` is: the partition and the account are the role's own,
 /// read off its ARN through the one ARN parse this workspace has, so a role of another account

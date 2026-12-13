@@ -36,11 +36,9 @@ use crate::graphql_api_lifecycle::{
 /// `AdditionalAuthenticationProvider` (`openIDConnectConfig`, `userPoolConfig`,
 /// `lambdaAuthorizerConfig`) for the types and the names; the recorded refusals for
 /// the API-level sentences, which the service words per configuration rather than
-/// from one template ("OpenID Connect Config missing", "User Pool Config is
-/// empty"). No recording covers the Lambda authorizer configuration, so its row
-/// pins the wording this emulator answers with; the requirement there is the 400 and
-/// `BadRequestException`. The remaining `AuthenticationType` values (`API_KEY`,
-/// `AWS_IAM`) are configured by nothing and so appear in no row here.
+/// from one template ("OpenID Connect Config missing", "Lambda Authorizer Config
+/// missing", "User Pool Config is empty"). The remaining `AuthenticationType` values
+/// (`API_KEY`, `AWS_IAM`) are configured by nothing and so appear in no row here.
 const CONFIGURED_TYPES: &[(&str, &str, &str)] = &[
     (
         "OPENID_CONNECT",
@@ -55,7 +53,7 @@ const CONFIGURED_TYPES: &[(&str, &str, &str)] = &[
     (
         "AWS_LAMBDA",
         "Lambda Authorizer Config",
-        "Lambda Authorizer Config is missing",
+        "Lambda Authorizer Config missing",
     ),
 ];
 

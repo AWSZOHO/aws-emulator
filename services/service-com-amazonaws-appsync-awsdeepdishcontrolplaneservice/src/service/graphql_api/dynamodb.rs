@@ -1908,8 +1908,12 @@ fn requires_an_expression(member: &str) -> String {
 
 /// How an `operation` naming a call this data source does not serve is refused, and how an
 /// entry of a transaction naming an action no transaction performs is.
+///
+/// The wording belongs to no one data-source type — every type refuses a request object naming
+/// an operation it does not perform alike — so it is this service's one
+/// ([`super::data_source_role::unsupported_operation`]).
 fn unsupported_operation(named: &str) -> String {
-    format!("Unsupported operation '{named}'.")
+    super::data_source_role::unsupported_operation(named)
 }
 
 /// How a request object carrying a field the operation it names does NOT take is refused — a

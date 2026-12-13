@@ -200,7 +200,14 @@ where
     })
     .await;
     let (parts, bytes) = guarded.into_parts();
-    if parts.status == ::http::StatusCode::INTERNAL_SERVER_ERROR {
+    // A `500` the containment produced is a PANIC, which is worded in this endpoint's own
+    // envelope; one the endpoint itself answered is already worded that way and is answered as
+    // it stands — the authorizer failure among them ([`AUTHORIZER_FAILURE_STATUS`]). What tells
+    // them apart is the field this endpoint writes the class of its OWN refusals in
+    // ([`error_response`]), which the core's protocol-shaped answer carries nothing in.
+    if parts.status == ::http::StatusCode::INTERNAL_SERVER_ERROR
+        && !parts.headers.contains_key(ERROR_TYPE_FIELD)
+    {
         return error_response(
             500,
             event_api::publish::INTERNAL_FAILURE_ERROR_TYPE,
@@ -602,6 +609,45 @@ async fn served_request(
             ::tracing::info!(
                 api_id = %context.api_id,
                 "this API's Lambda authorizer did not authorize this call"
+            );
+            return refusal_logged(
+                context,
+                request_id,
+                started,
+                clock,
+                UNAUTHORIZED_STATUS,
+                event_api::UNAUTHORIZED_ERROR_TYPE,
+                event_api::UNAUTHORIZED_MESSAGE,
+            )
+            .await;
+        }
+        // The authorizer itself failed, so this call was never DECIDED: nothing of it ran, and
+        // the answer is the server's own failure rather than the refusal a decided call earns
+        // — a caller cannot tell a call it may not make from a broken authorizer otherwise.
+        authorizer::Decided::Failed => {
+            ::tracing::info!(
+                api_id = %context.api_id,
+                "this API's Lambda authorizer failed, so this call was not decided"
+            );
+            return refusal_logged(
+                context,
+                request_id,
+                started,
+                clock,
+                AUTHORIZER_FAILURE_STATUS,
+                AUTHORIZER_FAILURE_ERROR_TYPE,
+                AUTHORIZER_FAILURE_MESSAGE,
+            )
+            .await;
+        }
+        // The authorizer was cut off, so the call reaches no field of the API: it is refused as
+        // an unauthorized call, under the one sentence this mode words such a refusal with —
+        // the decision was never taken, and the caller is told no more than that it was not
+        // authorized.
+        authorizer::Decided::TimedOut => {
+            ::tracing::info!(
+                api_id = %context.api_id,
+                "this API's Lambda authorizer was still running when its span closed"
             );
             return refusal_logged(
                 context,
@@ -1373,6 +1419,19 @@ pub const PERMISSION_DENIED: &str = "Permission denied";
 /// request reached no field of the API, so it is refused rather than served — the status every
 /// unauthorized call on a GraphQL API's data plane is answered with.
 const UNAUTHORIZED_STATUS: u16 = 401;
+
+/// The status a call this API's Lambda authorizer FAILED to decide is answered with: the
+/// authorizer's own handler raised, so the request was never judged — a fault of this side of
+/// the exchange rather than of the caller, which is what tells it apart from the call that was
+/// judged and refused ([`UNAUTHORIZED_STATUS`]).
+const AUTHORIZER_FAILURE_STATUS: u16 = 500;
+
+/// The class and the sentence such an answer carries: the failure is the AUTHORIZER's, which is
+/// what the class names, and the sentence is the one AppSync words every failure of its own side
+/// of an exchange with — the one this endpoint already answers a contained fault with, rather
+/// than a second sentence of this emulator's own invention.
+const AUTHORIZER_FAILURE_ERROR_TYPE: &str = "AuthorizerFailureException";
+const AUTHORIZER_FAILURE_MESSAGE: &str = event_api::publish::INTERNAL_FAILURE_MESSAGE;
 
 /// How a request on an API that serves NO schema is refused: the class AppSync names such a
 /// failure by — the same `GraphQLSchemaException` the control-plane read of an unservable

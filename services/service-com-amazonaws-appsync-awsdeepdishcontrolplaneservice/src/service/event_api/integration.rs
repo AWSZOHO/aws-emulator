@@ -192,6 +192,54 @@ pub async fn on_publish(
     code_handlers: Option<&str>,
     handler_context: &Json,
 ) -> HandlerRun {
+    ran(
+        context,
+        super::handlers::ON_PUBLISH,
+        configured,
+        code_handlers,
+        handler_context,
+        answered_events,
+    )
+    .await
+}
+
+/// Run the `onSubscribe` handler CONFIGURATION `configured` over the subscribe
+/// `handler_context` describes, and answer whether the subscription is made.
+///
+/// The one place a subscribe reaches a data source, read the way a publish's integration is:
+/// what the call ANSWERED decides the operation. An answer carrying an error of its own
+/// REFUSES the subscribe ([`subscribe_answer`]) — the handler is where an application denies a
+/// client the channel it asked for — and so does a call that was refused, which a subscribe
+/// has no second answer to fall back on.
+pub async fn on_subscribe(
+    context: &PlaneContext,
+    configured: &Configured,
+    code_handlers: Option<&str>,
+    handler_context: &Json,
+) -> HandlerRun {
+    ran(
+        context,
+        super::handlers::ON_SUBSCRIBE,
+        configured,
+        code_handlers,
+        handler_context,
+        subscribe_answer,
+    )
+    .await
+}
+
+/// Run the integration of ONE handler: `handler` is the handler of the operation being served,
+/// the configuration's `behavior` says who forms the call, and `read` says what the call's own
+/// answer makes of that operation ([`answered_events`] for a publish, [`subscribe_answer`] for
+/// a subscribe).
+async fn ran(
+    context: &PlaneContext,
+    handler: &str,
+    configured: &Configured,
+    code_handlers: Option<&str>,
+    handler_context: &Json,
+    read: fn(Json) -> HandlerRun,
+) -> HandlerRun {
     // A data source the API no longer holds is not a call that can be made: the namespace
     // names an integration whose resource is gone, and the events it was given are reported
     // as the ones it could not accept rather than published as though it had run.
@@ -199,26 +247,27 @@ pub async fn on_publish(
         return HandlerRun::Failed(no_data_source_message(&configured.data_source_name));
     };
     if configured.behavior == DIRECT_BEHAVIOR {
-        // AppSync forms the call itself: the publish's own document IS what the data source
-        // is called with, and what it answers is the events to publish. There is no handler
-        // code in this behavior, so there is no response half for a refusal to reach.
+        // AppSync forms the call itself: the operation's own document IS what the data source
+        // is called with, and what it answers is what the operation came to. There is no
+        // handler code in this behavior, so there is no response half for a refusal to reach.
         return match called(context, configured, source, handler_context).await {
-            Ok(answered) => HandlerRun::Returned(answered),
+            Ok(answered) => read(answered),
             Err(refused) => HandlerRun::Failed(refused.message),
         };
     }
     // `CODE`: the namespace's own code forms the call. A namespace carrying no code at all
-    // declares no handler to form one with, so the publish is served the way a namespace with
-    // no handler serves it.
+    // declares no handler to form one with, so the call is served the way a namespace with no
+    // handler serves it.
     let Some(code) = code_handlers else {
         return HandlerRun::NotDeclared;
     };
-    let requested = match evaluated(code, REQUEST_FUNCTION, handler_context).await {
+    let requested = match evaluated(code, handler, REQUEST_FUNCTION, handler_context).await {
         Mapped::Returned(returned) => returned,
         // The request half ENDED the handler — `runtime.earlyReturn`, or a handler that is a
         // plain function rather than the pair an integration is served by: the data source is
-        // not called and what was returned is the events to publish.
-        Mapped::Ended(returned) => return HandlerRun::Returned(returned),
+        // not called, and what was returned says what the operation did, read exactly as a
+        // call's own answer is ([`answered_events`], [`subscribe_answer`]).
+        Mapped::Ended(returned) => return read(returned),
         Mapped::NotDeclared => return HandlerRun::NotDeclared,
         Mapped::Refused => return HandlerRun::Refused,
         Mapped::Failed(reason) => return HandlerRun::Failed(reason),
@@ -238,17 +287,53 @@ pub async fn on_publish(
         members.insert(RESULT_MEMBER.to_string(), answered.result());
         members.insert(ERROR_MEMBER.to_string(), answered.reported());
     }
-    match evaluated(code, RESPONSE_FUNCTION, &response_context).await {
-        Mapped::Returned(returned) | Mapped::Ended(returned) => HandlerRun::Returned(returned),
+    match evaluated(code, handler, RESPONSE_FUNCTION, &response_context).await {
+        Mapped::Returned(returned) | Mapped::Ended(returned) => read(returned),
         // A handler whose request half ran and whose response half is not declared published
         // what the call answered: there is nothing else left to read it with — and nothing to
         // read a refusal with either, so a refused call is what the publish failed on.
         Mapped::NotDeclared => match answered {
-            Answered::Result(result) => HandlerRun::Returned(result),
+            Answered::Result(result) => read(result),
             Answered::Refused(refused) => HandlerRun::Failed(refused.message),
         },
         Mapped::Refused => HandlerRun::Refused,
         Mapped::Failed(reason) => HandlerRun::Failed(reason),
+    }
+}
+
+/// What a call's ANSWER says the publish is to carry, read the one way every answer of an
+/// `onPublish` handler is read.
+///
+/// A handler "must return the events that should be published", each carrying the `id` it was
+/// given, so the answer is that list — either the list itself, or the `events` member of the
+/// envelope a handler answers it in, which state the same thing. An answer carrying a
+/// TOP-LEVEL error states nothing about one event: it VETOES the call, so nothing of the batch
+/// is published and the publish itself is refused ([`HandlerRun::Vetoed`]) — as against the
+/// per-event `error` that refuses one event of a batch the call accepted
+/// ([`super::publish`] reads those).
+fn answered_events(answered: Json) -> HandlerRun {
+    if let Some(vetoed) = answered
+        .get(ERROR_MEMBER)
+        .filter(|stated| !stated.is_null())
+    {
+        return HandlerRun::Vetoed(super::publish::error_sentence(vetoed));
+    }
+    match answered.get(EVENTS_MEMBER) {
+        Some(events) => HandlerRun::Returned(events.clone()),
+        None => HandlerRun::Returned(answered),
+    }
+}
+
+/// What a call's ANSWER says about a SUBSCRIBE: the handler is where an application denies a
+/// client the channel it asked for, so an answer carrying an error REFUSES the subscription
+/// ([`HandlerRun::Vetoed`]) and any other answer leaves it made.
+fn subscribe_answer(answered: Json) -> HandlerRun {
+    match answered
+        .get(ERROR_MEMBER)
+        .filter(|stated| !stated.is_null())
+    {
+        Some(stated) => HandlerRun::Vetoed(super::publish::error_sentence(stated)),
+        None => HandlerRun::Returned(answered),
     }
 }
 
@@ -363,15 +448,15 @@ enum Mapped {
     Failed(String),
 }
 
-/// Run `half` of the `onPublish` handler `code` declares over `context`.
+/// Run `half` of the `handler` the namespace's `code` declares over `context`.
 ///
-/// The module the engine is given is the namespace's code plus [`HANDLER_EXPORTS`], the two
-/// re-exports that bind the handler's own halves to the names the APPSYNC_JS runtime
-/// evaluates ("the code defines the request and response functions"): the handler's code is
-/// RUN as written — nothing of it is read, rewritten or interpreted here — and the re-exports
-/// say which of its halves ran.
-async fn evaluated(code: &str, half: &str, context: &Json) -> Mapped {
-    let module = format!("{code}\n{HANDLER_EXPORTS}");
+/// The module the engine is given is the namespace's code plus the re-exports that bind that
+/// handler's own halves to the names the APPSYNC_JS runtime evaluates ("the code defines the
+/// request and response functions" — [`handler_exports`]): the handler's code is RUN as
+/// written — nothing of it is read, rewritten or interpreted here — and the re-exports say
+/// which of its halves ran.
+async fn evaluated(code: &str, handler: &str, half: &str, context: &Json) -> Mapped {
+    let module = format!("{code}\n{}", handler_exports(handler));
     let evaluation = appsync_js::evaluate(
         module,
         half.to_string(),
@@ -434,33 +519,37 @@ fn read_half(text: &str) -> Mapped {
 
 /// The two re-exports the module one half runs in carries, beside the namespace's own code.
 ///
-/// They bind the handler's own halves to the names the runtime evaluates and say which form
-/// the handler takes — the `request`/`response` PAIR an integrated handler is, the plain
-/// function a namespace with no integration writes, or no handler for this operation at all —
-/// so one run both selects the half and reports the form. `typeof` is what asks: a module
-/// that declares no `onPublish` at all is read as declaring no handler rather than failing on
-/// an undefined name.
-const HANDLER_EXPORTS: &str = r#"
-const __appsyncHandler = function () {
-    try {
-        return typeof onPublish === "undefined" ? undefined : onPublish;
-    } catch (unused) {
+/// They bind the halves of the namespace's `handler` for the operation being served to the
+/// names the runtime evaluates and say which form that handler takes — the `request`/`response`
+/// PAIR an integrated handler is, the plain function a namespace with no integration writes, or
+/// no handler for this operation at all — so one run both selects the half and reports the form.
+/// `typeof` is what asks: a module that declares no handler of that name at all is read as
+/// declaring none rather than failing on an undefined name.
+fn handler_exports(handler: &str) -> String {
+    format!(
+        r#"
+const __appsyncHandler = function () {{
+    try {{
+        return typeof {handler} === "undefined" ? undefined : {handler};
+    }} catch (unused) {{
         return undefined;
-    }
-};
-const __appsyncHalf = function (which, ctx) {
+    }}
+}};
+const __appsyncHalf = function (which, ctx) {{
     const handler = __appsyncHandler();
-    if (handler !== undefined && handler !== null && typeof handler[which] === "function") {
-        return {form: "pair", value: handler[which](ctx)};
-    }
-    if (typeof handler === "function") {
-        return {form: "plain", value: handler(ctx)};
-    }
-    return {form: "none"};
-};
-export const request = function (ctx) { return __appsyncHalf("request", ctx); };
-export const response = function (ctx) { return __appsyncHalf("response", ctx); };
-"#;
+    if (handler !== undefined && handler !== null && typeof handler[which] === "function") {{
+        return {{form: "pair", value: handler[which](ctx)}};
+    }}
+    if (typeof handler === "function") {{
+        return {{form: "plain", value: handler(ctx)}};
+    }}
+    return {{form: "none"}};
+}};
+export const request = function (ctx) {{ return __appsyncHalf("request", ctx); }};
+export const response = function (ctx) {{ return __appsyncHalf("response", ctx); }};
+"#
+    )
+}
 
 /// The members that envelope carries.
 const FORM_MEMBER: &str = "form";
@@ -747,6 +836,111 @@ mod tests {
     use ::serde_json::json;
 
     use super::*;
+
+    /// RULE: what an integrated handler ANSWERS decides the operation — a publish carries the
+    /// events the answer states, and an answer carrying a TOP-LEVEL error vetoes the whole call
+    /// rather than refusing one event of it.
+    #[test]
+    fn a_handlers_answer_states_its_events_or_vetoes_the_call() {
+        /// One row: what a failing assertion calls it, the answer read, and either the events
+        /// the publish carries or the sentence the call is vetoed with.
+        type Row = (&'static str, Json, Result<Json, &'static str>);
+
+        // The rows span the forms an answer takes: the list of events on its own, the envelope
+        // carrying that list, an empty list (every event filtered out), a per-event error
+        // (which refuses that event rather than the call), a top-level error stated as a
+        // string and as a document, and an error member carrying null, which states none.
+        let cases: [Row; 7] = [
+            (
+                "the list of events on its own",
+                json!([{"id": "1", "payload": {"keep": true}}]),
+                Ok(json!([{"id": "1", "payload": {"keep": true}}])),
+            ),
+            (
+                "the envelope carrying that list",
+                json!({"events": [{"id": "1", "payload": {"keep": true}}]}),
+                Ok(json!([{"id": "1", "payload": {"keep": true}}])),
+            ),
+            (
+                "an answer that filtered every event out",
+                json!({"events": []}),
+                Ok(json!([])),
+            ),
+            (
+                "an error of ONE event, which is not a veto",
+                json!({"events": [{"id": "1", "error": "not kept"}]}),
+                Ok(json!([{"id": "1", "error": "not kept"}])),
+            ),
+            (
+                "a top-level error stated as a sentence",
+                json!({"error": "the channel is sealed"}),
+                Err("the channel is sealed"),
+            ),
+            (
+                "a top-level error stated as a document",
+                json!({"error": {"reason": "sealed"}}),
+                Err(r#"{"reason":"sealed"}"#),
+            ),
+            (
+                "an error member carrying null, which states none",
+                json!({"events": [{"id": "1"}], "error": Json::Null}),
+                Ok(json!([{"id": "1"}])),
+            ),
+        ];
+        for (case, answered, expected) in cases {
+            let run = answered_events(answered.clone());
+            match (&run, &expected) {
+                (HandlerRun::Returned(events), Ok(wanted)) => assert_eq!(
+                    events, wanted,
+                    "case {case:?}: expected the events {wanted}, got {events}"
+                ),
+                (HandlerRun::Vetoed(sentence), Err(wanted)) => assert_eq!(
+                    sentence, wanted,
+                    "case {case:?}: expected the veto {wanted:?}, got {sentence:?}"
+                ),
+                _ => panic!("case {case:?}: expected {expected:?}, got {run:?}"),
+            }
+        }
+    }
+
+    /// RULE, the subscribe half of it: a handler's answer carrying an error REFUSES the
+    /// subscription, and any other answer leaves it made.
+    #[test]
+    fn a_subscribe_handlers_error_refuses_the_subscription() {
+        // The rows span what such an answer carries: nothing at all, a document of its own, an
+        // error stated as a sentence, one stated as a document, and an error member carrying
+        // null.
+        let cases: [(&str, Json, Option<&str>); 5] = [
+            ("an answer carrying nothing", Json::Null, None),
+            ("an answer of the handler's own", json!({"ok": true}), None),
+            (
+                "an error stated as a sentence",
+                json!({"error": "sealed channel"}),
+                Some("sealed channel"),
+            ),
+            (
+                "an error stated as a document",
+                json!({"error": {"reason": "sealed"}}),
+                Some(r#"{"reason":"sealed"}"#),
+            ),
+            (
+                "an error member carrying null",
+                json!({"error": Json::Null}),
+                None,
+            ),
+        ];
+        for (case, answered, expected) in cases {
+            let run = subscribe_answer(answered.clone());
+            match (&run, expected) {
+                (HandlerRun::Vetoed(sentence), Some(wanted)) => assert_eq!(
+                    sentence, wanted,
+                    "case {case:?}: expected the refusal {wanted:?}, got {sentence:?}"
+                ),
+                (HandlerRun::Returned(_), None) => {}
+                _ => panic!("case {case:?}: expected the refusal {expected:?}, got {run:?}"),
+            }
+        }
+    }
 
     #[test]
     fn a_refusal_the_call_came_to_is_the_response_halfs_own_error() {

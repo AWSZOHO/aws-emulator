@@ -662,9 +662,47 @@ async fn subscribed(
         };
         namespace.code_handlers.clone()
     };
-    if let Some(code) = code_handlers {
-        let document = subscribe_context(&path, &namespace_name);
-        match handlers::evaluate(code, handlers::ON_SUBSCRIBE, document).await {
+    // What the namespace's `onSubscribe` handler is configured to do, resolved against the data
+    // sources the API holds at this instant: a subscribe to a namespace that configures an
+    // INTEGRATION for it reaches that data source ([`super::integration::on_subscribe`]), and
+    // one that configures none is served by the namespace's own code alone. Read in its own
+    // pass of the store, which is released before anything runs.
+    let handler_config = {
+        let store = context.state.lock();
+        store
+            .event_apis
+            .get(&context.api_id)
+            .and_then(|api| {
+                api.channel_namespaces
+                    .get(&namespace_name)
+                    .and_then(|namespace| namespace.handler_configs.as_ref())
+                    .and_then(|configured| configured.on_subscribe.as_ref())
+                    .map(|handler| {
+                        super::integration::Configured::of(handler, &api.data_sources)
+                    })
+            })
+    };
+    let run = match (&handler_config, code_handlers) {
+        (Some(configured), code) => {
+            let document = subscribe_context(&path, &namespace_name);
+            Some(
+                super::integration::on_subscribe(
+                    context,
+                    configured,
+                    code.as_deref(),
+                    &document,
+                )
+                .await,
+            )
+        }
+        (None, Some(code)) => {
+            let document = subscribe_context(&path, &namespace_name);
+            Some(handlers::evaluate(code, handlers::ON_SUBSCRIBE, document).await)
+        }
+        (None, None) => None,
+    };
+    if let Some(run) = run {
+        match run {
             // The handler DENIED the subscribe (`util.unauthorized`): the denial is the
             // handler's decision, worded for the channel the subscribe addressed.
             handlers::HandlerRun::Refused => {
@@ -678,6 +716,23 @@ async fn subscribed(
                     subscription_id,
                     HANDLER_DENIAL_ERROR_TYPE,
                     Some(&super::publish::not_authorized_message(&path)),
+                );
+            }
+            // The handler VETOED it: it answered an error of its own, so the client is
+            // refused the subscription rather than given one — and what it is told is the
+            // sentence the application stated.
+            handlers::HandlerRun::Vetoed(reason) => {
+                ::tracing::info!(
+                    api_id = %context.api_id,
+                    namespace = %namespace_name,
+                    channel = %path,
+                    %reason,
+                    "a channel namespace's onSubscribe handler vetoed a subscribe"
+                );
+                return subscribe_error(
+                    subscription_id,
+                    super::publish::HANDLER_VETO_ERROR_TYPE,
+                    Some(&reason),
                 );
             }
             handlers::HandlerRun::Failed(reason) => {
@@ -889,6 +944,12 @@ fn publish_message_refusal(
     use super::publish::{BadPublish, PublishRefusal};
     match refusal {
         PublishRefusal::Unauthorized => (super::UNAUTHORIZED_ERROR_TYPE, None),
+        // A publish the namespace's handler VETOED carries the sentence that handler stated:
+        // the application worded why it refused the call, and nothing of that is this
+        // protocol's to re-word.
+        PublishRefusal::Vetoed(sentence) => {
+            (super::publish::HANDLER_VETO_ERROR_TYPE, Some(sentence.clone()))
+        }
         PublishRefusal::BadRequest(BadPublish::TooManyEvents) => (
             INVALID_INPUT_ERROR_TYPE,
             Some(format!(

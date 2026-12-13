@@ -189,6 +189,19 @@ const DEFAULT_PARTITION: &str = "aws";
 /// calling data source shares, so two of them cannot spell it differently.
 pub const REQUEST_FAULT_ERROR_TYPE: &str = "Code";
 
+/// The sentence a request object naming an operation its data source does not perform is
+/// refused with.
+///
+/// One wording for every data-source type, beside the class such a refusal carries
+/// ([`REQUEST_FAULT_ERROR_TYPE`]): the set of operations is the called resource's own — the
+/// calls a table serves ([`super::dynamodb`]), the two invocations a function is made with
+/// ([`super::execution::LambdaInvocation`]) — while the refusal of a value outside that set is
+/// one fault of a request object, so it reads alike whichever data source refused it.
+#[must_use]
+pub fn unsupported_operation(named: &str) -> String {
+    format!("Unsupported operation '{named}'.")
+}
+
 /// Whether a refusal of the class `error_type` is one the CALL came to.
 ///
 /// A request object the data source cannot act on is a fault of the calling definition's own

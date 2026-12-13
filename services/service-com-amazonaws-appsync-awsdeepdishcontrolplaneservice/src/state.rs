@@ -3198,17 +3198,14 @@ fn missing_auth_config(
 /// configuration, per configuration.
 ///
 /// The service does not word these from one template: the recorded refusals state
-/// the OIDC configuration's absence as "OpenID Connect Config missing" and the
+/// the OIDC configuration's absence as "OpenID Connect Config missing", the
+/// Lambda authorizer configuration's as "Lambda Authorizer Config missing" and the
 /// Cognito user pool's as "User Pool Config is empty", so each is stated as the
-/// service states it rather than derived from the other. No recording covers the
-/// Lambda authorizer configuration, so its absence is worded the way the
-/// per-provider refusal words a missing configuration, and the requirement that
-/// wording answers is the 400 and `BadRequestException` rather than the text.
+/// service states it rather than derived from the other.
 fn api_level_missing_config_message(config: &str) -> String {
     match config {
-        OPEN_ID_CONNECT_CONFIG => format!("{OPEN_ID_CONNECT_CONFIG} missing"),
         USER_POOL_CONFIG => format!("{USER_POOL_CONFIG} is empty"),
-        other => format!("{other} is missing"),
+        other => format!("{other} missing"),
     }
 }
 

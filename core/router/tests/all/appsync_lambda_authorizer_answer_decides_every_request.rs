@@ -15,10 +15,14 @@
 //!   the mode may reach, and HTTP 200 with that field null and one `Unauthorized` error of its own
 //!   path for a field left on another mode of the API;
 //! * every answer that is NOT such a decision — `isAuthorized` false, an answer stating no
-//!   `isAuthorized` member at all, an answer that is no decision document, and a handler that
-//!   raised instead of answering — reaches no field of the API at all and is answered this mode's
-//!   own refusal: HTTP 401, no `data` member, and exactly one error whose `errorType` is
-//!   `UnauthorizedException` and whose message is that mode's one sentence.
+//!   `isAuthorized` member at all, and an answer that is no decision document — reaches no field
+//!   of the API at all and is answered this mode's own refusal: HTTP 401, no `data` member, and
+//!   exactly one error whose `errorType` is `UnauthorizedException` and whose message is that
+//!   mode's one sentence;
+//! * and a handler that RAISED instead of answering decided nothing at all, which is not that
+//!   refusal: the request is answered the AUTHORIZER's own failure — HTTP 500, no `data` member
+//!   and one `AuthorizerFailureException` — so a caller can tell a call it may not make from an
+//!   authorizer that is broken.
 //!
 //! So no request on such an API is ever left without an answer, and which answer it gets is the
 //! function's own.
@@ -31,7 +35,7 @@
 //! caller (two members, a member carrying spaces and punctuation, a member whose value is empty);
 //! which fields one call selects (one the mode reaches, one left on the API's own mode, and two of
 //! which it reaches one); and HOW the function failed to decide (a refusal, a silent answer, an
-//! answer that is not a document, and a raise).
+//! answer that is not a document, and a raise — which is the one that is no decision at all).
 
 use std::time::Instant;
 
@@ -99,12 +103,21 @@ struct Served {
     refused: Vec<&'static str>,
 }
 
-/// One request the authorizer returns NO decision for: the token presented, and what the function
-/// did with it.
+/// One request the authorizer returns NO decision for: the token presented, what the function did
+/// with it, and the answer that earns — the refusal of this mode for an answer that decided
+/// against the call, and the authorizer's own failure for a handler that decided nothing.
 struct Undecided {
     case: &'static str,
     token: &'static str,
+    status: u16,
+    error_type: &'static str,
+    message: &'static str,
 }
+
+/// The status, the class and the sentence an API whose authorizer FAILED to decide answers with.
+const AUTHORIZER_FAILURE_STATUS: u16 = 500;
+const AUTHORIZER_FAILURE_ERROR_TYPE: &str = "AuthorizerFailureException";
+const AUTHORIZER_FAILURE_MESSAGE: &str = "An internal AppSync error occurred. Try your request again.";
 
 /// RULE: the authorizer's own answer decides the request — an admitted call is served under what
 /// it published, with the schema's directives deciding each field, and every answer that is not a
@@ -215,18 +228,32 @@ async fn the_authorizers_answer_decides_every_request_of_a_lambda_provider_api()
         Undecided {
             case: "an answer refusing the token",
             token: "deny-n1",
+            status: UNAUTHORIZED_STATUS,
+            error_type: UNAUTHORIZED_ERROR_TYPE,
+            message: UNAUTHORIZED_MESSAGE,
         },
         Undecided {
             case: "an answer stating no isAuthorized member at all",
             token: "silent-n1",
+            status: UNAUTHORIZED_STATUS,
+            error_type: UNAUTHORIZED_ERROR_TYPE,
+            message: UNAUTHORIZED_MESSAGE,
         },
         Undecided {
             case: "an answer that is no decision document",
             token: "scalar-n1",
+            status: UNAUTHORIZED_STATUS,
+            error_type: UNAUTHORIZED_ERROR_TYPE,
+            message: UNAUTHORIZED_MESSAGE,
         },
+        // A handler that RAISED took no decision at all, so the answer is the authorizer's own
+        // failure rather than the refusal of a call this mode decided against.
         Undecided {
             case: "a handler that raised instead of answering",
             token: "boom-n1",
+            status: AUTHORIZER_FAILURE_STATUS,
+            error_type: AUTHORIZER_FAILURE_ERROR_TYPE,
+            message: AUTHORIZER_FAILURE_MESSAGE,
         },
     ];
     for row in &undecided {
@@ -239,8 +266,9 @@ async fn the_authorizers_answer_decides_every_request_of_a_lambda_provider_api()
         )
         .await;
         assert_eq!(
-            status, UNAUTHORIZED_STATUS,
-            "case {case:?}: expected {UNAUTHORIZED_STATUS}, got {status} and {answered}"
+            status, row.status,
+            "case {case:?}: expected {}, got {status} and {answered}",
+            row.status
         );
         assert!(
             answered.get("data").is_none(),
@@ -262,11 +290,8 @@ async fn the_authorizers_answer_decides_every_request_of_a_lambda_provider_api()
             .unwrap_or_default();
         assert_eq!(
             reported,
-            vec![(
-                UNAUTHORIZED_ERROR_TYPE.to_string(),
-                UNAUTHORIZED_MESSAGE.to_string()
-            )],
-            "case {case:?}: expected exactly the one refusal this mode words, got {answered}"
+            vec![(row.error_type.to_string(), row.message.to_string())],
+            "case {case:?}: expected exactly the one error this answer earns, got {answered}"
         );
     }
 }

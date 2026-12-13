@@ -502,6 +502,16 @@ const PAYLOAD_MEMBER: &str = "payload";
 /// field's own.
 const OPERATION_MEMBER: &str = "operation";
 const BATCH_INVOKE_OPERATION: &str = "BatchInvoke";
+const INVOKE_OPERATION: &str = "Invoke";
+
+/// The member that request names the INVOCATION TYPE in, and the two values it carries:
+/// `RequestResponse` keeps the connection open "until the function returns a response or times
+/// out", so the field resolves from what the function answered, and `Event` is the one AppSync
+/// does not wait on — "Invoke the function asynchronously" (`Invoke$InvocationType`). A request
+/// naming none is the synchronous one, which is the default.
+const INVOCATION_TYPE_MEMBER: &str = "invocationType";
+const REQUEST_RESPONSE_INVOCATION: &str = "RequestResponse";
+const EVENT_INVOCATION: &str = "Event";
 
 /// The members one element of a BATCHED answer reports an error of ITS OWN item with: the
 /// sentence that item failed with, and the class of it. An element carrying a sentence is the
@@ -552,6 +562,75 @@ const ITEM_ENVELOPE_MEMBERS: &[&str] = &[
 /// `resolver` code that contains the request and response functions").
 const REQUEST_FUNCTION: &str = "request";
 const RESPONSE_FUNCTION: &str = "response";
+
+/// WHICH invocation of a Lambda data source's function one request object asks for.
+///
+/// AppSync's Lambda data-source request is `{"version", "operation", "payload"}` plus the
+/// optional `invocationType`, and those two members decide the call: the `operation` says
+/// whether the event document is one resolution's own (`Invoke`) or the LIST of the events of
+/// the resolutions merged into it (`BatchInvoke`), and the `invocationType` whether the field
+/// resolves from what the function answered at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LambdaInvocation {
+    /// Whether the event document is the LIST of the merged resolutions' events.
+    batched: bool,
+    /// Whether the field resolves from the function's ANSWER: a `RequestResponse` invocation
+    /// is waited on, and an `Event` one is not.
+    waits: bool,
+}
+
+impl LambdaInvocation {
+    /// What `requested` asks for, or the sentence a request object this data source cannot act
+    /// on is refused with.
+    ///
+    /// Each member is read against the values AppSync performs, and a value outside them is a
+    /// request the data source cannot act on: nothing is invoked for it. A request naming no
+    /// operation of its own is the single invocation, which a resolver's own batching size
+    /// ([`batches`]) then merges, and one naming no invocation type is the synchronous one.
+    fn of(requested: &Json, max_batch_size: i32) -> Result<Self, String> {
+        let batched = match requested.get(OPERATION_MEMBER) {
+            Some(Json::String(named)) if named == BATCH_INVOKE_OPERATION => true,
+            Some(Json::String(named)) if named == INVOKE_OPERATION => batches(max_batch_size),
+            None | Some(Json::Null) => batches(max_batch_size),
+            Some(other) => {
+                return Err(data_source_role::unsupported_operation(&named_value(other)))
+            }
+        };
+        let waits = match requested.get(INVOCATION_TYPE_MEMBER) {
+            Some(Json::String(named)) if named == REQUEST_RESPONSE_INVOCATION => true,
+            Some(Json::String(named)) if named == EVENT_INVOCATION => false,
+            None | Some(Json::Null) => true,
+            Some(other) => return Err(unsupported_invocation_type(&named_value(other))),
+        };
+        Ok(Self { batched, waits })
+    }
+
+    /// The invocation a step carrying NO definition makes: there is no request object to name
+    /// an operation or an invocation type, so the resolver's own batching size decides the
+    /// event document and the field resolves from what the function answered.
+    fn direct(max_batch_size: i32) -> Self {
+        Self {
+            batched: batches(max_batch_size),
+            waits: true,
+        }
+    }
+}
+
+/// The sentence a request object naming an invocation type `Invoke` does not perform is refused
+/// with, worded as the refusal of an operation it does not perform is
+/// ([`data_source_role::unsupported_operation`]).
+fn unsupported_invocation_type(named: &str) -> String {
+    format!("Unsupported invocation type '{named}'.")
+}
+
+/// How a refusal NAMES the value a request object carried: the text of a string value, and the
+/// document any other value is, so the sentence names what the request stated.
+fn named_value(value: &Json) -> String {
+    match value {
+        Json::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
 
 /// Whether the API `context` serves holds NO type system at this instant, so there is no
 /// schema for a document to be executed against.
@@ -2130,7 +2209,7 @@ impl Execution<'_> {
             .lambda_results(
                 &data_source,
                 vec![context],
-                batches(step.max_batch_size),
+                LambdaInvocation::direct(step.max_batch_size),
                 ItemMapping::Envelope,
             )
             .await;
@@ -2554,13 +2633,20 @@ impl Execution<'_> {
         match data_source.kind.as_str() {
             LOCAL_DATA_SOURCE => DataSourceOutcome::Result(payload()),
             LAMBDA_DATA_SOURCE => {
-                let batched = requested
-                    .get(OPERATION_MEMBER)
-                    .and_then(Json::as_str)
-                    .is_some_and(|operation| operation == BATCH_INVOKE_OPERATION)
-                    || batches(step.max_batch_size);
+                // WHICH invocation the request object asks for. A value outside the ones a
+                // Lambda data source performs is a request this data source cannot act on, so
+                // nothing is invoked for it and the field reports the refusal.
+                let invocation = match LambdaInvocation::of(requested, step.max_batch_size) {
+                    Ok(invocation) => invocation,
+                    Err(message) => return request_fault(step, message),
+                };
                 let invoked = match self
-                    .lambda_results(&data_source, vec![payload()], batched, ItemMapping::Definition)
+                    .lambda_results(
+                        &data_source,
+                        vec![payload()],
+                        invocation,
+                        ItemMapping::Definition,
+                    )
                     .await
                 {
                     Ok(results) => results
@@ -2650,25 +2736,15 @@ impl Execution<'_> {
                 // was cancelled for — carries it on as the error's own `data`.
                 //
                 // WHICH class a refusal of the REQUEST OBJECT is reported under follows the
-                // half that produced that object: one a MAPPING TEMPLATE rendered is a failure
-                // of that template, so it is classified as one
-                // ([`MAPPING_TEMPLATE_ERROR_TYPE`]); one a request FUNCTION returned is a
-                // failure of the resolver's own code and keeps the class every calling data
-                // source of this endpoint states for that
-                // ([`super::data_source_role::REQUEST_FAULT_ERROR_TYPE`]). A refusal the
-                // called service ANSWERED is neither, and is reported as that service worded
-                // it whichever half asked for it.
+                // half that produced that object ([`reported_request_fault_class`]). A refusal
+                // the called service ANSWERED is neither, and is reported as that service
+                // worded it whichever half asked for it.
                 Err(refused) => {
-                    let reported = if refused.error_type
-                        == super::data_source_role::REQUEST_FAULT_ERROR_TYPE
-                        && step
-                            .templates
-                            .as_ref()
-                            .is_some_and(|templates| templates.request.is_some())
+                    let reported = match refused.error_type
+                        == data_source_role::REQUEST_FAULT_ERROR_TYPE
                     {
-                        MAPPING_TEMPLATE_ERROR_TYPE.to_string()
-                    } else {
-                        refused.error_type.clone()
+                        true => reported_request_fault_class(step).to_string(),
+                        false => refused.error_type.clone(),
                     };
                     requested_outcome(
                         &refused.error_type,
@@ -2763,11 +2839,13 @@ impl Execution<'_> {
     /// INVOKE the function `data_source` names once, over `events`, and answer one result per
     /// event.
     ///
-    /// `batched` says what the event DOCUMENT is: the LIST of the events, which is what the
-    /// `BatchInvoke` operation carries and what the function then answers one element per, or
-    /// the single event of the one resolution, which is `Invoke`. So a batched invocation that
-    /// answers anything but a list of exactly as many elements as it was given has answered
-    /// nothing usable for the siblings it merged, which is reported rather than guessed at.
+    /// `invocation` says what the event DOCUMENT is and whether the resolutions resolve from
+    /// what the function answered ([`LambdaInvocation`]). A BATCHED document is the LIST of the
+    /// events, which is what the `BatchInvoke` operation carries and what the function then
+    /// answers one element per, so a batched invocation that answers anything but a list of
+    /// exactly as many elements as it was given has answered nothing usable for the siblings it
+    /// merged, which is reported rather than guessed at. An `Event` invocation is made and NOT
+    /// waited on, so every resolution it was made for resolves to null.
     ///
     /// `mapping` says who reads one element onto the field of the sibling it belongs to
     /// ([`ItemMapping`]).
@@ -2780,7 +2858,7 @@ impl Execution<'_> {
         &mut self,
         data_source: &StepDataSource,
         events: Vec<Json>,
-        batched: bool,
+        invocation: LambdaInvocation,
         mapping: ItemMapping,
     ) -> Result<Vec<Result<Json, Failure>>, Failure> {
         let Some(configured) = data_source.function_arn.as_deref() else {
@@ -2821,11 +2899,28 @@ impl Execution<'_> {
                 ..Raised::default()
             })));
         }
-        let document = match batched {
+        let document = match invocation.batched {
             true => Json::Array(events.clone()),
             false => events.first().cloned().unwrap_or(Json::Null),
         };
-        let ran = match lambda::invoke(&self.context.callback, &target, &document).await {
+        let made = lambda::invoke(&self.context.callback, &target, &document).await;
+        // An `Event` invocation is FIRE AND FORGET: AppSync does not keep the connection open
+        // for the answer, so NOTHING the invocation came to decides anything — the value the
+        // function returned, the error its handler raised, and an answer that never came at all
+        // alike. Every resolution it was made for resolves to null and reports no error, the
+        // function having been invoked all the same.
+        if !invocation.waits {
+            if let Err(unreached) = &made {
+                ::tracing::info!(
+                    api_id = %self.context.api_id,
+                    reason = %unreached.reason(),
+                    "an Event invocation of this data source's function came to nothing, which \
+                     no field of it waits on"
+                );
+            }
+            return Ok(events.iter().map(|_| Ok(Json::Null)).collect());
+        }
+        let ran = match made {
             Ok(ran) => ran,
             Err(unreached) => return Err(lambda_failure(unreached.reason())),
         };
@@ -2838,15 +2933,21 @@ impl Execution<'_> {
             })));
         }
         let answered = ran.value();
-        if !batched {
+        if !invocation.batched {
             return Ok(vec![Ok(answered)]);
         }
-        let Some(elements) = answered.as_array().filter(|list| list.len() == events.len()) else {
+        let Some(elements) = answered.as_array() else {
             return Err(lambda_failure(format!(
                 "{NOT_A_BATCHED_ANSWER} {}.",
                 events.len()
             )));
         };
+        if elements.len() != events.len() {
+            return Err(lambda_failure(batch_size_mismatch(
+                events.len(),
+                elements.len(),
+            )));
+        }
         Ok(elements
             .iter()
             .cloned()
@@ -3027,6 +3128,38 @@ impl Execution<'_> {
             }
             prepared.push(requested.map(|requested| (base, stash, requested)));
         }
+        // WHICH invocation each member's own request object asks for, which is what says how the
+        // group is invoked ([`LambdaInvocation`]). A member whose request names an operation or
+        // an invocation type this data source cannot act on resolved nothing: it contributes no
+        // event, so it waits on no invocation and reports that refusal itself.
+        let mut asked: Vec<Option<LambdaInvocation>> = Vec::with_capacity(prepared.len());
+        let mut faulted: Vec<(usize, String)> = Vec::new();
+        for (at, ready) in prepared.iter().enumerate() {
+            let Ok((_, _, requested)) = ready else {
+                asked.push(None);
+                continue;
+            };
+            if requested.early {
+                asked.push(None);
+                continue;
+            }
+            if !step.has_definition() {
+                asked.push(Some(LambdaInvocation::direct(step.max_batch_size)));
+                continue;
+            }
+            match LambdaInvocation::of(&requested.value, step.max_batch_size) {
+                Ok(invocation) => asked.push(Some(invocation)),
+                Err(message) => {
+                    asked.push(None);
+                    faulted.push((at, message));
+                }
+            }
+        }
+        for (at, message) in faulted {
+            if let Some(slot) = prepared.get_mut(at) {
+                *slot = Err(request_fault_failure(&step, message));
+            }
+        }
         let events: Vec<Json> = prepared
             .iter()
             .filter_map(|ready| ready.as_ref().ok())
@@ -3054,36 +3187,25 @@ impl Execution<'_> {
                 })
                 .collect();
         };
-        // WHICH operation the invocation is: `BatchInvoke` carries the events of every member
-        // in ONE list, and `Invoke` carries one member's event on its own. A batching size
-        // configures the first outright; a definition that rendered the request names the
-        // operation itself, and it is batched only where EVERY member's own request named the
-        // batched one.
-        let batched = match step.has_definition() {
-            true => prepared.iter().all(|ready| {
-                ready.as_ref().ok().is_none_or(|(_, _, requested)| {
-                    // A member that is already answered names no operation of its own, so it
-                    // decides nothing about how the others are invoked.
-                    requested.early
-                        || requested
-                            .value
-                            .get(OPERATION_MEMBER)
-                            .and_then(Json::as_str)
-                            .is_some_and(|operation| operation == BATCH_INVOKE_OPERATION)
-                        || batches(step.max_batch_size)
-                })
-            }),
-            false => batches(step.max_batch_size),
+        // WHICH invocation the GROUP is: `BatchInvoke` carries the events of every member in ONE
+        // list, and `Invoke` carries one member's event on its own, so the group is batched only
+        // where every member's own request named the batched one — a batching size configuring
+        // it outright ([`LambdaInvocation`]). It is WAITED on where any member asked to be
+        // answered; a member that asked for the fire-and-forget invocation resolves to null
+        // whatever that one invocation came to, which is applied per member below.
+        let invocation = LambdaInvocation {
+            batched: asked.iter().flatten().all(|asked| asked.batched),
+            waits: asked.iter().flatten().any(|asked| asked.waits),
         };
         let called = ::std::time::Instant::now();
         // Whether any member produced an event at all, which is whether there is an
         // invocation of the data source to report ([`Self::data_source_invoked`]).
         let any_events = !events.is_empty();
-        let invoked = match (events.is_empty(), batched) {
+        let invoked = match (events.is_empty(), invocation.batched) {
             // Nothing to invoke for: no member produced an event at all.
             (true, _) => Ok(Vec::new()),
             (false, true) => {
-                self.lambda_results(&data_source, events, true, ItemMapping::of(&step))
+                self.lambda_results(&data_source, events, invocation, ItemMapping::of(&step))
                     .await
             }
             // Not one invocation after all: each member's own event travels on its own.
@@ -3091,7 +3213,12 @@ impl Execution<'_> {
                 let mut answered = Vec::with_capacity(events.len());
                 for event in events {
                     let one = self
-                        .lambda_results(&data_source, vec![event], false, ItemMapping::of(&step))
+                        .lambda_results(
+                            &data_source,
+                            vec![event],
+                            invocation,
+                            ItemMapping::of(&step),
+                        )
                         .await;
                     answered.push(match one {
                         Ok(results) => results
@@ -3134,7 +3261,12 @@ impl Execution<'_> {
             }
         };
         let mut resolved = Vec::with_capacity(members.len());
-        for ((path, member), ready) in paths.iter().zip(members.iter()).zip(prepared) {
+        for (((path, member), ready), asked) in paths
+            .iter()
+            .zip(members.iter())
+            .zip(prepared)
+            .zip(asked.iter())
+        {
             let (base, mut stash, requested) = match ready {
                 Ok(ready) => ready,
                 Err(failure) => {
@@ -3159,6 +3291,13 @@ impl Execution<'_> {
                     continue;
                 }
             };
+            // A member whose OWN request asked for the fire-and-forget invocation resolves to
+            // null whatever the invocation it was merged into came to: the answer is not that
+            // member's to read, even where a sibling of it asked to be answered.
+            if asked.is_some_and(|asked| !asked.waits) {
+                resolved.push(Ok(Json::Null));
+                continue;
+            }
             let answered = self
                 .batched_response(&step, &base, &mut stash, &result, in_pipeline)
                 .await;
@@ -3313,6 +3452,45 @@ fn requested_outcome(error_type: &str, failure: Failure) -> DataSourceOutcome {
     match super::data_source_role::call_was_made(error_type) {
         true => DataSourceOutcome::Answered(failure),
         false => DataSourceOutcome::NotCalled(failure),
+    }
+}
+
+/// The outcome of a step whose own REQUEST OBJECT its data source cannot act on: no call was
+/// made for it, so the field reports the refusal rather than a response half deciding it
+/// ([`requested_outcome`]).
+fn request_fault(step: &PipelineStep, message: String) -> DataSourceOutcome {
+    requested_outcome(
+        data_source_role::REQUEST_FAULT_ERROR_TYPE,
+        request_fault_failure(step, message),
+    )
+}
+
+/// That refusal as the failure a step reports.
+fn request_fault_failure(step: &PipelineStep, message: String) -> Failure {
+    Failure::Raised(Box::new(Raised {
+        message,
+        error_type: Some(reported_request_fault_class(step).to_string()),
+        ..Raised::default()
+    }))
+}
+
+/// WHICH class a refusal of `step`'s own REQUEST OBJECT is reported under, whatever the data
+/// source that refused it.
+///
+/// It follows the half that PRODUCED that object: one a MAPPING TEMPLATE rendered is a failure
+/// of that template ([`MAPPING_TEMPLATE_ERROR_TYPE`]), and one a request FUNCTION returned is a
+/// failure of the resolver's own code, which keeps the class every calling data source of this
+/// endpoint states for a request object it cannot act on
+/// ([`data_source_role::REQUEST_FAULT_ERROR_TYPE`]). Read in ONE place, so the data sources that
+/// refuse such an object cannot classify it differently.
+fn reported_request_fault_class(step: &PipelineStep) -> &'static str {
+    match step
+        .templates
+        .as_ref()
+        .is_some_and(|templates| templates.request.is_some())
+    {
+        true => MAPPING_TEMPLATE_ERROR_TYPE,
+        false => data_source_role::REQUEST_FAULT_ERROR_TYPE,
     }
 }
 
@@ -4547,6 +4725,16 @@ const NOT_A_BATCHED_ANSWER: &str =
      of";
 const NOT_ONE_RESULT: &str =
     "The data source's function returned no result for this field's resolution.";
+
+/// How a batched invocation whose answer is a list of the WRONG LENGTH is refused: the answer
+/// of a batched invocation has to match in size and order the batch it was given, one element
+/// per merged resolution, so the refusal states the size it had to be and the size it was.
+fn batch_size_mismatch(expected: usize, answered: usize) -> String {
+    format!(
+        "Response from Lambda for Batch invocation must match in size and order the given input \
+         batch. Expected list of size {expected} but got a list of size {answered} instead."
+    )
+}
 
 /// The `errorType` AppSync reports for an invocation of a data source's function that COULD
 /// NOT BE MADE — the class its errors of that kind carry, under the `Lambda:` prefix every

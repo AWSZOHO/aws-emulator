@@ -254,6 +254,10 @@ pub enum PublishRefusal {
     /// which a channel whose namespace this API does not hold is as much as one presenting
     /// the wrong material.
     Unauthorized,
+    /// The namespace's `onPublish` handler VETOED the call: it answered an error of its own
+    /// about the whole publish rather than about one event of it, so nothing of the batch was
+    /// published and the publish is refused. The text is the sentence the handler stated.
+    Vetoed(String),
     /// The request is not a publish at all. WHICH way it is not is the variant, so each
     /// endpoint words the same refusal in its OWN vocabulary: the publish route in the
     /// exception classes an HTTP call earns, the real-time endpoint in the terms its
@@ -278,6 +282,9 @@ impl PublishRefusal {
     pub fn status(&self) -> u16 {
         match self {
             Self::Unauthorized => 401,
+            // A publish the application itself vetoed is FORBIDDEN: the call was authorized
+            // and understood, and the namespace's handler refused it all the same.
+            Self::Vetoed(_) => 403,
             Self::BadRequest(_) => 400,
         }
     }
@@ -286,6 +293,10 @@ impl PublishRefusal {
     pub fn error_type(&self) -> &'static str {
         match self {
             Self::Unauthorized => super::UNAUTHORIZED_ERROR_TYPE,
+            // A publish the namespace's handler vetoed is refused under the class AppSync
+            // reports an error a DEPLOYED HANDLER supplied by ([`HANDLER_VETO_ERROR_TYPE`]),
+            // which is what tells it apart from a call this plane itself refused.
+            Self::Vetoed(_) => HANDLER_VETO_ERROR_TYPE,
             Self::BadRequest(_) => BAD_REQUEST_ERROR_TYPE,
         }
     }
@@ -299,6 +310,9 @@ impl PublishRefusal {
     pub fn message(&self) -> Option<String> {
         match self {
             Self::Unauthorized => None,
+            // A vetoed publish states the handler's OWN sentence: the application worded why
+            // it refused the call, and that is the one thing the caller can act on.
+            Self::Vetoed(sentence) => Some(sentence.clone()),
             Self::BadRequest(BadPublish::NoChannel) => Some(PUBLISH_NAMES_A_CHANNEL.to_string()),
             Self::BadRequest(BadPublish::ChannelFormat) => {
                 Some(INVALID_CHANNEL_FORMAT.to_string())
@@ -414,6 +428,28 @@ pub async fn publish(
         (None, None) => handlers::HandlerRun::NotDeclared,
     };
     let invocations = u32::from(!matches!(run, handlers::HandlerRun::NotDeclared));
+    // A handler that VETOED the publish refused the CALL rather than any event of it: nothing
+    // of the batch was published, so there is no per-event outcome to answer and the publish
+    // itself carries the refusal the handler stated.
+    if let handlers::HandlerRun::Vetoed(reason) = &run {
+        ::tracing::info!(
+            api_id = %context.api_id,
+            namespace = %namespace_name,
+            channel = %path,
+            %reason,
+            "a channel namespace's onPublish handler vetoed the publish"
+        );
+        context.metrics.published(
+            &namespace_name,
+            PublishCounts {
+                handler_invocations: invocations,
+                successful: 0,
+                dropped: 0,
+                failed: u32::try_from(events.len()).unwrap_or(u32::MAX),
+            },
+        );
+        return Err(PublishRefusal::Vetoed(reason.clone()));
+    }
     // What the handler said about the events it was given: the ones to publish, and the ones
     // it answered with an `error` of its own, which are the events of this batch it refused.
     let (delivered, refused) = match &run {
@@ -421,10 +457,11 @@ pub async fn publish(
         handlers::HandlerRun::NotDeclared => (accepted.clone(), Vec::new()),
         handlers::HandlerRun::Returned(returned) => returned_events(returned, &accepted),
         // A handler that did not return, and one that refused the publish outright,
-        // publish nothing at all.
-        handlers::HandlerRun::Failed(_) | handlers::HandlerRun::Refused => {
-            (Vec::new(), Vec::new())
-        }
+        // publish nothing at all. A vetoed publish is answered before this
+        // ([`PublishRefusal::Vetoed`]).
+        handlers::HandlerRun::Failed(_)
+        | handlers::HandlerRun::Refused
+        | handlers::HandlerRun::Vetoed(_) => (Vec::new(), Vec::new()),
     };
     // What a run that published nothing says about each event it was given: the code that
     // class of failure carries and the sentence it states. A handler that REFUSED the
@@ -449,7 +486,9 @@ pub async fn publish(
             );
             Some((UNAUTHORIZED_EVENT_CODE, not_authorized_message(&path)))
         }
-        handlers::HandlerRun::NotDeclared | handlers::HandlerRun::Returned(_) => None,
+        handlers::HandlerRun::NotDeclared
+        | handlers::HandlerRun::Returned(_)
+        | handlers::HandlerRun::Vetoed(_) => None,
     };
     // An event the handler answered with an `error` is one the namespace refused: it is
     // reported under `failed`, carrying the handler's own sentence, and it is published to no
@@ -574,10 +613,14 @@ fn returned_events(
     (published, refused)
 }
 
-/// The sentence an `error` a handler returned for one event states: the string it carries,
-/// or the value as the document it is, so an error the handler did not write as a string is
-/// still reported as the handler wrote it.
-fn error_sentence(error: &Json) -> String {
+/// The sentence an `error` a handler returned states: the string it carries, or the value as
+/// the document it is, so an error the handler did not write as a string is still reported as
+/// the handler wrote it.
+///
+/// One reading for every error a handler states, whichever operation it was serving: the
+/// per-event one that refuses one event of a batch, and the top-level one an integrated
+/// handler vetoes the whole call with ([`integration`]).
+pub(super) fn error_sentence(error: &Json) -> String {
     match error {
         Json::String(sentence) => sentence.clone(),
         other => other.to_string(),
@@ -655,6 +698,11 @@ fn failed_event(identifier: &str, index: usize, code: &str, reason: &str) -> Jso
 /// with an `error` of its own: the fixed text an error a deployed handler supplied is
 /// reported under, as against one the endpoint itself states.
 pub const HANDLER_ERROR_CODE: &str = "CustomError";
+
+/// The `errorType` a call the namespace's handler VETOED is refused under: the handler stated
+/// an error of its own about the whole call, so the refusal is reported as the class an error a
+/// deployed handler supplied carries rather than as one of this plane's own refusals.
+pub const HANDLER_VETO_ERROR_TYPE: &str = "CustomErrorException";
 
 /// The `code` and the sentence a per-event failure carries when the value the request
 /// carried is no event at all: an event is published as "a JSON string", and a value that

@@ -71,6 +71,18 @@ pub enum Decided {
     NotApplicable,
     /// The call reaches no field of the API, and nothing of it was run.
     Refused,
+    /// The authorizer was still RUNNING when the span AWS gives a decision closed
+    /// ([`lambda::AUTHORIZER_DEADLINE`]): it was cut off, so the call reaches no field of the
+    /// API either — under the sentence that span states rather than the one a decided call
+    /// earns.
+    TimedOut,
+    /// The authorizer itself FAILED: its handler raised rather than deciding the call, so no
+    /// decision was taken at all and nothing of the request was run.
+    ///
+    /// Told apart from a call the authorizer DENIED, because the two are different answers: a
+    /// denial is a decision this mode took, and a handler that raised left the request
+    /// undecided — a fault of the authorizer rather than of the caller.
+    Failed,
     /// The call is served, under what the authorizer published about it.
     Admitted {
         /// What a resolver reads as `$context.identity` for this caller.
@@ -165,7 +177,17 @@ pub async fn decided(
                 return Decided::Refused;
             };
             let event = authorizer_event(context, presented);
-            let ran = match lambda::invoke(&context.callback, &target, &event).await {
+            // The decision is given the span AWS gives it ([`lambda::AUTHORIZER_DEADLINE`]): a
+            // function still running then is cut off and the request it was invoked for is
+            // refused, exactly as one that answered nothing else is.
+            let ran = match lambda::invoke_within(
+                &context.callback,
+                &target,
+                &event,
+                lambda::AUTHORIZER_DEADLINE,
+            )
+            .await
+            {
                 Ok(ran) => ran,
                 Err(unreached) => {
                     ::tracing::warn!(
@@ -174,7 +196,14 @@ pub async fn decided(
                         "this API's Lambda authorizer answered nothing, so the call reaches no \
                          field of it"
                     );
-                    return Decided::Refused;
+                    // A function still running when its span closed was CUT OFF, which is the
+                    // one way of answering nothing AWS words for itself.
+                    return match unreached {
+                        lambda::Unreached::TimedOut(_) => Decided::TimedOut,
+                        lambda::Unreached::NoLambda | lambda::Unreached::Refused(_) => {
+                            Decided::Refused
+                        }
+                    };
                 }
             };
             if ran.failed() {
@@ -183,9 +212,13 @@ pub async fn decided(
                     api_id = %context.api_id,
                     %class,
                     %message,
-                    "this API's Lambda authorizer raised, so the call reaches no field of it"
+                    "this API's Lambda authorizer raised, so the call was not decided"
                 );
-                return Decided::Refused;
+                // The authorizer did not decide the call: it FAILED. Told apart from the
+                // denial it would have been had the function answered, because a caller
+                // cannot tell a request it may not make from an authorizer that is broken
+                // unless the two are answered differently.
+                return Decided::Failed;
             }
             let answer = ran.value();
             // The window the decision may be reused for is the function's own where it stated
@@ -259,6 +292,10 @@ fn authorizer_config(context: &PlaneContext) -> Option<LambdaAuthorizerConfig> {
 
 /// The event the authorizer is invoked with: the token the request presented, and what the
 /// request itself was.
+///
+/// The event MIRRORS the request: every member is what this request carried — the document it
+/// asked for, the operation of it it named (none where it named none) and the variables it
+/// sent, exactly as it sent them.
 fn authorizer_event(context: &PlaneContext, presented: &Presented<'_>) -> Json {
     let mut request_context = JsonMap::new();
     request_context.insert("apiId".to_string(), json!(context.api_id));
@@ -310,11 +347,29 @@ fn cacheable_window(answer: &Json, configured: i32) -> Duration {
 
 /// What a resolver reads as `$context.identity` for a call this mode admitted: what the
 /// authorizer published about the caller, under the member a resolver reads it in.
+///
+/// `resolverContext` is published as a map of named STRING values — what a resolver reads by
+/// name, and what a template or a function then renders — so an entry the authorizer answered no
+/// string under publishes NO VALUE: it is left out rather than carried as a value of another kind
+/// for a resolver to read. A member whose value is absent is the case that matters: the function
+/// derived it from something its event did not carry, and what it published for that name is
+/// nothing.
 fn identity_of(answer: &Json) -> Json {
-    let published = answer
-        .get(RESOLVER_CONTEXT_MEMBER)
-        .cloned()
-        .unwrap_or_else(|| Json::Object(JsonMap::new()));
+    let published = match answer.get(RESOLVER_CONTEXT_MEMBER).and_then(Json::as_object) {
+        Some(entries) => Json::Object(
+            entries
+                .iter()
+                .filter(|(_, value)| value.is_string())
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        ),
+        // An answer publishing no map at all publishes what it published: a function that
+        // answered something else under that member is not read as a map it is not.
+        None => answer
+            .get(RESOLVER_CONTEXT_MEMBER)
+            .cloned()
+            .unwrap_or_else(|| Json::Object(JsonMap::new())),
+    };
     json!({ IDENTITY_RESOLVER_CONTEXT: published })
 }
 
@@ -438,13 +493,67 @@ mod tests {
         }
     }
 
+    /// RULE: what a resolver reads under `$context.identity.resolverContext` is what the
+    /// authorizer published as a map of named STRING values, so an entry it answered no string
+    /// under publishes nothing for that name.
+    #[test]
+    fn only_the_string_values_the_authorizer_published_are_read_by_a_resolver() {
+        /// One row: what a failing assertion calls it, the answer read, and the map a resolver
+        /// then reads.
+        type Row = (&'static str, Json, Json);
+
+        // The rows span what an answer carries under that member: every entry a string, an
+        // entry the function answered nothing under, entries of other kinds, no such member at
+        // all, and a member that is no map.
+        let cases: [Row; 5] = [
+            (
+                "every entry a string",
+                json!({"resolverContext": {"sub": "u-1", "tier": "gold"}}),
+                json!({"sub": "u-1", "tier": "gold"}),
+            ),
+            (
+                "an entry the function answered nothing under",
+                json!({"resolverContext": {"sub": "u-1", "marker": Json::Null}}),
+                json!({"sub": "u-1"}),
+            ),
+            (
+                "entries of other kinds",
+                json!({"resolverContext": {"sub": "u-1", "count": 2, "nested": {"a": "b"}}}),
+                json!({"sub": "u-1"}),
+            ),
+            ("an answer publishing no such member", json!({}), json!({})),
+            (
+                "a member that is no map at all",
+                json!({"resolverContext": "u-1"}),
+                json!("u-1"),
+            ),
+        ];
+        for (case, answer, expected) in cases {
+            let identity = identity_of(&answer);
+            let read = identity
+                .get(IDENTITY_RESOLVER_CONTEXT)
+                .cloned()
+                .unwrap_or(Json::Null);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected the resolver to read {expected}, got {read}"
+            );
+        }
+    }
+
     /// The window a decision may be reused for is the function's own where it stated one, and
     /// the configuration's where it did not; neither can be negative.
     #[test]
     fn the_reuse_window_is_the_functions_own_where_it_stated_one() {
-        let cases: [(&str, Json, i32, u64); 6] = [
+        let cases: [(&str, Json, i32, u64); 7] = [
             ("no override and no configured window", json!({}), 0, 0),
             ("no override, a configured window", json!({}), 300, 300),
+            (
+                "an override on an API that configured no window",
+                json!({"ttlOverride": 300}),
+                0,
+                300,
+            ),
             (
                 "an override that disables caching",
                 json!({"ttlOverride": 0}),

@@ -142,6 +142,13 @@ pub enum HandlerRun {
     /// The handler did not return: it raised, the module did not compile or load, or one of
     /// this module's bounds stopped it. The text is what the engine (or the bound) said.
     Failed(String),
+    /// The handler VETOED the call: it answered an error of its own about the whole call
+    /// rather than about one event of it, so nothing of the batch is served and the CALL is
+    /// refused. The text is the sentence the handler stated.
+    ///
+    /// Told apart from [`Self::Failed`], which is a run that produced no answer at all: a veto
+    /// is an answer, and the application's own decision about the call.
+    Vetoed(String),
 }
 
 /// Run `function` of `code` over `context`, on a blocking thread.
