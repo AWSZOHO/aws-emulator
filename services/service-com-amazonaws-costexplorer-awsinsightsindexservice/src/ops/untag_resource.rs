@@ -145,6 +145,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // The `ResourceArn` is READ before any registry, exactly as the other tagging
+        // operations read it: a value outside this service's ARN namespace names no
+        // resource of this service however the account changes, so it is a bad argument
+        // rather than a resource that happens to be missing.
+        crate::state::validate_service_arn(crate::state::RESOURCE_ARN_PATH, &input.resource_arn)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         let mut store = state.lock();
         let Some(stored) = store.resource_tags_mut(&input.resource_arn) else {
             return Err(UntagResourceErrorModeled::ResourceNotFoundException(

@@ -31,7 +31,7 @@ pub fn encode_next_token(resume_at: &str) -> String {
 /// Decode a `NextToken` back into the ARN its page resumes at.
 ///
 /// `None` for anything that is not a well-formed cursor (not hex, or not UTF-8) — refused
-/// with [`invalid_next_token_refusal`] by the read that asked. A well-formed cursor naming
+/// with [`INVALID_NEXT_TOKEN_REFUSAL`] by the read that asked. A well-formed cursor naming
 /// no stored ARN simply resumes at the first ARN after it, which is an empty page when none
 /// follows.
 pub fn decode_next_token(token: &str) -> Option<String> {
@@ -42,13 +42,10 @@ pub fn decode_next_token(token: &str) -> Option<String> {
 /// The refusal every paginated read in this service answers a pagination token it cannot
 /// read with.
 ///
-/// Cost Explorer's own sentence: fixed text around the name of the request member that
-/// carried the token — `member`, as the model spells it, which is what the caller has to
-/// drop — and nothing of the token itself. One function for every such read, so two of them
-/// cannot drift apart on it.
-pub fn invalid_next_token_refusal(member: &str) -> String {
-    format!("{member} is invalid")
-}
+/// RECORDED, and wholly FIXED text: it names neither the member that carried the token nor
+/// the token itself, so every such read answers the same sentence whichever member its
+/// cursor arrives in. One constant for every read, so two of them cannot drift apart on it.
+pub const INVALID_NEXT_TOKEN_REFUSAL: &str = "Provided token is invalid";
 
 /// The page size a request asks for: the caller's `MaxResults`, or [`UNPAGED`] when they
 /// named none.

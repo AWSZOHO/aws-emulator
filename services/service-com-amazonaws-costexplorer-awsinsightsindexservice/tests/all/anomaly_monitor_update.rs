@@ -9,7 +9,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    MONITOR_ID_AS_RESOURCE, MONITOR_TYPE_CUSTOM, MONITOR_TYPE_DIMENSIONAL,
+    INVALID_MONITOR_ARN_REFUSAL, MONITOR_ID_AS_RESOURCE, MONITOR_TYPE_CUSTOM,
+    MONITOR_TYPE_DIMENSIONAL,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -325,14 +326,17 @@ async fn the_name_a_rename_sets_must_be_one_the_member_admits() {
     );
 }
 
-/// RULE: an ARN the account holds no cost anomaly monitor under is refused
-/// `UnknownMonitorException` naming the monitor id under `resourceId` — including one a
-/// delete already removed — and the refusal writes nothing.
+/// RULE: a monitor ARN of this service the account holds no cost anomaly monitor under is
+/// refused `UnknownMonitorException` naming the monitor id under `resourceId` — including
+/// one a delete already removed — while a `MonitorArn` that is not a monitor ARN at all is
+/// refused as a bad ARGUMENT, `ValidationException` with the member's fixed sentence,
+/// before the registry is read. Either refusal writes nothing.
 ///
 /// The table spans the ways a `MonitorArn` the input's modelled constraints admit (length
-/// 0..1024, pattern `^[\S\s]*$`) can name no monitor: a well-formed monitor ARN of this
-/// account, one of another account, the ARN of a different resource kind, a value that is no
-/// ARN at all, the empty string, and a monitor a delete removed.
+/// 0..1024, pattern `^[\S\s]*$`) can name no monitor, on both sides of that split: a
+/// well-formed monitor ARN of this account, one of another account, one a delete removed,
+/// and then the ARN of a different resource kind, another service's ARN, a value that is no
+/// ARN at all and the empty string.
 #[tokio::test]
 async fn an_update_of_a_monitor_the_account_does_not_hold_is_refused() {
     let emulator = Emulator::start();
@@ -350,6 +354,7 @@ async fn an_update_of_a_monitor_the_account_does_not_hold_is_refused() {
         .ok("DeleteAnomalyMonitor", &json!({"MonitorArn": removed}))
         .await;
 
+    // (case, the value the request names, the error code it is refused with)
     let unknown = vec![
         (
             "a well-formed monitor ARN of this account naming no monitor",
@@ -357,25 +362,41 @@ async fn an_update_of_a_monitor_the_account_does_not_hold_is_refused() {
                 "arn:aws:ce::{}:anomalymonitor/00000000-0000-8000-8000-000000000000",
                 engine::emulator_account_id()
             ),
+            "UnknownMonitorException",
         ),
         (
             "a monitor ARN of another account",
             "arn:aws:ce::999999999999:anomalymonitor/11111111-1111-8111-8111-111111111111"
                 .to_string(),
+            "UnknownMonitorException",
+        ),
+        (
+            "a monitor an earlier delete already removed",
+            removed.clone(),
+            "UnknownMonitorException",
         ),
         (
             "the ARN of a different resource kind",
             engine::emulator_arn("ce", "", "costcategory/not-a-monitor"),
+            "ValidationException",
         ),
-        ("a value that is no ARN at all", "monitor-1".to_string()),
-        ("the empty string", String::new()),
         (
-            "a monitor an earlier delete already removed",
-            removed.clone(),
+            "the ARN of another service's resource",
+            format!(
+                "arn:aws:sns:us-east-1:{}:not-a-monitor",
+                engine::emulator_account_id()
+            ),
+            "ValidationException",
         ),
+        (
+            "a value that is no ARN at all",
+            "monitor-1".to_string(),
+            "ValidationException",
+        ),
+        ("the empty string", String::new(), "ValidationException"),
     ];
 
-    for (label, arn) in &unknown {
+    for (label, arn, expected) in &unknown {
         let (status, answered) = emulator
             .call(
                 "UpdateAnomalyMonitor",
@@ -384,16 +405,24 @@ async fn an_update_of_a_monitor_the_account_does_not_hold_is_refused() {
             .await;
         assert_eq!(
             (status, error_code(&answered).as_str()),
-            (UNKNOWN_MONITOR_STATUS, "UnknownMonitorException"),
-            "case {label:?}: expected a {UNKNOWN_MONITOR_STATUS} UnknownMonitorException, got \
-             {status}: {answered}"
+            (UNKNOWN_MONITOR_STATUS, *expected),
+            "case {label:?}: expected a {UNKNOWN_MONITOR_STATUS} {expected}, got {status}: \
+             {answered}"
         );
         let message = error_message(&answered);
-        assert!(
-            message.contains(MONITOR_ID_AS_RESOURCE),
-            "case {label:?}: the refusal names the id under {MONITOR_ID_AS_RESOURCE:?}, got \
-             {message:?}"
-        );
+        if *expected == "ValidationException" {
+            assert_eq!(
+                message, INVALID_MONITOR_ARN_REFUSAL,
+                "case {label:?}: a value that is no monitor ARN takes the member's fixed \
+                 sentence, got {answered}"
+            );
+        } else {
+            assert!(
+                message.contains(MONITOR_ID_AS_RESOURCE),
+                "case {label:?}: the refusal names the id under {MONITOR_ID_AS_RESOURCE:?}, got \
+                 {message:?}"
+            );
+        }
     }
 
     let reported = all_monitors(&emulator).await;

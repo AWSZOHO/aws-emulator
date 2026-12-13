@@ -103,9 +103,11 @@ const MANAGED_MONITOR_LIMIT_REFUSAL: &str = "Limit exceeded on dimensional spend
 /// rejected page size is not echoed.
 const PAGE_SIZE_REFUSAL: &str = "Number of results per page cannot be smaller than 1";
 
-/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with: fixed text
-/// around the name of the member that carried it, and nothing of the token.
-const INVALID_TOKEN_REFUSAL: &str = "NextPageToken is invalid";
+/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with: wholly fixed
+/// text, naming neither the member that carried the token nor the token itself. Read off
+/// the service's own constant, so this suite cannot drift from it.
+const INVALID_TOKEN_REFUSAL: &str =
+    service_com_amazonaws_costexplorer_awsinsightsindexservice::state::INVALID_NEXT_TOKEN_REFUSAL;
 
 /// The sentence Cost Explorer refuses a customer managed monitor carrying no
 /// `MonitorSpecification` with. Fixed text: it names the member and the monitor kind in
@@ -913,5 +915,132 @@ async fn a_read_asked_wrongly_is_refused() {
             .unwrap_or_default(),
         1,
         "case {minimum:?}: the smallest page size must report one monitor, got {answered}"
+    );
+}
+
+/// One request whose body carries a value a member cannot hold: the case, the operation,
+/// the body, the error code it is refused with, and the reason this layer states — `None`
+/// where it states none and the constraint layer answers instead.
+struct UnreadableCase {
+    case: &'static str,
+    operation: &'static str,
+    body: Value,
+    code: &'static str,
+    reason: Option<&'static str>,
+}
+
+/// RULE: a value whose JSON class the modelled type of its member cannot hold never becomes
+/// a value at all, so it is refused at the DESERIALIZATION layer — HTTP 400
+/// `SerializationException`, with the reason under the capitalized `Message` member, naming
+/// the class of value sent and the modelled type it could not become — and never as the
+/// constraint refusal a value that WAS read and then broke a rule takes.
+///
+/// The table spans the modelled kinds a top-level member of this service's inputs can be —
+/// an integer, a string, a list and a structure — each sent a class it cannot hold, across
+/// four operations, plus the two contrasts that pin which layer answered: a value of the
+/// right class that breaks a declared rule keeps the constraint class, and a request
+/// carrying BOTH an unreadable value and a rule-breaking one is answered by this layer,
+/// because nothing of such a body was read.
+#[tokio::test]
+async fn a_value_its_member_cannot_hold_is_refused_as_a_serialization_failure() {
+    let emulator = Emulator::start();
+
+    let cases = vec![
+        UnreadableCase {
+            case: "a string where the page size is an integer",
+            operation: "GetAnomalyMonitors",
+            body: json!({"MaxResults": "STRING_VALUE"}),
+            code: "SerializationException",
+            reason: Some("STRING_VALUE can not be converted to an Integer"),
+        },
+        UnreadableCase {
+            case: "a flag where the page size is an integer",
+            operation: "GetAnomalyMonitors",
+            body: json!({"MaxResults": true}),
+            code: "SerializationException",
+            reason: Some("BOOLEAN_VALUE can not be converted to an Integer"),
+        },
+        UnreadableCase {
+            case: "a scalar where the ARN filter is a list",
+            operation: "GetAnomalyMonitors",
+            body: json!({"MonitorArnList": "arn:aws:ce::000000000000:anomalymonitor/one"}),
+            code: "SerializationException",
+            reason: Some("STRING_VALUE can not be converted to a List"),
+        },
+        UnreadableCase {
+            case: "a number where the monitor reference is a string",
+            operation: "DeleteAnomalyMonitor",
+            body: json!({"MonitorArn": 7}),
+            code: "SerializationException",
+            reason: Some("NUMBER_VALUE can not be converted to a String"),
+        },
+        UnreadableCase {
+            case: "a scalar where the monitor is a structure",
+            operation: "CreateAnomalyMonitor",
+            body: json!({"AnomalyMonitor": "a monitor"}),
+            code: "SerializationException",
+            reason: Some("STRING_VALUE can not be converted to a Structure"),
+        },
+        UnreadableCase {
+            case: "an unreadable value beside one that breaks a rule",
+            operation: "GetAnomalyMonitors",
+            body: json!({"MaxResults": "STRING_VALUE", "NextPageToken": "not-a-cursor"}),
+            code: "SerializationException",
+            reason: Some("STRING_VALUE can not be converted to an Integer"),
+        },
+        UnreadableCase {
+            case: "a page size of the right class that breaks its own rule",
+            operation: "GetAnomalyMonitors",
+            body: json!({"MaxResults": 0}),
+            code: "ValidationException",
+            reason: None,
+        },
+    ];
+
+    for row in &cases {
+        let UnreadableCase {
+            case,
+            operation,
+            body,
+            code,
+            reason,
+        } = row;
+        let (status, answered) = emulator.call(operation, body).await;
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, *code),
+            "case {case:?}: expected a 400 {code}, got {status}: {answered}"
+        );
+        match reason {
+            Some(reason) => {
+                assert_eq!(
+                    answered["Message"].as_str(),
+                    Some(*reason),
+                    "case {case:?}: the deserialization layer states its reason under the \
+                     capitalized Message member, got {answered}"
+                );
+                assert!(
+                    answered.get("message").is_none(),
+                    "case {case:?}: this class carries no lowercase message member, got \
+                     {answered}"
+                );
+            }
+            None => assert_eq!(
+                error_message(&answered),
+                PAGE_SIZE_REFUSAL,
+                "case {case:?}: a value that was read and then broke a rule keeps the \
+                 constraint refusal, got {answered}"
+            ),
+        }
+    }
+
+    // The same bodies with every value of the class its member holds are served, so the
+    // rows above are refused for the CLASS they sent and nothing else.
+    let created = emulator
+        .ok("GetAnomalyMonitors", &json!({"MaxResults": 1}))
+        .await;
+    assert!(
+        created.get("AnomalyMonitors").is_some_and(Value::is_array),
+        "a request whose values are of the classes their members hold is served, got {created}"
     );
 }

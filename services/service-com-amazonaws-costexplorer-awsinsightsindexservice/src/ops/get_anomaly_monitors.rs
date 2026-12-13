@@ -154,20 +154,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account holds — so an entry that is not a monitor ARN names nothing the read
         // could have selected on and is reported as the malformed argument it is, before
         // any monitor is read.
-        crate::state::validate_monitor_arn_filter(
+        crate::state::validate_monitor_arn_references(
             input.monitor_arn_list.as_deref().unwrap_or_default(),
         )
         .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // A page resumes at the ARN its cursor names. An unreadable cursor is the one
-        // failure this operation models for the member, carrying the sentence every
-        // paginated read in this service shares, which names the member that carried it.
+        // failure this operation models for the member, carrying the fixed sentence every
+        // paginated read in this service shares.
         let resume_at = match input.next_page_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_next_token(token).ok_or_else(|| {
                 GetAnomalyMonitorsErrorModeled::InvalidNextTokenException(
                     InvalidNextTokenException {
-                        message: Some(crate::state::invalid_next_token_refusal("NextPageToken")),
+                        message: Some(crate::state::INVALID_NEXT_TOKEN_REFUSAL.to_string()),
                     },
                 )
             })?),

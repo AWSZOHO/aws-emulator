@@ -11,7 +11,7 @@
 //! on what a resource's tag set is; duplicating that across handlers is how they would
 //! drift apart.
 
-use crate::ops::types::{ResourceNotFoundException, ResourceTag, TooManyTagsException};
+use crate::ops::types::{ResourceNotFoundException, ResourceTag};
 
 use super::ComAmazonawsCostexplorerAwsinsightsindexserviceState;
 
@@ -19,10 +19,9 @@ use super::ComAmazonawsCostexplorerAwsinsightsindexserviceState;
 ///
 /// From `TagResourceRequest$ResourceTags`: "Although the maximum number of array members
 /// is 200, you can assign a maximum of 50 user-tags to one resource. The remaining are
-/// reserved for Amazon Web Services use". `TooManyTagsException` is the modelled failure
-/// for passing it ("a number of tags for a resource greater than the maximum 50 user tags
-/// per resource"), so the 200 the list's `@length` admits is the wire bound and this is
-/// the per-resource one.
+/// reserved for Amazon Web Services use" — so the 200 the list's `@length` admits is the
+/// wire bound and this is the per-resource one. A request past it is refused with
+/// [`USER_TAG_MAXIMUM_REFUSAL`].
 pub const MAX_USER_TAGS: usize = 50;
 
 /// The tag-key prefix reserved for Amazon Web Services' own tags.
@@ -50,11 +49,20 @@ const SYSTEM_TAG_REFUSAL: &str = "System tags cannot be added/updated by request
 /// is not the message the service puts on the wire.
 const RESOURCE_NOT_FOUND: &str = "Resource not found";
 
-/// The sentence a tag set larger than [`MAX_USER_TAGS`] is refused with. The limit is the
-/// rule's own published number, read off the constant rather than written out.
-fn user_tag_maximum_refusal() -> String {
-    format!("You can assign a maximum of {MAX_USER_TAGS} user-tags to one resource")
-}
+/// The sentence a request that would take a resource past [`MAX_USER_TAGS`] tags is
+/// refused with.
+///
+/// Wholly FIXED text — it carries neither the resource, nor the number of tags the request
+/// named, nor the maximum itself — and it is what the tagging surface answers a tag batch
+/// it does not admit, through the 400 `ValidationException` channel every tagging
+/// operation's ceiling refusal takes. `TooManyTagsException` is MODELLED by `TagResource`
+/// and documented for this very condition ("a number of tags for a resource greater than
+/// the maximum 50 user tags per resource"), but a shape's documentation describes the
+/// error to a reader of the model: the ceiling is enforced where the request is weighed,
+/// so the refusal is the validation one, and it reads the same whichever operation wrote
+/// the tags.
+pub const USER_TAG_MAXIMUM_REFUSAL: &str =
+    "The request exceeds the maximum number of tags allowed per resource.";
 
 /// Normalise the tags a tagging or create request carries into the set to store.
 ///
@@ -103,13 +111,12 @@ pub fn normalize_resource_tags(tags: &[ResourceTag]) -> Result<Vec<ResourceTag>,
 /// A create reaches that maximum in ONE request, because `ResourceTagList`'s `@length`
 /// admits 200 members while a resource holds at most [`MAX_USER_TAGS`] of them — so
 /// without this a resource could be created already holding a tag set `TagResource` says
-/// cannot exist. `TooManyTagsException` is modelled by the tagging operation alone, so a
-/// create past the maximum is refused through the validation channel instead, carrying the
-/// same sentence.
+/// cannot exist. Both paths refuse it with [`USER_TAG_MAXIMUM_REFUSAL`] through the
+/// validation channel, so the ceiling reads the same whichever operation wrote the tags.
 pub fn normalize_created_resource_tags(tags: &[ResourceTag]) -> Result<Vec<ResourceTag>, String> {
     let normalized = normalize_resource_tags(tags)?;
     if normalized.len() > MAX_USER_TAGS {
-        return Err(user_tag_maximum_refusal());
+        return Err(USER_TAG_MAXIMUM_REFUSAL.to_string());
     }
     Ok(normalized)
 }
@@ -151,20 +158,13 @@ pub fn tags_without_keys(stored: &[ResourceTag], removed: &[String]) -> Vec<Reso
 /// The refusal a tagging operation answers an ARN this account holds no resource under.
 ///
 /// `ResourceName` is the modelled member for the ARN the request named, so the ARN is
-/// reported there rather than interpolated into the sentence, which is fixed.
+/// reported there rather than interpolated into the sentence, which is fixed. Reached only
+/// for an ARN of this service's namespace: a value of any other namespace names no resource
+/// of this service at all and is refused before any registry is read
+/// ([`super::validate_service_arn`]).
 pub fn unknown_tagged_resource(resource_arn: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(RESOURCE_NOT_FOUND.to_string()),
-        resource_name: Some(resource_arn.to_string()),
-    }
-}
-
-/// The refusal `TagResource` answers a request that would take a resource past
-/// [`MAX_USER_TAGS`] tags with. The limit is the rule's own published number; the resource
-/// the request named is reported in `ResourceName`.
-pub fn too_many_tags(resource_arn: &str) -> TooManyTagsException {
-    TooManyTagsException {
-        message: Some(user_tag_maximum_refusal()),
         resource_name: Some(resource_arn.to_string()),
     }
 }

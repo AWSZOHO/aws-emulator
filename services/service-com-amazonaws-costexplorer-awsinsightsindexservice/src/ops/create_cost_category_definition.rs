@@ -217,9 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.release_ended_definitions(now);
 
         let arn = ::engine::emulator_arn(
-            "ce",
+            crate::state::ARN_NAMESPACE,
             "",
-            &format!("costcategory/{}", store.next_resource_id()),
+            &format!(
+                "{}/{}",
+                crate::state::COST_CATEGORY_RESOURCE,
+                store.next_resource_id()
+            ),
         );
         store.cost_categories.insert(
             arn.clone(),

@@ -181,8 +181,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // A subscription alerts on monitors, so every ARN it names has to be a monitor the
         // account holds — that is the one unknown-monitor refusal this operation models.
-        // The monitor is a resource this request REFERENCES rather than the one the call
-        // is about, so the shared refusal names its id under `monitorId`.
+        // Each of those ARNs is a monitor REFERENCE by now: a value that is not one at all
+        // was refused as a bad argument above, before the registry was read. The monitor is
+        // a resource this request REFERENCES rather than the one the call is about, so the
+        // shared refusal names its id under `monitorId`.
         for monitor_arn in &subscription.monitor_arn_list {
             if !store.anomaly_monitors.contains_key(monitor_arn) {
                 return Err(CreateAnomalySubscriptionErrorModeled::UnknownMonitorException(
@@ -199,9 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // SERVICE owns — the ARN is minted here and the account is this emulator's own —
         // so whatever a caller put in them is not stored.
         let arn = ::engine::emulator_arn(
-            "ce",
+            crate::state::ARN_NAMESPACE,
             "",
-            &format!("anomalysubscription/{}", store.next_resource_id()),
+            &format!(
+                "{}/{}",
+                crate::state::ANOMALY_SUBSCRIPTION_RESOURCE,
+                store.next_resource_id()
+            ),
         );
         // The deprecated scalar is shorthand for an expression, so what a subscription
         // stores is the expression — the caller's own, or the one their scalar expands

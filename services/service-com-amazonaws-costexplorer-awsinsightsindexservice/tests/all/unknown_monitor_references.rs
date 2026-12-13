@@ -10,9 +10,11 @@
 //!   the account holds that it names — it asserts the existence of none of them — so an
 //!   ARN naming nothing contributes no element and the read still answers HTTP 200 with
 //!   its required list;
-//! * a reference member of such a read must BE an ARN of the resource kind it names, since
-//!   nothing resolves it, so a value that is not one is refused 400 `ValidationException`
-//!   with Cost Explorer's fixed sentence for that read's reference members;
+//! * a value that is NO reference of the resource kind its member names cannot name a
+//!   resource however the account changes, so every member carrying one — a read's filter
+//!   and the members a delete, an update and a create resolve alike — refuses it as a
+//!   malformed argument, 400 `ValidationException` with Cost Explorer's fixed sentence for
+//!   that member, before any registry is read;
 //! * an operation that resolves a monitor ARN and finds no monitor refuses with
 //!   `UnknownMonitorException` at HTTP 400, carrying Cost Explorer's fixed "no monitor
 //!   present" sentence over the bare monitor id of the ARN the request named;
@@ -126,6 +128,7 @@ fn id_of(arn: &str) -> &str {
 }
 
 /// One value that names no monitor, and the label that tells which kind it is.
+#[derive(Clone)]
 struct UnknownArn {
     label: &'static str,
     arn: String,
@@ -163,13 +166,16 @@ fn well_formed_unknown_arns_of(resource: &str) -> Vec<UnknownArn> {
     ]
 }
 
-/// The ways a well-formed ARN can name no monitor the account holds: one of the monitor
-/// kind that names no monitor, and one that names something else entirely — which the
-/// operations that RESOLVE a monitor ARN still resolve against the monitor registry.
-fn well_formed_unknown_arns() -> Vec<UnknownArn> {
+/// The ways a WELL-FORMED ARN can be no MONITOR reference at all: it names another of this
+/// service's resource kinds, or another service's resource altogether.
+///
+/// Every row satisfies the same `Arn` shape, so these reach the handler of every operation
+/// that takes a monitor reference, including the ones whose member targets that tighter
+/// shape — where the value is refused for what it NAMES rather than resolved against the
+/// registry.
+fn well_formed_values_that_name_no_monitor() -> Vec<UnknownArn> {
     let account = engine::emulator_account_id();
-    let mut rows = well_formed_unknown_arns_of(ANOMALY_MONITOR_RESOURCE);
-    rows.extend([
+    vec![
         UnknownArn {
             label: "the ARN of another of this service's resource kinds",
             arn: engine::emulator_arn("ce", "", "costcategory/not-a-monitor"),
@@ -178,11 +184,14 @@ fn well_formed_unknown_arns() -> Vec<UnknownArn> {
             label: "the ARN of another service's resource",
             arn: format!("arn:aws:sns:us-east-1:{account}:not-a-monitor"),
         },
-    ]);
-    rows
+        UnknownArn {
+            label: "the ARN of the other cost anomaly resource kind",
+            arn: format!("arn:aws:ce::{account}:{ANOMALY_SUBSCRIPTION_RESOURCE}/not-a-monitor"),
+        },
+    ]
 }
 
-/// The ways a value that is NOT a well-formed ARN can name no monitor the account holds.
+/// The ways a value that is NOT a well-formed ARN can be no monitor reference.
 ///
 /// Every row is admitted by the looser `GenericString` / `Value` shapes the monitor-ARN
 /// member of `DeleteAnomalyMonitor` and the ARN-list filters target
@@ -206,16 +215,9 @@ fn loosely_formed_unknown_values() -> Vec<UnknownArn> {
     ]
 }
 
-/// Every unknown value a member targeting the loose string shapes admits.
-fn unknown_arns() -> Vec<UnknownArn> {
-    let mut rows = well_formed_unknown_arns();
-    rows.extend(loosely_formed_unknown_values());
-    rows
-}
-
 /// RULE: `GetAnomalyMonitors`'s `MonitorArnList` and `GetAnomalySubscriptions`'s
 /// `SubscriptionArnList` are FILTERS — each selects the resources the account holds that
-/// the list names and asserts the existence of none of them — so a member naming nothing
+/// the list names and asserts the existence of none of them — so a reference naming nothing
 /// contributes no element and the read answers HTTP 200 with the required list it selected,
 /// empty when nothing matched.
 ///
@@ -298,7 +300,7 @@ async fn an_arn_filter_selects_what_the_account_holds_and_asserts_no_existence()
             .map(|row| row.arn)
             .collect();
         filters.push((
-            "every unknown ARN at once".to_string(),
+            "every unknown reference at once".to_string(),
             every_unknown,
             Vec::new(),
         ));
@@ -539,8 +541,14 @@ async fn a_malformed_reference_in_a_read_filter_is_refused() {
 /// the refusing operation uses: `resourceId` where the monitor is the call's own resource,
 /// `monitorId` where the request only references it.
 ///
+/// And the step BEFORE that resolution: a value that is no monitor reference at all — an
+/// ARN of another resource kind or another service, a bare id, text that is no ARN — names
+/// no monitor however the account changes, so it is refused as the bad ARGUMENT it is,
+/// `ValidationException` with the member's own fixed sentence, and never reported as a
+/// resource that happens to be missing.
+///
 /// The table spans both refusing operations and every kind of value that names no monitor,
-/// including one an earlier delete removed.
+/// on both sides of that split, including one an earlier delete removed.
 #[tokio::test]
 async fn a_dangling_monitor_reference_is_refused_with_the_services_own_sentence() {
     let emulator = Emulator::start();
@@ -550,68 +558,102 @@ async fn a_dangling_monitor_reference_is_refused_with_the_services_own_sentence(
         .ok("DeleteAnomalyMonitor", &json!({"MonitorArn": removed}))
         .await;
 
-    let mut delete_rows = unknown_arns();
-    delete_rows.push(UnknownArn {
+    // Monitor REFERENCES the account holds nothing under: these resolve, and the resolution
+    // finds nothing.
+    let mut resolved_rows = well_formed_unknown_arns_of(ANOMALY_MONITOR_RESOURCE);
+    resolved_rows.push(UnknownArn {
         label: "a monitor an earlier delete already removed",
         arn: removed.clone(),
     });
-    // `AnomalySubscription$MonitorArnList`'s member targets the tighter `Arn` shape, so
-    // only a well-formed ARN gets past the boundary validator and reaches this gate;
-    // `DeleteAnomalyMonitor`'s `MonitorArn` is a loose `GenericString`, so every row above
-    // reaches its handler.
-    let mut create_rows = well_formed_unknown_arns();
-    create_rows.push(UnknownArn {
-        label: "a monitor an earlier delete already removed",
-        arn: removed.clone(),
-    });
+    // Values that are no monitor reference at all. `AnomalySubscription$MonitorArnList`'s
+    // member targets the tighter `Arn` shape, so only the well-formed rows get past the
+    // boundary validator and reach the create's gate; `DeleteAnomalyMonitor`'s `MonitorArn`
+    // is a loose `GenericString`, so every row reaches its handler.
+    let well_formed_but_unreadable = well_formed_values_that_name_no_monitor();
+    let mut unreadable_rows = well_formed_but_unreadable.clone();
+    unreadable_rows.extend(loosely_formed_unknown_values());
 
-    // The delete's own SUBJECT is the monitor; the subscription create only REFERENCES it,
-    // driven once with the unknown monitor alone and once beside a monitor the account
-    // does hold.
+    // (operation, how the monitor was named, the expected error code, the expected message,
+    // the request body). The delete's own SUBJECT is the monitor; the subscription create
+    // only REFERENCES it, driven once with the value alone and once beside a monitor the
+    // account does hold.
     let mut requests: Vec<(&str, &str, &str, String, Value)> = Vec::new();
-    for unknown in &delete_rows {
+    for unknown in &resolved_rows {
         requests.push((
             "DeleteAnomalyMonitor",
             "the monitor named alone",
-            MONITOR_ID_AS_RESOURCE,
-            unknown.arn.clone(),
+            "UnknownMonitorException",
+            format!(
+                "No monitor present with {MONITOR_ID_AS_RESOURCE}: {}",
+                id_of(&unknown.arn)
+            ),
             json!({"MonitorArn": unknown.arn}),
         ));
-    }
-    for unknown in &create_rows {
         requests.push((
             "CreateAnomalySubscription",
             "the monitor named alone",
-            MONITOR_ID_AS_MONITOR,
-            unknown.arn.clone(),
+            "UnknownMonitorException",
+            format!(
+                "No monitor present with {MONITOR_ID_AS_MONITOR}: {}",
+                id_of(&unknown.arn)
+            ),
             subscription_body("dangling-reference", std::slice::from_ref(&unknown.arn)),
         ));
         requests.push((
             "CreateAnomalySubscription",
             "the monitor named beside one the account holds",
-            MONITOR_ID_AS_MONITOR,
-            unknown.arn.clone(),
+            "UnknownMonitorException",
+            format!(
+                "No monitor present with {MONITOR_ID_AS_MONITOR}: {}",
+                id_of(&unknown.arn)
+            ),
             subscription_body(
                 "dangling-reference-beside-a-known-one",
                 &[kept.clone(), unknown.arn.clone()],
             ),
         ));
     }
+    for unknown in &unreadable_rows {
+        requests.push((
+            "DeleteAnomalyMonitor",
+            "the value named alone",
+            "ValidationException",
+            INVALID_MONITOR_ARN_REFUSAL.to_string(),
+            json!({"MonitorArn": unknown.arn}),
+        ));
+    }
+    for unknown in &well_formed_but_unreadable {
+        requests.push((
+            "CreateAnomalySubscription",
+            "the value named alone",
+            "ValidationException",
+            INVALID_MONITOR_ARN_REFUSAL.to_string(),
+            subscription_body("unreadable-reference", std::slice::from_ref(&unknown.arn)),
+        ));
+        requests.push((
+            "CreateAnomalySubscription",
+            "the value named beside a monitor the account holds",
+            "ValidationException",
+            INVALID_MONITOR_ARN_REFUSAL.to_string(),
+            subscription_body(
+                "unreadable-reference-beside-a-known-one",
+                &[kept.clone(), unknown.arn.clone()],
+            ),
+        ));
+    }
 
-    for (operation, shape, member, arn, body) in &requests {
-        let case = format!("{operation}: {shape} {arn:?}");
+    for (operation, shape, code, message, body) in &requests {
+        let case = format!("{operation}: {shape} {body}");
         let (status, answered) = emulator.call(operation, body).await;
         assert_eq!(
             (status, error_code(&answered).as_str()),
-            (UNKNOWN_MONITOR_STATUS, "UnknownMonitorException"),
-            "case {case:?}: expected {UNKNOWN_MONITOR_STATUS} UnknownMonitorException, got \
-             {status}: {answered}"
+            (UNKNOWN_MONITOR_STATUS, *code),
+            "case {case:?}: expected {UNKNOWN_MONITOR_STATUS} {code}, got {status}: {answered}"
         );
         assert_eq!(
-            error_message(&answered),
-            format!("No monitor present with {member}: {}", id_of(arn)),
-            "case {case:?}: expected the service's own sentence over the bare monitor id, got \
-             {answered}"
+            &error_message(&answered),
+            message,
+            "case {case:?}: expected {message:?}, got {answered}"
         );
     }
 

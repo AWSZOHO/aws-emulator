@@ -164,6 +164,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // Both references the request carries are READ before anything is resolved: a value
+        // that is not a subscription ARN, or a monitor list naming something that is not a
+        // monitor ARN, names no resource of this service however the account changes — a
+        // bad argument rather than a resource that happens to be missing. One sentence
+        // names both members, since either can be the one the caller got wrong
+        // ([`crate::state::validate_subscription_references`]).
+        crate::state::validate_subscription_references(
+            &input.subscription_arn,
+            input.monitor_arn_list.as_deref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         // "Specify the fields that you want to update": every member the request carries
         // is a value the subscription would be left holding, so each one is checked
         // against the rule its own `AnomalySubscription` member documents — the same rules

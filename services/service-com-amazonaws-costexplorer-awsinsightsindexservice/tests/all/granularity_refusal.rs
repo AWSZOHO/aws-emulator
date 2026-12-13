@@ -22,7 +22,7 @@ use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::{
     MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
 };
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    invalid_next_token_refusal, invalid_time_period_date,
+    invalid_time_period_date, INVALID_NEXT_TOKEN_REFUSAL,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -509,14 +509,14 @@ async fn an_unreadable_time_period_date_takes_the_services_own_sentence() {
 }
 
 /// RULE: a pagination token this service never issued is refused with the service's own
-/// sentence naming the REQUEST MEMBER that carried it — the member the caller has to drop —
-/// and nothing of the token.
+/// FIXED sentence — which names neither the member that carried the token nor the token
+/// itself, so every paginated read answers the same one.
 ///
 /// The table spans the reads that page (over both member names the model uses, and both the
 /// modelled `InvalidNextTokenException` and the validation channel of a read that models no
 /// token failure) and the unreadable token (not a cursor at all, and not even hex).
 #[tokio::test]
-async fn an_unissued_pagination_token_names_the_member_that_carried_it() {
+async fn an_unissued_pagination_token_is_refused_with_one_fixed_sentence() {
     let reads = [
         (
             "a cost category report",
@@ -558,7 +558,7 @@ async fn an_unissued_pagination_token_names_the_member_that_carried_it() {
             let message = error_message(&answered);
             assert_eq!(
                 (status, error_code(&answered).as_str(), message.as_str()),
-                (400, code, invalid_next_token_refusal(member).as_str()),
+                (400, code, INVALID_NEXT_TOKEN_REFUSAL),
                 "case {label:?} ({form}, {member}={token:?}): got {status}: {answered}"
             );
         }

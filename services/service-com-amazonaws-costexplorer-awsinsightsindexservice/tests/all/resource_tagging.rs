@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX,
+    MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX, SERVICE_ARN_PATTERN, USER_TAG_MAXIMUM_REFUSAL,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -460,7 +460,8 @@ async fn a_tag_key_in_the_reserved_namespace_is_refused() {
 }
 
 /// RULE: a resource holds at most 50 user tags, so a merge that would take it past that is
-/// refused with `TooManyTagsException` and writes nothing — while a request that only
+/// refused with the service's own validation refusal — one fixed sentence, naming neither
+/// the resource nor the number of tags — and writes nothing, while a request that only
 /// rewrites keys the resource already holds is admitted at the limit, because the merge
 /// does not grow the set.
 #[tokio::test]
@@ -534,13 +535,14 @@ async fn the_user_tag_maximum_per_resource_is_enforced() {
         );
         assert_eq!(
             error_code(&body),
-            "TooManyTagsException",
+            "ValidationException",
             "case {label:?}: got {body}"
         );
         assert_eq!(
-            body["ResourceName"].as_str(),
-            Some(*target),
-            "case {label:?}: the refusal names the resource it was made against, got {body}"
+            error_message(&body),
+            USER_TAG_MAXIMUM_REFUSAL,
+            "case {label:?}: the refusal states the ceiling in the service's own fixed \
+             sentence, got {body}"
         );
         assert_eq!(
             list_tags(&emulator, target).await,
@@ -583,21 +585,21 @@ async fn the_user_tag_maximum_per_resource_is_enforced() {
     );
 }
 
-/// RULE: an ARN this account holds no resource under is refused with
-/// `ResourceNotFoundException` at the status this service serves that shape at (HTTP 400,
-/// not the 404 its `@httpError` declares) and the service's own fixed sentence, by every
-/// tagging operation — whether the ARN names a resource type that cannot be tagged, a
-/// resource that was never created, or one that has been deleted. The ARN itself is
-/// reported in the modelled `ResourceName` member, never spliced into `Message`.
+/// RULE: an ARN of this service's namespace that this account holds no resource under is
+/// refused with `ResourceNotFoundException` at the status this service serves that shape at
+/// (HTTP 400, not the 404 its `@httpError` declares) and the service's own fixed sentence,
+/// by every tagging operation — whether the ARN names a resource type that cannot be
+/// tagged, a resource that was never created, or one that has been deleted. The ARN itself
+/// is reported in the modelled `ResourceName` member, never spliced into `Message`. An ARN
+/// of ANOTHER namespace never reaches that resolution at all —
+/// [`an_arn_of_another_service_is_refused_as_a_malformed_argument`] is that rule.
 #[tokio::test]
 async fn an_arn_naming_no_resource_is_refused_by_both_tagging_operations() {
     let emulator = Emulator::start();
     let account = engine::emulator_account_id();
 
     // A live monitor and a live cost category, so the deleted rows below are the same ARNs
-    // that resolved a moment earlier. A deleted anomaly SUBSCRIPTION is not a row here
-    // because `DeleteAnomalySubscription` is still a scaffold, so nothing can remove one;
-    // the never-created subscription row below covers that registry.
+    // that resolved a moment earlier.
     let monitor = create_monitor(&emulator, "monitor-gone", tag_list(&[("env", "test")])).await;
     let cost_category =
         create_cost_category(&emulator, "costCategoryGone", tag_list(&[("env", "test")])).await;
@@ -612,8 +614,8 @@ async fn an_arn_naming_no_resource_is_refused_by_both_tagging_operations() {
         .await;
 
     // Rows differ along WHY the ARN resolves to nothing: never minted (one per taggable
-    // resource type), a resource type that carries no tags, another service's resource,
-    // and a resource this account held until it was deleted.
+    // resource type), a resource type that carries no tags, and a resource this account
+    // held until it was deleted.
     let never_minted = |resource: &str| {
         format!("arn:aws:ce::{account}:{resource}/00000000-0000-8000-8000-000000000000")
     };
@@ -627,10 +629,6 @@ async fn an_arn_naming_no_resource_is_refused_by_both_tagging_operations() {
         (
             "a Cost Explorer resource type that carries no tags",
             never_minted("costallocationtag"),
-        ),
-        (
-            "another service's resource",
-            format!("arn:aws:sns:us-east-1:{account}:cost-anomaly-alerts"),
         ),
         ("a deleted anomaly monitor", monitor.clone()),
         ("a deleted cost category", cost_category.clone()),
@@ -668,19 +666,22 @@ async fn an_arn_naming_no_resource_is_refused_by_both_tagging_operations() {
     }
 }
 
-/// RULE: the refusal a tagging operation answers an unresolvable `ResourceArn` with is the
-/// SAME answer whatever the ARN was: HTTP 400 — the status this service serves
-/// `ResourceNotFoundException` at, not the 404 the shape's `@httpError` declares —
-/// `ResourceNotFoundException`, and the service's own wholly fixed sentence, with nothing
-/// of the request interpolated into it. The ARN the caller sent is reported in the modelled
-/// `ResourceNotFoundException$ResourceName` member instead.
+/// RULE: the refusal a tagging operation answers an unresolvable `ResourceArn` of this
+/// service's namespace with is the SAME answer whatever the ARN was: HTTP 400 — the status
+/// this service serves `ResourceNotFoundException` at, not the 404 the shape's `@httpError`
+/// declares — `ResourceNotFoundException`, and the service's own wholly fixed sentence,
+/// with nothing of the request interpolated into it. The ARN the caller sent is reported in
+/// the modelled `ResourceNotFoundException$ResourceName` member instead.
 ///
-/// The table spans what a well-formed ARN can differ along — account, partition, service
-/// namespace, region, resource type, and the length of the whole ARN up to the published
-/// bound (`smithy_query(query="operation", operation="ListTagsForResource")`: `ResourceArn`
+/// The table spans what such an ARN can differ along — account, partition, region,
+/// resource type, and the length of the whole ARN up to the published bound
+/// (`smithy_query(query="operation", operation="ListTagsForResource")`: `ResourceArn`
 /// targets `Arn`, `@length` 20..2048, pattern
 /// `^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$`) — so an answer
-/// that varied with any of them would show up as a row that differs from the rest.
+/// that varied with any of them would show up as a row that differs from the rest. The one
+/// field they do NOT differ along is the service namespace: an ARN of another namespace is
+/// refused before any resolution, which is
+/// [`an_arn_of_another_service_is_refused_as_a_malformed_argument`].
 #[tokio::test]
 async fn an_unresolvable_arn_is_refused_with_one_fixed_answer_whatever_the_arn_was() {
     let emulator = Emulator::start();
@@ -708,10 +709,6 @@ async fn an_unresolvable_arn_is_refused_with_one_fixed_answer_whatever_the_arn_w
         (
             "an ARN of another account",
             "arn:aws:ce::999999999999:costcategory/other-account".to_string(),
-        ),
-        (
-            "an ARN of another service",
-            format!("arn:aws:sns:us-east-1:{account}:cost-anomaly-alerts"),
         ),
         (
             "an ARN whose resource id reads like an id the service mints",
@@ -743,6 +740,78 @@ async fn an_unresolvable_arn_is_refused_with_one_fixed_answer_whatever_the_arn_w
                 answered["ResourceName"].as_str(),
                 Some(arn.as_str()),
                 "case {case:?}: the ARN belongs in ResourceName, got {answered}"
+            );
+        }
+    }
+}
+
+/// RULE: a tagging operation's `ResourceArn` addresses a resource of THIS service, so a
+/// value whose ARN namespace is another service's is refused as a malformed ARGUMENT —
+/// HTTP 400 `ValidationException` carrying the constraint report over the member and the
+/// expression narrowed to this service's namespace — and never as a resource that happens
+/// to be missing. A client that reads a not-found as "the tag set is empty, or the resource
+/// was deleted" would otherwise silently mis-handle a programming error.
+///
+/// The table spans the namespaces another ARN can carry (a queue, a topic, a function, a
+/// table), and a partition and a region other than the ones this service's own ARNs carry
+/// — driven through every tagging operation, since the member is the same one in each. A
+/// value that is no ARN at all does not reach this reading: `Arn`'s own modelled
+/// `@pattern` refuses it at the boundary.
+#[tokio::test]
+async fn an_arn_of_another_service_is_refused_as_a_malformed_argument() {
+    let emulator = Emulator::start();
+    let account = engine::emulator_account_id();
+
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "a queue of another service",
+            format!("arn:aws:sqs:us-west-2:{account}:cost-anomaly-queue"),
+        ),
+        (
+            "a topic of another service",
+            format!("arn:aws:sns:us-east-1:{account}:cost-anomaly-alerts"),
+        ),
+        (
+            "a function of another service",
+            format!("arn:aws:lambda:eu-west-1:{account}:function/cost-report"),
+        ),
+        (
+            "a table of another service",
+            format!("arn:aws:dynamodb:us-east-1:{account}:table/cost-reports"),
+        ),
+        (
+            "another service's resource in another partition",
+            format!("arn:aws-us-gov:sns:us-gov-west-1:{account}:alerts"),
+        ),
+    ];
+
+    for (label, arn) in &cases {
+        for operation in ["TagResource", "UntagResource", "ListTagsForResource"] {
+            let case = format!("{label}, {operation}");
+            let body = match operation {
+                "TagResource" => {
+                    json!({"ResourceArn": arn, "ResourceTags": tag_list(&[("env", "test")])})
+                }
+                "UntagResource" => json!({"ResourceArn": arn, "ResourceTagKeys": ["env"]}),
+                _ => json!({"ResourceArn": arn}),
+            };
+            let (status, answered) = emulator.call(operation, &body).await;
+            let expected = format!(
+                "1 validation error detected: Value '{arn}' at 'resourceArn' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \
+                 {SERVICE_ARN_PATTERN}"
+            );
+            assert_eq!(
+                (status, error_code(&answered).as_str(), error_message(&answered)),
+                (400, "ValidationException", expected.clone()),
+                "case {case:?}: expected 400 ValidationException with {expected:?}, got \
+                 {status}: {answered}"
+            );
+            // The refusal is about the ARGUMENT, so nothing of the resource is reported:
+            // the not-found refusal's `ResourceName` member is absent here.
+            assert!(
+                answered.get("ResourceName").is_none(),
+                "case {case:?}: a malformed argument names no resource, got {answered}"
             );
         }
     }

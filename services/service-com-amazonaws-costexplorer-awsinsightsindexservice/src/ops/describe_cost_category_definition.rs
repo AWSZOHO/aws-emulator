@@ -146,6 +146,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // The `CostCategoryArn` is READ before any registry: a value outside this service's
+        // ARN namespace names no cost category of this service however the account changes,
+        // so it is a bad argument rather than a definition that happens to be missing
+        // ([`crate::state::validate_service_arn`]).
+        crate::state::validate_service_arn(
+            crate::state::COST_CATEGORY_ARN_PATH,
+            &input.cost_category_arn,
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         // "You have the option to use EffectiveOn to return a cost category that's
         // active on a specific date. If there's no EffectiveOn specified, you see a Cost
         // Category that's effective on the current date."

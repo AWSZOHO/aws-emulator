@@ -19,9 +19,9 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    MONITOR_ID_AS_MONITOR, MONITOR_TYPE_CUSTOM, SUBSCRIBER_STATUS_CONFIRMED,
-    SUBSCRIPTION_ID_AS_RESOURCE, THRESHOLD_ABSOLUTE_DIMENSION, THRESHOLD_MATCH_OPTION,
-    THRESHOLD_VALUE_MAX,
+    INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL, MONITOR_ID_AS_MONITOR, MONITOR_TYPE_CUSTOM,
+    SUBSCRIBER_STATUS_CONFIRMED, SUBSCRIPTION_ID_AS_RESOURCE, THRESHOLD_ABSOLUTE_DIMENSION,
+    THRESHOLD_MATCH_OPTION, THRESHOLD_VALUE_MAX,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -644,23 +644,36 @@ async fn an_update_whose_members_contradict_each_other_is_refused() {
     );
 }
 
-/// The ways a well-formed ARN can name no monitor the account holds.
+/// The ways a monitor ARN OF THIS SERVICE can name no monitor the account holds.
 ///
 /// Every row satisfies the `Arn` shape `MonitorArnList`'s member targets
-/// (`smithy_query(query="shape", shape="Arn")`), so each one reaches the handler rather
-/// than the boundary validator.
-fn well_formed_unknown_arns() -> Vec<(&'static str, String)> {
+/// (`smithy_query(query="shape", shape="Arn")`) and names a cost anomaly monitor, so each
+/// one is a monitor reference the handler resolves rather than a value it refuses to read.
+fn unknown_monitor_arns() -> Vec<(&'static str, String)> {
     let account = engine::emulator_account_id();
     vec![
         (
-            "a well-formed ARN of this account naming nothing",
+            "a well-formed monitor ARN of this account naming nothing",
             format!("arn:aws:ce::{account}:anomalymonitor/00000000-0000-8000-8000-000000000000"),
         ),
         (
-            "an ARN of another account",
+            "a monitor ARN of another account",
             "arn:aws:ce::999999999999:anomalymonitor/11111111-1111-8111-8111-111111111111"
                 .to_string(),
         ),
+    ]
+}
+
+/// The ways a value can be no MONITOR reference at all — so it names no monitor however the
+/// account changes, and is refused as a bad argument before any registry is read.
+///
+/// The rows the `MonitorArnList` member's own `@length`/`@pattern` admit: an ARN of another
+/// of this service's resource kinds, and an ARN of another service. A value that is no ARN
+/// at all never reaches the handler through this member, which targets the tighter `Arn`
+/// shape, so it is a row of the `SubscriptionArn` table below instead.
+fn values_that_are_no_monitor_arn() -> Vec<(&'static str, String)> {
+    let account = engine::emulator_account_id();
+    vec![
         (
             "the ARN of another of this service's resource kinds",
             engine::emulator_arn("ce", "", "costcategory/not-a-monitor"),
@@ -672,14 +685,20 @@ fn well_formed_unknown_arns() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: an update may only be made against a subscription the account holds, so one whose
-/// `SubscriptionArn` resolves to nothing is refused `UnknownSubscriptionException` carrying
-/// the service's fixed "no subscription present" sentence over the bare id component of
-/// the value the request named, and writes nothing.
+/// RULE: an update may only be made against a subscription the account holds, so a
+/// subscription ARN of this service that resolves to nothing is refused
+/// `UnknownSubscriptionException` carrying the service's fixed "no subscription present"
+/// sentence over the bare id component of the value the request named — while a
+/// `SubscriptionArn` that is not a subscription ARN at all is refused before anything is
+/// resolved, as the bad ARGUMENT it is: `ValidationException` with the one fixed sentence
+/// this operation states over both of the references it carries. Either refusal writes
+/// nothing.
 ///
 /// The table spans the values `SubscriptionArn` admits (`GenericString`, length 0..1024,
-/// pattern `^[\S\s]*$`): every kind of well-formed ARN that names nothing, values that are
-/// no ARN at all, the empty string, and the ARN of a monitor rather than a subscription.
+/// pattern `^[\S\s]*$`) on both sides of that split: a subscription ARN of this account and
+/// one of another account naming nothing, and then the ARN of a monitor rather than a
+/// subscription, the ARN of another of this service's resource kinds, another service's
+/// ARN, a value that is no ARN at all, a bare id, and the empty string.
 #[tokio::test]
 async fn an_update_against_a_subscription_the_account_does_not_hold_is_refused() {
     let emulator = Emulator::start();
@@ -693,24 +712,49 @@ async fn an_update_against_a_subscription_the_account_does_not_hold_is_refused()
     )
     .await;
     let before = subscription_by_arn(&emulator, &kept).await;
+    let account = engine::emulator_account_id();
 
-    let mut rows: Vec<(String, String)> = well_formed_unknown_arns()
-        .into_iter()
-        .map(|(label, arn)| (label.to_string(), arn))
-        .collect();
-    rows.push((
-        "the ARN of a monitor rather than a subscription".to_string(),
-        monitor,
-    ));
-    rows.push((
-        "a value that is no ARN at all".to_string(),
-        "subscription-1".to_string(),
-    ));
-    rows.push((
-        "an id with no ARN around it".to_string(),
-        "00000000-0000-8000-8000-000000000000".to_string(),
-    ));
-    rows.push(("the empty string".to_string(), String::new()));
+    // (case, the value the request names, the error code it is refused with)
+    let mut rows: Vec<(String, String, &str)> = vec![
+        (
+            "a well-formed subscription ARN of this account naming nothing".to_string(),
+            format!(
+                "arn:aws:ce::{account}:anomalysubscription/00000000-0000-8000-8000-000000000000"
+            ),
+            "UnknownSubscriptionException",
+        ),
+        (
+            "a subscription ARN of another account".to_string(),
+            "arn:aws:ce::999999999999:anomalysubscription/11111111-1111-8111-8111-111111111111"
+                .to_string(),
+            "UnknownSubscriptionException",
+        ),
+        (
+            "the ARN of a monitor rather than a subscription".to_string(),
+            monitor.clone(),
+            "ValidationException",
+        ),
+        (
+            "a value that is no ARN at all".to_string(),
+            "subscription-1".to_string(),
+            "ValidationException",
+        ),
+        (
+            "an id with no ARN around it".to_string(),
+            "00000000-0000-8000-8000-000000000000".to_string(),
+            "ValidationException",
+        ),
+        (
+            "the empty string".to_string(),
+            String::new(),
+            "ValidationException",
+        ),
+    ];
+    rows.extend(
+        values_that_are_no_monitor_arn()
+            .into_iter()
+            .map(|(label, value)| (label.to_string(), value, "ValidationException")),
+    );
 
     // Each unknown subscription is named once alone and once beside members the request
     // would otherwise have written, so the refusal does not depend on the update being
@@ -729,7 +773,7 @@ async fn an_update_against_a_subscription_the_account_does_not_hold_is_refused()
         ),
     ];
 
-    for (label, arn) in &rows {
+    for (label, arn, expected) in &rows {
         for (shape, patch) in &patches {
             let case = format!("{label} ({shape}): {arn:?}");
             let (status, answered) = emulator
@@ -737,18 +781,22 @@ async fn an_update_against_a_subscription_the_account_does_not_hold_is_refused()
                 .await;
             assert_eq!(
                 (status, error_code(&answered).as_str()),
-                (UNKNOWN_SUBSCRIPTION_STATUS, "UnknownSubscriptionException"),
-                "case {case:?}: expected {UNKNOWN_SUBSCRIPTION_STATUS} \
-                 UnknownSubscriptionException, got {status}: {answered}"
+                (UNKNOWN_SUBSCRIPTION_STATUS, *expected),
+                "case {case:?}: expected {UNKNOWN_SUBSCRIPTION_STATUS} {expected}, got \
+                 {status}: {answered}"
             );
-            assert_eq!(
-                error_message(&answered),
+            let expected_message = if *expected == "ValidationException" {
+                INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL.to_string()
+            } else {
                 format!(
                     "No anomaly subscription present with {SUBSCRIPTION_ID_AS_RESOURCE}: {}",
                     id_of(arn)
-                ),
-                "case {case:?}: expected the service's own sentence over the bare \
-                 subscription id, got {answered}"
+                )
+            };
+            assert_eq!(
+                error_message(&answered),
+                expected_message,
+                "case {case:?}: expected {expected_message:?}, got {answered}"
             );
         }
     }
@@ -761,14 +809,16 @@ async fn an_update_against_a_subscription_the_account_does_not_hold_is_refused()
 }
 
 /// RULE: a subscription may only alert on monitors the account holds, so an update whose
-/// `MonitorArnList` names an ARN no monitor is registered under is refused
-/// `UnknownMonitorException` — carrying the service's fixed sentence over the bare monitor
-/// id, under the word an operation that only REFERENCES a monitor uses — and writes
-/// nothing.
+/// `MonitorArnList` names a monitor ARN of this service no monitor is registered under is
+/// refused `UnknownMonitorException` — carrying the service's fixed sentence over the bare
+/// monitor id, under the word an operation that only REFERENCES a monitor uses — while one
+/// naming a value that is no monitor reference at all is refused before anything is
+/// resolved, as a bad ARGUMENT: `ValidationException` with the one fixed sentence this
+/// operation states over both of the references it carries. Either refusal writes nothing.
 ///
-/// The table spans every kind of well-formed ARN that names no monitor, each named alone,
-/// beside a monitor the account does hold, and together with every other update member,
-/// plus a monitor an earlier delete removed.
+/// The table spans each kind of value on both sides of that split, named alone, beside a
+/// monitor the account does hold, and together with every other update member, plus a
+/// monitor an earlier delete removed.
 #[tokio::test]
 async fn an_update_onto_a_monitor_the_account_does_not_hold_is_refused() {
     let emulator = Emulator::start();
@@ -789,16 +839,23 @@ async fn an_update_onto_a_monitor_the_account_does_not_hold_is_refused() {
         .await;
     let before = subscription_by_arn(&emulator, &arn).await;
 
-    let mut rows: Vec<(String, String)> = well_formed_unknown_arns()
+    // (case, the value the list names, the error code it is refused with)
+    let mut rows: Vec<(String, String, &str)> = unknown_monitor_arns()
         .into_iter()
-        .map(|(label, unknown)| (label.to_string(), unknown))
+        .map(|(label, unknown)| (label.to_string(), unknown, "UnknownMonitorException"))
         .collect();
     rows.push((
         "a monitor an earlier delete already removed".to_string(),
         removed_monitor.clone(),
+        "UnknownMonitorException",
     ));
+    rows.extend(
+        values_that_are_no_monitor_arn()
+            .into_iter()
+            .map(|(label, value)| (label.to_string(), value, "ValidationException")),
+    );
 
-    for (label, unknown) in &rows {
+    for (label, unknown, expected) in &rows {
         let bodies: Vec<(String, Value)> = vec![
             (
                 format!("{label}, named alone"),
@@ -825,18 +882,22 @@ async fn an_update_onto_a_monitor_the_account_does_not_hold_is_refused() {
                 .await;
             assert_eq!(
                 (status, error_code(&answered).as_str()),
-                (UNKNOWN_MONITOR_STATUS, "UnknownMonitorException"),
-                "case {case:?}: expected {UNKNOWN_MONITOR_STATUS} UnknownMonitorException, \
-                 got {status}: {answered}"
+                (UNKNOWN_MONITOR_STATUS, *expected),
+                "case {case:?}: expected {UNKNOWN_MONITOR_STATUS} {expected}, got {status}: \
+                 {answered}"
             );
-            assert_eq!(
-                error_message(&answered),
+            let expected_message = if *expected == "ValidationException" {
+                INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL.to_string()
+            } else {
                 format!(
                     "No monitor present with {MONITOR_ID_AS_MONITOR}: {}",
                     id_of(unknown)
-                ),
-                "case {case:?}: expected the service's own sentence over the bare monitor \
-                 id, got {answered}"
+                )
+            };
+            assert_eq!(
+                error_message(&answered),
+                expected_message,
+                "case {case:?}: expected {expected_message:?}, got {answered}"
             );
         }
     }

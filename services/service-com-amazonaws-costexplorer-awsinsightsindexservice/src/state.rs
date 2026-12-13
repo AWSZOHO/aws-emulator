@@ -19,6 +19,11 @@
 //! and threshold expansion live in [`anomaly_subscriptions`] — one module per resource, so
 //! each file holds one registry's concern.
 //!
+//! What a caller-supplied reference to any of those resources has to LOOK LIKE before it
+//! is resolved against a registry at all — and the refusal a value that does not look like
+//! one takes, which is a different refusal from a reference that resolves to nothing — is
+//! in [`arn_shapes`], once for every operation that carries such a reference.
+//!
 //! The TAGGING surface spans all three registries — a tag set is held on the resource's
 //! own record — so what a resource's tag set is, how it resolves from an ARN and how a
 //! tag request merges into it live in [`resource_tags`], once for every tagging operation.
@@ -31,19 +36,25 @@
 //! rule the service enforces on them and how far forward a report may reach — is in
 //! [`date_interval`].
 //!
-//! What a member that REFERENCES a cost anomaly resource has to look like for a read to
-//! filter on it is in [`anomaly_references`], once for every read that takes one, so no two
-//! of them disagree about which values are references at all.
+//! What a member that REFERENCES a cost anomaly resource has to look like — for a read to
+//! filter on it, and for a write to store it — is in [`anomaly_references`], once for every
+//! operation that takes one, so no two of them disagree about which values are references
+//! at all. What a member the model types as this service's own `Arn` has to NAME, and the
+//! constraint report a value of another namespace is refused with, is in [`arn_shapes`] for
+//! the same reason.
 
 mod anomaly_references;
 mod anomaly_subscriptions;
+mod arn_shapes;
 mod date_interval;
 mod pagination;
 mod resource_tags;
 
 pub use anomaly_references::{
-    validate_monitor_arn_filter, validate_subscription_filter, ANOMALY_MONITOR_RESOURCE,
-    ANOMALY_SUBSCRIPTION_RESOURCE, INVALID_MONITOR_ARN_REFUSAL,
+    validate_monitor_arn, validate_monitor_arn_references, validate_subscription_arn,
+    validate_subscription_filter, validate_subscription_references, ANOMALY_MONITOR_RESOURCE,
+    ANOMALY_SUBSCRIPTION_RESOURCE, ARN_NAMESPACE, COST_CATEGORY_RESOURCE,
+    INVALID_MONITOR_ARN_REFUSAL, INVALID_SUBSCRIPTION_ARN_REFUSAL,
     INVALID_SUBSCRIPTION_OR_MONITOR_ARN_REFUSAL,
 };
 pub use anomaly_subscriptions::{
@@ -54,18 +65,20 @@ pub use anomaly_subscriptions::{
     THRESHOLD_ABSOLUTE_DIMENSION, THRESHOLD_DIMENSIONS, THRESHOLD_MATCH_OPTION,
     THRESHOLD_VALUE_MAX,
 };
+pub use arn_shapes::{
+    validate_service_arn, COST_CATEGORY_ARN_PATH, RESOURCE_ARN_PATH, SERVICE_ARN_PATTERN,
+};
 pub use date_interval::{
     invalid_time_period_date, parse_year_month_day, report_period_window, time_period_window,
     END_PAST_NEXT_MONTH_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL,
 };
 pub use pagination::{
-    decode_next_token, encode_next_token, invalid_next_token_refusal, page,
-    page_size_below_minimum, page_values, requested_page_size, Page, ValuePage, MIN_PAGE_SIZE,
-    UNPAGED,
+    decode_next_token, encode_next_token, page, page_size_below_minimum, page_values,
+    requested_page_size, Page, ValuePage, INVALID_NEXT_TOKEN_REFUSAL, MIN_PAGE_SIZE, UNPAGED,
 };
 pub use resource_tags::{
     merged_tags, normalize_created_resource_tags, normalize_resource_tags, tags_without_keys,
-    too_many_tags, unknown_tagged_resource, MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX,
+    unknown_tagged_resource, MAX_USER_TAGS, RESERVED_TAG_KEY_PREFIX, USER_TAG_MAXIMUM_REFUSAL,
 };
 
 use std::collections::BTreeMap;

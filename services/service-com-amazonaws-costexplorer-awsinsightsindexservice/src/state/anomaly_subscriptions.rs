@@ -90,7 +90,10 @@ pub fn validate_anomaly_subscription(subscription: &AnomalySubscription) -> Resu
     )
 }
 
-/// Check the monitors a subscription alerts on.
+/// Check the monitors a subscription alerts on: the list names at least one, and every
+/// element of it IS a monitor reference — an ARN of this service naming a cost anomaly
+/// monitor ([`crate::state::validate_monitor_arn_references`]) — whether or not the account
+/// holds that monitor.
 ///
 /// Taken as the list rather than as a whole subscription so `UpdateAnomalySubscription`,
 /// which carries the same list as a top-level member, applies the same rule to the value
@@ -103,7 +106,7 @@ pub fn validate_monitor_arn_list(monitor_arn_list: &[String]) -> Result<(), Stri
                 .to_string(),
         );
     }
-    Ok(())
+    crate::state::validate_monitor_arn_references(monitor_arn_list)
 }
 
 /// Check the subscribers a subscription notifies, for the same reason

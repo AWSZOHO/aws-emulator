@@ -142,6 +142,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // The `MonitorArn` is READ before the registry: a value that is not a monitor ARN
+        // of this service names no monitor however the account changes, so it is a bad
+        // argument rather than a monitor that happens to be missing, and the two are
+        // different refusals to a client ([`crate::state::validate_monitor_arn`]).
+        crate::state::validate_monitor_arn(&input.monitor_arn)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         // A monitor is named, so "the new name for the cost anomaly monitor" cannot be the
         // empty string the member's modelled length bound admits. Checked through the rule
         // the create path shares, before any lookup, so a refused update reads the registry

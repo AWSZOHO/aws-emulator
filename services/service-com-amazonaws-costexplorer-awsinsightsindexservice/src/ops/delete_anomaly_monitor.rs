@@ -134,6 +134,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // The `MonitorArn` is READ before the registry: a value that is not a monitor ARN
+        // of this service names no monitor however the account changes, so it is a bad
+        // argument rather than a monitor that happens to be missing, and the two are
+        // different refusals to a client ([`crate::state::validate_monitor_arn`]).
+        crate::state::validate_monitor_arn(&input.monitor_arn)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         let mut store = state.lock();
         // The registry is the only place a monitor exists, so the delete is the removal of
         // its entry together with its dissociation from every subscription that alerted on
@@ -143,10 +150,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(store);
 
         if !deleted {
-            // An ARN the account holds no monitor under is the one unknown-monitor refusal
-            // this operation models, whether it never named a monitor or named one an
-            // earlier delete already removed. The monitor is this call's own resource, so
-            // the shared refusal names its id under `resourceId`.
+            // A monitor ARN of this service the account holds no monitor under is the one
+            // unknown-monitor refusal this operation models, whether it never named a
+            // monitor or named one an earlier delete already removed. The monitor is this
+            // call's own resource, so the shared refusal names its id under `resourceId`.
             return Err(DeleteAnomalyMonitorErrorModeled::UnknownMonitorException(
                 crate::state::unknown_monitor(
                     crate::state::MONITOR_ID_AS_RESOURCE,

@@ -134,6 +134,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // The `SubscriptionArn` is READ before the registry: a value that is not a
+        // subscription ARN of this service names no subscription however the account
+        // changes, so it is a bad argument rather than a subscription that happens to be
+        // missing ([`crate::state::validate_subscription_arn`]).
+        crate::state::validate_subscription_arn(&input.subscription_arn)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
         let mut store = state.lock();
         // The registry is the only place a subscription exists — the monitors it alerts on,
         // its subscribers, its threshold and its tag set are all held on that one record —

@@ -8,9 +8,10 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    MAX_ANOMALY_SUBSCRIPTIONS, MIN_PAGE_SIZE, MONITOR_TYPE_CUSTOM, SUBSCRIBER_STATUS_CONFIRMED,
-    SUBSCRIPTION_ID_AS_RESOURCE, THRESHOLD_ABSOLUTE_DIMENSION, THRESHOLD_MATCH_OPTION,
-    THRESHOLD_VALUE_MAX,
+    INVALID_MONITOR_ARN_REFUSAL, INVALID_SUBSCRIPTION_ARN_REFUSAL, MAX_ANOMALY_SUBSCRIPTIONS,
+    MIN_PAGE_SIZE,
+    MONITOR_TYPE_CUSTOM, SUBSCRIBER_STATUS_CONFIRMED, SUBSCRIPTION_ID_AS_RESOURCE,
+    THRESHOLD_ABSOLUTE_DIMENSION, THRESHOLD_MATCH_OPTION, THRESHOLD_VALUE_MAX,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -19,9 +20,11 @@ use crate::harness::{error_code, error_message, Emulator};
 /// every paginated read, with the rejected page size not echoed.
 const PAGE_SIZE_REFUSAL: &str = "Number of results per page cannot be smaller than 1";
 
-/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with: fixed text
-/// around the name of the member that carried it, and nothing of the token.
-const INVALID_TOKEN_REFUSAL: &str = "NextPageToken is invalid";
+/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with: wholly fixed
+/// text, naming neither the member that carried the token nor the token itself. Read off
+/// the service's own constant, so this suite cannot drift from it.
+const INVALID_TOKEN_REFUSAL: &str =
+    service_com_amazonaws_costexplorer_awsinsightsindexservice::state::INVALID_NEXT_TOKEN_REFUSAL;
 
 /// An email subscriber address, in the form `SubscriberAddress`'s modelled pattern admits
 /// for the email channel.
@@ -590,9 +593,12 @@ async fn a_subscription_whose_members_contradict_each_other_is_refused() {
     );
 }
 
-/// RULE: a subscription may only alert on monitors the account holds, so a create naming
-/// an ARN no monitor is registered under is refused `UnknownMonitorException` and nothing
-/// is persisted. The status and the sentence that refusal carries are asserted in
+/// RULE: a subscription may only alert on monitors the account holds, so a create naming a
+/// monitor ARN of this service no monitor is registered under is refused
+/// `UnknownMonitorException`, while one naming a value that is not a monitor ARN at all is
+/// refused as a bad ARGUMENT — `ValidationException` with the member's fixed sentence —
+/// before the registry is read. Nothing is persisted either way. The status and the
+/// sentence the unknown-monitor refusal carries are asserted in
 /// [`crate::unknown_monitor_references`].
 #[tokio::test]
 async fn a_subscription_on_a_monitor_the_account_does_not_hold_is_refused() {
@@ -600,23 +606,33 @@ async fn a_subscription_on_a_monitor_the_account_does_not_hold_is_refused() {
     let known = create_monitor(&emulator, "the-only-monitor").await;
     let account = engine::emulator_account_id();
 
+    // (case, the value the list names, the error code it is refused with)
     let unknown = [
         (
             "an ARN of the right shape naming no monitor",
             format!("arn:aws:ce::{account}:anomalymonitor/00000000-0000-8000-8000-000000000000"),
+            "UnknownMonitorException",
+        ),
+        (
+            "an ARN of another account naming no monitor",
+            "arn:aws:ce::999999999999:anomalymonitor/11111111-1111-8111-8111-111111111111"
+                .to_string(),
+            "UnknownMonitorException",
         ),
         (
             "an ARN of another of this service's resources",
             engine::emulator_arn("ce", "", "costcategory/not-a-monitor"),
+            "ValidationException",
         ),
         (
             "an ARN of another service's resource",
             format!("arn:aws:sns:us-east-1:{account}:not-a-monitor"),
+            "ValidationException",
         ),
     ];
-    for (label, arn) in &unknown {
-        // Alone, and beside an ARN the account does hold: one unknown monitor refuses the
-        // whole create either way.
+    for (label, arn, expected) in &unknown {
+        // Alone, and beside an ARN the account does hold: one monitor the subscription
+        // cannot alert on refuses the whole create either way.
         for (shape, list) in [
             ("on its own", vec![arn.clone()]),
             ("beside a known monitor", vec![known.clone(), arn.clone()]),
@@ -635,10 +651,17 @@ async fn a_subscription_on_a_monitor_the_account_does_not_hold_is_refused() {
                 .await;
             assert_eq!(
                 (status, error_code(&answered).as_str()),
-                (400, "UnknownMonitorException"),
-                "case {label:?} ({shape}): expected a 400 UnknownMonitorException, got \
-                 {status}: {answered}"
+                (400, *expected),
+                "case {label:?} ({shape}): expected a 400 {expected}, got {status}: {answered}"
             );
+            if *expected == "ValidationException" {
+                assert_eq!(
+                    error_message(&answered),
+                    INVALID_MONITOR_ARN_REFUSAL,
+                    "case {label:?} ({shape}): a value that is no monitor ARN takes the \
+                     member's fixed sentence, got {answered}"
+                );
+            }
         }
     }
     assert!(
@@ -1207,20 +1230,23 @@ async fn a_deleted_subscription_is_no_longer_held_by_the_account() {
     }
 }
 
-/// RULE: a delete may only be made against a subscription the account holds, so one whose
-/// `SubscriptionArn` resolves to nothing — including an ARN an earlier delete already
-/// removed, which is why the delete is not idempotent — is refused
+/// RULE: a delete may only be made against a subscription the account holds, so a
+/// subscription ARN of this service that resolves to nothing — including one an earlier
+/// delete already removed, which is why the delete is not idempotent — is refused
 /// `UnknownSubscriptionException` at the status this service serves a dangling reference at,
 /// carrying the service's
 /// fixed "no subscription present" sentence over the bare id component of the value the
-/// request named, and removes nothing.
+/// request named. A `SubscriptionArn` that is not a subscription ARN at all is refused
+/// before the registry is read, as the bad ARGUMENT it is: `ValidationException` with the
+/// member's fixed sentence. Either refusal removes nothing.
 ///
 /// The table spans the values `SubscriptionArn` admits (`GenericString`, length 0..1024,
 /// pattern `^[\S\s]*$`, from `smithy_query(query="operation",
-/// operation="DeleteAnomalySubscription")`): a well-formed subscription ARN of this account
-/// naming nothing, one of another account, the ARN of another of this service's resource
-/// kinds, the ARN of a monitor rather than a subscription, a value that is no ARN at all, a
-/// bare id, the empty string, and the ARN of a subscription an earlier delete removed.
+/// operation="DeleteAnomalySubscription")`) on both sides of that split: a well-formed
+/// subscription ARN of this account naming nothing, one of another account, one an earlier
+/// delete removed, and then the ARN of another of this service's resource kinds, the ARN of
+/// a monitor rather than a subscription, another service's ARN, a value that is no ARN at
+/// all, a bare id, and the empty string.
 #[tokio::test]
 async fn a_delete_of_a_subscription_the_account_does_not_hold_is_refused() {
     let emulator = Emulator::start();
@@ -1237,37 +1263,53 @@ async fn a_delete_of_a_subscription_the_account_does_not_hold_is_refused() {
     let before = subscriptions_by_arn(&emulator).await;
 
     let account = engine::emulator_account_id();
-    let unknown: Vec<(&str, String)> = vec![
+    // (case, the value the request names, the error code it is refused with)
+    let unknown: Vec<(&str, String, &str)> = vec![
         (
             "a well-formed subscription ARN of this account naming nothing",
             format!("arn:aws:ce::{account}:anomalysubscription/00000000-0000-8000-8000-000000000000"),
+            "UnknownSubscriptionException",
         ),
         (
             "a subscription ARN of another account",
             "arn:aws:ce::999999999999:anomalysubscription/11111111-1111-8111-8111-111111111111"
                 .to_string(),
+            "UnknownSubscriptionException",
+        ),
+        (
+            "a subscription an earlier delete already removed",
+            removed.clone(),
+            "UnknownSubscriptionException",
         ),
         (
             "the ARN of another of this service's resource kinds",
             engine::emulator_arn("ce", "", "costcategory/not-a-subscription"),
+            "ValidationException",
         ),
         (
             "the ARN of a monitor rather than a subscription",
             monitor.clone(),
+            "ValidationException",
         ),
-        ("a value that is no ARN at all", "subscription-1".to_string()),
+        (
+            "the ARN of another service's resource",
+            format!("arn:aws:sns:us-east-1:{account}:not-a-subscription"),
+            "ValidationException",
+        ),
+        (
+            "a value that is no ARN at all",
+            "subscription-1".to_string(),
+            "ValidationException",
+        ),
         (
             "an id with no ARN around it",
             "00000000-0000-8000-8000-000000000000".to_string(),
+            "ValidationException",
         ),
-        ("the empty string", String::new()),
-        (
-            "a subscription an earlier delete already removed",
-            removed.clone(),
-        ),
+        ("the empty string", String::new(), "ValidationException"),
     ];
 
-    for (label, arn) in &unknown {
+    for (label, arn, expected) in &unknown {
         let (status, answered) = emulator
             .call(
                 "DeleteAnomalySubscription",
@@ -1276,18 +1318,22 @@ async fn a_delete_of_a_subscription_the_account_does_not_hold_is_refused() {
             .await;
         assert_eq!(
             (status, error_code(&answered).as_str()),
-            (UNKNOWN_SUBSCRIPTION_STATUS, "UnknownSubscriptionException"),
-            "case {label:?}: expected {UNKNOWN_SUBSCRIPTION_STATUS} \
-             UnknownSubscriptionException, got {status}: {answered}"
+            (UNKNOWN_SUBSCRIPTION_STATUS, *expected),
+            "case {label:?}: expected {UNKNOWN_SUBSCRIPTION_STATUS} {expected}, got {status}: \
+             {answered}"
         );
-        assert_eq!(
-            error_message(&answered),
+        let expected_message = if *expected == "ValidationException" {
+            INVALID_SUBSCRIPTION_ARN_REFUSAL.to_string()
+        } else {
             format!(
                 "No anomaly subscription present with {SUBSCRIPTION_ID_AS_RESOURCE}: {}",
                 id_of(arn)
-            ),
-            "case {label:?}: expected the service's own sentence over the bare subscription \
-             id, got {answered}"
+            )
+        };
+        assert_eq!(
+            error_message(&answered),
+            expected_message,
+            "case {label:?}: expected {expected_message:?}, got {answered}"
         );
     }
 

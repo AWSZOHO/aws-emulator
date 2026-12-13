@@ -21,8 +21,12 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. Cost Explorer takes two decisions here: a request carrying a value
+//!   the modelled member it is bound to cannot be read from is the protocol's
+//!   serialization failure rather than any operation's own refusal (see
+//!   [`unreadable_values`]), and every other request is served by the operation the
+//!   generated table names for its key, wrapped in [`StatedPerOperation`] so a
+//!   refused request is worded with the request's own values in hand.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -72,6 +76,12 @@ use std::sync::Arc;
 /// Kept in its own module because that wording is a table over members and constraints,
 /// not part of how the service claims and routes a request.
 mod refusal_wording;
+
+/// The request-DESERIALIZATION layer `override_operation` runs in front of every
+/// operation: a value the modelled member it is bound to cannot be READ from is the
+/// protocol's serialization failure rather than a constraint refusal, so it is answered
+/// in a different error class.
+mod unreadable_values;
 
 /// WHICH sentences follow the OPERATION a request named rather than the member the refusal
 /// is about. Kept beside the wording table because it is the one part of it that no member
@@ -292,6 +302,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // A value whose JSON class the modelled type of its member cannot hold never
+        // becomes a value at all, so no operation can answer it with one of its own
+        // modelled errors, and no constraint of it was ever weighed: it is the protocol's
+        // serialization failure, a different error class and a different remediation for
+        // the caller ([`unreadable_values`]). It is decided FIRST, before the operation
+        // whose refusals [`StatedPerOperation`] words, because that layer states a
+        // constraint over values the request did carry.
+        if unreadable_values::refuses(self.definition(), req) {
+            return Some(&unreadable_values::UNREADABLE_VALUES);
+        }
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
         // and the operation it names is the one served — wrapped in [`StatedPerOperation`]
         // so a refused request is worded with the request's own values in hand. A key the

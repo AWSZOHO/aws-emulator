@@ -164,7 +164,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Trimming, the reserved key namespace and one value per key are the tagging
         // surface's rules rather than this operation's: the model admits a request all
         // three refuse, so they are enforced through the 400 `ValidationException`
-        // channel, before anything is resolved or written.
+        // channel, before anything is resolved or written. The `ResourceArn` is READ the
+        // same way and first: a value outside this service's ARN namespace names no
+        // resource of this service however the account changes, so it is a bad argument
+        // rather than a resource that happens to be missing.
+        crate::state::validate_service_arn(crate::state::RESOURCE_ARN_PATH, &input.resource_arn)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
         let requested = crate::state::normalize_resource_tags(&input.resource_tags)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
@@ -177,12 +182,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let merged = crate::state::merged_tags(stored, &requested);
         // Admission before the write, so a refused call leaves the resource carrying
-        // exactly the tags it already had.
+        // exactly the tags it already had. The per-resource ceiling is the tagging
+        // surface's own rule over the tag batch the request carried, so it is refused
+        // through the same validation channel the create path refuses it through, with the
+        // one sentence both state.
         if merged.len() > crate::state::MAX_USER_TAGS {
-            return Err(TagResourceErrorModeled::TooManyTagsException(
-                crate::state::too_many_tags(&input.resource_arn),
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::USER_TAG_MAXIMUM_REFUSAL,
+            ));
         }
         *stored = merged;
         drop(store);

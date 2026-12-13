@@ -12,9 +12,10 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::get_cost_categories::MAX_PAGE_SIZE;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    invalid_next_token_refusal, invalid_time_period_date, month_start_shifted,
-    now_zoned_date_time, Timestamp, EFFECTIVE_START_MONTHS_BACK, END_PAST_NEXT_MONTH_REFUSAL,
+    invalid_time_period_date, month_start_shifted, now_zoned_date_time, Timestamp,
+    EFFECTIVE_START_MONTHS_BACK, END_PAST_NEXT_MONTH_REFUSAL, INVALID_NEXT_TOKEN_REFUSAL,
     INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES, PROCESSING_SPAN,
+    SERVICE_ARN_PATTERN,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -811,6 +812,61 @@ async fn an_unheld_arn_is_a_resource_not_found_everywhere() {
                 response["resourceName"].as_str().or(response["ResourceName"].as_str()),
                 Some(arn),
                 "case {label:?} on {operation}: the refusal must name the ARN, got {response}"
+            );
+        }
+    }
+}
+
+/// RULE: a `CostCategoryArn` addresses a definition of THIS service, so a value whose ARN
+/// namespace is another service's is refused as a malformed ARGUMENT — HTTP 400
+/// `ValidationException` carrying the constraint report over the member and the expression
+/// narrowed to this service's namespace — and never as a definition that happens to be
+/// missing, which is what [`an_unheld_arn_is_a_resource_not_found_everywhere`] asserts for
+/// an ARN of this service.
+///
+/// The table spans the namespaces another ARN can carry and a Region other than the ones
+/// this service's own ARNs carry, driven through every operation that resolves the member.
+#[tokio::test]
+async fn an_arn_of_another_service_is_refused_as_a_malformed_argument() {
+    let emulator = Emulator::start();
+    let account = engine::emulator_account_id();
+    let update = json!({
+        "RuleVersion": RULE_VERSION,
+        "Rules": [rule("Engineering")],
+    });
+
+    for (label, arn) in [
+        (
+            "a queue of another service",
+            format!("arn:aws:sqs:us-west-2:{account}:cost-categories"),
+        ),
+        (
+            "a topic of another service",
+            format!("arn:aws:sns:us-east-1:{account}:cost-categories"),
+        ),
+        (
+            "a table of another service in another Region",
+            format!("arn:aws:dynamodb:eu-west-1:{account}:table/cost-categories"),
+        ),
+    ] {
+        for operation in [
+            "DescribeCostCategoryDefinition",
+            "UpdateCostCategoryDefinition",
+            "DeleteCostCategoryDefinition",
+        ] {
+            let mut body = update.clone();
+            body["CostCategoryArn"] = json!(arn);
+            let (status, response) = emulator.call(operation, &body).await;
+            let expected = format!(
+                "1 validation error detected: Value '{arn}' at 'costCategoryArn' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 {SERVICE_ARN_PATTERN}"
+            );
+            assert_eq!(
+                (status, error_code(&response).as_str(), error_message(&response)),
+                (400, "ValidationException", expected.clone()),
+                "case {label:?} on {operation}: expected 400 ValidationException with \
+                 {expected:?}, got {status}: {response}"
             );
         }
     }
@@ -1827,7 +1883,7 @@ async fn the_report_pages_the_names_without_repeating_or_skipping_one() {
             (
                 400,
                 "InvalidNextTokenException",
-                invalid_next_token_refusal("NextPageToken").as_str()
+                INVALID_NEXT_TOKEN_REFUSAL
             ),
             "case {case:?}: got {status}: {body}"
         );

@@ -195,9 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let arn = ::engine::emulator_arn(
-            "ce",
+            crate::state::ARN_NAMESPACE,
             "",
-            &format!("anomalymonitor/{}", store.next_resource_id()),
+            &format!(
+                "{}/{}",
+                crate::state::ANOMALY_MONITOR_RESOURCE,
+                store.next_resource_id()
+            ),
         );
         store.anomaly_monitors.insert(
             arn.clone(),
