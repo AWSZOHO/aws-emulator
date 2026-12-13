@@ -168,6 +168,158 @@ fn store_configuration_instant(emulator: &Emulator, arn: &str, instant: SystemTi
     }
 }
 
+/// Write `configuration` as the stored creation instant of the configuration `arn` names and
+/// of every revision it holds, then `latest_revision` as its LATEST revision's — so the two
+/// date-time members of one listed element carry DIFFERENT instants, and a member rendered
+/// from its neighbour's value rather than from its own stored one is caught.
+fn store_configuration_and_latest_revision_instants(
+    emulator: &Emulator,
+    arn: &str,
+    configuration: SystemTime,
+    latest_revision: SystemTime,
+) {
+    store_configuration_instant(emulator, arn, configuration);
+    let state = service_com_amazonaws_kafka_kafka::state::service_state(&*emulator.engine)
+        .expect("the kafka service state is mounted on the harness engine");
+    let mut store = state.lock();
+    let held = store
+        .configurations
+        .get_mut(arn)
+        .unwrap_or_else(|| panic!("the registry holds the configuration {arn}"));
+    held.revisions
+        .last_mut()
+        .expect("a configuration always holds at least revision 1")
+        .creation_time = latest_revision;
+}
+
+/// Every element `ListConfigurations` reports, collected across however many pages a
+/// `MaxResults` of `page_size` splits the listing into (`None` asks for no page size at all,
+/// which pages at the largest size the model allows).
+async fn listed_configurations(
+    emulator: &Emulator,
+    case: &str,
+    page_size: Option<i32>,
+) -> Vec<Value> {
+    let mut collected: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0usize;
+    loop {
+        pages += 1;
+        assert!(
+            pages <= 64,
+            "case {case}: the listing did not end after {pages} pages"
+        );
+        let mut query: Vec<String> = Vec::new();
+        if let Some(size) = page_size {
+            query.push(format!("maxResults={size}"));
+        }
+        if let Some(value) = token.as_deref() {
+            query.push(format!("nextToken={}", crate::kafka_harness::pct(value)));
+        }
+        let uri = if query.is_empty() {
+            "/v1/configurations".to_string()
+        } else {
+            format!("/v1/configurations?{}", query.join("&"))
+        };
+        let body = ok(
+            case,
+            "ListConfigurations",
+            emulator.call("GET", &uri, None).await,
+        );
+        let page = body
+            .pointer("/configurations")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("case {case}: ListConfigurations reported no list: {body}")
+            });
+        collected.extend(page);
+        token = body
+            .pointer("/nextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if token.is_none() {
+            return collected;
+        }
+    }
+}
+
+/// RULE over a whole PAGE of the listing: EVERY element `ListConfigurations` reports renders
+/// its own stored instants at millisecond resolution — however many elements the page
+/// carries, whichever sub-second resolution each element's record holds, whether the element
+/// is the configuration's own instant or the one nested in `latestRevision`, and whether the
+/// caller takes the listing in one page or walks it one element at a time by token.
+#[tokio::test(flavor = "current_thread")]
+async fn every_element_of_a_configuration_listing_renders_its_own_instants() {
+    let emulator = Emulator::new();
+    let table = rows();
+    // One configuration per row, stored at that row's instant, with its LATEST revision
+    // stored at the next row's — so no two members of the page share a text.
+    let mut expected: Vec<(String, &'static str, &'static str, &'static str)> = Vec::new();
+    for (index, row) in table.iter().enumerate() {
+        let arn = emulator
+            .create_configuration_ok(
+                &format!("listed-instant-{index}"),
+                Some(row.case),
+                b"auto.create.topics.enable=true\n",
+            )
+            .await;
+        // A second revision, so the revision a listed element reports as the latest is not
+        // the one the create minted.
+        let updated = emulator
+            .update_configuration(&arn, None, b"auto.create.topics.enable=false\n")
+            .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {}: expected UpdateConfiguration to return 200, got {} {}",
+            row.case, updated.status, updated.body
+        );
+        let revision_row = &table[(index + 1) % table.len()];
+        store_configuration_and_latest_revision_instants(
+            &emulator,
+            &arn,
+            row.instant(),
+            revision_row.instant(),
+        );
+        expected.push((arn, row.case, row.expected, revision_row.expected));
+    }
+
+    for page_size in [None, Some(1), Some(3)] {
+        let case = match page_size {
+            None => "the whole listing in one page".to_string(),
+            Some(size) => format!("the listing walked {size} element(s) at a time"),
+        };
+        let listed = listed_configurations(&emulator, &case, page_size).await;
+        assert_eq!(
+            listed.len(),
+            expected.len(),
+            "case {case}: expected the listing to report {} configurations, got {listed:?}",
+            expected.len()
+        );
+        for (arn, row_case, configuration_text, revision_text) in &expected {
+            let entry = listed
+                .iter()
+                .find(|entry| entry.pointer("/arn").and_then(Value::as_str) == Some(arn.as_str()))
+                .unwrap_or_else(|| {
+                    panic!("case {case}/{row_case}: {arn} is missing from the listing: {listed:?}")
+                });
+            for (pointer, want) in [
+                ("/creationTime", configuration_text),
+                ("/latestRevision/creationTime", revision_text),
+            ] {
+                let text = date_time_at(&case, "ListConfigurations", entry, pointer);
+                assert_millisecond_layout(&case, pointer, &text);
+                assert_eq!(
+                    text.as_str(),
+                    *want,
+                    "case {case}/{row_case}: the listed configuration's {pointer} must report \
+                     {want:?}, got {text:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The same for a cluster: its own creation instant and the instant each of its broker nodes
 /// joined it, which is the `__string` member carrying an instant as text.
 fn store_cluster_instant(emulator: &Emulator, arn: &str, instant: SystemTime) {
