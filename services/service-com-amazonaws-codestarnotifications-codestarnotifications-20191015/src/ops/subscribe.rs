@@ -222,18 +222,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Upsert: an address already subscribed to this rule is one subscription, whose
         // type the new call re-states; a new address is appended, up to the modelled
         // maximum the rule's `Targets` list carries.
+        //
+        // ONE region-scoped lookup, through the accessor every handler in this crate that
+        // mutates a stored rule resolves it with: the rule the write below changes is the
+        // very rule the region predicate admitted, so the write cannot drift away from
+        // it. A rule this region does not hold is not found.
         let arn = input.arn.clone();
-        if store.rule_in_region(&region, &arn).is_none() {
-            // This operation names the missing rule by the whole ARN it was given.
-            return Err(SubscribeErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(st::no_rule_with_identifier(&arn)),
-                },
-            )
-            .into());
-        }
         {
-            let Some(rule) = store.rules.get_mut(&arn) else {
+            let Some(rule) = store.rule_in_region_mut(&region, &arn) else {
+                // This operation names the missing rule by the whole ARN it was given.
                 return Err(SubscribeErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(st::no_rule_with_identifier(&arn)),

@@ -216,54 +216,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
-        let Some(current) = store.rule_in_region(&region, &input.arn).cloned() else {
-            // This operation names the missing rule by the ID its ARN carries.
-            return Err(UpdateNotificationRuleErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(st::no_rule_with_identifier(st::rule_id_of_arn(&input.arn))),
-                },
-            )
-            .into());
-        };
+        // Whether some rule of the ACCOUNT already holds the name this request asks for.
+        // The name index is account-wide and is read with the store borrowed immutably,
+        // so the question is asked before the rule is resolved for writing; what the
+        // answer means for this request still depends on the name the rule itself holds,
+        // which is compared below.
+        let new_name_is_taken = input
+            .name
+            .as_deref()
+            .is_some_and(|name| store.rule_arn_named(name).is_some());
 
-        // Rule names stay unique within the ACCOUNT, so a rename onto a name another
-        // rule holds — in this region or any other — is refused rather than silently
-        // shadowing it.
-        if let Some(name) = input.name.as_deref() {
-            if name != current.name && store.rule_arn_named(name).is_some() {
-                // The name-uniqueness refusal states the class's one text and nothing of
-                // the request: `Name` is `@sensitive`, and the rule that holds the name
-                // is a resource this caller did not name. Only the SHAPE differs from the
-                // create path, which models a conflict error this operation does not.
-                return Err(invalid(st::RULE_NAME_ALREADY_IN_USE));
-            }
-        }
-
-        let removed: Vec<String> = match &new_targets {
-            Some(targets) => current
-                .targets
-                .iter()
-                .filter(|existing| {
-                    !targets
-                        .iter()
-                        .any(|target| target.target_address == existing.target_address)
-                })
-                .map(|existing| existing.target_address.clone())
-                .collect(),
-            None => Vec::new(),
-        };
-
-        let arn = current.arn.clone();
-        let previous_name = current.name.clone();
-        {
-            let Some(rule) = store.rules.get_mut(&arn) else {
+        // ONE region-scoped lookup, through the accessor every handler in this crate that
+        // mutates a stored rule resolves it with: every write below is on the very rule
+        // the region predicate admitted, so no write can drift away from it. A rule this
+        // region does not hold is not found.
+        let (arn, previous_name, removed) = {
+            let Some(rule) = store.rule_in_region_mut(&region, &input.arn) else {
+                // This operation names the missing rule by the ID its ARN carries.
                 return Err(UpdateNotificationRuleErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(st::no_rule_with_identifier(st::rule_id_of_arn(&arn))),
+                        message: Some(st::no_rule_with_identifier(st::rule_id_of_arn(&input.arn))),
                     },
                 )
                 .into());
             };
+
+            // Rule names stay unique within the ACCOUNT, so a rename onto a name another
+            // rule holds — in this region or any other — is refused rather than silently
+            // shadowing it.
+            if let Some(name) = input.name.as_deref() {
+                if name != rule.name && new_name_is_taken {
+                    // The name-uniqueness refusal states the class's one text and nothing
+                    // of the request: `Name` is `@sensitive`, and the rule that holds the
+                    // name is a resource this caller did not name. Only the SHAPE differs
+                    // from the create path, which models a conflict error this operation
+                    // does not.
+                    return Err(invalid(st::RULE_NAME_ALREADY_IN_USE));
+                }
+            }
+
+            // The addresses a replacing `Targets` list drops, read off what the rule still
+            // holds before that list replaces them.
+            let removed: Vec<String> = match &new_targets {
+                Some(targets) => rule
+                    .targets
+                    .iter()
+                    .filter(|existing| {
+                        !targets
+                            .iter()
+                            .any(|target| target.target_address == existing.target_address)
+                    })
+                    .map(|existing| existing.target_address.clone())
+                    .collect(),
+                None => Vec::new(),
+            };
+            let arn = rule.arn.clone();
+            let previous_name = rule.name.clone();
+
             let mut modified = false;
             if let Some(name) = input.name.clone() {
                 if rule.name != name {
@@ -305,7 +314,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if modified {
                 rule.last_modified_timestamp = st::now_timestamp();
             }
-        }
+            (arn, previous_name, removed)
+        };
 
         if let Some(name) = input.name.clone() {
             if name != previous_name {

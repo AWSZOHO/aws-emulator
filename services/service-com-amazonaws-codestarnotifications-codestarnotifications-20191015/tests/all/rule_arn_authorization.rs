@@ -474,3 +474,184 @@ async fn the_check_precedes_every_other_test_a_request_is_subject_to() {
         "a refused tagging must not have tagged the rule, got {described}"
     );
 }
+
+/// A second target address, for the row that subscribes one.
+const SECOND_TARGET: &str = "arn:aws:sns:us-east-1:123456789012:authz-topic-two";
+
+/// Every operation of this service whose handler MUTATES a stored notification rule —
+/// the whole set that has to resolve the rule region-scoped before it writes.
+const WRITE_PATHS: &[&str] = &[
+    "Subscribe",
+    "UpdateNotificationRule",
+    "TagResource",
+    "UntagResource",
+    "Unsubscribe",
+];
+
+/// A well-formed `CreateNotificationRule` body carrying one target and one tag, so every
+/// write path below has something of the rule to change.
+fn targeted_create_body(name: &str) -> Value {
+    json!({
+        "Name": name,
+        "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+        "DetailType": "BASIC",
+        "EventTypeIds": ["codecommit-repository-comments-on-commits"],
+        "Targets": [{ "TargetType": "SNS", "TargetAddress": TARGET }],
+        "Tags": { "team": "dev" },
+    })
+}
+
+/// The request `operation` sends against `arn` — its request LINE and body — together
+/// with the status, wire code and text of that operation's OWN absence answer, each taken
+/// from the `state` module that states it rather than from a literal.
+fn write_request(operation: &str, arn: &str) -> (String, Value, u16, &'static str, String) {
+    let id = codestar::state::rule_id_of_arn(arn);
+    match operation {
+        "Subscribe" => (
+            "/subscribe".to_string(),
+            json!({
+                "Arn": arn,
+                "Target": { "TargetType": "SNS", "TargetAddress": SECOND_TARGET },
+            }),
+            404,
+            "ResourceNotFoundException",
+            // This path names the missing rule by the whole ARN it was given.
+            codestar::state::no_rule_with_identifier(arn),
+        ),
+        "UpdateNotificationRule" => (
+            "/updateNotificationRule".to_string(),
+            json!({ "Arn": arn, "Status": "DISABLED" }),
+            404,
+            "ResourceNotFoundException",
+            // This one names it by the id its ARN carries.
+            codestar::state::no_rule_with_identifier(id),
+        ),
+        "TagResource" => (
+            "/tagResource".to_string(),
+            json!({ "Arn": arn, "Tags": { "env": "prod" } }),
+            404,
+            "ResourceNotFoundException",
+            codestar::state::no_resource_with_arn(arn),
+        ),
+        "UntagResource" => (
+            untag_path(arn, &["team"]),
+            json!({}),
+            404,
+            "ResourceNotFoundException",
+            codestar::state::no_resource_with_arn(arn),
+        ),
+        // Models no not-found error, so it states the same absence in the one client
+        // error it does model.
+        "Unsubscribe" => (
+            "/unsubscribe".to_string(),
+            json!({ "Arn": arn, "TargetAddress": TARGET }),
+            400,
+            "ValidationException",
+            codestar::state::no_rule_with_identifier(id),
+        ),
+        other => panic!("no write request is defined for {other:?}"),
+    }
+}
+
+/// Everything `region`'s endpoint reports about the rule at `arn`, as one value a case can
+/// compare before and after a call.
+async fn described_in(emulator: &Emulator, case: &str, region: &str, arn: &str) -> Value {
+    let (status, described) = emulator
+        .post_in(region, "/describeNotificationRule", &json!({ "Arn": arn }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the region that holds the rule describes it, got {status} with {described}"
+    );
+    described
+}
+
+/// RULE: a handler that MUTATES a stored notification rule resolves it through the
+/// region-scoped lookup — a rule is addressed through the endpoint of the region that
+/// holds it — so every write path serves only that endpoint: another region answers that
+/// operation's own absence answer and leaves the rule exactly as it was.
+///
+/// The rows are every write path of the service (the two that used to resolve the rule a
+/// second time through the unscoped map among them) crossed with two (holding region,
+/// asking region) pairs, so neither the answer nor the write can be keyed to one operation
+/// or one region.
+#[tokio::test]
+async fn a_stored_rule_is_written_only_through_the_region_that_holds_it() {
+    let emulator = Emulator::new();
+
+    for (pair, home, other) in [
+        (
+            "held in us-east-1, asked in eu-west-1",
+            "us-east-1",
+            "eu-west-1",
+        ),
+        (
+            "held in ap-south-1, asked in us-west-2",
+            "ap-south-1",
+            "us-west-2",
+        ),
+    ] {
+        for operation in WRITE_PATHS {
+            let case = format!("{operation}, {pair}");
+            // One rule per row, created through the endpoint that is to hold it. The name
+            // carries the row because a rule name is taken for the whole account.
+            let (status, created) = emulator
+                .post_in(
+                    home,
+                    "/createNotificationRule",
+                    &targeted_create_body(&format!(
+                        "regional-write-{home}-{}",
+                        operation.to_lowercase()
+                    )),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the create must succeed, got {status} with {created}"
+            );
+            let arn = string(&created, "Arn");
+            let before = described_in(&emulator, &case, home, &arn).await;
+
+            // The endpoint that does not hold the rule answers this operation's own
+            // absence answer — never a success, and never the denial a malformed ARN gets.
+            let (line, body, absent_status, absent_code, absent_message) =
+                write_request(operation, &arn);
+            let (status, refused) = emulator.post_in(other, &line, &body).await;
+            assert_eq!(
+                status, absent_status,
+                "case {case:?}: expected {absent_status}, got {status} with {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                absent_code,
+                "case {case:?}: got {refused}"
+            );
+            let stated = message(&refused);
+            assert_eq!(
+                stated, absent_message,
+                "case {case:?}: expected {absent_message:?}, got {stated:?}"
+            );
+
+            // And it wrote nothing: the rule the other region holds is unchanged, down to
+            // the instant it reports as the one it was most recently updated at.
+            let untouched = described_in(&emulator, &case, home, &arn).await;
+            assert_eq!(
+                untouched, before,
+                "case {case:?}: a refused write must change nothing, expected {before}, got {untouched}"
+            );
+
+            // The region that DOES hold the rule serves the very same request, and the
+            // write it performs is what the next read reports.
+            let (status, served) = emulator.post_in(home, &line, &body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the holding region serves the write, got {status} with {served}"
+            );
+            let written = described_in(&emulator, &case, home, &arn).await;
+            assert_ne!(
+                written, before,
+                "case {case:?}: the served write must have changed the rule, got {written}"
+            );
+        }
+    }
+}
