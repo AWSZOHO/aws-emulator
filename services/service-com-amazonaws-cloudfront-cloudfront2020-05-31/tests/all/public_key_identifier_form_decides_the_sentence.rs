@@ -10,14 +10,16 @@
 //! all (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,\
 //! UpdatePublicKey,DeletePublicKey")`), so ONE code and ONE status cover two conditions and the
 //! MESSAGE is what tells them apart. An identifier CloudFront issued is written in the form of
-//! the kind it was issued for, so what rules a public key out is that the value is written
-//! exactly as another kind has an ENTITY identifier issued — another kind's namespace letter over
-//! a body of the issued width in the letter mint — the identifier the route reports it
-//! cannot READ. Every other value is resolved against the STORE, because WHICH identifier was ever
-//! issued is a property of the store and the width this service mints at is one width CloudFront
-//! writes one in rather than the only one, and the key the account holds none under is the key
-//! reported ABSENT — the UUID the kinds keyed outside the letter mint carry their identifier in
-//! among them, since it claims no namespace of this mint for a route to read. Both sentences are
+//! the kind it was issued for AND names exactly one record, so what rules a public key out is
+//! either that the value is written exactly as another kind has an ENTITY identifier issued —
+//! another kind's namespace letter over a body of the issued width in the letter mint — or that
+//! this account really HOLDS another kind's record under it; each is the identifier the route
+//! reports it cannot READ. Every other value is resolved against the STORE, because WHICH
+//! identifier was ever issued is a property of the store and the width this service mints at is
+//! one width CloudFront writes one in rather than the only one, and the key the account holds none
+//! under is the key reported ABSENT — a UUID of the form the kinds keyed outside the letter mint
+//! carry their identifier in that names no record of this account among them, since it claims no
+//! namespace of this mint for a route to read. Both sentences are
 //! fixed text: neither echoes the submitted value.
 //!
 //! The rows span what the rule generalises over — the form the submitted value is written in, and
@@ -26,9 +28,9 @@
 //! * identifiers this account REALLY HOLDS for other kinds, each minted by its own create and
 //!   read back through its own reader in this test, across the forms this service issues an
 //!   identifier in: a distribution's entity id and a field-level encryption profile's namespaced
-//!   token — each written as its own kind has an entity identifier issued and so unreadable here
-//!   — and a key group's UUID, which claims no namespace of that mint and is resolved against the
-//!   key store;
+//!   token — each written as its own kind has an entity identifier issued — and a key group's
+//!   UUID, which claims no namespace of that mint and is ruled out by the record it NAMES: all
+//!   three are the identifier the route cannot read;
 //! * values nobody was ever issued, in every form a caller can write: the public key's own
 //!   namespace letter over bodies narrower and wider than the one this test saw minted, that
 //!   letter at the issued width, a namespace letter no kind of this service issues an identifier
@@ -209,7 +211,7 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a distribution id this account really holds".to_string(),

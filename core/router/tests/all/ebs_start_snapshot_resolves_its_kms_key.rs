@@ -14,12 +14,13 @@
 //! snapshot encrypted under a key that does not exist, and the failure would surface
 //! later, or never.
 //!
-//! KMS's own sentence is worded around the key identifier the CALLER supplied, so the
-//! relayed `Message` is held inside the `@length` of the member carrying it
+//! KMS's own sentence is worded around the key identifier the CALLER supplied, and it is
+//! relayed WHOLE: those are the dependency's words about the key the request named, so the
+//! `Message` carries the whole of them and the whole clause naming the answer — past the
+//! `@length` the member carrying it declares
 //! (`smithy_query(query="shape",shape="com.amazonaws.ebs#ErrorMessage")` reports `@length`
-//! 0..256) — the sentence states as much of KMS's as that leaves, marked with the byte
-//! count of the whole, which is the elision convention every refusal this service words
-//! around a request value carries.
+//! 0..256), which is a bound AWS does not hold a relayed dependency refusal to. Only a
+//! sentence this service words ITSELF around a request value is fitted to that bound.
 //!
 //! Two services have to agree for this to hold — EBS asks and KMS answers — so this is the
 //! suite that can pin it: the EBS crate's own tests see no KMS at all, and an emulator
@@ -58,11 +59,6 @@ const KMS_NOT_FOUND_CLASS: &str = "com.amazonaws.services.kms.model.NotFoundExce
 /// The `Reason` a reference another service refused is reported under, a member of
 /// `ValidationExceptionReason`.
 const DEPENDENCY_REASON: &str = "INVALID_DEPENDENCY_REQUEST";
-
-/// The `@length` maximum of `com.amazonaws.ebs#ErrorMessage`, the shape every modelled
-/// error's `Message` member targets, counted in CHARACTERS as a Smithy `@length` on a
-/// string is.
-const ERROR_MESSAGE_MAX_LENGTH: usize = 256;
 
 /// The `@length` maximum of `com.amazonaws.ebs#KmsKeyArn`
 /// (`smithy_query(query="shape",shape="com.amazonaws.ebs#KmsKeyArn")` reports `@length`
@@ -256,38 +252,24 @@ async fn start_snapshot_refuses_a_kms_key_that_kms_does_not_hold() {
             "case {case:?}: expected the relayed clause naming the dependency, got {message:?}"
         );
 
-        // The whole sentence is held inside the `@length` of the member carrying it, and
-        // what it states of KMS's sentence is a prefix of that sentence marked with the
-        // byte count of the whole — which is how the caller reads how much was elided.
-        assert!(
-            message.chars().count() <= ERROR_MESSAGE_MAX_LENGTH,
-            "case {case:?}: expected a Message of at most {ERROR_MESSAGE_MAX_LENGTH} \
-             characters, got {} in {message:?}",
-            message.chars().count()
-        );
-        let marker = format!("... [{} bytes]", said.len());
-        assert!(
-            message.contains(&marker),
-            "case {case:?}: expected the held sentence to name {marker:?}, got {message:?}"
-        );
+        // The dependency's own sentence is relayed WHOLE: it is KMS's report of the key the
+        // request named, so the caller reads exactly what KMS said about it — the whole ARN
+        // included, however far that takes the message past the `@length` the modelled
+        // `Message` member carries, which is a bound AWS does not hold a relayed dependency
+        // refusal to.
         let relayed = message
             .strip_prefix(&opening)
-            .and_then(|rest| rest.split(&marker).next())
+            .and_then(|rest| rest.split(" (Service: AWSKMS;").next())
             .unwrap_or_else(|| panic!("case {case:?}: expected a relayed sentence in {message:?}"))
             .to_string();
-        assert!(
-            said.starts_with(&relayed),
-            "case {case:?}: what is stated must be a prefix of {said:?}, got {relayed:?}"
+        assert_eq!(
+            relayed, *said,
+            "case {case:?}: expected KMS's whole sentence {said:?}, got {relayed:?}"
         );
-        // As much of the sentence as the bound leaves is stated, not merely the marker: the
-        // envelope and the marker are the only other text in the Message, so what is left
-        // of the budget belongs to the sentence.
-        let budget = ERROR_MESSAGE_MAX_LENGTH - (message.chars().count() - relayed.chars().count());
         assert!(
-            relayed.len() >= budget,
-            "case {case:?}: expected the sentence stated up to its {budget}-byte share, got {} \
-             in {relayed:?}",
-            relayed.len()
+            !message.contains("bytes]"),
+            "case {case:?}: no part of the relayed sentence is marked as elided, got \
+             {message:?}"
         );
 
         assert!(

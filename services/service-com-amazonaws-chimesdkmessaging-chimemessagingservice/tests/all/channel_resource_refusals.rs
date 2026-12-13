@@ -50,8 +50,6 @@ use crate::channel_messaging::encode;
 const NOT_BANNED: &str = "App instance user is not banned from the specified Channel.";
 /// The `Message` a read of a moderator the channel does not hold carries.
 const NOT_A_MODERATOR: &str = "App instance user is not a moderator of the specified Channel.";
-/// The `Message` a read of a membership the channel does not hold carries.
-const NOT_A_MEMBER: &str = "App instance user is not a member of the specified Channel.";
 /// The `Message` an ARN that resolves to no App Instance is refused with, as AWS words that
 /// refusal: the whole sentence is fixed text, with no value from the request in it.
 const UNRESOLVABLE_APP_INSTANCE: &str =
@@ -592,10 +590,10 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
                 encode(OUTSIDER)
             ),
             body: None,
-            status: 404,
-            code: "NotFound",
-            error_type: "NotFoundException",
-            message: NOT_A_MEMBER,
+            status: 403,
+            code: "Forbidden",
+            error_type: "ForbiddenException",
+            message: INSUFFICIENT_ACCESS,
         },
     ];
 

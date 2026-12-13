@@ -207,14 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
             return Err(sub_channel_refused(refusal, Self::NAME));
         }
-        // Access is already decided by the channel gate above, so the MEMBERSHIP a
-        // resolved channel does not hold is reported absent to a reader that may read the
-        // channel — the modelled 404 with this service's own sentence for an app instance
-        // user the channel does not hold in that role, the way its two sibling
-        // sub-resource reads report a ban and a moderator it does not hold.
+        // Access is already decided by the channel gate above, and a MEMBERSHIP the resolved
+        // channel does not hold is not disclosed as an absent sub-resource: this service
+        // refuses the lookup as ACCESS ([`crate::state::ABSENT_MEMBERSHIP_REFUSAL`]), the
+        // same verdict a `MessageId` the channel holds nothing for earns
+        // ([`crate::state::ABSENT_MESSAGE_REFUSAL`]), so a caller learns nothing about an
+        // identity it was not shown. The ban and the moderator reads are the two
+        // sub-resources whose ABSENCE this service does report
+        // ([`crate::state::NOT_BANNED_MESSAGE`], [`crate::state::NOT_A_MODERATOR_MESSAGE`]).
         let membership = channel
             .membership(&input.member_arn)
-            .ok_or_else(|| not_found(crate::state::NOT_A_MEMBER_MESSAGE))?;
+            .ok_or_else(|| forbidden(crate::state::ABSENT_MEMBERSHIP_REFUSAL))?;
 
         Ok(DescribeChannelMembershipOutput {
             channel_membership: Some(membership.to_channel_membership(&channel.arn, &names)),
@@ -241,15 +244,6 @@ fn sub_channel_refused(
             crate::state::sub_channels_unserved(operation)
         }
     }
-}
-
-/// The modelled 404 for a membership the resolved channel does not hold.
-fn not_found(message: &str) -> DescribeChannelMembershipError {
-    DescribeChannelMembershipErrorModeled::NotFoundException(NotFoundException {
-        code: Some("NotFound".to_string()),
-        message: Some(message.to_string()),
-    })
-    .into()
 }
 
 /// Refuse the read with the modelled 403 and the sentence the refusal owes.

@@ -935,8 +935,8 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// refusal, never an absence — so an operation that does declare a
     /// `NotFoundException` raises it only for a sub-resource of a channel it HAS resolved
     /// for this caller whose absence this service DOES disclose ([`NOT_BANNED_MESSAGE`],
-    /// [`NOT_A_MODERATOR_MESSAGE`], [`NOT_A_MEMBER_MESSAGE`]; a message's absence is
-    /// refused as access instead, [`ABSENT_MESSAGE_REFUSAL`]). The error CLASS is the one
+    /// [`NOT_A_MODERATOR_MESSAGE`]; a membership's and a message's absence are
+    /// refused as access instead, [`ABSENT_MEMBERSHIP_REFUSAL`], [`ABSENT_MESSAGE_REFUSAL`]). The error CLASS is the one
     /// this service's other
     /// ARN-addressed resource is refused with too, which words the sentence from how far
     /// the ARN resolves ([`Self::resolve_channel_flow`]).
@@ -2209,26 +2209,27 @@ pub const NOT_BANNED_MESSAGE: &str = "App instance user is not banned from the s
 pub const NOT_A_MODERATOR_MESSAGE: &str =
     "App instance user is not a moderator of the specified Channel.";
 
-/// The `Message` a read of a MEMBERSHIP the channel does not hold is refused with, beside
-/// the modelled `NotFoundException` that `DescribeChannelMembership` declares.
+/// The `Message` a read of a MEMBERSHIP the resolved channel does not hold is refused with:
+/// this service's one access refusal ([`INSUFFICIENT_ACCESS_MESSAGE`]), on the modelled
+/// `ForbiddenException` that `DescribeChannelMembership` declares beside its 404.
 ///
-/// The third of the one sentence this service words for an app instance user the resolved
-/// channel does not hold in the role the read asked about ([`NOT_BANNED_MESSAGE`],
-/// [`NOT_A_MODERATOR_MESSAGE`]): it states the role rather than describing the request, so
-/// like its two siblings it carries neither the user nor the channel and is the same
-/// sentence for every caller.
-pub const NOT_A_MEMBER_MESSAGE: &str =
-    "App instance user is not a member of the specified Channel.";
+/// A membership is NOT one of the sub-resources whose absence this service discloses: like a
+/// `MessageId` the channel holds nothing for ([`ABSENT_MESSAGE_REFUSAL`]), an app instance user
+/// the channel holds no membership for is answered as access rather than as an absent record,
+/// so a caller learns nothing about an identity it was not shown. A ban and a moderator ARE
+/// reported absent ([`NOT_BANNED_MESSAGE`], [`NOT_A_MODERATOR_MESSAGE`]).
+pub const ABSENT_MEMBERSHIP_REFUSAL: &str = INSUFFICIENT_ACCESS_MESSAGE;
 
 /// The `Message` a read of a MESSAGE the resolved channel does not hold is refused with:
 /// the service's one access refusal ([`INSUFFICIENT_ACCESS_MESSAGE`]), which every
 /// operation that addresses a message by `MessageId` answers for an id the channel holds
 /// no message for.
 ///
-/// A message is the one sub-resource of a readable channel whose ABSENCE this service does
-/// not disclose: where an app instance user the channel does not hold as a member, a
-/// moderator or a banned user is reported absent on the modelled 404
-/// ([`NOT_A_MEMBER_MESSAGE`], [`NOT_A_MODERATOR_MESSAGE`], [`NOT_BANNED_MESSAGE`]), a
+/// A message is one of the two sub-resources of a readable channel whose ABSENCE this service
+/// does not disclose ([`ABSENT_MEMBERSHIP_REFUSAL`] is the other): where an app instance user
+/// the channel does not hold as a moderator or a banned user is reported absent on the
+/// modelled 404
+/// ([`NOT_A_MODERATOR_MESSAGE`], [`NOT_BANNED_MESSAGE`]), a
 /// `MessageId` the channel holds nothing for is refused as access, so a caller learns
 /// nothing about a message it was not shown — the same verdict whichever message operation
 /// asked, whatever its own error list declares.

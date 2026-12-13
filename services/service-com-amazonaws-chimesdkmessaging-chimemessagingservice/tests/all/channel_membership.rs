@@ -656,7 +656,9 @@ async fn a_membership_is_readable_through_every_reader_that_reports_it() {
             hidden_listing.body
         );
 
-        // A member removed is gone for every reader.
+        // A member removed is gone for every reader: the read of its membership is refused
+        // as access, which is how this service answers a membership a resolved channel does
+        // not hold (`absent_channel_sub_resource.rs` is that rule's own suite).
         let removed = emulator.remove_member(CREATOR, &channel, MEMBER).await;
         assert_eq!(
             removed.status, 204,
@@ -665,14 +667,14 @@ async fn a_membership_is_readable_through_every_reader_that_reports_it() {
         );
         let after = emulator.describe_membership(CREATOR, &channel, MEMBER).await;
         assert_eq!(
-            after.status, 404,
-            "case {label:?}: a removed membership must be reported absent, got {} {:?}",
+            after.status, 403,
+            "case {label:?}: a removed membership must be refused as access, got {} {:?}",
             after.status, after.body
         );
         assert_eq!(
             after.error_code(),
-            "NotFoundException",
-            "case {label:?}: a removed membership is reported absent, body {:?}",
+            "ForbiddenException",
+            "case {label:?}: a removed membership is refused as access, body {:?}",
             after.body
         );
     }
@@ -795,12 +797,13 @@ async fn the_channel_mode_decides_who_may_add_a_member() {
                 case.label,
                 reply.body
             );
-            // A refused add changes nothing a later reader sees.
+            // A refused add changes nothing a later reader sees: the membership the channel
+            // does not hold is refused as access.
             let described = emulator
                 .describe_membership(CREATOR, &channel, OTHER_MEMBER)
                 .await;
             assert_eq!(
-                described.status, 404,
+                described.status, 403,
                 "case {:?}: the refused member must not be in the channel, got {} {:?}",
                 case.label, described.status, described.body
             );
@@ -866,10 +869,11 @@ async fn a_ban_keeps_a_member_out_until_it_is_deleted() {
             banned.body["Member"]
         );
 
-        // The ban took the membership with it.
+        // The ban took the membership with it: the read of a membership the channel no
+        // longer holds is refused as access.
         let membership = emulator.describe_membership(CREATOR, &channel, MEMBER).await;
         assert_eq!(
-            membership.status, 404,
+            membership.status, 403,
             "case {label:?}: a banned identity must not be a member, got {} {:?}",
             membership.status, membership.body
         );

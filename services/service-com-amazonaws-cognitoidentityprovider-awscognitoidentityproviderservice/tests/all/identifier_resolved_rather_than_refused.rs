@@ -17,7 +17,9 @@
 //!   decided by that published class (`published_constraint_grammar.rs` holds the rule
 //!   itself): a hyphen-bearing app client id is answered by the client lookup each of them
 //!   performs, and a value outside the published class is refused for its form with the
-//!   clause quoting that class.
+//!   clause quoting that class. An operation with no such publication — a read of one app
+//!   client, and the self-service password reset — holds the member to the MODELLED class,
+//!   and refuses a hyphen-bearing value quoting that one.
 //!
 //! The rows differ along what the rules generalise over: the OPERATION (an app client's
 //! read, update and delete, its two secret operations, the branding create and the branding
@@ -30,9 +32,10 @@
 //! recorded case — a branding create whose pool id carries no separator — is one row of it.
 //!
 //! A further table is the rules' boundary, which is keyed by the operation AND the member:
-//! the `ClientId` of a read of one app client, and the `UserPoolId` of a UI-customization
+//! the `ClientId` of a read of one app client and of the self-service reset, and the
+//! `UserPoolId` of a UI-customization
 //! read, are held to their declared form as before; so is every member of an operation
-//! outside the rules; a client id outside the PUBLISHED class is refused quoting that class;
+//! outside the rules;
 //! the empty string keeps the clause that states it as the value it is; and a request
 //! carrying no identifier at all keeps the null check's own sentence.
 //!
@@ -70,11 +73,6 @@ const POOL_ID_PATTERN: &str = r"[\w-]+_[0-9a-zA-Z]+";
 
 /// The same for an app client id (`ClientIdType`, `^[\w+]+$`).
 const CLIENT_ID_PATTERN: &str = r"[\w+]+";
-
-/// The class this API PUBLISHES for an app client id on the operations that publish one: the
-/// modelled word characters and plus sign with the HYPHEN beside them
-/// (`published_constraint_grammar.rs` is where that publication's own rows live).
-const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// The `message` of an error body, under either casing the protocol admits.
 fn message(payload: &Value) -> &str {
@@ -308,11 +306,19 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
             });
         }
         rows.push(Row {
+            // The self-service reset is NOT one of the operations that publish the
+            // hyphen-admitting class: it holds its client id to the modelled one, so a
+            // hyphen-bearing value is refused for its form instead of reaching the lookup
+            // of the username and the client id together.
             case: format!("ForgotPassword on the client id {asked_client:?}"),
             operation: "ForgotPassword",
             body: json!({ "ClientId": &asked_client, "Username": "alice" }),
-            class: NOT_FOUND,
-            expected: "Username/client id combination not found.".to_string(),
+            class: INVALID_PARAMETER,
+            expected: format!(
+                "1 validation error detected: Value '{asked_client}' at 'clientId' failed \
+                 to satisfy constraint: Member must satisfy regular expression pattern: \
+                 {CLIENT_ID_PATTERN}"
+            ),
         });
     }
     assert_rows(&router, rows).await;
@@ -399,8 +405,9 @@ async fn the_members_these_rules_do_not_name_keep_the_constraint_report() {
             ),
         },
         Row {
-            // A value outside the PUBLISHED class, on an operation that publishes one: the
-            // clause quotes the class that refused it.
+            // The self-service reset holds its client id to the MODELLED class, so a value
+            // outside it is refused quoting that class whatever character takes it outside:
+            // a full stop, and the hyphen the sign-in's published class admits.
             case: "a client id carrying a full stop on the self-service reset".to_string(),
             operation: "ForgotPassword",
             body: json!({ "ClientId": "4fj2n8.p0xw6t3c", "Username": "alice" }),
@@ -408,7 +415,7 @@ async fn the_members_these_rules_do_not_name_keep_the_constraint_report() {
             expected: format!(
                 "1 validation error detected: Value '4fj2n8.p0xw6t3c' at 'clientId' failed \
                  to satisfy constraint: Member must satisfy regular expression pattern: \
-                 {CLIENT_ID_CLASS_PUBLISHED}"
+                 {CLIENT_ID_PATTERN}"
             ),
         },
         Row {

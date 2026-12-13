@@ -24,15 +24,15 @@
 //!
 //! What this suite adds to the sibling tables
 //! ([`crate::public_key_identifier_form_decides_the_sentence`],
-//! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over values whose
+//! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over ONE value whose
 //! characters never change while the records this account holds of another kind do: the id of a
-//! key group is drawn as a UUID, which claims no namespace of the entity mint, so it is resolved
-//! against the key store and earns the ABSENT-key sentence while this account holds that group
-//! and once it is deleted, while a value written as another kind of the letter mint issues its
-//! identifiers is the identifier the route cannot READ in both states. Nothing
-//! about either value changes between the reads, and neither does its sentence: the sentence is
-//! decided by the characters submitted rather than by the records this account happens to hold of
-//! other kinds.
+//! key group is drawn as a UUID, which claims no namespace of the entity mint, so the VALUE alone
+//! says nothing about which kind could have answered to it — and what decides the sentence is the
+//! record the value NAMES. While this account really holds that group the id names it, so no
+//! public key was ever issued it and the route reports the identifier it cannot READ; once the
+//! group is deleted the identical value names nothing, and the key store's miss reports the key
+//! that is ABSENT. A value written as another kind of the letter mint issues its identifiers is
+//! the identifier the route cannot read in both states, because its own characters settle it.
 //!
 //! The rows of the absent half span what the rule generalises over — how a value that could have
 //! been issued as a public key's and names no record can be written: the public key's own
@@ -283,15 +283,17 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
 }
 
 /// RULE, read over values whose characters never change while the records this account holds of
-/// another kind do: WHICH sentence the one not-found code carries follows the submitted VALUE. A
-/// key group's id is drawn as a UUID, the form the kinds keyed outside this service's letter mint
-/// have their identifiers issued in and one no public key is ever issued, so a public key route
-/// reports the identifier it cannot READ for it — both while this account holds that group and
-/// once it is deleted — and so it does for the identifier AWS PUBLISHES for a managed cache
-/// policy, drawn in that same form, and for a value written exactly as another kind of this
-/// service's letter mint issues its identifiers.
+/// another kind do: WHICH sentence the one not-found code carries follows what the submitted value
+/// NAMES. A key group's id is drawn as a UUID, the form the kinds keyed outside this service's
+/// letter mint have their identifiers issued in, so while this account HOLDS that group the value
+/// names it and the route reports the identifier it cannot READ — and once the group is deleted the
+/// identical value names nothing and earns the absent-key sentence. The identifier AWS PUBLISHES
+/// for a managed cache policy is of that same form and names no record of this account's own mint,
+/// so it is resolved against the key store in both states; a value written exactly as another kind
+/// of this service's letter mint issues its identifiers is the identifier the route cannot read in
+/// both states, its own characters settling it.
 #[tokio::test]
-async fn the_sentence_follows_the_value_and_not_the_records_the_account_holds() {
+async fn the_sentence_follows_what_the_value_names() {
     let router = emulator();
     let held = hold(&router).await;
 
@@ -341,27 +343,30 @@ async fn the_sentence_follows_the_value_and_not_the_records_the_account_holds() 
         resolved.status, resolved.raw
     );
 
-    // (case, the `Id` submitted, the sentence its characters earn) — driven once while this
-    // account really holds the key group, and again once it holds no record under that value.
-    let rows: Vec<(&str, &str, &str)> = vec![
+    // (case, the `Id` submitted, the sentence it earns while this account HOLDS the key group,
+    // the sentence it earns once the account holds no record under it)
+    let rows: Vec<(&str, &str, &str, &str)> = vec![
         (
             "the id of a key group of this account",
             crossed.as_str(),
+            UNREADABLE_IDENTIFIER,
             NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the id of a policy AWS publishes",
             published,
             NO_SUCH_PUBLIC_KEY,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a value written as another kind of this service's mint issues its identifiers",
             another_kinds_form.as_str(),
             UNREADABLE_IDENTIFIER,
+            UNREADABLE_IDENTIFIER,
         ),
     ];
 
-    for (case, id, expected) in &rows {
+    for (case, id, expected, _) in &rows {
         for (operation, answer) in address(&router, id, &held).await {
             assert_refusal(
                 &answer,
@@ -384,9 +389,9 @@ async fn the_sentence_follows_the_value_and_not_the_records_the_account_holds() 
         "case the deleted key group: expected its own reader to stop resolving it"
     );
 
-    // The identical values, now naming no record of any kind: each earns the same sentence it
-    // earned before, because each is decided by its own characters.
-    for (case, id, expected) in &rows {
+    // The identical values, now naming no record of any kind: each earns the sentence its own
+    // characters leave it with, the key group's id among them.
+    for (case, id, _, expected) in &rows {
         for (operation, answer) in address(&router, id, &held).await {
             assert_refusal(
                 &answer,

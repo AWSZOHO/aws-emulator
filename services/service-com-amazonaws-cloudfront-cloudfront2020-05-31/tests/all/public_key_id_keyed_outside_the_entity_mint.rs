@@ -10,17 +10,19 @@
 //! UpdatePublicKey,DeletePublicKey",model_path="services/\
 //! service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/\
 //! com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so ONE code and ONE status cover two
-//! conditions and the MESSAGE is what tells them apart. Which sentence that code carries is
-//! settled by the SUBMITTED VALUE: the identifier the route reports it cannot READ is the answer
-//! to a value written exactly as another kind of this service has an ENTITY identifier ISSUED —
-//! that kind's namespace letter over a body of the issued width — and EVERY other
-//! value is resolved against the public key store, where the key the account holds none under is
-//! the key reported ABSENT. The UUID the kinds keyed OUTSIDE that mint carry their identifier in
-//! claims no namespace of it — it opens under no namespace letter and carries separators the
-//! identifier alphabet does not — so nothing in such a value says which kind could have answered
-//! to it and the key store is what answers for it, whatever record of its own kind this account
-//! really holds under it, since the records of a kind a route does not address never decide that
-//! route's answer.
+//! condition and the MESSAGE is what tells them apart. Which sentence that code carries is
+//! settled by the SUBMITTED VALUE and by the RECORD it names: the identifier the route reports it
+//! cannot READ is the answer to a value written exactly as another kind of this service has an
+//! ENTITY identifier ISSUED — that kind's namespace letter over a body of the issued width — and
+//! to a value this account really HOLDS another kind's record under, because an identifier this
+//! service issued names exactly one resource and no public key was ever issued that one. EVERY
+//! other value is resolved against the public key store, where the key the account holds none
+//! under is the key reported ABSENT. The UUID the kinds keyed OUTSIDE that mint carry their
+//! identifier in claims no namespace of it — it opens under no namespace letter and carries
+//! separators the identifier alphabet does not — so nothing in the VALUE says which kind could
+//! have answered to it, and what settles such a value is the record it names: one this account
+//! really holds is the identifier the route cannot read, while one naming nothing of this account
+//! is the key store's to answer for.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -30,7 +32,8 @@
 //!   row carries a working identifier of another kind rather than a value written to look like
 //!   one;
 //! * the PROVENANCE of the value: an identifier this account's own create minted, one AWS
-//!   publishes to every account, and one of the same form nobody was ever issued;
+//!   publishes to every account (a record this account holds none of), and one of the same form
+//!   nobody was ever issued;
 //! * the CONTROLS that pin the boundary either side: a live distribution id, written exactly as
 //!   the entity mint issues one for another kind and therefore the identifier this route cannot
 //!   read, and a value written as a public key's own identifier that was never minted, which is
@@ -120,13 +123,14 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 }
 
 /// RULE: an identifier of a kind keyed OUTSIDE this service's entity mint is written in the UUID
-/// form those kinds have their identifiers issued in and a public key never does, so a public key
-/// route reports the identifier it cannot READ for it — whether this account really holds that
-/// other kind's record under it, AWS publishes it to every account, or nobody was ever issued it.
-/// A value written as a public key's OWN identifier is the store's to answer for, and the key it
-/// holds none under is the key that is ABSENT.
+/// form those kinds have their identifiers issued in, which claims no namespace for a route to
+/// read — so what settles such a value is the RECORD it names: an identifier this account really
+/// holds another kind's record under names that record, so no public key was ever issued it and
+/// the route reports the identifier it cannot READ, while a value of that same form naming nothing
+/// of this account (one AWS publishes to every account, one nobody was ever issued) is the key
+/// store's to answer for and the key it holds none under is the key that is ABSENT.
 #[tokio::test]
-async fn an_identifier_keyed_outside_the_entity_mint_is_resolved_against_the_key_store() {
+async fn an_identifier_keyed_outside_the_entity_mint_is_decided_by_the_record_it_names() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below
@@ -228,17 +232,17 @@ async fn an_identifier_keyed_outside_the_entity_mint_is_resolved_against_the_key
         );
     }
 
-    // (case, the `Id` submitted, the sentence its characters earn).
+    // (case, the `Id` submitted, the sentence its characters and the record it names earn).
     let rows: Vec<(String, String, &str)> = vec![
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the id of a cache policy AWS publishes to every account".to_string(),

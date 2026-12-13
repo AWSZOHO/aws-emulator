@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the answer the three sub-resource READS of a channel owe an app
+//! End-to-end tests for the answer the sub-resource READS of a channel owe an app
 //! instance user the channel does not hold in the role the read asks about.
 //!
 //! RULE under test: once the channel has been resolved for the bearer and the bearer may
-//! read it, the access decision is already made — so an app instance user the channel does
-//! not hold in the role the read addresses (`GET
-//! /channels/{ChannelArn}/memberships/{MemberArn}`, `/bans/{MemberArn}`,
-//! `/moderators/{ChannelModeratorArn}`) is reported ABSENT with the `NotFoundException`
-//! each of those reads declares: HTTP 404, `Code` `NotFound`, `x-amzn-errortype`
+//! read it, WHICH sub-resource's absence this service discloses is what decides the answer.
+//! A BAN and a MODERATOR the channel does not hold are reported ABSENT with the
+//! `NotFoundException` those reads declare (`GET /channels/{ChannelArn}/bans/{MemberArn}`,
+//! `/moderators/{ChannelModeratorArn}`): HTTP 404, `Code` `NotFound`, `x-amzn-errortype`
 //! `NotFoundException`, and the fixed sentence this service words for that role, which
-//! carries no value from the request. The error list is what bounds the rule
-//! (`smithy_query(query="operation", operation="DescribeChannelMembership,DescribeChannelBan,DescribeChannelModerator")`
-//! is where it comes from: all three declare the 404, and those are the three reads below),
-//! so the operations on the same sub-resources whose model declares NO `NotFoundException`
-//! keep this service's one access refusal instead.
+//! carries no value from the request. A MEMBERSHIP is not disclosed that way: an app
+//! instance user the resolved channel holds no membership for is refused as ACCESS — HTTP
+//! 403, `Code` `Forbidden` and this service's one access sentence — the same verdict a
+//! `MessageId` the channel holds nothing for earns, so a caller learns nothing about an
+//! identity it was not shown. `DescribeChannelMembership` declares both
+//! `ForbiddenException` and `NotFoundException`
+//! (`smithy_query(query="operation", operation="DescribeChannelMembership,DescribeChannelBan,DescribeChannelModerator")`),
+//! so the model bounds neither branch and the recorded answers settle which each read gives.
 //!
 //! Every case drives real HTTP through the production router — restJson1 both ways — and
 //! the table spans what the rule generalises over: the sub-resource the read addresses
@@ -33,10 +35,8 @@ use crate::channel_membership::{
 };
 use crate::channel_messaging::encode;
 
-/// The `Message` a read of a MEMBERSHIP the channel does not hold carries, stated here
+/// The `Message` a read of a BAN the channel does not hold carries, stated here
 /// independently of the service's own constant so a changed sentence cannot pass unnoticed.
-const NOT_A_MEMBER: &str = "App instance user is not a member of the specified Channel.";
-/// The same sentence for a BAN the channel does not hold.
 const NOT_BANNED: &str = "App instance user is not banned from the specified Channel.";
 /// The same sentence for a MODERATOR the channel does not hold.
 const NOT_A_MODERATOR: &str = "App instance user is not a moderator of the specified Channel.";
@@ -86,36 +86,12 @@ async fn a_sub_resource_a_resolved_channel_does_not_hold_is_reported_absent() {
 
     let cases = vec![
         Absent {
-            label: "membership of an identity in no channel, asked by the creator-moderator",
+            label: "moderator of a numbered user, asked by the creator-moderator",
             bearer: CREATOR,
-            sub_resource: "memberships",
-            private_channel: false,
-            target: OUTSIDER.to_string(),
-            message: NOT_A_MEMBER,
-        },
-        Absent {
-            label: "membership of a BOT, asked by a plain member",
-            bearer: MEMBER,
-            sub_resource: "memberships",
-            private_channel: false,
-            target: BOT.to_string(),
-            message: NOT_A_MEMBER,
-        },
-        Absent {
-            label: "membership of a numbered user, asked by an outsider on a PUBLIC channel",
-            bearer: OUTSIDER,
-            sub_resource: "memberships",
+            sub_resource: "moderators",
             private_channel: false,
             target: numbered.clone(),
-            message: NOT_A_MEMBER,
-        },
-        Absent {
-            label: "membership on a PRIVATE channel, asked by its plain member",
-            bearer: MEMBER,
-            sub_resource: "memberships",
-            private_channel: true,
-            target: OUTSIDER.to_string(),
-            message: NOT_A_MEMBER,
+            message: NOT_A_MODERATOR,
         },
         Absent {
             label: "moderator that is a MEMBER but moderates nothing, asked by that member",
@@ -269,18 +245,67 @@ async fn a_sub_resource_the_resolved_channel_holds_is_still_served() {
     }
 }
 
-/// What BOUNDS the rule: only a read whose own model declares `NotFoundException` reports
-/// the absence. The operations that address the very same absent membership and declare no
-/// 404 answer this service's one access refusal instead — HTTP 403, `Code` `Forbidden`.
+/// The other half of the rule: every operation addressed at a MEMBERSHIP the resolved
+/// channel does not hold — the read of the membership itself among them — answers this
+/// service's one access refusal: HTTP 403, `Code` `Forbidden`.
 #[tokio::test]
-async fn an_operation_that_declares_no_not_found_keeps_the_access_refusal() {
+async fn a_membership_a_resolved_channel_does_not_hold_is_refused_as_access() {
     let emulator = Emulator::new();
     let channel = emulator
         .channel("bounded", "bounded-token", "RESTRICTED", "PUBLIC")
         .await;
+    let private = emulator
+        .channel(
+            "bounded-private",
+            "bounded-private-token",
+            "UNRESTRICTED",
+            "PRIVATE",
+        )
+        .await;
+    let added = emulator
+        .add_member(CREATOR, &private, MEMBER, "DEFAULT")
+        .await;
+    assert_eq!(
+        added.status, 201,
+        "seeding the member of the private channel must answer 201, got {} {:?}",
+        added.status, added.body
+    );
+    // A numbered identity the shared harness registers: a third existing app instance user
+    // that belongs to nothing.
+    let numbered = format!("{APP_INSTANCE}/user/member1");
 
-    // Each row addresses the SAME membership the channel does not hold as the 404 cases do.
+    // The rows span the identity asked about (an outsider, a bot, a numbered user), the
+    // bearer's role (the creator-moderator, a plain member, an outsider reading a PUBLIC
+    // channel), the channel's privacy, and then the other operations addressed at the same
+    // absent membership.
     let cases = vec![
+        (
+            "DescribeChannelMembership of an identity in no channel, asked by the creator",
+            CREATOR,
+            "GET",
+            format!(
+                "/channels/{}/memberships/{}",
+                encode(&channel),
+                encode(OUTSIDER)
+            ),
+        ),
+        (
+            "DescribeChannelMembership of a BOT, asked by an outsider on a PUBLIC channel",
+            OUTSIDER,
+            "GET",
+            format!("/channels/{}/memberships/{}", encode(&channel), encode(BOT)),
+        ),
+        (
+            "DescribeChannelMembership of a numbered user on a PRIVATE channel, asked by its \
+             member",
+            MEMBER,
+            "GET",
+            format!(
+                "/channels/{}/memberships/{}",
+                encode(&private),
+                encode(&numbered)
+            ),
+        ),
         (
             "DeleteChannelMembership",
             CREATOR,

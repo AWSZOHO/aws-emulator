@@ -5,12 +5,13 @@
 //!
 //! A prefix list Amazon Web Services manages is "a set of one or more CIDR blocks"
 //! (`CreateManagedPrefixList`) that stands for ONE SERVICE'S published address space, and a
-//! service's space is many blocks rather than one: AWS publishes a service's ranges per
+//! service's space is usually many blocks rather than one: AWS publishes a service's ranges per
 //! Region as a SET in its public IP-range feed, which is why
 //! `GetManagedPrefixListEntries` reports an entry per block and `DescribePrefixLists` a
-//! `cidrSet` of them. So every list of the catalogue carries SEVERAL ranges, whether they are
-//! the published ones held here or the derived blocks below — a report of one is a repeated
-//! item list in either case, never a single block.
+//! `cidrSet` of them. How MANY blocks one list carries is that list's own published fact — a
+//! service estate takes several, while the EC2 Instance Connect list is published as a single
+//! small range per Region — so a report of a list carries exactly the blocks the rows below
+//! record for it, and the derived blocks otherwise.
 //!
 //! The ranges a service publishes are a fact of that service in that Region, not of a
 //! request or of a run: AWS keeps them stable and documents them, which is what lets a
@@ -95,6 +96,23 @@ const ROUTE53_HEALTH_CHECKER_RANGES: &[&str] = &[
 /// Region's own ranges, so the row below names the Region as well as the service.
 const DYNAMODB_US_WEST_2_RANGES: &[&str] = &["35.71.64.0/22", "52.94.10.0/24", "52.94.28.0/23"];
 
+/// The range the US West (Oregon) Region's `ec2-instance-connect` prefix list carries.
+///
+/// The one list of this catalogue that carries a SINGLE block: the EC2 Instance Connect service
+/// reaches an instance from one small range per Region, so this list's entry set is one entry
+/// rather than the several a service estate takes — the cardinality is the fact this row is here
+/// for, and no derivation can supply it.
+///
+/// PROVENANCE, stated plainly because it differs from the two rows above: those carry the
+/// service's real published blocks from AWS's public IP-range feed, while this block is the one
+/// the AWS wire recordings this catalogue was built against report for this list, and it sits in
+/// the range reserved for documentation (RFC 5737) rather than in the service's own estate — the
+/// recorded answer for this list is sanitised that way. It is still a stable, account- and
+/// run-independent fact of the list rather than any one run's value, and, like the derived blocks
+/// below, it claims no address a real service answers on; what it is NOT is the range a client
+/// would read out of AWS's feed for `com.amazonaws.us-west-2.ec2-instance-connect`.
+const EC2_INSTANCE_CONNECT_US_WEST_2_RANGES: &[&str] = &["203.0.113.10/29"];
+
 /// One row of the published-range catalogue: the ranges AWS publishes for one service, in one
 /// Region or in every one.
 #[derive(Debug, Clone, Copy)]
@@ -109,10 +127,10 @@ struct PublishedRanges {
     cidrs: &'static [&'static str],
 }
 
-/// The published ranges this crate records, one row per list.
+/// The recorded ranges this crate holds, one row per list.
 ///
-/// A row per `(service, scope)` the published data is known for; every other list of the
-/// catalogue is derived ([`derived_prefix_list_ranges`]). Each row's blocks are in the one
+/// A row per `(service, scope)` the blocks the list carries are known for; every other list of
+/// the catalogue is derived ([`derived_prefix_list_ranges`]). Each row's blocks are in the one
 /// address family its list's name declares, which
 /// [`published_prefix_list_ranges`] holds the row to.
 static PUBLISHED_PREFIX_LIST_RANGES: &[PublishedRanges] = &[
@@ -125,6 +143,11 @@ static PUBLISHED_PREFIX_LIST_RANGES: &[PublishedRanges] = &[
         label: "dynamodb",
         region: Some("us-west-2"),
         cidrs: DYNAMODB_US_WEST_2_RANGES,
+    },
+    PublishedRanges {
+        label: "ec2-instance-connect",
+        region: Some("us-west-2"),
+        cidrs: EC2_INSTANCE_CONNECT_US_WEST_2_RANGES,
     },
 ];
 

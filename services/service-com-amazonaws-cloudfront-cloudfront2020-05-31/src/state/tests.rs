@@ -30,14 +30,17 @@ fn id_format_invalid_message_matches_the_constant_form() {
 
 /// RULE: a public key `Id` drawn as the UUID the kinds keyed OUTSIDE this service's entity mint
 /// carry their identifier in claims no namespace of that mint — it opens under no namespace
-/// letter and carries separators the identifier alphabet does not — so nothing in it says which
-/// kind could have answered to it, and every route addressed by a public key `Id` resolves it
-/// against the key store and reports the key that is ABSENT, never the identifier it cannot read.
+/// letter and carries separators the identifier alphabet does not — so nothing in the VALUE says
+/// which kind could have answered to it, and a route addressed by a public key `Id` resolves it
+/// against the key store and reports the key that is ABSENT. The one thing the STORE adds is the
+/// record a value really NAMES: a value this account holds another kind's record under was issued
+/// for that record, so no public key was ever issued it and the route reports the identifier it
+/// cannot read.
 ///
 /// The rows span what the rule generalises over — the PROVENANCE of the UUID (one a key group of
 /// this account really holds, the id of a cache policy AWS publishes to every account, and values
 /// of that form nobody was ever issued) and its BODY (both extremes of the hex alphabet and a
-/// mixed one) — beside the one control the rule stops at: a value written exactly as another kind
+/// mixed one) — beside the control the rule stops at: a value written exactly as another kind
 /// of the ENTITY mint has its identifier issued, which is the identifier the route cannot read.
 #[test]
 fn a_public_key_route_resolves_a_uuid_against_the_key_store() {
@@ -79,9 +82,9 @@ fn a_public_key_route_resolves_a_uuid_against_the_key_store() {
     // (case, the `Id` submitted, the sentence the one code carries for it)
     let rows: Vec<(String, String, &str)> = vec![
         (
-            "a key group id this account really holds".to_string(),
+            "a key group id this account really holds, which NAMES that group".to_string(),
             held_group_id.clone(),
-            ABSENT_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the id of a cache policy AWS publishes".to_string(),
@@ -119,9 +122,10 @@ fn a_public_key_route_resolves_a_uuid_against_the_key_store() {
         );
     }
     // Every UUID row really is of that form, so the table drives the rule and not a value that
-    // merely looks like one.
-    for (case, id, expected) in &rows {
-        if *expected == ABSENT_KEY {
+    // merely looks like one — the held group's id included, which is of that form too and earns
+    // its sentence from the record it names rather than from its characters.
+    for (case, id, _) in &rows {
+        if id.contains('-') {
             assert!(
                 is_minted_uuid(id),
                 "case {case:?}: expected a value of the UUID form, got {id:?}"
@@ -343,9 +347,10 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         ),
     ];
     // A kind keyed OUTSIDE the letter mint: a key group's id is a UUID, which claims no namespace
-    // of this mint for a route to read — so the value says nothing about which kind could have
-    // answered to it and the route resolves it against the key store, whether or not this account
-    // really holds the group under it.
+    // of this mint for a route to read — so the VALUE says nothing about which kind could have
+    // answered to it and what settles it is the record the value NAMES: a group this account
+    // really holds is the identifier the route cannot read, while the same form naming nothing is
+    // resolved against the key store.
     let held_group_id = state.allocate_key_group_id();
     let group_etag = state.next_etag();
     state.key_groups.insert(
@@ -426,7 +431,7 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             held_group_id.clone(),
-            ABSENT_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a UUID of that same form this account holds no record under".to_string(),

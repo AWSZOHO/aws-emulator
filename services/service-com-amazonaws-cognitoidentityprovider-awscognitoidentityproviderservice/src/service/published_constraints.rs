@@ -94,12 +94,14 @@ const ATTRIBUTE_NAME_CLASS_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 /// (`smithy_query(query="shape",shape="ClientIdType")`) and the HYPHEN beside them.
 ///
 /// Recorded both ways on those operations: the administrative sign-in's refusal of an empty
-/// client id quotes this class, the self-service password reset's refusal of a client id
-/// carrying a full stop quotes it, and a HYPHEN-bearing client id is admissible on each of
+/// client id quotes this class, and a HYPHEN-bearing client id is admissible on each of
 /// them — answered by the client lookup each performs rather than refused as malformed. The
 /// operations that hold the member to the modelled class instead have no row, and a read of
 /// one app client is one of those: its refusal of a hyphen-bearing client id quotes
-/// `[\w+]+`.
+/// `[\w+]+`. So is the SELF-SERVICE PASSWORD RESET, whose recorded answers hold its client id
+/// to the modelled class — a value outside it is refused quoting `[\w+]+`, where a value the
+/// class admits that names no app client is answered by the lookup of the username and the
+/// client id together.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// One member of one operation whose grammar this API publishes itself, with what that
@@ -164,15 +166,6 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
     // hyphen-admitting class.
     PublishedExpression {
         operation: "AdminInitiateAuth",
-        member: "clientId",
-        expression: CLIENT_ID_CLASS_PUBLISHED,
-        value_withheld: true,
-    },
-    // The self-service password reset, whose recorded refusal of a client id carrying a full
-    // stop quotes the hyphen-admitting class, and which answers a hyphen-bearing one with the
-    // lookup of the username and client id together.
-    PublishedExpression {
-        operation: "ForgotPassword",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
         value_withheld: true,

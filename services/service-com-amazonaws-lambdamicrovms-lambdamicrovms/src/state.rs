@@ -1684,13 +1684,13 @@ pub struct MicrovmImageVersion {
     pub kms_key_identifier: Option<String>,
     pub created_at: DateTime,
     pub updated_at: Option<DateTime>,
-    /// "Key-value pairs associated with the version": the tag set attached to THIS
-    /// version, which is its own and not the one its image carries — the tag set a
-    /// create or an update carries belongs to the image resource
-    /// ([`MicrovmImage::tags`]), so a minted version starts with none and every
-    /// projection of it reports no `tags` member until something tags the version
-    /// itself. The taggable-resource ARNs this API's tagging operations accept name an
-    /// image, never one of its versions.
+    /// "Key-value pairs associated with the version": the tag set associated with THIS
+    /// version, which is the one the request that MINTED it supplied. A version has no ARN
+    /// of its own and this API's tagging operations address an image ARN only, so nothing
+    /// tags a version after the fact: a version minted by `CreateMicrovmImage` reports that
+    /// create's pairs, and one minted by `UpdateMicrovmImage` — which takes no `tags` —
+    /// reports none. The IMAGE's own tag set ([`MicrovmImage::tags`]) is the mutable one
+    /// the tagging operations write and the image-addressed projections report.
     pub tags: BTreeMap<String, String>,
     /// When the asynchronous build completes; `None` once it has.
     pub build_due_at: Option<Instant>,

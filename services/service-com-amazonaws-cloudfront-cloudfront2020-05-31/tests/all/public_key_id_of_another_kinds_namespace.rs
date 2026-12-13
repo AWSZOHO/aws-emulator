@@ -8,12 +8,12 @@
 //! beside `AccessDenied`, and no argument error at all
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 //! DeletePublicKey")`, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
-//! no `@length`) — so one code and one status carry TWO sentences and the FORM the submitted
-//! value is written in chooses between them. ONE thing says a public key was never issued the
-//! value, and it is a property of the value alone: it is written exactly as ANOTHER kind of this
-//! service has an ENTITY identifier issued — that kind's namespace letter over a body of the
-//! issued width in the LETTER mint —
-//! which is the identifier the route reports it cannot READ. EVERY other value is carried
+//! no `@length`) — so one code and one status carry TWO sentences and the submitted value chooses
+//! between them. TWO things say a public key was never issued the value: it is written exactly as
+//! ANOTHER kind of this service has an ENTITY identifier issued — that kind's namespace letter
+//! over a body of the issued width in the LETTER mint — or this account really HOLDS another
+//! kind's record under it, which NAMES that record;
+//! each is the identifier the route reports it cannot READ. EVERY other value is carried
 //! through to the STORE, and the key the account holds none under is the key reported ABSENT,
 //! because WHICH identifier was ever issued is a property of the store, the width this service
 //! mints at is one width CloudFront writes an identifier in rather than the only one, and a value
@@ -22,8 +22,7 @@
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
-//! and a live key group's UUID (both minted here, so each really names another kind's record and
-//! the row is decided by its form rather than by its provenance),
+//! and a live key group's UUID (both minted here, so each really names another kind's record),
 //! both field-level encryption namespaces at the issued width, each namespace LABEL this service
 //! mints an opaque identifier under with no record held under it, the Anycast static IP list's
 //! form, the public key's own letter at widths no identifier of it is issued at (one short, one
@@ -128,12 +127,12 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
             UNREADABLE_IDENTIFIER,
         ),
         // A live record of a kind keyed OUTSIDE that mint: a key group's id is drawn as a UUID,
-        // which claims no namespace of the letter mint — so nothing in it says which kind could
-        // have answered to it and the key store is what answers for it.
+        // which claims no namespace of the letter mint — so nothing in the VALUE says which kind
+        // could have answered to it, and what rules a public key out is the record it NAMES.
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         // The other two namespaces of the LETTER mint, at the width an identifier is issued at:
         // the value is written as that kind's identifier whether or not a record answers to it.

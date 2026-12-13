@@ -38,7 +38,8 @@ use crate::microvm_lifecycle::{
 /// response `state` is the IMAGE's `MicrovmImageState`, while here it is the version's
 /// own `MicrovmImageVersionState`. `tags` is absent too: the create's are the IMAGE
 /// resource's key-value pairs, while the version read's are "Key-value pairs associated
-/// with the version" — a set of its own, which `image_version_tag_isolation` owns.
+/// with the version" — a set of its own, written when the version is minted, which
+/// `image_version_tag_isolation` owns.
 const SHARED_WITH_THE_CREATE: &[&str] = &[
     "imageArn",
     "imageVersion",

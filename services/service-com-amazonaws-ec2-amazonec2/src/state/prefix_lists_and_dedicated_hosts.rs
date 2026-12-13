@@ -971,9 +971,9 @@ pub(super) fn service_prefix_list_id(
 /// The IP address ranges this emulator reports for the prefix list `entry` of Region
 /// `region`, which is list number `service_index` of [`AWS_MANAGED_PREFIX_LIST_SERVICES`].
 ///
-/// A service's ranges are a SET — AWS publishes a service's space per Region as many blocks —
-/// so every list carries several, and the report of one is a repeated item list whichever
-/// source it comes from. The ranges AWS publishes are served where this crate records them
+/// A service's ranges are usually a SET — AWS publishes a service's space per Region as many
+/// blocks — and how many blocks one list carries is that list's own published fact. The ranges
+/// AWS publishes are served where this crate records them
 /// ([`published_prefix_list_ranges`]); every other list keeps the derived blocks
 /// ([`derived_prefix_list_ranges`]), which stay inside the ranges reserved for benchmarking
 /// and documentation so that nothing reported here can be read as an address a real Amazon

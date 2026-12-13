@@ -38,19 +38,19 @@
 //!   record and each is the identifier the route reports it cannot READ; that configuration's
 //!   resource read reads no form at all and reports every id it cannot resolve as the
 //!   configuration that is absent ([`super::no_such_field_level_encryption_config`]);
-//! * the PUBLIC KEY routes read the VALUE and nothing else
-//!   ([`public_key_id_is_resolvable`],
+//! * the PUBLIC KEY routes read the VALUE, and then whether the value NAMES a record of another
+//!   kind ([`public_key_id_is_resolvable`],
 //!   [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]): this kind is
 //!   issued its identifiers under a namespace letter of its OWN, so the submitted value by itself
 //!   says whether another kind of this service was issued it — another kind's namespace letter
-//!   over a body of the issued width — and such a value is the identifier the route reports it
-//!   cannot READ. EVERY other value is carried through to the store — this kind's own namespace
+//!   over a body of the issued width — and a value this account really HOLDS another kind's
+//!   record under was issued for that record; each is the identifier the route reports it cannot
+//!   READ. EVERY other value is carried through to the store — this kind's own namespace
 //!   letter over a body of any width, a letter no kind of this service issues an identifier
-//!   under, the UUID the kinds keyed outside the letter mint carry theirs in (a key group, a
-//!   cache policy, an origin request policy, a response headers policy, a key value store, a
-//!   continuous deployment policy), which claims no namespace of this mint, and any other value
-//!   outside the identifier alphabet (a word, a hyphenated name, a namespace label over an opaque
-//!   body, a recased identifier) — and the key the account holds none under is the key reported
+//!   under, the UUID form the kinds keyed outside the letter mint carry theirs in while naming no
+//!   record of this account, and any other value outside the identifier alphabet (a word, a
+//!   hyphenated name, a namespace label over an opaque body, a recased identifier) — and the key
+//!   the account holds none under is the key reported
 //!   ABSENT ([`super::no_such_public_key`]), because WHICH identifier was ever issued is a
 //!   property of the store and the width this service MINTS a public key id at is one width
 //!   CloudFront writes one in rather than the only one;
@@ -355,20 +355,17 @@ pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
 /// as a word, under a namespace label — and the 8-4-4-4-12 lowercase hex of a UUID
 /// ([`is_minted_uuid`]), the form a key group, a cache policy, an origin request policy, a
 /// response headers policy, a key value store and a continuous deployment policy carry their
-/// identifier in, which these routes resolve against the key store and report as the key that is
-/// absent: a UUID claims no namespace of this mint for a route to read, so nothing in it says
-/// which kind could have answered to it. WHICH identifier was ever issued is a property of the
+/// identifier in, which claims no namespace of this mint for a route to read. WHICH identifier was
+/// ever issued is a property of the
 /// STORE, and the width this service MINTS a public key id at ([`ISSUED_ENTITY_ID_LEN`]) is one
 /// width CloudFront writes one in rather than the only one, so refusing a value on its width or
 /// its characters would answer a malformed identifier for a key that is merely absent.
 ///
-/// This is the WHOLE reading these routes give
-/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]), and the records
-/// of other kinds add nothing to it: whether a public key could ever have answered to the value is
-/// settled by the value, and WHICH key was ever issued is settled by the key store — so a value
-/// of a form no public key is issued in earns the same sentence whether or not this account holds
-/// the record it names, and a value of a form one IS issued in earns the absent-key sentence
-/// whatever else the account holds.
+/// This is what the VALUE alone settles; the one thing the STORE adds is read beside it by
+/// [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]: a value this
+/// account really holds a record of another KIND under NAMES that record, so no public key was
+/// ever issued it whatever form it is written in — which is what tells a key group's UUID apart
+/// from a UUID nothing of this account answers to.
 ///
 /// The ONE reading every route ADDRESSED by a public key `Id` shares, so no two of them can
 /// disagree about what an identifier is. A public key id borne by a submitted DOCUMENT
@@ -385,28 +382,58 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// the key that is ABSENT ([`super::no_such_public_key`]) for every other one the store holds
     /// no key under.
     ///
-    /// ONE thing says a public key could never have answered to the value, and it is a property of
-    /// the VALUE alone: the value is written exactly as another kind of this service has an ENTITY
-    /// identifier issued ([`public_key_id_is_resolvable`]) — another kind's namespace letter over
-    /// a body of the issued width. A public key is issued its identifier under a letter of its
-    /// own, so the value settles that by itself and the records this account holds of other kinds
-    /// add nothing: the same value earns the same sentence whether or not this account happens to
-    /// hold the record it names.
+    /// TWO things say a public key could never have answered to the value, and they are read the
+    /// same way [`Self::unresolved_origin_access_control_id`] reads its own kind's:
     ///
-    /// [`Self::unresolved_origin_access_control_id`] reads the records of other kinds BESIDE the
-    /// value for its own kind, deliberately rather than alike: a control's identifiers come from
-    /// the namespace letter its kind SHARES with three others, so there the value alone cannot say
-    /// which kind was issued it and the record a value really names is the only thing that can.
+    /// * the VALUE is written exactly as another kind of this service has an ENTITY identifier
+    ///   issued ([`public_key_id_is_resolvable`]) — another kind's namespace letter over a body of
+    ///   the issued width — and a public key is issued its identifier under a letter of its own;
+    /// * this account really HOLDS a record of another kind under it
+    ///   ([`Self::names_another_kinds_record`]), which NAMES that record: an identifier this
+    ///   service issued names exactly one resource, so a value that really names a key group, a
+    ///   distribution or either field-level encryption record was issued for that record and no
+    ///   public key was ever issued it, whatever alphabet or width it is written in — which is how
+    ///   an identifier of a kind keyed OUTSIDE the letter mint (a key group's UUID) is told apart
+    ///   from a value nothing of this account answers to.
+    ///
+    /// EVERY other value the store holds no key under is the key reported ABSENT: a value of a
+    /// form a public key IS issued in that names nothing, and a value of no mint of this service
+    /// at all, because WHICH identifier was ever issued is a property of the store.
     ///
     /// Both sentences are fixed text: neither echoes the submitted value. Reporting either
     /// condition reads the store and writes nothing.
     pub fn unresolved_public_key_id(&self, id: &str) -> crate::ops::types::NoSuchPublicKey {
-        if !public_key_id_is_resolvable(id) {
+        if !public_key_id_is_resolvable(id)
+            || self.names_another_kinds_record(MintedRecordKind::PublicKey, id)
+            || self.names_a_record_keyed_outside_the_letter_mint(id)
+        {
             return crate::ops::types::NoSuchPublicKey {
                 message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
             };
         }
         no_such_public_key()
+    }
+
+    /// Whether this account really holds a record of a kind keyed OUTSIDE the letter mint under
+    /// `id` — the kinds this service issues a UUID to: a key group, a cache policy, an origin
+    /// request policy, a response headers policy and a continuous deployment policy.
+    ///
+    /// The counterpart of [`Self::names_another_kinds_record`] for the other half of this
+    /// service's own mint, needed for the same reason: an identifier this service issued names
+    /// exactly one record, so a value this account holds one of these under was issued for THAT
+    /// record and no resource of another kind could ever have answered to it. A value of this
+    /// form the account holds no such record under claims no kind at all, so it stays resolvable.
+    ///
+    /// The ACCOUNT's own records only: a cache policy AWS publishes to every account is read
+    /// through its own reader ([`Self::readable_cache_policy`]) and is deliberately not among
+    /// these, because a published id is not an identifier this account was issued.
+    fn names_a_record_keyed_outside_the_letter_mint(&self, id: &str) -> bool {
+        !id.is_empty()
+            && (self.key_group(id).is_some()
+                || self.cache_policy(id).is_some()
+                || self.origin_request_policy(id).is_some()
+                || self.response_headers_policy(id).is_some()
+                || self.continuous_deployment_policy(id).is_some())
     }
 }
 

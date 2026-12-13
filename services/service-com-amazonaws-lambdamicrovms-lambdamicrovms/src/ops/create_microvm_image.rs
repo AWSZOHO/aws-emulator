@@ -365,9 +365,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A new image holds no version yet, so this mints the FIRST one, in the
         // `major.minor` form every version-addressed call takes back.
         let image_version = crate::state::next_image_version([]);
-        // The tag set the request carried belongs to the IMAGE resource this create
-        // mints; it is not the tag set of any version of it (see the version's own
-        // `tags` below).
+        // The tag set the request carried: the IMAGE resource this create mints holds it,
+        // and so does the first VERSION it mints with it — the pairs the create supplied are
+        // the ones associated with that version (see the version's own `tags` below).
         let tags = crate::state::sorted_map(input.tags);
 
         // A member the request OMITS whose value the service supplies is resolved
@@ -431,12 +431,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the record's first update, so the stamp is set here rather than left
             // absent until something else changes it.
             updated_at: Some(created_at),
-            // "Key-value pairs associated with the version": a version's tag set is its
-            // OWN, so a minted version starts with none and only a tagging call
-            // addressed at that version could put a pair on it. The image-level tags
-            // this create carried stay on the image record, where the image-addressed
-            // operations report them.
-            tags: ::std::collections::BTreeMap::new(),
+            // "Key-value pairs associated with the version": the pairs this CREATE carried
+            // are the ones associated with the version it mints, so the version it minted
+            // reports them. A version is not separately taggable — the tagging operations
+            // address an image ARN — so what a version's tag set holds is what the request
+            // that MINTED it supplied: a later generation minted by `UpdateMicrovmImage`,
+            // which takes no `tags`, carries none, and tagging the image afterwards changes
+            // the image's own tag set rather than any version's.
+            tags: tags.clone(),
             // The build is asynchronous: the version completes, and with it the
             // image's CREATING -> CREATED move, once the clock makes it due.
             build_due_at: Some(now + crate::state::IMAGE_BUILD_SPAN),
