@@ -1096,13 +1096,16 @@ async fn raw_display_content_is_reported_only_for_a_request_that_asked_for_it() 
     let emulator = emulator_with_rest_apis();
     let product_id = product(&emulator, "Raw content").await;
     let collection = pages_of(&product_id);
+    // The endpoint the account holds is the root resource's own `GET` method
+    // ([`crate::api_lifecycle::rest_endpoint`]), so the page's identifier RESOLVES and its
+    // generation has a source document to produce.
     let held = held_endpoint(
         &emulator,
         &json!({
             "restApiId": "rawbody001",
             "stage": "prod",
             "method": "GET",
-            "path": "/orders"
+            "path": "/"
         }),
     )
     .await;
@@ -1123,8 +1126,12 @@ async fn raw_display_content_is_reported_only_for_a_request_that_asked_for_it() 
     );
     let page_id = as_str(&created, "productRestEndpointPageId");
 
+    // The page's SOURCE: the method its identifier resolved to, which is what a reader that
+    // asks for the raw content is reported — not the rendered body the request overrode.
+    let source = json!({ "path": "/", "httpMethod": "GET" });
+
     // A flag nobody set, and one set to false, report nothing; a flag set to true reports
-    // the page's content as it was supplied, in any case the caller spells it.
+    // the page's source document, in any case the caller spells it.
     for (case, query, expected) in [
         ("the flag absent", String::new(), None),
         (
@@ -1135,12 +1142,12 @@ async fn raw_display_content_is_reported_only_for_a_request_that_asked_for_it() 
         (
             "the flag set to true",
             "?includeRawDisplayContent=true".to_string(),
-            Some("# Orders\n\nthe source"),
+            Some(&source),
         ),
         (
             "the flag set to TRUE",
             "?includeRawDisplayContent=TRUE".to_string(),
-            Some("# Orders\n\nthe source"),
+            Some(&source),
         ),
     ] {
         let (status, body) = call(
@@ -1154,11 +1161,30 @@ async fn raw_display_content_is_reported_only_for_a_request_that_asked_for_it() 
             status, 200,
             "case {case:?}: expected 200 from GetProductRestEndpointPage, got {status} {body}"
         );
-        assert_eq!(
-            body.get("rawDisplayContent").and_then(Value::as_str),
-            expected,
-            "case {case:?}: expected rawDisplayContent {expected:?}, got {body}"
-        );
+        match expected {
+            None => assert!(
+                carries_nothing(&body, "rawDisplayContent"),
+                "case {case:?}: expected no rawDisplayContent, got {body}"
+            ),
+            Some(expected) => {
+                let reported = body
+                    .get("rawDisplayContent")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected a rawDisplayContent, got {body}")
+                    });
+                let parsed: Value = serde_json::from_str(reported).unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?}: expected the raw display content to parse as one JSON \
+                         document, got {reported:?} ({error})"
+                    )
+                });
+                assert_eq!(
+                    &parsed, expected,
+                    "case {case:?}: expected the source document {expected}, got {parsed}"
+                );
+            }
+        }
     }
 
     // A value that spells no boolean is refused rather than read as "no".
@@ -1183,8 +1209,10 @@ async fn raw_display_content_is_reported_only_for_a_request_that_asked_for_it() 
         );
     }
 
-    // A page whose body is API Gateway's own documentation of the REST API carries no raw
-    // content, since this emulator holds no REST API documentation to read it from.
+    // A page whose identifier resolves to no method of the API it names has no source
+    // document, so there is nothing to report even to a reader that asked: the account holds
+    // the API and the stage (the write was admitted), but its resource tree holds no such
+    // path.
     let plain = held_endpoint(
         &emulator,
         &json!({
@@ -1222,7 +1250,8 @@ async fn raw_display_content_is_reported_only_for_a_request_that_asked_for_it() 
     );
     assert!(
         carries_nothing(&fetched, "rawDisplayContent"),
-        "expected a page with no supplied body to report no rawDisplayContent, got {fetched}"
+        "expected a page whose identifier resolves to no method to report no \
+         rawDisplayContent, got {fetched}"
     );
 }
 

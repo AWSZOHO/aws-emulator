@@ -56,9 +56,8 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 }
 
 /// [`emulator`] and the engine both services were built from, so a case can assert on the
-/// store itself: what a refused write must NOT have persisted.
-/// `ListProductRestEndpointPages` is still a scaffold stub (its own open issue owns it), so a
-/// product's pages are counted here rather than read over the wire.
+/// store itself: what a refused write must NOT have persisted — read out of the store rather
+/// than over the wire, so the assertion holds whatever a reader reports.
 fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     emulator_with_rest_apis_and_engine()
 }

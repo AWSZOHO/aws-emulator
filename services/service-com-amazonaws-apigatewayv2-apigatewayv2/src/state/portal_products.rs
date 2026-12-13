@@ -113,6 +113,17 @@ pub fn shared_portal_products_scope() -> String {
     page_scope(&["portalproducts", OTHER_ACCOUNTS_RESOURCE_OWNER])
 }
 
+/// The pagination scope of the product REST endpoint pages of ONE portal product: the
+/// collection `ListProductRestEndpointPages` walks, named by the product that owns it, so a
+/// token issued for one product's pages names no position in another's.
+pub fn product_rest_endpoint_pages_scope(portal_product_id: &str) -> String {
+    page_scope(&[
+        "portalproducts",
+        portal_product_id,
+        "productrestendpointpages",
+    ])
+}
+
 /// The message a portal write naming an `IncludedPortalProductArns` entry of THIS account
 /// that it holds no product under is refused with, or `None` when there is no such entry.
 ///
@@ -665,6 +676,13 @@ pub fn resolve_endpoint_display_content(
 #[derive(Debug, Clone)]
 pub struct ProductRestEndpointPage {
     pub product_rest_endpoint_page_id: String,
+    /// This page's position in the order its product's pages were created: the seed
+    /// [`PortalProduct::mint_product_rest_endpoint_page_id`] minted its id from, which counts
+    /// the pages its product has created — this one included, so the first page of a product
+    /// stands at one. Strictly increasing within the product, which is what the order needs:
+    /// `ListProductRestEndpointPages` reports the collection in it (see [`CreatedInOrder`]),
+    /// because a minted `ProductRestEndpointPageId` carries no order.
+    pub creation_order: u64,
     /// Built once at write time by [`product_rest_endpoint_page_arn`] from the Region the
     /// creating request addressed: an ARN names the Region its resource was created in,
     /// so it cannot be rebuilt per read from whatever Region a later caller signs for.
@@ -680,6 +698,14 @@ pub struct ProductRestEndpointPage {
     /// [`resolve_endpoint_display_content`] at every WRITE rather than per read, so the
     /// endpoint it names does not follow the Region a later reader signs for.
     pub display_content: wire::EndpointDisplayContentResponse,
+    /// "The raw display content of the product REST endpoint page" — the page's SOURCE, for
+    /// the reader that asks for it (`GetProductRestEndpointPage$IncludeRawDisplayContent`):
+    /// the document the generation of this page's content serialized out of the REST endpoint
+    /// the identifier resolved to
+    /// ([`rest_endpoint_documentation::GeneratedEndpointDocumentation::raw_content`]), kept on
+    /// the record like the rendered content beside it so every reader of the page reports one
+    /// value. `None` for a page whose generation resolved no method to describe.
+    pub raw_display_content: Option<String>,
     /// "The timestamp when the product REST endpoint page was last modified" — the
     /// creation instant until something rewrites the record.
     pub last_modified: SystemTime,
@@ -760,24 +786,50 @@ impl ProductRestEndpointPage {
     /// says that generation can do — `None` for one that has its REST endpoint to generate
     /// from, and the `StatusException` to report for one that does not.
     ///
+    /// `raw_content` is what that generation read out of the endpoint as the page's source
+    /// ([`Self::raw_display_content`]): a generation started over replaces the source the
+    /// earlier one produced, so the page's raw content follows the endpoint it documents
+    /// rather than the reading some earlier write made of it.
+    ///
     /// This is how a write that REWRITES an existing record starts it over (the update);
     /// the create sets these same fields as it constructs the record it stores, since there
     /// is no earlier generation there to replace.
-    pub fn start_generation(&mut self, now: Instant, failure: Option<wire::StatusException>) {
+    pub fn start_generation(
+        &mut self,
+        now: Instant,
+        failure: Option<wire::StatusException>,
+        raw_content: Option<String>,
+    ) {
         self.settles_at = now + PRODUCT_REST_ENDPOINT_PAGE_CREATE_SPAN;
         self.generation_failure = failure;
+        self.raw_display_content = raw_content;
     }
 
-    /// The page's content as it was supplied, for the reader that asks for it
-    /// (`GetProductRestEndpointPage$IncludeRawDisplayContent`): the body of the page,
-    /// before a portal renders it — the documentation the write generated out of the REST
-    /// endpoint this page documents, or the body the request overrode it with. A page whose
-    /// endpoint documents nothing, and that overrode nothing, carries none.
-    pub fn raw_display_content(&self) -> Option<String> {
-        self.display_content.body.clone()
+    /// Project the record onto the modelled `ProductRestEndpointPageSummaryNoBody` shape the
+    /// collection reader serializes — "a summary of a product REST endpoint page, without
+    /// providing the page content": the page's identity, the REST endpoint it documents, the
+    /// status it reports and the two display-content members that NAME the endpoint rather
+    /// than render it (`Endpoint` and `OperationName`), with the page's `Body` left out.
+    ///
+    /// Status and exception are read through [`Self::reported_status`], the one reading of the
+    /// clock every reader of a page takes, so a listed page and the one
+    /// `GetProductRestEndpointPage` reports cannot disagree about where the page stands.
+    pub fn to_summary(&self) -> wire::ProductRestEndpointPageSummaryNoBody {
+        let (status, status_exception) = self.reported_status();
+        wire::ProductRestEndpointPageSummaryNoBody {
+            endpoint: self.display_content.endpoint.clone(),
+            operation_name: self.display_content.operation_name.clone(),
+            last_modified: to_timestamp(self.last_modified),
+            product_rest_endpoint_page_arn: self.product_rest_endpoint_page_arn.clone(),
+            product_rest_endpoint_page_id: self.product_rest_endpoint_page_id.clone(),
+            rest_endpoint_identifier: self.rest_endpoint_identifier.clone(),
+            status: status.to_string(),
+            status_exception,
+            try_it_state: self.try_it_state.clone(),
+        }
     }
 
-    /// Project the record onto the members every page reader reports.
+    /// Project the record onto the members every product-REST-endpoint-page reader reports.
     pub fn to_wire(&self) -> ProductRestEndpointPageView {
         let (status, status_exception) = self.reported_status();
         ProductRestEndpointPageView {
@@ -793,5 +845,11 @@ impl ProductRestEndpointPage {
             status_exception,
             try_it_state: Some(self.try_it_state.clone()),
         }
+    }
+}
+
+impl CreatedInOrder for ProductRestEndpointPage {
+    fn creation_order(&self) -> u64 {
+        self.creation_order
     }
 }

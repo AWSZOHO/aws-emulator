@@ -288,12 +288,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &page_id,
             ),
             product_rest_endpoint_page_id: page_id.clone(),
+            // Where this page stands in the order its product's pages were created, which
+            // is the order `ListProductRestEndpointPages` reports them in: the seed the id
+            // was just minted from counts the product's pages, this one included.
+            creation_order: product.product_rest_endpoint_page_id_seed,
             // The Region this page belongs to, so a later write re-resolving its display
             // content derives the identified endpoint's invoke URL here rather than in
             // the Region that writer signed for.
             region,
             rest_endpoint_identifier: input.rest_endpoint_identifier,
             display_content,
+            // The page's SOURCE, as that same generation read it out of the endpoint this
+            // page documents: a reader that asks for the raw content is reported this, and
+            // nothing is generated per read.
+            raw_display_content: generated.raw_content,
             last_modified: ::std::time::SystemTime::now(),
             try_it_state,
             // The page's content is generated from the REST endpoint it documents, which

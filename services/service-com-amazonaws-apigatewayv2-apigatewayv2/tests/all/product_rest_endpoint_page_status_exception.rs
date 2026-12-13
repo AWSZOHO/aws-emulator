@@ -32,8 +32,8 @@
 //! documents — which select WHICH endpoint of the api the page is of, so they take no part in
 //! whether its documentation exists and every part in how the page explains itself. Every
 //! IMPLEMENTED reader of a page is asserted on, since one record answers them all: the create,
-//! the single-page reader, that reader asking for the raw content, and the patch.
-//! (`ListProductRestEndpointPages` is still a stub of its own and is left to its own issue.)
+//! the single-page reader, that reader asking for the raw content, the collection reader's
+//! summary of the page, and the patch.
 //!
 //! Every api a row names is created through the service that OWNS it, both mounted on one
 //! shared engine exactly as the router mounts them, so no case passes off an identifier of its
@@ -347,6 +347,36 @@ async fn a_failed_page_reports_its_own_identifier_validation_failure() {
             case,
             "GetProductRestEndpointPage(includeRawDisplayContent)",
             &raw,
+            &expected,
+        );
+
+        // The collection reader summarises the same record, so a client that lists a
+        // product's pages learns what one that reads the page does.
+        let (status, listed) = call(&emulator, "GET", &collection, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from ListProductRestEndpointPages, got {status} \
+             {listed}"
+        );
+        let summarised = listed
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| {
+                        item.get("productRestEndpointPageId").and_then(Value::as_str)
+                            == Some(page_id.as_str())
+                    })
+                    .cloned()
+            })
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the page among the listed items, got {listed}")
+            });
+        assert_page_failure(
+            case,
+            "ListProductRestEndpointPages",
+            &summarised,
             &expected,
         );
 

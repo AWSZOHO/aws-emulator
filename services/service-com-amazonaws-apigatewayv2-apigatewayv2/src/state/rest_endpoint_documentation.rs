@@ -13,6 +13,13 @@
 //! members are reported only where there is something there to report
 //! ([`GeneratedEndpointDocumentation`]).
 //!
+//! The page's RAW display content is read out of that same endpoint, in the same generation:
+//! "the raw display content of the product REST endpoint page"
+//! (`GetProductRestEndpointPage$RawDisplayContent`) is the page's machine-readable SOURCE, so
+//! it is not the markdown a portal renders but a document naming the endpoint the page
+//! resolved to and the documentation part that endpoint is documented by ([`raw_content`]) —
+//! which is how a client checks WHICH method and WHICH documentation a page resolved to.
+//!
 //! Whether the generation can be made AT ALL is the narrower question
 //! [`generate_rest_endpoint_documentation`] answers first: the documentation a page is
 //! generated from lives only in the store that owns REST APIs, so a generation whose
@@ -54,6 +61,12 @@ pub struct GeneratedEndpointDocumentation {
     /// [`rendered_body`] renders it out of the API's documentation parts and the method's
     /// modelled responses.
     pub body: Option<String>,
+    /// "The raw display content of the product REST endpoint page"
+    /// (`GetProductRestEndpointPage$RawDisplayContent`): the page's SOURCE rather than its
+    /// rendering — the machine-readable document [`raw_content`] serializes out of the very
+    /// endpoint this generation resolved. `None` where the generation resolved no method to
+    /// describe, exactly as the two rendered members are.
+    pub raw_content: Option<String>,
 }
 
 /// The documentation the display content of a page over the REST endpoint `parts` identify is
@@ -126,8 +139,74 @@ fn documentation_of(
     GeneratedEndpointDocumentation {
         operation_name: operation_name(&method.http_method, &resource.path),
         body: rendered_body(rest_api, resource, method),
+        raw_content: Some(raw_content(
+            &resource.path,
+            &method.http_method,
+            documented_part(
+                rest_api,
+                METHOD_DOCUMENTATION_TYPE,
+                &resource.path,
+                &method.http_method,
+                ::std::option::Option::None,
+                |part| Some(part.properties.clone()),
+            ),
+        )),
     }
 }
+
+/// The page's raw display content for the endpoint that resolved: the SOURCE of the page, as
+/// one JSON document, rather than the markdown a portal renders from it.
+///
+/// A client reads it to learn WHICH endpoint and WHICH documentation the page resolved to, so
+/// the document names the resolved method — its resource path under `path` and its HTTP verb
+/// under `httpMethod`, read out of the REST API's own records rather than echoed from the
+/// identifier that selected them — and, under `methodDocPartConfig`, the configuration of the
+/// documentation part the method is documented by: its `properties` content map, carried as
+/// the JSON text the part holds it in ("The map must be encoded as a JSON string",
+/// `DocumentationPart$properties`), so the document a strict reader parses yields the
+/// publisher's own map. A method no part documents carries no such configuration, and the key
+/// is then absent rather than present and empty.
+fn raw_content(
+    resource_path: &str,
+    http_method: &str,
+    method_doc_part_properties: Option<String>,
+) -> String {
+    let mut document = ::serde_json::Map::new();
+    document.insert(
+        RAW_CONTENT_PATH_KEY.to_string(),
+        ::serde_json::Value::String(resource_path.to_string()),
+    );
+    document.insert(
+        RAW_CONTENT_HTTP_METHOD_KEY.to_string(),
+        ::serde_json::Value::String(http_method.to_string()),
+    );
+    if let Some(properties) = method_doc_part_properties {
+        let mut config = ::serde_json::Map::new();
+        config.insert(
+            RAW_CONTENT_PROPERTIES_KEY.to_string(),
+            ::serde_json::Value::String(properties),
+        );
+        document.insert(
+            RAW_CONTENT_METHOD_DOC_PART_CONFIG_KEY.to_string(),
+            ::serde_json::Value::Object(config),
+        );
+    }
+    // `Display` on a `Value`, so one document always comes out: the JSON text of a map of
+    // strings is not a value a serializer can fail on.
+    ::serde_json::Value::Object(document).to_string()
+}
+
+/// The raw content document's key carrying the resolved method's resource path.
+const RAW_CONTENT_PATH_KEY: &str = "path";
+
+/// Its key carrying that method's HTTP verb.
+const RAW_CONTENT_HTTP_METHOD_KEY: &str = "httpMethod";
+
+/// Its key carrying the configuration of the documentation part describing the method.
+const RAW_CONTENT_METHOD_DOC_PART_CONFIG_KEY: &str = "methodDocPartConfig";
+
+/// The key that configuration carries the part's content map under.
+const RAW_CONTENT_PROPERTIES_KEY: &str = "properties";
 
 /// Whether the resource path a REST API materialised and the one a page's identifier names
 /// are the same path.
@@ -264,12 +343,6 @@ fn clamped(text: String, most: usize) -> String {
 /// `entity_type` that locates at `resource_path`/`http_method` (and `status_code`, for an
 /// entity that has one), or `None` where the API documents that entity with nothing.
 ///
-/// A part's location may be written for ONE entity or for a whole class of them: "The HTTP
-/// verb of a method. The default value is `*` for any method" (`DocumentationPartLocation`'s
-/// own documentation), and a status code reads the same way — so a part written for the one
-/// method is preferred, and a part written for any of them applies where there is no such
-/// part. A location's `path` defaults to the root resource, which is the path a part carrying
-/// none documents.
 fn documented_text(
     rest_api: &rest::RestApiEntry,
     entity_type: &str,
@@ -277,7 +350,43 @@ fn documented_text(
     http_method: &str,
     status_code: Option<&String>,
 ) -> Option<String> {
-    let mut wildcarded: Option<String> = ::std::option::Option::None;
+    documented_part(
+        rest_api,
+        entity_type,
+        resource_path,
+        http_method,
+        status_code,
+        |part| described_by(&part.properties),
+    )
+}
+
+/// What the `DocumentationPart` documenting one entity of `rest_api` carries, as `taken` takes
+/// it: the part of `entity_type` that locates at `resource_path`/`http_method` (and
+/// `status_code`, for an entity that has one), or `None` where the API documents that entity
+/// with no part `taken` has anything to take from.
+///
+/// One resolution of WHERE a part has to locate, shared by every reader of an entity's
+/// documentation — the prose a page's body renders ([`documented_text`]) and the part
+/// configuration its raw content names ([`raw_content`]) — so the two cannot disagree about
+/// which locations document an entity. What each reader TAKES from a part is its own: the body
+/// takes renderable prose, so a part carrying none is passed over for one that does, while the
+/// configuration names the part whatever keys its content map holds.
+///
+/// A part's location may be written for ONE entity or for a whole class of them: "The HTTP
+/// verb of a method. The default value is `*` for any method" (`DocumentationPartLocation`'s
+/// own documentation), and a status code reads the same way — so a part written for the one
+/// method is preferred, and a part written for any of them applies where there is no such
+/// part. A location's `path` defaults to the root resource, which is the path a part carrying
+/// none documents.
+fn documented_part<'api, T>(
+    rest_api: &'api rest::RestApiEntry,
+    entity_type: &str,
+    resource_path: &str,
+    http_method: &str,
+    status_code: Option<&String>,
+    taken: impl Fn(&'api rest::DocumentationPartEntry) -> Option<T>,
+) -> Option<T> {
+    let mut wildcarded: Option<T> = ::std::option::Option::None;
     for part in rest_api.documentation_parts_in_creation_order() {
         if !part.location.r#type.eq_ignore_ascii_case(entity_type) {
             continue;
@@ -297,15 +406,15 @@ fn documented_text(
         if (method_matches || located_method == ANY_ENTITY)
             && (status_matches || located_status == ANY_ENTITY)
         {
-            let Some(described) = described_by(&part.properties) else {
+            let Some(taken_value) = taken(part) else {
                 continue;
             };
             // The part written for this very entity is the one it is documented by; one
             // written for any entity of its class documents it only where that one is absent.
             if method_matches && status_matches {
-                return Some(described);
+                return Some(taken_value);
             }
-            wildcarded = wildcarded.or(Some(described));
+            wildcarded = wildcarded.or(Some(taken_value));
         }
     }
     wildcarded

@@ -312,11 +312,20 @@ async fn reported_documents(emulator: &MultiServiceRouter) -> Vec<Reported> {
         Some(json!({ "tryItState": "ENABLED" })),
     )
     .await;
-    // `ListProductRestEndpointPages` is still a stub (501), as `ListProductPages` is.
+    let (_, listed_endpoint_pages) = call(emulator, "GET", &endpoint_pages_uri, None).await;
     for (case, document) in [
         ("CreateProductRestEndpointPage", endpoint_page.clone()),
         ("GetProductRestEndpointPage", fetched_endpoint_page.clone()),
         ("UpdateProductRestEndpointPage", updated_endpoint_page),
+        (
+            "ListProductRestEndpointPages item",
+            listed(
+                "ListProductRestEndpointPages item",
+                &listed_endpoint_pages,
+                "productRestEndpointPageId",
+                &endpoint_page_id,
+            ),
+        ),
     ] {
         rows.push(Reported {
             case: case.to_string(),

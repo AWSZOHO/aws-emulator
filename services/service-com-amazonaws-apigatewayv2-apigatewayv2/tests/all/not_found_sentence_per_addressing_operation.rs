@@ -19,7 +19,8 @@
 //!   account rather than within another resource).
 //! * **An operation addressed at a PRODUCT, or at one of its collections, resolves the
 //!   PRODUCT**: reading it, patching it, reading, replacing or clearing its sharing
-//!   policy, creating a page under it and deleting a page under it all name the product
+//!   policy, creating a page under it, listing its REST endpoint pages and deleting a page
+//!   under it all name the product
 //!   that resolved to nothing — even when the page id they carry is one this account did
 //!   mint, under another product. The readers and writers of ONE page name that page's
 //!   kind instead.
@@ -388,6 +389,13 @@ fn product_rows(fixture: &Fixture, id: &str) -> Vec<Row> {
                     }
                 }
             })),
+            expected: expected.clone(),
+        },
+        Row {
+            operation: "ListProductRestEndpointPages",
+            method: "GET",
+            uri: format!("{product}/productrestendpointpages"),
+            body: None,
             expected: expected.clone(),
         },
         // A delete under an unresolvable product names the PRODUCT, not the child — and

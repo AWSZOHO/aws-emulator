@@ -245,8 +245,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "The raw display content of the product REST endpoint page" is reported only to a
+        // reader that asked for it: the page's SOURCE, as the generation of its content
+        // serialized it out of the REST endpoint the identifier resolved to
+        // ([`crate::state::ProductRestEndpointPage::raw_display_content`]). Nothing is
+        // generated here — a read asks nothing of anybody.
         let raw_display_content = if include_raw {
-            page.raw_display_content()
+            page.raw_display_content.clone()
         } else {
             ::std::option::Option::None
         };

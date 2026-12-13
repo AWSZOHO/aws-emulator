@@ -315,7 +315,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for the re-generation to clear observes it, exactly as it does after the create.
         if modified {
             updated.last_modified = ::std::time::SystemTime::now();
-            updated.start_generation(::std::time::Instant::now(), generation_failure);
+            updated.start_generation(
+                ::std::time::Instant::now(),
+                generation_failure,
+                generated.raw_content,
+            );
         }
 
         // Write the patched record back where it was, then report what the STORE now

@@ -12,6 +12,15 @@
 //! > identified endpoint has nothing behind is reported by nobody, and a member the request
 //! > overrode carries the override instead.
 //!
+//! And the SOURCE of that page, reported to a reader that asks for it:
+//!
+//! > `RawDisplayContent` is the page's machine-readable source rather than its rendering: one
+//! > JSON document, naming the method the identifier RESOLVED to — its resource path and HTTP
+//! > verb as the REST API holds them — and, under `methodDocPartConfig`, the `properties`
+//! > content map of the `DocumentationPart` describing that method, carried as the JSON text
+//! > the publisher wrote it in. An identifier that resolves to no method of the API has no
+//! > source document to report.
+//!
 //! Every REST API, resource, method, response and documentation part a row names was created
 //! through the service that OWNS them (`apigateway:CreateRestApi`, `CreateResource`,
 //! `PutMethod`, `PutMethodResponse`, `CreateDocumentationPart`, `CreateDeployment`), mounted
@@ -353,9 +362,7 @@ async fn documented_rest_api(emulator: &MultiServiceRouter, row: &Row, stage: &s
         if let Some(status_code) = part.status_code {
             location["statusCode"] = json!(status_code);
         }
-        let mut content = ::serde_json::Map::new();
-        content.insert(part.property.to_string(), json!(part.described));
-        let properties = Value::Object(content).to_string();
+        let properties = published_properties(part);
         let (status, documented) = call(
             emulator,
             "POST",
@@ -485,15 +492,221 @@ async fn a_page_reports_the_documentation_of_the_endpoint_it_documents() {
     }
 }
 
-#[tokio::test]
-async fn the_raw_display_content_a_reader_asks_for_is_the_generated_documentation() {
-    let emulator = emulator_with_rest_apis();
-    let product_id = product(&emulator, "RawDocumentation").await;
-    let collection = pages_of(&product_id);
-    let case = "a documented endpoint read with IncludeRawDisplayContent";
+/// The `properties` text one `Documented` part is published with: "The map must be encoded as
+/// a JSON string" (`DocumentationPart$properties`), so the publisher's content map travels as
+/// this exact text — which is the text a page's raw content has to carry back.
+fn published_properties(part: &Documented) -> String {
+    let mut content = ::serde_json::Map::new();
+    content.insert(part.property.to_string(), json!(part.described));
+    Value::Object(content).to_string()
+}
 
-    let row = Row {
-        case,
+/// One raw-content case: the REST API and endpoint a page documents, and the document its
+/// `RawDisplayContent` must parse to.
+struct RawRow {
+    /// The endpoint the page documents and the documentation the REST API holds for it, as
+    /// [`rows`]' own table describes one.
+    endpoint: Row,
+    /// The JSON document `rawDisplayContent` must parse to, or `None` for an identifier that
+    /// resolves to no method of the API — there is then no resolved source to report.
+    expected: Option<Value>,
+}
+
+/// The document a page's raw display content must parse to for an endpoint that resolved: the
+/// resolved method, named by `path` and `httpMethod`, and — for a method some
+/// `DocumentationPart` describes — the `methodDocPartConfig` carrying that part's own
+/// `properties` text.
+///
+/// Written out here rather than taken from the service, so the table asserts the rule rather
+/// than the implementation.
+fn source_document(path: &str, http_method: &str, documented_by: Option<&Documented>) -> Value {
+    let mut document = json!({ "path": path, "httpMethod": http_method });
+    if let Some(part) = documented_by {
+        document["methodDocPartConfig"] = json!({ "properties": published_properties(part) });
+    }
+    document
+}
+
+/// The cases below vary what the rule generalises over: the resource path and the verb of the
+/// resolved method (the root resource's own method included), the case the identifier spells
+/// that verb in, which property of the content map documents it, whether the method is
+/// documented for itself, for any method of its path, only through one of its responses or not
+/// at all, whether the request overrode the page's rendered content, and an identifier that
+/// resolves to no method at all.
+fn raw_rows() -> Vec<RawRow> {
+    let mut rows: Vec<RawRow> = Vec::new();
+
+    // The recorded class: a documented method of a child resource, read as its source.
+    let endpoint = Row {
+        case: "a method documented by a summary",
+        resource: Some("pets"),
+        methods: &[("GET", &["200"])],
+        documented: &[Documented {
+            entity_type: "METHOD",
+            path: "/pets",
+            method: "GET",
+            status_code: None,
+            property: SUMMARY,
+            described: "List the pets of the account",
+        }],
+        identified_method: "GET",
+        identified_path: "/pets",
+        overrides: None,
+        expected_operation_name: Some("GET - /pets"),
+        expected_body: Some("List the pets of the account\n\n### Responses\n\n#### 200\n\n"),
+    };
+    rows.push(RawRow {
+        expected: Some(source_document(
+            "/pets",
+            "GET",
+            Some(&endpoint.documented[0]),
+        )),
+        endpoint,
+    });
+
+    // Another verb and path, documented by the other content-map property.
+    let endpoint = Row {
+        case: "a method documented by a description, on another verb and path",
+        resource: Some("orders"),
+        methods: &[("POST", &["201"])],
+        documented: &[Documented {
+            entity_type: "METHOD",
+            path: "/orders",
+            method: "POST",
+            status_code: None,
+            property: DESCRIPTION,
+            described: "Place an order",
+        }],
+        identified_method: "POST",
+        identified_path: "/orders",
+        overrides: None,
+        expected_operation_name: Some("POST - /orders"),
+        expected_body: Some("Place an order\n\n### Responses\n\n#### 201\n\n"),
+    };
+    rows.push(RawRow {
+        expected: Some(source_document(
+            "/orders",
+            "POST",
+            Some(&endpoint.documented[0]),
+        )),
+        endpoint,
+    });
+
+    // A part written for ANY method of the path documents this one, so it is the part the
+    // source names.
+    let endpoint = Row {
+        case: "documentation written for any method of the path",
+        resource: Some("orders"),
+        methods: &[("DELETE", &[])],
+        documented: &[Documented {
+            entity_type: "METHOD",
+            path: "/orders",
+            method: "*",
+            status_code: None,
+            property: DESCRIPTION,
+            described: "Anything on the orders collection",
+        }],
+        identified_method: "DELETE",
+        identified_path: "/orders",
+        overrides: None,
+        expected_operation_name: Some("DELETE - /orders"),
+        expected_body: Some("Anything on the orders collection\n\n"),
+    };
+    rows.push(RawRow {
+        expected: Some(source_document(
+            "/orders",
+            "DELETE",
+            Some(&endpoint.documented[0]),
+        )),
+        endpoint,
+    });
+
+    // The ROOT resource's own method, whose path is the separator itself.
+    let endpoint = Row {
+        case: "the root resource's own documented method",
+        resource: None,
+        methods: &[("GET", &[])],
+        documented: &[Documented {
+            entity_type: "METHOD",
+            path: "/",
+            method: "GET",
+            status_code: None,
+            property: DESCRIPTION,
+            described: "The API root",
+        }],
+        identified_method: "GET",
+        identified_path: "/",
+        overrides: None,
+        expected_operation_name: Some("GET - /"),
+        expected_body: Some("The API root\n\n"),
+    };
+    rows.push(RawRow {
+        expected: Some(source_document("/", "GET", Some(&endpoint.documented[0]))),
+        endpoint,
+    });
+
+    // The path and the verb are the RESOLVED method's own, read out of the REST API, so an
+    // identifier spelling the verb in lower case names the same endpoint and the source
+    // carries the stored spelling.
+    rows.push(RawRow {
+        endpoint: Row {
+            case: "a method the identifier spells in lower case",
+            resource: Some("items"),
+            methods: &[("GET", &[])],
+            documented: &[],
+            identified_method: "get",
+            identified_path: "/items",
+            overrides: None,
+            expected_operation_name: Some("GET - /items"),
+            expected_body: None,
+        },
+        expected: Some(source_document("/items", "GET", None)),
+    });
+
+    // A method nothing documents resolves all the same, and carries no part configuration.
+    rows.push(RawRow {
+        endpoint: Row {
+            case: "an undocumented method",
+            resource: Some("orders"),
+            methods: &[("GET", &["200"])],
+            documented: &[],
+            identified_method: "GET",
+            identified_path: "/orders",
+            overrides: None,
+            expected_operation_name: Some("GET - /orders"),
+            expected_body: Some("### Responses\n\n#### 200\n\n"),
+        },
+        expected: Some(source_document("/orders", "GET", None)),
+    });
+
+    // The configuration names the part documenting the METHOD, so a method documented only
+    // through one of its RESPONSES carries none.
+    rows.push(RawRow {
+        endpoint: Row {
+            case: "a method documented only through one of its responses",
+            resource: Some("orders"),
+            methods: &[("GET", &["200"])],
+            documented: &[Documented {
+                entity_type: "RESPONSE",
+                path: "/orders",
+                method: "GET",
+                status_code: Some("200"),
+                property: DESCRIPTION,
+                described: "The orders found",
+            }],
+            identified_method: "GET",
+            identified_path: "/orders",
+            overrides: None,
+            expected_operation_name: Some("GET - /orders"),
+            expected_body: Some("### Responses\n\n#### 200\n\nThe orders found\n\n"),
+        },
+        expected: Some(source_document("/orders", "GET", None)),
+    });
+
+    // The raw content is the page's SOURCE, not its rendering, so a request that overrode the
+    // rendered body is reported the resolved source all the same.
+    let endpoint = Row {
+        case: "a request that overrode the rendered body",
         resource: Some("orders"),
         methods: &[("GET", &["200"])],
         documented: &[Documented {
@@ -506,11 +719,148 @@ async fn the_raw_display_content_a_reader_asks_for_is_the_generated_documentatio
         }],
         identified_method: "GET",
         identified_path: "/orders",
-        overrides: None,
-        expected_operation_name: Some("GET - /orders"),
-        expected_body: Some("List the orders of the account\n\n### Responses\n\n#### 200\n\n"),
+        overrides: Some("# Orders\n\nThe orders of the account."),
+        expected_operation_name: Some("ListOrders"),
+        expected_body: Some("# Orders\n\nThe orders of the account."),
     };
-    let stage = "raw";
+    rows.push(RawRow {
+        expected: Some(source_document(
+            "/orders",
+            "GET",
+            Some(&endpoint.documented[0]),
+        )),
+        endpoint,
+    });
+
+    // An identifier naming a path the API's tree does not hold resolves no method, so there is
+    // no source document to report.
+    rows.push(RawRow {
+        endpoint: Row {
+            case: "a path the API's resource tree does not hold",
+            resource: Some("orders"),
+            methods: &[("GET", &["200"])],
+            documented: &[],
+            identified_method: "GET",
+            identified_path: "/invoices",
+            overrides: None,
+            expected_operation_name: None,
+            expected_body: None,
+        },
+        expected: None,
+    });
+
+    rows
+}
+
+#[tokio::test]
+async fn the_raw_display_content_a_reader_asks_for_is_the_resolved_source_document() {
+    let emulator = emulator_with_rest_apis();
+    let product_id = product(&emulator, "RawDocumentation").await;
+    let collection = pages_of(&product_id);
+
+    for (index, raw_row) in raw_rows().iter().enumerate() {
+        let row = &raw_row.endpoint;
+        let case = row.case;
+        let stage = format!("raw{index}");
+        let rest_api_id = documented_rest_api(&emulator, row, &stage).await;
+
+        let (status, created) = call(
+            &emulator,
+            "POST",
+            &collection,
+            Some(page_request(row, &rest_api_id, &stage)),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected 201 from CreateProductRestEndpointPage, got {status} \
+             {created}"
+        );
+        let page_id = as_str(&created, "productRestEndpointPageId");
+        let uri = format!("{collection}/{page_id}");
+
+        let (status, asked) = call(
+            &emulator,
+            "GET",
+            &format!("{uri}?includeRawDisplayContent=TRUE"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetProductRestEndpointPage, got {status} {asked}"
+        );
+
+        match raw_row.expected.as_ref() {
+            None => assert!(
+                carries_nothing(&asked, "rawDisplayContent"),
+                "case {case:?}: an identifier resolving to no method of the API has no source \
+                 document to report, got {asked}"
+            ),
+            Some(expected) => {
+                // "The raw display content of the product REST endpoint page" is the page's
+                // SOURCE: one document, which a strict reader parses.
+                let reported = asked
+                    .get("rawDisplayContent")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected a raw display content, got {asked}")
+                    });
+                let parsed: Value = ::serde_json::from_str(reported).unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?}: expected the raw display content to parse as one JSON \
+                         document, got {reported:?} ({error})"
+                    )
+                });
+                assert_eq!(
+                    &parsed, expected,
+                    "case {case:?}: expected the source document {expected}, got {parsed}"
+                );
+            }
+        }
+
+        // The member is the page's own content, so it is reported the same whoever asks and
+        // whenever: a reader that did not ask for it is reported nothing, and the page that
+        // has settled reports the same document the generation produced.
+        let (status, unasked) = call(&emulator, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetProductRestEndpointPage, got {status} {unasked}"
+        );
+        assert!(
+            carries_nothing(&unasked, "rawDisplayContent"),
+            "case {case:?}: a reader that did not ask for the raw display content is reported \
+             none, got {unasked}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_settled_page_reports_the_source_document_its_generation_produced() {
+    let emulator = emulator_with_rest_apis();
+    let product_id = product(&emulator, "SettledRawDocumentation").await;
+    let collection = pages_of(&product_id);
+    let case = "a settled page read with IncludeRawDisplayContent";
+
+    let row = Row {
+        case,
+        resource: Some("pets"),
+        methods: &[("GET", &["200"])],
+        documented: &[Documented {
+            entity_type: "METHOD",
+            path: "/pets",
+            method: "GET",
+            status_code: None,
+            property: SUMMARY,
+            described: "List the pets of the account",
+        }],
+        identified_method: "GET",
+        identified_path: "/pets",
+        overrides: None,
+        expected_operation_name: Some("GET - /pets"),
+        expected_body: Some("List the pets of the account\n\n### Responses\n\n#### 200\n\n"),
+    };
+    let stage = "live";
     let rest_api_id = documented_rest_api(&emulator, &row, stage).await;
 
     let (status, created) = call(
@@ -525,18 +875,51 @@ async fn the_raw_display_content_a_reader_asks_for_is_the_generated_documentatio
         "case {case:?}: expected 201 from CreateProductRestEndpointPage, got {status} {created}"
     );
     let page_id = as_str(&created, "productRestEndpointPageId");
-    let uri = format!("{collection}/{page_id}?includeRawDisplayContent=true");
+    let uri = format!("{collection}/{page_id}?includeRawDisplayContent=TRUE");
+
+    // The page the recorded client reads: polled until its generation came due, then parsed.
     let settled = read_until(&emulator, case, &uri, |page| {
         page.get("status").and_then(Value::as_str) != Some(IN_PROGRESS)
     })
     .await;
-
-    // "The raw display content of the product REST endpoint page": the body of the page, which
-    // is the documentation the generation read out of the identified endpoint.
     assert_eq!(
-        settled.get("rawDisplayContent").and_then(Value::as_str),
-        row.expected_body,
-        "case {case:?}: expected the raw display content to be the generated documentation, \
-         got {settled}"
+        as_str(&settled, "status"),
+        AVAILABLE,
+        "case {case:?}: expected the page to settle {AVAILABLE}, got {settled}"
+    );
+    assert!(
+        carries_nothing(&settled, "statusException"),
+        "case {case:?}: a page generated from an endpoint that resolved has nothing to \
+         explain, got {settled}"
+    );
+
+    let reported = settled
+        .get("rawDisplayContent")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a raw display content, got {settled}"));
+    let parsed: Value = ::serde_json::from_str(reported).unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: expected the raw display content to parse as one JSON document, got \
+             {reported:?} ({error})"
+        )
+    });
+    let expected = source_document("/pets", "GET", Some(&row.documented[0]));
+    assert_eq!(
+        parsed, expected,
+        "case {case:?}: expected the source document {expected}, got {parsed}"
+    );
+
+    // And the properties the configuration carries are the publisher's own content map, which
+    // is itself a JSON string a client parses.
+    let properties = parsed["methodDocPartConfig"]["properties"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a properties string, got {parsed}"));
+    let content: Value = ::serde_json::from_str(properties).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected the properties to parse, got {properties:?} ({error})")
+    });
+    assert_eq!(
+        content,
+        json!({ SUMMARY: "List the pets of the account" }),
+        "case {case:?}: expected the published content map, got {content}"
     );
 }
