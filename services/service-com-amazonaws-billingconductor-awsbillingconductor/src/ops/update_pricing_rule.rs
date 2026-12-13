@@ -219,15 +219,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The name must be unique to each pricing rule." Renaming a rule to the name
         // it already carries is not a conflict: what the request asks for already holds.
         if let Some(name) = input.name.as_deref() {
-            if let Some(owner) = state.conflicting_pricing_rule_name(name, &rule_arn) {
-                let owner = owner.to_string();
+            if let Some(owner) = state
+                .conflicting_pricing_rule_name(name, &rule_arn)
+                .map(str::to_string)
+            {
                 return Err(UpdatePricingRuleErrorModeled::ConflictException(
-                    ConflictException {
-                        message: "a pricing rule with this name already exists".to_string(),
-                        resource_id: owner,
-                        resource_type: "pricingrule".to_string(),
-                        reason: Some("RESOURCE_NAME_CONFLICT".to_string()),
-                    },
+                    crate::state::resource_name_conflict(
+                        crate::state::TaggableResourceKind::PricingRule,
+                        owner,
+                    ),
                 )
                 .into());
             }

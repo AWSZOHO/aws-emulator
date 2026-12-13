@@ -235,14 +235,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(CreateBillingGroupOutput { arn: Some(arn) });
         }
 
-        // "The billing group name. The names must be unique."
-        if let Some(existing) = state.billing_group_names.get(&input.name).cloned() {
-            return Err(CreateBillingGroupErrorModeled::ConflictException(ConflictException {
-                message: "a billing group with this name already exists".to_string(),
-                resource_id: existing,
-                resource_type: "billinggroup".to_string(),
-                reason: Some("RESOURCE_NAME_CONFLICT".to_string()),
-            })
+        // "The billing group name. The names must be unique." Decided through the same
+        // index `UpdateBillingGroup` consults, and answered with the one refusal every
+        // claim on a taken resource name earns; the group being created has no ARN yet,
+        // so the crate's empty-string sentinel is passed for it — as the two sibling
+        // rules below pass it — and EVERY group holding the name refuses the request.
+        if let Some(owner) = state
+            .conflicting_billing_group_name(&input.name, "")
+            .map(str::to_string)
+        {
+            return Err(CreateBillingGroupErrorModeled::ConflictException(
+                crate::state::resource_name_conflict(
+                    crate::state::TaggableResourceKind::BillingGroup,
+                    owner,
+                ),
+            )
             .into());
         }
 

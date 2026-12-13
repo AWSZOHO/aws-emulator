@@ -209,14 +209,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(CreatePricingPlanOutput { arn: Some(arn) });
         }
 
-        // "The names must be unique to each pricing plan."
-        if let Some(existing) = state.pricing_plan_names.get(&input.name).cloned() {
-            return Err(CreatePricingPlanErrorModeled::ConflictException(ConflictException {
-                message: "a pricing plan with this name already exists".to_string(),
-                resource_id: existing,
-                resource_type: "pricingplan".to_string(),
-                reason: Some("RESOURCE_NAME_CONFLICT".to_string()),
-            })
+        // "The names must be unique to each pricing plan." Decided through the same index
+        // `UpdatePricingPlan` consults — the plan being created has no ARN yet, so the
+        // crate's empty-string sentinel stands for it and every plan holding the name
+        // refuses the request — and answered with the one refusal every claim on a taken
+        // resource name earns.
+        if let Some(owner) = state
+            .conflicting_pricing_plan_name(&input.name, "")
+            .map(str::to_string)
+        {
+            return Err(CreatePricingPlanErrorModeled::ConflictException(
+                crate::state::resource_name_conflict(
+                    crate::state::TaggableResourceKind::PricingPlan,
+                    owner,
+                ),
+            )
             .into());
         }
 

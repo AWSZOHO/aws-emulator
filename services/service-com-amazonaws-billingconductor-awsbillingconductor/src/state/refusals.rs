@@ -26,6 +26,55 @@ pub fn validation_exception(
     }
 }
 
+/// The modelled refusal a request earns when the name it claims for a resource of this
+/// service is already held by ANOTHER resource of the same kind.
+///
+/// Every named resource of this service documents its name as unique among the resources
+/// of its kind ("The billing group name. The names must be unique.", "The name must be
+/// unique to each pricing plan", "The pricing rule name. The names must be unique to each
+/// pricing rule"), so a request claiming a name another resource of that kind holds asks
+/// for a state the service cannot be in: `ConflictExceptionReason` enumerates
+/// `RESOURCE_NAME_CONFLICT` for exactly that
+/// (`smithy_query(query="shape",shape="ConflictExceptionReason")`), and
+/// `ConflictException` is `@httpError 409` with `ResourceId` "Identifier of the resource
+/// in use" and `ResourceType` "Type of the resource in use"
+/// (`smithy_query(query="shape",shape="ConflictException")`) — so the identifier is the
+/// ARN of the resource that HOLDS the name and the type is that kind's resource segment
+/// ([`TaggableResourceKind::segment`]). Built here so every operation that claims a
+/// resource name — a create and an update alike — reports the fault the same way.
+///
+/// The message states the rule and the kind, never the NAME: every one of this service's
+/// resource-name shapes is `@sensitive`
+/// (`smithy_query(query="shape",shape="BillingGroupName,PricingPlanName,PricingRuleName,
+/// CustomLineItemName")`), so its value belongs in no message and no log — `ResourceId`
+/// is what tells the caller which resource already answers to it.
+pub fn resource_name_conflict(
+    kind: TaggableResourceKind,
+    owner_arn: impl Into<String>,
+) -> crate::ops::types::ConflictException {
+    crate::ops::types::ConflictException {
+        message: format!("a {} with this name already exists", resource_noun(kind)),
+        resource_id: owner_arn.into(),
+        resource_type: kind.segment().to_string(),
+        reason: Some(RESOURCE_NAME_CONFLICT.to_string()),
+    }
+}
+
+/// The `ConflictExceptionReason` a claim on a name another resource holds is reported
+/// under (`smithy_query(query="shape",shape="ConflictExceptionReason")`).
+pub const RESOURCE_NAME_CONFLICT: &str = "RESOURCE_NAME_CONFLICT";
+
+/// How a refusal's prose names a resource kind — the English noun beside the wire
+/// spelling [`TaggableResourceKind::segment`] carries.
+fn resource_noun(kind: TaggableResourceKind) -> &'static str {
+    match kind {
+        TaggableResourceKind::BillingGroup => "billing group",
+        TaggableResourceKind::PricingPlan => "pricing plan",
+        TaggableResourceKind::PricingRule => "pricing rule",
+        TaggableResourceKind::CustomLineItem => "custom line item",
+    }
+}
+
 /// The modelled refusal a request earns when one of the account ids it names is
 /// already associated with a DIFFERENT billing group.
 ///

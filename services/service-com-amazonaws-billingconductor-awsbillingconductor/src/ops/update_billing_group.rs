@@ -208,12 +208,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(str::to_string)
             {
                 return Err(UpdateBillingGroupErrorModeled::ConflictException(
-                    ConflictException {
-                        message: "a billing group with this name already exists".to_string(),
-                        resource_id: owner,
-                        resource_type: "billinggroup".to_string(),
-                        reason: Some("RESOURCE_NAME_CONFLICT".to_string()),
-                    },
+                    crate::state::resource_name_conflict(
+                        crate::state::TaggableResourceKind::BillingGroup,
+                        owner,
+                    ),
                 )
                 .into());
             }

@@ -4305,6 +4305,11 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     }
 
     /// The pricing rule a name is taken by, when it is not `rule_arn`'s own name.
+    ///
+    /// `rule_arn` is the rule the request is about, and the empty string for a rule that
+    /// does not exist yet (the same sentinel
+    /// [`Self::other_auto_associate_billing_groups`] takes), so a rename to the name
+    /// already held is not a conflict while a create sees every rule holding the name.
     pub fn conflicting_pricing_rule_name(&self, name: &str, rule_arn: &str) -> Option<&str> {
         self.pricing_rule_names
             .get(name)
@@ -4314,8 +4319,8 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
 
     /// The pricing plan a name is taken by, when it is not `plan_arn`'s own name — the
     /// uniqueness index behind "The name must be unique to each pricing plan", decided
-    /// the same way as for a rule so a rename to the name already held is not a
-    /// conflict.
+    /// the same way as for a rule — the empty string for a plan that does not exist yet
+    /// — so a rename to the name already held is not a conflict.
     pub fn conflicting_pricing_plan_name(&self, name: &str, plan_arn: &str) -> Option<&str> {
         self.pricing_plan_names
             .get(name)
@@ -4325,8 +4330,8 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
 
     /// The billing group a name is taken by, when it is not `group_arn`'s own name —
     /// the uniqueness index behind "The names must be unique to each billing group",
-    /// decided the same way as for a pricing plan so a rename to the name already
-    /// held is not a conflict.
+    /// decided the same way as for a pricing plan — the empty string for a group that
+    /// does not exist yet — so a rename to the name already held is not a conflict.
     pub fn conflicting_billing_group_name(&self, name: &str, group_arn: &str) -> Option<&str> {
         self.billing_group_names
             .get(name)
