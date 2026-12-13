@@ -513,12 +513,15 @@ async fn a_deleted_build_workflow_is_gone_from_every_read() {
 
 /// The `ConflictException` message a delete whose `lastUpdatedAt` is not the write the
 /// addressed workflow holds is refused with — the wording this service answers for that
-/// error class, whose variable parts are the id and the policy ARN the REQUEST carried.
-fn conflict_message(build_workflow_id: &str, policy_arn: &str) -> String {
-    format!(
-        "Conflict with deleting Build WorkflowExecution with buildWorkflowId: \
-         {build_workflow_id} and policyArn: {policy_arn}"
-    )
+/// error class, a wholly FIXED sentence that states which `lastUpdateTime` is at fault and
+/// carries no part of the request: neither the workflow id, nor the policy ARN, nor either
+/// instant.
+fn conflict_message() -> String {
+    // Spelled out here rather than read off the service, so this row fails if that wording
+    // changes.
+    "Conflict with updating workflow status: The lastUpdateTime provided is different from \
+     what is currently stored in the table"
+        .to_string()
 }
 
 #[tokio::test]
@@ -577,10 +580,15 @@ async fn the_token_must_name_the_write_the_build_workflow_holds() {
         );
         assert_eq!(
             refused.get("message"),
-            json!(conflict_message(&victim, &policy_arn)),
+            json!(conflict_message()),
             "case {case:?}: the refusal must carry the service's wording for a conflicting \
              delete, got {:?}",
             refused.body
+        );
+        let stated = refused.get("message").as_str().unwrap_or_default().to_string();
+        assert!(
+            !stated.contains(&victim) && !stated.contains(&policy_arn) && !stated.contains(token),
+            "case {case:?}: the sentence must carry no part of the request, got {stated:?}"
         );
         let read = get_workflow(&emu, &policy_arn, &victim).await;
         assert_eq!(

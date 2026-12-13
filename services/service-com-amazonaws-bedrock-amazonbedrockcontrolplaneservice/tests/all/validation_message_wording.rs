@@ -438,14 +438,16 @@ async fn an_enum_clause_states_the_admitted_set_and_quotes_a_uri_bound_value() {
             admitted: &["ON_DEMAND", "PROVISIONED"],
         },
         EnumRow {
-            // `SortOrder`, two values, on another operation.
+            // `SortOrder`, two values, on another operation — an enum this service states
+            // the refusals of by the member's position alone and lists in its own published
+            // order (`tests/all/enum_value_set_listing.rs` is the rule for both).
             case: "ListProvisionedModelThroughputs sortOrder outside SortOrder",
             method: "GET",
             path: "/provisioned-model-throughputs?sortOrder=sideways",
             body: None,
             member: "sortOrder",
-            quoted: Some("sideways"),
-            admitted: &["Ascending", "Descending"],
+            quoted: None,
+            admitted: &["Descending", "Ascending"],
         },
     ];
 

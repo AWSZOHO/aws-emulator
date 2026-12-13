@@ -322,30 +322,20 @@ pub fn automated_reasoning_policy_artifact_not_deleted_message(kind: &str) -> St
 }
 
 /// What a write to a build workflow whose `lastUpdatedAt` concurrency token is not the one
-/// the stored workflow holds answers as its `ConflictException` message, for the write named
-/// by `action` ("deleting").
+/// the stored workflow holds answers as its `ConflictException` message.
 ///
-/// Worded as this service words that error class for a child resource of an Automated
-/// Reasoning policy ([`automated_reasoning_policy_test_case_conflict_message`]): the
-/// conflict, the write it conflicts with, the resource, and then the id and the policy ARN
-/// the REQUEST carried — so the wording is fixed and no instant appears in it, neither the
-/// one the workflow holds nor the one the request submitted.
+/// RECORDED behaviour, and a wholly FIXED sentence: Amazon Bedrock states the conflict it is
+/// about — updating the workflow's status — and then that the `lastUpdateTime` the request
+/// PROVIDED is not the one it holds, which is what tells an optimistic-concurrency client to
+/// re-read the workflow and retry with the fresh instant. No part of the request appears in
+/// it: neither the workflow id, nor the policy ARN, nor either instant.
 ///
-/// The resource NAME here is the one this conflict refusal carries, and it is not derived
-/// from [`build_workflow_not_found_message`]: the two refusals of this resource are worded
-/// independently, each from its own recording, so the noun in one is no evidence about the
-/// other.
-#[must_use]
-pub fn automated_reasoning_policy_build_workflow_conflict_message(
-    action: &str,
-    build_workflow_id: &str,
-    policy_arn: &str,
-) -> String {
-    format!(
-        "Conflict with {action} Build WorkflowExecution with buildWorkflowId: \
-         {build_workflow_id} and policyArn: {policy_arn}"
-    )
-}
+/// The two refusals of this resource are worded independently, each from its own recording,
+/// so the noun in one is no evidence about the other
+/// ([`build_workflow_not_found_message`]).
+pub const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_CONFLICT: &str =
+    "Conflict with updating workflow status: The lastUpdateTime provided is different from \
+     what is currently stored in the table";
 
 /// One stored Automated Reasoning policy build workflow: the identity
 /// `StartAutomatedReasoningPolicyBuildWorkflow` minted, the document that request named,
@@ -693,6 +683,22 @@ pub fn automated_reasoning_policy_test_case_not_found_message(
     format!(
         "The TestCase with testCaseId: {test_case_id} and policyArn: {policy_arn} does not exist"
     )
+}
+
+/// What a read of a test RESULT whose test this store does not hold answers as its
+/// `ResourceNotFoundException` message.
+///
+/// RECORDED behaviour, and a message BUILT FROM THE REQUEST: a result is addressed by the test
+/// it is the result of, so Amazon Bedrock states that the test case was not found and names
+/// the id the request's URI carried — the only variable part — and nothing of the policy or
+/// the build workflow the same URI spells. It is its own sentence rather than the one a read
+/// of the TEST ITSELF answers
+/// ([`automated_reasoning_policy_test_case_not_found_message`]): the two surfaces are worded
+/// independently, each from its own recording, so the wording of one is no evidence about the
+/// other.
+#[must_use]
+pub fn automated_reasoning_policy_test_result_not_found_message(test_case_id: &str) -> String {
+    format!("Test case not found for test case id: {test_case_id}")
 }
 
 /// What a write to a test whose `lastUpdatedAt` concurrency token is not the one the stored

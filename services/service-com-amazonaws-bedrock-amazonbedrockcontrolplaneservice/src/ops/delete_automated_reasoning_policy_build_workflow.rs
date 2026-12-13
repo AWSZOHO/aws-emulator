@@ -70,10 +70,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The write this operation performs, as the conflict message names it
-/// ([`crate::state::automated_reasoning_policy_build_workflow_conflict_message`]).
-const DELETING: &str = "deleting";
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -175,11 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is refused rather than dropping that workflow's history with it.
         if !crate::state::names_write_at(&input.last_updated_at, workflow.updated_at) {
             return Err(conflict(
-                crate::state::automated_reasoning_policy_build_workflow_conflict_message(
-                    DELETING,
-                    &input.build_workflow_id,
-                    &input.policy_arn,
-                ),
+                crate::state::AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_CONFLICT.to_string(),
             ));
         }
 

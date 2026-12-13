@@ -10,7 +10,8 @@
 //!
 //! A policy, a build workflow or a test this account holds none of is refused with
 //! `ResourceNotFoundException`, as is a pair that no test workflow has run that test
-//! against.
+//! against — the last two in this surface's own wording for a result it cannot resolve
+//! ([`crate::state::automated_reasoning_policy_test_result_not_found_message`]).
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -177,9 +178,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_none()
         {
             return Err(not_found(
-                crate::state::automated_reasoning_policy_test_case_not_found_message(
+                crate::state::automated_reasoning_policy_test_result_not_found_message(
                     &input.test_case_id,
-                    &input.policy_arn,
                 ),
             ));
         }
@@ -199,19 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .cloned()
         else {
-            return Err(not_found(format!(
-                "no test workflow has run test {} against build workflow {} of automated \
-                 reasoning policy {}",
-                input.test_case_id, input.build_workflow_id, input.policy_arn
-            )));
+            return Err(not_found(
+                crate::state::automated_reasoning_policy_test_result_not_found_message(
+                    &input.test_case_id,
+                ),
+            ));
         };
         let Some(test_case) =
             store.automated_reasoning_policy_test_case(&input.policy_arn, &input.test_case_id)
         else {
             return Err(not_found(
-                crate::state::automated_reasoning_policy_test_case_not_found_message(
+                crate::state::automated_reasoning_policy_test_result_not_found_message(
                     &input.test_case_id,
-                    &input.policy_arn,
                 ),
             ));
         };
@@ -228,9 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// The wording for a build workflow this request NAMES is the test surface's own for that
 /// miss ([`crate::state::REQUEST_BUILD_WORKFLOW_NOT_FOUND`], shared with the start of a test
-/// workflow), and the wording for a missing test is the service's own for THAT resource
-/// ([`crate::state::automated_reasoning_policy_test_case_not_found_message`]), so a request
-/// addressing either gets the same message wherever it came from.
+/// workflow), and a request whose TEST this surface cannot resolve a result for — the test
+/// this store holds none of, and the test no run of this workflow ran — is the sentence this
+/// surface states for that miss
+/// ([`crate::state::automated_reasoning_policy_test_result_not_found_message`]), which names
+/// the test and nothing else the URI carried.
 fn not_found(message: String) -> GetAutomatedReasoningPolicyTestResultError {
     GetAutomatedReasoningPolicyTestResultErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {

@@ -23,8 +23,9 @@
 //!    it also QUOTES the value the member held is decided by the SHAPE reached at that
 //!    member, and only where the shape cannot be told apart by the member's HTTP binding
 //!    ([`quotes_the_value`]): a shape whose refusals this service is recorded stating
-//!    without a value ([`VALUE_FREE_SHAPES`], [`VALUE_FREE_ENUMS`] for the enums, which
-//!    carry no `@pattern` to name them by) is reported by its position alone, a shape
+//!    without a value ([`VALUE_FREE_SHAPES`], [`VALUE_FREE_ENUMS`] for the enums and
+//!    [`VALUE_FREE_NUMERIC_SHAPES`] for the numbers, neither of which carries a `@pattern`
+//!    to name it by) is reported by its position alone, a shape
 //!    whose refusals it is recorded QUOTING ([`VALUE_QUOTING_SHAPES`]) is quoted — either
 //!    way wherever that shape is reached, whatever operation, binding, member path and
 //!    constraint class gets there, in a URI token or in the request body, on its own or as
@@ -41,7 +42,8 @@
 //!    What the SHAPE half rests on is the shape being KNOWN, which a violation's path alone
 //!    is not enough for: it is known from the expression a `@pattern` violation carries and
 //!    from the admitted value set an enum violation carries, and otherwise only where every
-//!    shape the model declares at that path is the same one ([`DECLARED_PATTERNS`]). So a
+//!    shape the model declares at that path is the same one ([`DECLARED_PATTERNS`], and
+//!    [`DECLARED_RANGES`] for a numeric shape, which is named by the bounds it declares). So a
 //!    member whose name the model declares over several shapes
 //!    — `jobIdentifier` is an evaluation-job, a model-invocation-job and an
 //!    advanced-prompt-optimization-job identifier — keeps the binding rule for a violation
@@ -281,6 +283,14 @@ const VALUE_LISTINGS: &[ValueListing] = &[
             "ITERATIVELY_REFINE_POLICY",
         ],
     },
+    // `SortOrder` (`sortOrder` on every listing of this service that takes one). The listing
+    // is the one the recorded refusal of an out-of-set `sortOrder` states, over the
+    // membership the model declares — the two values in the other order, which no order
+    // derivable from the model produces.
+    ValueListing {
+        declared: SORT_ORDER,
+        published: &["Descending", "Ascending"],
+    },
 ];
 
 /// The set a clause states for the enum `values` were declared by: the one this service
@@ -345,6 +355,20 @@ const AUTOMATED_REASONING_POLICY_TEST_CASE_ID: &str = "^[0-9A-Z]{12}$";
 const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_ID: &str =
     "^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$";
 
+/// `AutomatedReasoningPolicyBuildResultAssetId` (`query="shape"`, shape
+/// `AutomatedReasoningPolicyBuildResultAssetId`): the `assetId` query parameter of a build
+/// workflow's result-asset read, which also declares a `@length` maximum — so a request that
+/// breaks only the length is reported for this shape through the expressions the model
+/// declares at that member ([`DECLARED_PATTERNS`]).
+const AUTOMATED_REASONING_POLICY_BUILD_RESULT_ASSET_ID: &str = r"^[0-9a-fA-F\-]+$";
+
+/// `ModelSourceIdentifier` (`query="shape"`, shape `ModelSourceIdentifier`): the
+/// `modelSourceEquals` filter of the marketplace endpoint listing (bound to the
+/// `modelSourceIdentifier` query parameter) and the `modelSourceIdentifier` body member of
+/// an endpoint's registration — one shape over a URI token and a body member, stated the same
+/// way in both.
+const MODEL_SOURCE_IDENTIFIER: &str = "arn:aws:sagemaker:.*:hub-content/SageMakerPublicHub/Model/.*";
+
 /// The `@pattern` the model declares for an identifier shape whose refusals this service
 /// states WITH the value ([`VALUE_QUOTING_SHAPES`]).
 ///
@@ -379,6 +403,8 @@ const VALUE_FREE_SHAPES: &[&str] = &[
     ADVANCED_PROMPT_OPTIMIZATION_JOB_IDENTIFIER,
     AUTOMATED_REASONING_POLICY_TEST_CASE_ID,
     AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_ID,
+    AUTOMATED_REASONING_POLICY_BUILD_RESULT_ASSET_ID,
+    MODEL_SOURCE_IDENTIFIER,
 ];
 
 /// Whether `pattern` is the expression a shape this service states by position alone
@@ -400,6 +426,11 @@ const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE: &[&str] = &[
     "ITERATIVELY_REFINE_POLICY",
 ];
 
+/// `SortOrder`'s value set as the MODEL declares it (`smithy_query(query="shape",
+/// shape="SortOrder")`): reached as the `sortOrder` query parameter of every listing of this
+/// service that takes one.
+const SORT_ORDER: &[&str] = &["Ascending", "Descending"];
+
 /// The ENUMS whose refusals this service states by the member's position alone — the same
 /// recorded metadata [`VALUE_FREE_SHAPES`] holds, for the shapes that carry no `@pattern` to
 /// be identified by.
@@ -409,13 +440,45 @@ const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE: &[&str] = &[
 /// reaches every operation, binding, member path and constraint class reaching that enum
 /// rather than the one a report happened to cite, and an enum whose membership changes in
 /// the model stops matching a stale entry.
-const VALUE_FREE_ENUMS: &[&[&str]] = &[AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE];
+const VALUE_FREE_ENUMS: &[&[&str]] = &[AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE, SORT_ORDER];
 
 /// Whether `values` is the set a shape this service states by position alone declares.
 fn value_free_enum(values: &[&str]) -> bool {
     VALUE_FREE_ENUMS
         .iter()
         .any(|declared| orders_the_same_set(declared, values))
+}
+
+/// One numeric shape's `@range` as the model declares it: the minimum and the maximum, each
+/// already rendered the way a requirement states it ([`render_bound`]) and absent for a bound
+/// the model leaves open.
+///
+/// What NAMES a numeric shape here, the way a `@pattern` names a string one: an integer
+/// carries no expression and no admitted value set, so the bounds the model declares for it
+/// are its identity — and comparing the RENDERED bounds is comparing the text the clause
+/// states, rather than two floating-point values.
+type NumericBounds = (Option<String>, Option<String>);
+
+/// `MaxResults`'s `@range` as the model declares it (`query="shape"`, shape `MaxResults`:
+/// `@range(min: 1, max: 1000)`): the page size of every listing of this service that takes
+/// one.
+const MAX_RESULTS: (Option<&str>, Option<&str>) = (Some("1"), Some("1000"));
+
+/// The NUMERIC shapes whose refusals this service states by the member's position alone —
+/// the same recorded metadata [`VALUE_FREE_SHAPES`] holds, for the shapes that carry neither
+/// a `@pattern` nor an admitted value set to be identified by.
+///
+/// An entry reaches every operation, binding, member path and constraint class reaching that
+/// shape rather than the one a report happened to cite, and a shape whose bounds change in
+/// the model stops matching a stale entry.
+const VALUE_FREE_NUMERIC_SHAPES: &[(Option<&str>, Option<&str>)] = &[MAX_RESULTS];
+
+/// Whether `bounds` are the ones a numeric shape this service states by position alone
+/// declares.
+fn value_free_numeric_shape(bounds: &NumericBounds) -> bool {
+    VALUE_FREE_NUMERIC_SHAPES
+        .iter()
+        .any(|(min, max)| (bounds.0.as_deref(), bounds.1.as_deref()) == (*min, *max))
 }
 
 /// The SHAPES whose refusals this service QUOTES the value of wherever they are reached,
@@ -457,7 +520,11 @@ fn value_quoting_shape(pattern: &str) -> bool {
 ///    violations carry none — so one member NAME the model declares over several shapes is
 ///    reported for the shape that failed, and keeps the binding rule below when its shape
 ///    cannot be told apart. `admitted` is the same half for an enum, which declares no
-///    `@pattern`: the value sets the clause's own violations carried;
+///    `@pattern`: the value sets the clause's own violations carried, and
+///    [`VALUE_FREE_NUMERIC_SHAPES`] is the same half again for a NUMERIC shape, which
+///    declares neither — named by the `@range` the model declares at that path
+///    ([`DECLARED_RANGES`]), and read only where the path declares no expression at all, so
+///    a shape the first half can name is never decided by a bound;
 /// 2. otherwise WHERE the service read the value decides it, which is what the model's HTTP
 ///    binding says: a member bound to the request URI — a `@httpLabel` path segment or a
 ///    `@httpQuery` parameter, the tokens the service reads off the request line — is quoted
@@ -485,6 +552,13 @@ fn quotes_the_value(member_path: &str, declared: &[&str], admitted: &[Vec<&str>]
     }
     if !admitted.is_empty() && admitted.iter().all(|values| value_free_enum(values)) {
         return false;
+    }
+    if model.is_none() {
+        if let Some(ranges) = DECLARED_RANGES.get(member_path) {
+            if ranges.iter().all(value_free_numeric_shape) {
+                return false;
+            }
+        }
     }
     URI_BOUND_MEMBERS.contains(member_path)
 }
@@ -519,6 +593,49 @@ static DECLARED_PATTERNS: LazyLock<HashMap<String, Vec<&'static str>>> = LazyLoc
                 let declared = catalog.entry(constraints::path::member(name)).or_default();
                 if !declared.contains(&pattern.regex) {
                     declared.push(pattern.regex);
+                }
+            }
+        }
+    }
+    catalog
+});
+
+/// The `@range`s this service's input shapes declare at each member path — the member's own,
+/// and its ELEMENT's for a collection member — so a clause about a NUMERIC member still knows
+/// which shapes its path can be reporting.
+///
+/// Built once off the generated schemas, the way [`DECLARED_PATTERNS`] is, and read for the
+/// same reason: a `@range` violation carries only the bound it broke, which is not the shape
+/// that declared it. A path holding SEVERAL sets of bounds is a member name the model declares
+/// over several numeric shapes, and is told apart no more precisely than the model does — so
+/// it decides nothing unless every one of them is the same side of the catalogue
+/// ([`quotes_the_value`]). Only the paths that declare a `@range` at all are keyed.
+static DECLARED_RANGES: LazyLock<HashMap<String, Vec<NumericBounds>>> = LazyLock::new(|| {
+    let mut catalog: HashMap<String, Vec<NumericBounds>> = HashMap::new();
+    for schema in input_schemas() {
+        for member in schema.members() {
+            let Some(name) = member.member_name() else {
+                continue;
+            };
+            let Some(traits) = member.traits() else {
+                continue;
+            };
+            let element = constraint_trait::<ElementConstraintsTrait>(
+                traits,
+                &ElementConstraintsTrait::TRAIT_ID,
+            )
+            .and_then(|wrapper| {
+                constraint_trait::<RangeTrait>(wrapper.inner(), &RangeTrait::TRAIT_ID)
+            });
+            let own = constraint_trait::<RangeTrait>(traits, &RangeTrait::TRAIT_ID);
+            for range in [own, element].into_iter().flatten() {
+                let bounds: NumericBounds = (
+                    range.min.map(render_bound),
+                    range.max.map(render_bound),
+                );
+                let declared = catalog.entry(constraints::path::member(name)).or_default();
+                if !declared.contains(&bounds) {
+                    declared.push(bounds);
                 }
             }
         }
@@ -1593,6 +1710,38 @@ mod tests {
                 );
             }
         }
+        // The same, for a NUMERIC shape this service states by position alone: every entry
+        // is a `@range` the model declares at some input member, so no entry is dead — and
+        // the member paths it reaches are exactly the ones expected of that shape, so a
+        // second shape declaring the same bounds cannot be swept in unnoticed.
+        for bounds in VALUE_FREE_NUMERIC_SHAPES {
+            let declared: NumericBounds = (
+                bounds.0.map(str::to_string),
+                bounds.1.map(str::to_string),
+            );
+            let mut reached: Vec<&String> = DECLARED_RANGES
+                .iter()
+                .filter(|(_, ranges)| ranges.contains(&declared))
+                .map(|(path, _)| path)
+                .collect();
+            reached.sort();
+            assert_eq!(
+                reached,
+                // `MaxResults` is the one numeric shape in the catalogue, and the model
+                // declares it at the page size of every listing that takes one
+                // (`smithy_query(query="shape",shape="MaxResults")`).
+                vec![&constraints::path::member("maxResults")],
+                "case {bounds:?}: the entry must reach exactly the members of the shape it \
+                 names"
+            );
+            for path in reached {
+                assert!(
+                    !quotes_the_value(path, &[], &[]),
+                    "case {bounds:?}: the entry must reach every member declaring it, \
+                     {path:?} quotes its value"
+                );
+            }
+        }
         for declared in VALUE_QUOTING_SHAPES {
             assert!(
                 !value_free_shape(declared),
@@ -1656,18 +1805,32 @@ mod tests {
                 vec![],
                 false,
             ),
-            // The recorded ENUM, named by the value set the violation carries.
+            (
+                "assetId",
+                vec![AUTOMATED_REASONING_POLICY_BUILD_RESULT_ASSET_ID],
+                vec![],
+                false,
+            ),
+            ("modelSourceEquals", vec![MODEL_SOURCE_IDENTIFIER], vec![], false),
+            (
+                "modelSourceIdentifier",
+                vec![MODEL_SOURCE_IDENTIFIER],
+                vec![],
+                false,
+            ),
+            // The recorded ENUMS, named by the value set the violation carries.
             (
                 "buildWorkflowType",
                 vec![],
                 vec![AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE.to_vec()],
                 false,
             ),
+            ("sortOrder", vec![], vec![SORT_ORDER.to_vec()], false),
             // An enum in no catalog: the binding decides it.
             (
-                "sortOrder",
+                "modelStatus",
                 vec![],
-                vec![vec!["Ascending", "Descending"]],
+                vec![vec!["Active", "Creating", "Failed"]],
                 true,
             ),
             ("mode", vec![], vec![vec!["default", "none"]], false),
@@ -1694,7 +1857,17 @@ mod tests {
             ("buildWorkflowId", vec![], vec![], false),
             ("jobIdentifier", vec![], vec![], true),
             ("modelStatus", vec![], vec![], true),
-            ("maxResults", vec![], vec![], true),
+            // A clause about a NUMERIC shape carries only the bound it broke, so the shape
+            // is named by the bounds the model declares at that path: the page size is
+            // stated by position alone, in a URI token as much as anywhere else.
+            ("maxResults", vec![], vec![], false),
+            // The same fallback for the catalogued shapes reached only in a URI token, whose
+            // `@length` violations carry no expression either.
+            ("assetId", vec![], vec![], false),
+            ("modelSourceEquals", vec![], vec![], false),
+            // A clause about an ENUM whose violations carry no value set cannot name the
+            // enum, so the binding decides it — which no enum violation reaches, every one
+            // of them carrying the set it admitted.
             ("sortOrder", vec![], vec![], true),
             ("name", vec![], vec![], false),
             ("modelSourceIdentifier", vec![], vec![], false),

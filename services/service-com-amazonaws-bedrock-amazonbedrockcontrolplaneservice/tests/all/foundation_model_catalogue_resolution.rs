@@ -657,7 +657,9 @@ async fn offers(emu: &Emulator, model_id: &str) -> Vec<Value> {
             (
                 400,
                 "ValidationException",
-                bedrock::state::AGREEMENT_NOT_SUPPORTED_MESSAGE
+                // The sentence spelled out rather than read off the service, so this row
+                // fails if that wording changes.
+                "Agreement not supported for this model"
             ),
             "case {model_id}: a model the catalog offers under no agreement must be refused \
              as one whose agreement is not supported, got {} {} {:?}",

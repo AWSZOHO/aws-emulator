@@ -13,11 +13,12 @@
 //!
 //! Every other `modelId` names no model there are offers OF, and is refused rather than
 //! answered with an empty list: a model AWS publishes itself is reached without accepting
-//! another party's terms, so no agreement of it exists to be offered; a model the service
-//! recognises and offers no longer is offered under nothing at all; and an id naming no
-//! model of the catalog at all names nothing either — none of the three is a value this
-//! surface can read as the identifier of an agreement-bearing model, which is the 400
-//! `ValidationException` carrying this service's fixed invalid-identifier sentence.
+//! another party's terms, so no agreement of it exists to be offered — which is the 400
+//! `ValidationException` stating that an agreement is not supported for that model; a model
+//! the service recognises and offers no longer is offered under nothing at all, and an id
+//! naming no model of the catalog at all names nothing either — neither is a value this
+//! surface can read as a model identifier, which is the 400 `ValidationException` carrying
+//! this service's fixed invalid-identifier sentence.
 //!
 //! **Accepting an offer** is the write that answers it: the `offerToken` of an offer of a
 //! model accepts THAT model's agreement for the account, which a later read of the model's
@@ -37,7 +38,8 @@
 //! The last two tables walk the reading of `modelId` all three operations share over its
 //! WHOLE class: every id this service recognises and offers no longer, every model AWS
 //! publishes itself and ids naming no catalogued model, each in both forms `BedrockModelId`
-//! admits, against every operation that takes the member — and over what else is wrong with
+//! admits, against every operation that takes the member — each with the DIAGNOSIS its
+//! reason earns — and over what else is wrong with
 //! the request, which is what shows the identifier is read before any of it.
 //!
 //! # What the tables below generalise over
@@ -170,8 +172,8 @@ async fn catalogued(emulator: &Emulator) -> Vec<Value> {
 
 /// RULE: a catalogued model is answered by whether it is offered under an agreement at all
 /// — one offered under a provider's terms answers 200 with its own usable offer, and one AWS
-/// publishes itself has no agreement to be offered and is refused as an identifier naming no
-/// agreement-bearing model.
+/// publishes itself has no agreement to be offered, which is the refusal that states an
+/// agreement is not supported for that model.
 #[tokio::test]
 async fn every_catalogued_model_is_answered_by_the_agreement_it_is_offered_under() {
     let emulator = emulator();

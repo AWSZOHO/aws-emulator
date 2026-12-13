@@ -8,8 +8,13 @@
 //! model declares — `1 validation error detected: <subject> at '<member path>' failed to
 //! satisfy constraint: Member must have value {less,greater} than or equal to <bound>`
 //! ([`a_range_violation_states_the_member_and_the_bound_with_the_subject_its_binding_decides`]).
-//! Whether that subject quotes the number sent is the MEMBER's binding and not the range
-//! class's (`src/service/validation.rs`, rule 2): a member the service reads out of the
+//! Whether that subject quotes the number sent is decided ahead of the range class
+//! (`src/service/validation.rs`, rule 2): the SHAPE decides it where this service is
+//! recorded stating that shape's refusals one way wherever it is reached — `MaxResults`, the
+//! page size of every listing, is stated by its member's position alone, in a query string
+//! as much as anywhere else, which is the rule of
+//! `tests/all/refused_subject_follows_the_member_shape.rs` — and otherwise the MEMBER's
+//! binding does: a member the service reads out of the
 //! request body states its position alone, one the model binds to the query string quotes
 //! the token it refused. It holds for every `@range`-constrained
 //! member of every operation, so the rows below span:
@@ -64,8 +69,10 @@ fn one_error(clause: &str) -> String {
 }
 
 /// The clause a `@range` violation states: the member path and the requirement, with the
-/// subject the member's binding decides — the refused number quoted for a member the model
-/// binds to the request URI, the position alone for one carried in the body.
+/// subject the shape — else the member's binding — decides: the refused number quoted for a
+/// member the model binds to the request URI over a shape no catalogue of
+/// `src/service/validation.rs` holds, the position alone for one carried in the body and for
+/// one over a shape this service states that way wherever it is reached.
 fn range_clause(quoted: Option<&str>, member: &str, requirement: &str) -> String {
     let subject = match quoted {
         Some(value) => format!("Value '{value}'"),
@@ -94,7 +101,8 @@ struct Row {
     /// The member path the clause must be reported at.
     member: &'static str,
     /// The number the request carries, when the clause quotes it: `Some` for a member the
-    /// model binds to the request URI, `None` for one carried in the body.
+    /// model binds to the request URI over a shape no catalogue holds, `None` for one
+    /// carried in the body and for one over a shape stated by position alone.
     quoted: Option<&'static str>,
     /// The requirement the clause must state.
     requirement: String,
@@ -219,14 +227,15 @@ async fn a_range_violation_states_the_member_and_the_bound_with_the_subject_its_
             requirement: at_most("1"),
         },
         Row {
-            // An `integer` member bound to a QUERY string, below its minimum: a token the
-            // service read off the request line, so the clause quotes it.
+            // An `integer` member bound to a QUERY string, below its minimum: `MaxResults`
+            // is a shape this service states by its member's position alone wherever it is
+            // reached, so the token is not quoted back.
             case: "ListGuardrails maxResults below its minimum",
             method: "GET",
             path: format!("/guardrails?maxResults={}", MAX_RESULTS_MIN - 1),
             body: None,
             member: "maxResults",
-            quoted: Some("0"),
+            quoted: None,
             requirement: at_least(&MAX_RESULTS_MIN.to_string()),
         },
         Row {
@@ -235,7 +244,7 @@ async fn a_range_violation_states_the_member_and_the_bound_with_the_subject_its_
             path: format!("/guardrails?maxResults={}", MAX_RESULTS_MAX + 1),
             body: None,
             member: "maxResults",
-            quoted: Some("1001"),
+            quoted: None,
             requirement: at_most(&MAX_RESULTS_MAX.to_string()),
         },
         Row {
@@ -245,7 +254,7 @@ async fn a_range_violation_states_the_member_and_the_bound_with_the_subject_its_
             path: format!("/custom-models?maxResults={}", MAX_RESULTS_MAX * 100),
             body: None,
             member: "maxResults",
-            quoted: Some("100000"),
+            quoted: None,
             requirement: at_most(&MAX_RESULTS_MAX.to_string()),
         },
         Row {
@@ -254,7 +263,7 @@ async fn a_range_violation_states_the_member_and_the_bound_with_the_subject_its_
             path: "/automated-reasoning-policies?maxResults=0".to_string(),
             body: None,
             member: "maxResults",
-            quoted: Some("0"),
+            quoted: None,
             requirement: at_least(&MAX_RESULTS_MIN.to_string()),
         },
         Row {
@@ -378,11 +387,13 @@ async fn each_published_bound_of_a_range_is_accepted() {
     }
 }
 
-/// The envelope's subject follows the MEMBER's binding and not the violation's class: one
-/// request whose two offending members are both read off the request line states two
-/// clauses that each quote what they refused — a `@range` as much as a `@pattern` — and one
-/// whose two offending members are both read out of the body states two clauses that quote
-/// nothing.
+/// The subject of each clause of ONE refusal is decided on its own, by the shape the clause
+/// is about and else by the member's binding, and never by the violation's class: a request
+/// whose two offending members are both read off the request line states one clause that
+/// quotes what it refused (a `@pattern` on a shape no catalogue holds) beside one that
+/// states its position alone (a `@range` on the page-size shape this service states that way
+/// wherever it is reached), and one whose two offending members are both read out of the body
+/// states two clauses that quote nothing.
 #[tokio::test]
 async fn the_subject_of_a_clause_follows_the_members_binding_not_its_class() {
     let emu = emulator();
@@ -414,16 +425,21 @@ async fn the_subject_of_a_clause_follows_the_members_binding_not_its_class() {
     );
     assert!(
         stated.contains(&range_clause(
-            Some("1001"),
+            None,
             "maxResults",
             &at_most(&MAX_RESULTS_MAX.to_string())
         )),
-        "case {case:?}: the range clause on a query-bound member quotes the number it \
-         refused, got {stated:?}"
+        "case {case:?}: the range clause on the page-size shape states its member's \
+         position alone, got {stated:?}"
     );
     assert!(
         stated.contains("Value 'Not_An_Id' at 'guardrailIdentifier'"),
         "case {case:?}: the pattern clause keeps the value it refused, got {stated:?}"
+    );
+    assert!(
+        !stated.contains("Value '1001'"),
+        "case {case:?}: the number the page size carried must not reach the sentence, got \
+         {stated:?}"
     );
 
     // The contrast: `CreateProvisionedModelThroughput` carries both offending members in

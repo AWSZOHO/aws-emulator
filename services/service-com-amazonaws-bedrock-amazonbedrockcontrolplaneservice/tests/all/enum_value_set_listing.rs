@@ -31,7 +31,6 @@
 //! `AutomatedReasoningPolicyBuildWorkflowType`, whose published set holds a value the live
 //! service accepts and the checked-in model does not declare — the set in this clause is how
 //! a caller discovers what the service accepts, so what it states is the service's set.
-
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
@@ -46,7 +45,7 @@ use crate::support::{emulator, label, Emulator, Reply};
 // ---------------------------------------------------------------------------------------
 
 /// `DataRetentionMode` (`smithy_query(query="shape",shape="DataRetentionMode")` declares
-/// `default, none, aws_review, provider_data_share, inherit`) — the one enum of this service
+/// `default, none, aws_review, provider_data_share, inherit`) — an enum of this service
 /// whose LISTING is published, which is the order below and no order the model carries.
 const DATA_RETENTION_MODE: &[&str] = &[
     "default",
@@ -56,9 +55,15 @@ const DATA_RETENTION_MODE: &[&str] = &[
     "inherit",
 ];
 
-/// `SortOrder` (`query="shape"`, shape `SortOrder`), two values, with no published listing:
-/// the model's declaration order.
-const SORT_ORDER: &[&str] = &["Ascending", "Descending"];
+/// `SortOrder` (`query="shape"`, shape `SortOrder` declares `Ascending, Descending`) — an
+/// enum whose LISTING is published, which is the order below: the two values the other way
+/// round, and no order the model carries. Its refusals are stated by the member's position
+/// alone wherever it is reached, so the rows below quote nothing.
+const SORT_ORDER: &[&str] = &["Descending", "Ascending"];
+
+/// The same two values as the MODEL declares them, which the membership of a `SortOrder`
+/// clause must match however it is ordered.
+const SORT_ORDER_DECLARED: &[&str] = &["Ascending", "Descending"];
 
 /// `SortJobsBy` and `SortModelsBy` (`query="shape"`, shapes `SortJobsBy`, `SortModelsBy`):
 /// two distinct enums the model declares over the same single value.
@@ -262,7 +267,7 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             path: "/evaluation-jobs?sortOrder=sideways".to_string(),
             body: None,
             member: "sortOrder",
-            quoted: Some("sideways"),
+            quoted: None,
             listed: SORT_ORDER,
         },
         Row {
@@ -271,7 +276,7 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             path: "/model-copy-jobs?sortOrder=Asc".to_string(),
             body: None,
             member: "sortOrder",
-            quoted: Some("Asc"),
+            quoted: None,
             listed: SORT_ORDER,
         },
         Row {
@@ -280,7 +285,7 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             path: "/custom-models?sortOrder=ascending".to_string(),
             body: None,
             member: "sortOrder",
-            quoted: Some("ascending"),
+            quoted: None,
             listed: SORT_ORDER,
         },
         Row {
@@ -289,7 +294,7 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             path: "/advanced-prompt-optimization-jobs?sortOrder=DESC".to_string(),
             body: None,
             member: "sortOrder",
-            quoted: Some("DESC"),
+            quoted: None,
             listed: SORT_ORDER,
         },
         Row {
@@ -410,7 +415,14 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"
         );
-        assert_membership(case, &stated, row.listed);
+        // The membership a clause states is its source's: the model's set for every enum
+        // here, which for a published listing is that listing's own declared set.
+        let source = if row.listed == SORT_ORDER {
+            SORT_ORDER_DECLARED
+        } else {
+            row.listed
+        };
+        assert_membership(case, &stated, source);
     }
 }
 
@@ -437,11 +449,13 @@ async fn every_enum_clause_of_one_refusal_states_its_own_enums_listing() {
         "case {case:?}: expected the envelope over three clauses, got {stated:?}"
     );
     for (member, quoted, listed) in [
-        ("statusEquals", "Pending", EVALUATION_JOB_STATUS),
-        ("applicationTypeEquals", "Model", APPLICATION_TYPE),
-        ("sortOrder", "sideways", SORT_ORDER),
+        ("statusEquals", Some("Pending"), EVALUATION_JOB_STATUS),
+        ("applicationTypeEquals", Some("Model"), APPLICATION_TYPE),
+        // `SortOrder` is stated by the member's position alone wherever it is reached, so
+        // this clause of the same refusal quotes nothing while its neighbours do.
+        ("sortOrder", None, SORT_ORDER),
     ] {
-        let clause = clause_for(Some(quoted), member, listed);
+        let clause = clause_for(quoted, member, listed);
         assert!(
             stated.contains(&clause),
             "case {case:?}: expected the clause {clause:?}, got {stated:?}"

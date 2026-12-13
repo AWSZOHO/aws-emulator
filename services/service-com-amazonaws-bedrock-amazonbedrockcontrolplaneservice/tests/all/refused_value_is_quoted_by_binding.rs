@@ -16,10 +16,14 @@
 //!    structure, an element of a body collection) and the CONSTRAINT CLASS that failed (a
 //!    `@pattern`, an enum's value set, a `@range` bound, a `@length` bound), over nine
 //!    operations — the subject is decided by the first and never by the second. The
-//!    identifier SHAPES this service is recorded reporting by position alone whatever their
+//!    identifier and page-size SHAPES this service is recorded reporting by position alone
+//!    whatever their
 //!    binding, and the ones it is recorded QUOTING whatever their binding, are the rule of
 //!    `tests/all/refused_subject_follows_the_member_shape.rs` and are decided ahead of the
-//!    binding; no row below reaches either, so each row's subject is the binding's.
+//!    binding; no row below reaches either, with ONE exception: the rows over
+//!    `ModelSourceIdentifier` in the request BODY reach a shape that catalogue states by
+//!    position alone, which is the same subject their binding decides — so they pin the
+//!    binding rule's answer without the two rules disagreeing about them.
 //! 2. **A reported `@pattern` is the expression the WHOLE value must match**: the model's
 //!    expression with the `^` / `$` at its ends stripped where it anchors the match, and
 //!    between the unconstrained runs a Smithy `@pattern`'s partial match admits — spelled
@@ -148,18 +152,6 @@ fn rows() -> Vec<Row> {
             carried: "not-a-real-status".to_string(),
             requirement: "Member must satisfy enum value set: [Active, Creating, Failed]"
                 .to_string(),
-        },
-        Row {
-            // The same operation's `maxResults`, `@httpQuery` over `MaxResults`
-            // `@range(min: 1, max: 1000)`: another class, the same binding.
-            case: "ListCustomModels maxResults: a range bound in the query string",
-            method: "GET",
-            path: "/custom-models?maxResults=0".to_string(),
-            body: None,
-            member: "maxResults",
-            read_from: ReadFrom::Uri,
-            carried: "0".to_string(),
-            requirement: "Member must have value greater than or equal to 1".to_string(),
         },
         Row {
             // `query="operation"`, `ListCustomModels`: `nameContains` is `@httpQuery` over

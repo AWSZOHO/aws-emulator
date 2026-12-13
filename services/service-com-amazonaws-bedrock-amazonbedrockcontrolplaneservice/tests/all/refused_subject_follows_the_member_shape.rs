@@ -6,26 +6,32 @@
 //! The rule under test: **whether a constraint clause quotes the value a member held is a
 //! property of the SHAPE reached at that member, not of the member's name, the operation,
 //! the constraint class or the binding that carried it.** This service states the refusals
-//! of its advanced-prompt-optimization job identifier and of its automated-reasoning policy
-//! test-case id by the member's position alone —
+//! of its advanced-prompt-optimization job identifier, its automated-reasoning policy
+//! test-case id, its build-result asset id, its marketplace model source and the page size
+//! of its listings by the member's position alone —
 //! `N validation error detected: Value at '<member>' failed to satisfy constraint:
 //! <the modelled requirement>` — and keeps the value for the other identifier shapes it
 //! reaches the same way (`src/service/validation.rs`, rule 2). The model declares those
 //! shapes exactly as it declares the ones that quote — a pattern-constrained string in a
-//! `@httpLabel` — so the catalogue is recorded service metadata, and these rows are what
+//! `@httpLabel`, a `@range`-constrained integer in a `@httpQuery` — so the catalogue is
+//! recorded service metadata, and these rows are what
 //! pins both sides of it. The build workflow's two labels are in the same catalogue and are
 //! the rule of `tests/all/build_workflow_refusal_wording.rs`, which reaches the one ENUM in
 //! it as well.
 //!
 //! The rows span what the rule generalises over rather than one request: the shape
-//! (two of them, against three that keep their value), the member path reaching it
-//! (`jobIdentifier`, `testCaseId`, the `jobIdentifiers` collection whose ELEMENT is one of
-//! those shapes), the operation and method (GET, POST and a body POST over seven
+//! (five of them, against two that keep their value), the member path reaching it
+//! (`jobIdentifier`, `testCaseId`, `assetId`, `modelSourceEquals`, `maxResults`, the
+//! `jobIdentifiers` collection whose ELEMENT is one of
+//! those shapes), the CONSTRAINT CLASS that failed (a `@pattern`, a `@length`, a `@range`
+//! bound), the binding that carried it (a URI label, a query parameter, a body list),
+//! the operation and method (GET, POST and a body POST over ten
 //! operations), and the FORM of the value refused (a full resource ARN, a bare identifier,
-//! the wrong case, the wrong length, several list elements at once).
+//! the wrong case, the wrong length, a number past either bound, several list elements at
+//! once).
 //!
 //! [`a_shape_outside_the_catalogue_keeps_the_value_it_refused`] is the contrast: another
-//! label-bound identifier shape and two query-bound members, in NEITHER catalogue, still
+//! label-bound identifier shape and a query-bound enum, in NEITHER catalogue, still
 //! quote what they refused by their member's binding — so what these rows pin is the shape
 //! and not a sentence that quotes nothing anywhere. And
 //! [`a_quoted_shape_is_quoted_wherever_the_model_reaches_it`] is the other side of the same
@@ -48,6 +54,26 @@ use crate::validation_message_wording::{
     apo_element_set, evaluation_element_set, pattern_requirement, APO_JOB_IDENTIFIER,
     EVALUATION_JOB_IDENTIFIER, TEST_CASE_ID,
 };
+
+/// `AutomatedReasoningPolicyBuildResultAssetId`'s `@pattern`, unanchored (`query="shape"`,
+/// shape `AutomatedReasoningPolicyBuildResultAssetId`: `@pattern ^[0-9a-fA-F\-]+$`,
+/// `@length(max: 36)`) — reached as the `assetId` QUERY parameter of a build workflow's
+/// result-asset read.
+const BUILD_RESULT_ASSET_ID: &str = r"[0-9a-fA-F\-]+";
+
+/// The `@length` maximum the same shape declares.
+const BUILD_RESULT_ASSET_ID_MAX_LENGTH: usize = 36;
+
+/// `ModelSourceIdentifier`'s `@pattern` as a requirement QUOTES it: the model leaves the
+/// expression unanchored (`query="shape"`, shape `ModelSourceIdentifier`), so the whole value
+/// must match it between the unconstrained runs its partial match admits.
+const MODEL_SOURCE_IDENTIFIER: &str =
+    r".*arn:aws:sagemaker:.*:hub-content/SageMakerPublicHub/Model/.*";
+
+/// One value `AutomatedReasoningPolicyBuildResultAssetType` declares (`query="shape"`), for
+/// the rows whose subject is another member of that operation: `assetType` is `@required`, so
+/// a request that omitted it would state a second clause.
+const ASSET_TYPE: &str = "BUILD_LOG";
 
 /// `GuardrailIdentifier`'s `@pattern`, unanchored (`query="shape"`, shape
 /// `GuardrailIdentifier`) — a shape OUTSIDE the catalogue, reached as a `@httpLabel` exactly
@@ -111,8 +137,8 @@ fn collection_requirement(element_set: String) -> String {
     format!("Member must satisfy constraint: [{element_set}]")
 }
 
-/// The rows reaching a shape this service states by position alone: two shapes, three
-/// member paths, seven operations and five forms of a refused identifier.
+/// The rows reaching a shape this service states by position alone: five shapes, six
+/// member paths, ten operations, three constraint classes and five forms of a refused value.
 fn catalogued_rows() -> Vec<Row> {
     let apo_requirement = pattern_requirement(APO_JOB_IDENTIFIER);
     let test_case_requirement = pattern_requirement(TEST_CASE_ID);
@@ -225,7 +251,104 @@ fn catalogued_rows() -> Vec<Row> {
             carried: "dashes-in-here".to_string(),
             requirement: collection_requirement(apo_element_set()),
         },
+        Row {
+            // `query="operation"`, `GetAutomatedReasoningPolicyBuildWorkflowResultAssets`:
+            // `assetId` is a `@httpQuery` parameter over
+            // `AutomatedReasoningPolicyBuildResultAssetId` — a catalogued shape the model
+            // reaches in a URI TOKEN, where the binding alone would quote it. Here its
+            // `@length` maximum is what the request breaks.
+            case: "GetAutomatedReasoningPolicyBuildWorkflowResultAssets with an assetId one \
+                   character past its maximum length",
+            method: "GET",
+            path: result_assets_path(&"a".repeat(BUILD_RESULT_ASSET_ID_MAX_LENGTH + 1)),
+            body: None,
+            member: "assetId",
+            carried: "a".repeat(BUILD_RESULT_ASSET_ID_MAX_LENGTH + 1),
+            requirement: format!(
+                "Member must have length less than or equal to \
+                 {BUILD_RESULT_ASSET_ID_MAX_LENGTH}"
+            ),
+        },
+        Row {
+            // The same member and shape, this time breaking its `@pattern` instead: the
+            // subject is the shape's, so the constraint class does not decide it.
+            case: "GetAutomatedReasoningPolicyBuildWorkflowResultAssets with an assetId \
+                   outside its character class",
+            method: "GET",
+            path: result_assets_path("zzzzzzzzzzzz"),
+            body: None,
+            member: "assetId",
+            carried: "zzzzzzzzzzzz".to_string(),
+            requirement: pattern_requirement(BUILD_RESULT_ASSET_ID),
+        },
+        Row {
+            // `query="operation"`, `ListMarketplaceModelEndpoints`: `modelSourceEquals` is a
+            // `@httpQuery` parameter (`modelSourceIdentifier`) over `ModelSourceIdentifier`.
+            case: "ListMarketplaceModelEndpoints with a modelSourceEquals that is no \
+                   SageMaker hub content ARN",
+            method: "GET",
+            path: format!(
+                "/marketplace-model/endpoints?modelSourceIdentifier={}",
+                label("arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0")
+            ),
+            body: None,
+            member: "modelSourceEquals",
+            carried: "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0"
+                .to_string(),
+            requirement: pattern_requirement(MODEL_SOURCE_IDENTIFIER),
+        },
+        Row {
+            // The SAME shape reached as a required BODY member of another operation
+            // (`query="operation"`, `RegisterMarketplaceModelEndpoint`): one shape, two
+            // bindings, one sentence.
+            case: "RegisterMarketplaceModelEndpoint with a modelSourceIdentifier that is no \
+                   SageMaker hub content ARN",
+            method: "POST",
+            path: format!(
+                "/marketplace-model/endpoints/{}/registration",
+                label("arn:aws:sagemaker:us-west-2:000000000000:endpoint/an-endpoint")
+            ),
+            body: Some(json!({ "modelSourceIdentifier": "not-an-arn-at-all" })),
+            member: "modelSourceIdentifier",
+            carried: "not-an-arn-at-all".to_string(),
+            requirement: pattern_requirement(MODEL_SOURCE_IDENTIFIER),
+        },
+        Row {
+            // `query="operation"`, `ListAdvancedPromptOptimizationJobs`: `maxResults` is a
+            // `@httpQuery` parameter over `MaxResults` `@range(min: 1, max: 1000)` — a
+            // catalogued NUMERIC shape, named by the bounds it declares rather than by a
+            // `@pattern` it has none of, and reached in a URI token.
+            case: "ListAdvancedPromptOptimizationJobs with maxResults one past its maximum",
+            method: "GET",
+            path: "/advanced-prompt-optimization-jobs?maxResults=1001".to_string(),
+            body: None,
+            member: "maxResults",
+            carried: "1001".to_string(),
+            requirement: "Member must have value less than or equal to 1000".to_string(),
+        },
+        Row {
+            // The same shape on ANOTHER operation and past the OTHER bound.
+            case: "ListGuardrails with maxResults below its minimum",
+            method: "GET",
+            path: "/guardrails?maxResults=0".to_string(),
+            body: None,
+            member: "maxResults",
+            carried: "0".to_string(),
+            requirement: "Member must have value greater than or equal to 1".to_string(),
+        },
     ]
+}
+
+/// `GET /automated-reasoning-policies/{policyArn}/build-workflows/{buildWorkflowId}/result-assets`
+/// with the `assetId` the row names, and every other member well formed so the asset id is
+/// the only thing the request breaks (`query="operation"`,
+/// `GetAutomatedReasoningPolicyBuildWorkflowResultAssets`).
+fn result_assets_path(asset_id: &str) -> String {
+    format!(
+        "/automated-reasoning-policies/{}/build-workflows/{BUILD_WORKFLOW_ID}/result-assets\
+         ?assetType={ASSET_TYPE}&assetId={asset_id}",
+        label(POLICY_ARN)
+    )
 }
 
 /// A clause about one of the shapes this service states by position alone names the member
@@ -262,7 +385,7 @@ async fn a_catalogued_shape_states_the_members_position_and_quotes_no_value() {
 
 /// The contrast: a shape in NEITHER catalogue keeps the value it refused, so the subject
 /// follows the SHAPE and not the member name, the constraint class or a blanket rule — the
-/// rows reach another label-bound identifier shape and two query-bound members, over three
+/// rows reach another label-bound identifier shape and a query-bound enum, over two
 /// constraint classes, and their subject is the one the member's BINDING decides.
 #[tokio::test]
 async fn a_shape_outside_the_catalogue_keeps_the_value_it_refused() {
@@ -280,27 +403,16 @@ async fn a_shape_outside_the_catalogue_keeps_the_value_it_refused() {
             requirement: pattern_requirement(GUARDRAIL_IDENTIFIER),
         },
         Row {
-            // A `@httpQuery` member of the SAME URI space as the catalogued job identifier
-            // (`query="operation"`, `ListAdvancedPromptOptimizationJobs`: `maxResults` over
-            // `MaxResults` `@range(min: 1, max: 1000)`).
-            case: "ListAdvancedPromptOptimizationJobs maxResults below its minimum",
+            // A query-bound ENUM in no catalogue (`query="operation"`, `ListCustomModels`:
+            // `modelStatus` over the enum `ModelStatus`, `query="shape"`): another
+            // constraint class on a member that keeps its value.
+            case: "ListCustomModels modelStatus outside ModelStatus",
             method: "GET",
-            path: "/advanced-prompt-optimization-jobs?maxResults=0".to_string(),
+            path: "/custom-models?modelStatus=not-a-real-status".to_string(),
             body: None,
-            member: "maxResults",
-            carried: "0".to_string(),
-            requirement: "Member must have value greater than or equal to 1".to_string(),
-        },
-        Row {
-            // The same operation's `sortOrder`, `@httpQuery` over the enum `SortOrder`: a
-            // third constraint class on a member that keeps its value.
-            case: "ListAdvancedPromptOptimizationJobs sortOrder outside SortOrder",
-            method: "GET",
-            path: "/advanced-prompt-optimization-jobs?sortOrder=sideways".to_string(),
-            body: None,
-            member: "sortOrder",
-            carried: "sideways".to_string(),
-            requirement: "Member must satisfy enum value set: [Ascending, Descending]"
+            member: "modelStatus",
+            carried: "not-a-real-status".to_string(),
+            requirement: "Member must satisfy enum value set: [Active, Creating, Failed]"
                 .to_string(),
         },
     ];

@@ -60,7 +60,11 @@ const INFERENCE_TYPE: &[&str] = &["ON_DEMAND", "PROVISIONED"];
 /// `ModelCustomization` (`query="shape"`, shape `ModelCustomization`).
 const MODEL_CUSTOMIZATION: &[&str] = &["FINE_TUNING", "CONTINUED_PRE_TRAINING", "DISTILLATION"];
 
-/// `SortOrder` (`query="shape"`, shape `SortOrder`).
+/// `SortOrder` (`query="shape"`, shape `SortOrder`), declared `Ascending, Descending` and
+/// LISTED by this service in the order below — the one its refusals state.
+const SORT_ORDER_LISTED: &[&str] = &["Descending", "Ascending"];
+
+/// The same two values as the model declares them.
 const SORT_ORDER: &[&str] = &["Ascending", "Descending"];
 
 /// `SortByProvisionedModels` (`query="shape"`, shape `SortByProvisionedModels`): one value.
@@ -170,7 +174,7 @@ fn guardrail_with_filter_type(filter_type: &str) -> Value {
 }
 
 /// An enum clause lists the admitted values in the order this service lists them: its
-/// published listing for the one enum that has one, and the model's declaration order for
+/// published listing for the enums that have one, and the model's declaration order for
 /// every other enum.
 #[tokio::test]
 async fn an_enum_clause_lists_the_admitted_values_in_the_order_the_service_lists_them() {
@@ -243,8 +247,8 @@ async fn an_enum_clause_lists_the_admitted_values_in_the_order_the_service_lists
             path: "/provisioned-model-throughputs?sortOrder=sideways",
             body: None,
             member: "sortOrder",
-            quoted: Some("sideways"),
-            listed: SORT_ORDER,
+            quoted: None,
+            listed: SORT_ORDER_LISTED,
             declared: SORT_ORDER,
         },
         Row {

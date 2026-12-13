@@ -16,7 +16,8 @@
 //!    out of the stored record, for configurations differing in model count, description,
 //!    tags and routing criteria.
 //! 3. **A name is unique per account per region**, so the second create of a name in one
-//!    region conflicts while the same name in another region is minted.
+//!    region conflicts — with `ConflictException` naming the router that already holds the
+//!    name — while the same name in another region is minted.
 //! 4. **A replayed `clientRequestToken` mints nothing new**, and two distinct tokens mint
 //!    two routers.
 //! 5. **`models` needs at least one entry**, which the model documents but declares no
@@ -481,6 +482,7 @@ async fn a_name_is_unique_per_region() {
             "case {name:?}: the first create must be admitted, got {} {:?}",
             first.status, first.body
         );
+        // The router the name now belongs to is read back out of the refusal below.
 
         let again = create_in_region(&emu, REGION, create_body(name, 5.0)).await;
         assert_eq!(
