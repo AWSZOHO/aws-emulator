@@ -118,7 +118,7 @@ pub(super) fn republish_declared_attributes(resource: &mut StoredResource, previ
 }
 
 /// Give every record of a deployment the identity in force for the resource it declares, and
-/// answer whether any of them took one over that the properties were NOT resolved against.
+/// answer whether any of them took over a VALUE the properties were NOT resolved against.
 ///
 /// `already_created` is what the stack has in the services that own its resources, and
 /// `adopted_in_force` the identifier each resource the stack ADOPTED already exists under
@@ -126,16 +126,21 @@ pub(super) fn republish_declared_attributes(resource: &mut StoredResource, previ
 /// already has: it carries forward the fact that it exists, what the owning service reported
 /// about it, and an identity that service MINTED, which no deployment can recompute.
 ///
-/// `true` says a record now carries an identity the declarations were not resolved against,
-/// so a reference to it still holds the stand-in the naming rules computed — which is what
-/// makes the caller resolve them again and ask once more.
+/// `true` says a record now carries an identifier or an ATTRIBUTE the declarations were not
+/// resolved against, so a reference to it still holds the stand-in the naming rules computed —
+/// which is what makes the caller resolve them again and ask once more. An attribute counts
+/// for that exactly as the identifier does: "Fn::GetAtt returns the value of an attribute from
+/// a resource in the template", so another resource's property that reads one has to carry the
+/// value the owning service really assigned — an ARN built around an identifier that service
+/// minted is not a value any naming rule can recompute, and a dependent asked for with the
+/// stand-in is handed an identifier nothing answers to.
 pub(super) fn adopt_identities_in_force(
     resources: &mut [StoredResource],
     already_created: &[StoredResource],
     adopted_in_force: &BTreeMap<String, String>,
 ) -> bool {
-    // Whether any record took over an identifier its owning service MINTED, which is
-    // not the one the properties were resolved against.
+    // Whether any record took over a value its owning service MINTED — an identifier or an
+    // attribute — that the properties were not resolved against.
     let mut adopted_minted_identity = false;
     for resource in resources.iter_mut() {
         // A resource this stack ADOPTED already exists in the service that owns it, under
@@ -243,9 +248,126 @@ pub(super) fn adopt_identities_in_force(
                 if publishes_its_declaration.contains(name) {
                     continue;
                 }
+                // A value the record in force carries and the naming rules computed
+                // differently is one the declarations were resolved against the stand-in for,
+                // so the caller has to resolve them once more: every reader of this attribute
+                // — another resource's property, an output, the export it declares — must
+                // carry the value the owning service really assigned.
+                if resource.attributes.get(name) != Some(value) {
+                    adopted_minted_identity = true;
+                }
                 resource.attributes.insert(name.clone(), value.clone());
             }
         }
     }
     adopted_minted_identity
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One record of a deployment: the logical id, the type, the identifier in force and the
+    /// attributes it publishes, with no properties declared.
+    fn record(
+        logical_id: &str,
+        resource_type: &str,
+        physical_resource_id: &str,
+        attributes: &[(&str, &str)],
+    ) -> StoredResource {
+        StoredResource {
+            logical_id: logical_id.to_string(),
+            resource_type: resource_type.to_string(),
+            physical_resource_id: physical_resource_id.to_string(),
+            attributes: attributes
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect(),
+            metadata: None,
+            properties: ::serde_json::Value::Null,
+            materialised: true,
+            deletion_policy: None,
+            update_replace_policy: None,
+        }
+    }
+
+    /// RULE: a record matched to the resource the stack already has takes over every value
+    /// that resource's owning service assigned, and a deployment whose declarations were
+    /// resolved against a DIFFERENT value for one of them is told so — the answer that makes
+    /// the caller resolve them again.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH attribute the record in
+    /// force carries differently from the value the naming rules computed, how many of them
+    /// do, and whether any does at all.
+    /// One row of the table below: the attributes the naming rules COMPUTED for the record,
+    /// the ones the record in FORCE carries, and whether the pass has to tell its caller that
+    /// the declarations were resolved against a value it has just taken over.
+    struct Row {
+        case: &'static str,
+        computed: [(&'static str, &'static str); 2],
+        minted: [(&'static str, &'static str); 2],
+        reported: bool,
+    }
+
+    #[test]
+    fn taking_over_a_value_the_properties_missed_is_reported_to_the_caller() {
+        let kind = "AWS::CloudFront::KeyValueStore";
+        let in_force = "arn:aws:cloudfront::000000000000:key-value-store/\
+                        1b39896a-51a8-449b-93cb-9f0c747ea2ea";
+        let stand_in = "arn:aws:cloudfront::000000000000:key-value-store/\
+                        5fb3401f-30c9-48ec-bb7d-099288b0a783";
+        let rows = [
+            Row {
+                case: "an ARN built around an identifier the owning service minted",
+                computed: [("Arn", stand_in), ("Status", "READY")],
+                minted: [("Arn", in_force), ("Status", "READY")],
+                reported: true,
+            },
+            Row {
+                case: "a status only the owning service can state",
+                computed: [("Arn", in_force), ("Status", "PROVISIONING")],
+                minted: [("Arn", in_force), ("Status", "READY")],
+                reported: true,
+            },
+            Row {
+                case: "both of them assigned differently",
+                computed: [("Arn", stand_in), ("Status", "PROVISIONING")],
+                minted: [("Arn", in_force), ("Status", "READY")],
+                reported: true,
+            },
+            Row {
+                case: "a record whose every value the deployment already computed",
+                computed: [("Arn", in_force), ("Status", "READY")],
+                minted: [("Arn", in_force), ("Status", "READY")],
+                reported: false,
+            },
+        ];
+
+        for row in rows {
+            let (case, computed, minted, expected) =
+                (row.case, row.computed, row.minted, row.reported);
+            // The identity of this type is the NAME its declaration states, so both records
+            // stand for the same resource and what differs is what the owning service
+            // assigned.
+            let mut resources = vec![record("Kvs", kind, "the-store", &computed)];
+            let already_created = vec![record("Kvs", kind, "the-store", &minted)];
+            let adopted =
+                adopt_identities_in_force(&mut resources, &already_created, &BTreeMap::new());
+            assert_eq!(
+                adopted, expected,
+                "case {case:?}: expected the pass to report {expected} for a declaration \
+                 resolved against {computed:?} while {minted:?} is in force, got {adopted}"
+            );
+            // Either way the record now publishes the values in force, which is what every
+            // reader of those attributes has to carry.
+            for (name, value) in minted {
+                assert_eq!(
+                    resources[0].attributes.get(name).map(String::as_str),
+                    Some(value),
+                    "case {case:?}: expected the record to publish the {name} in force, got {:?}",
+                    resources[0].attributes
+                );
+            }
+        }
+    }
 }

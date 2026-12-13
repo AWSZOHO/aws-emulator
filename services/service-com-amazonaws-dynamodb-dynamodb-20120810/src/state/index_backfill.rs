@@ -16,10 +16,16 @@
 //!
 //! The three states are: an index defined WITH its table, which reports no member at all
 //! because there was no table data to read when it was defined; an index ADDED to a table
-//! that already held items, which is backfilling until those items have been processed;
-//! and an index added to a table holding none, which has nothing to read and so is never
-//! backfilling. `super` re-exports this module, so every caller still names it
-//! `crate::state::…`.
+//! that already held items, which is backfilling from the moment it STARTS reading them
+//! until they have been processed; and an index added to a table holding none, which has
+//! nothing to read and so is never backfilling. `super` re-exports this module, so every
+//! caller still names it `crate::state::…`.
+//!
+//! An index's build begins with its RESOURCES being allocated, and the reading of the
+//! table's items starts only once that phase is over, so the member is published from that
+//! instant rather than from the call that asked for the index: before it, the index is
+//! being created and nothing of the table has been read yet
+//! ([`IndexBackfill::backfill_starts_at`]).
 //!
 //! The same instants are what an index's BUILD is made of, so they live here too: an index
 //! ADDED to a table has its resources allocated while the table's own update settles and
@@ -58,11 +64,17 @@ pub enum IndexBackfill {
     /// appear in the DescribeTable output" at all.
     #[default]
     WithTable,
-    /// ADDED to a table that already existed, with the instant the clock owes the reading
-    /// of the items it already held. An index added to a table holding none has that
-    /// instant already behind it, because there was nothing to read — which says nothing
-    /// about when its BUILD ends ([`IndexBackfill::settled_at`]).
+    /// ADDED to a table that already existed, with the span over which the items it
+    /// already held are read. An index added to a table holding none has an EMPTY span,
+    /// because there was nothing to read — which says nothing about when its BUILD ends
+    /// ([`IndexBackfill::settled_at`]).
     Added {
+        /// When the reading of those items BEGINS, which is when the index leaves the
+        /// phase its resources are allocated in: "after the index begins backfilling, you
+        /// can use UpdateTable to perform other operations" (the `UpdateTable` doc) names
+        /// that boundary, and an index's resources are allocated while the table's own
+        /// update settles, so the reading starts from there.
+        starts_at: SystemTime,
         /// When every item the table already held has been processed, after which
         /// "the backfilling operation is complete and `Backfilling` is false".
         complete_at: SystemTime,
@@ -82,27 +94,35 @@ impl IndexBackfill {
     /// outlasts the table's own update, because allocating an index's resources and building
     /// it is work on the index rather than on the table ([`Self::settled_at`]).
     pub fn added(holds_items: bool, now: SystemTime, span: Duration) -> Self {
+        let starts_at = now + span;
         Self::Added {
+            starts_at,
             complete_at: if holds_items {
-                now + span + INDEX_BACKFILL_SPAN
+                starts_at + INDEX_BACKFILL_SPAN
             } else {
-                now
+                starts_at
             },
         }
     }
 
     /// What an index's description reports as `Backfilling` at `now`: nothing for an index
-    /// defined with its table, nothing once the items the table already held have been
-    /// read, and `true` while they are still being processed.
+    /// defined with its table, nothing before the reading of the table's items has begun or
+    /// once it is done, and `true` while those items are being processed.
     ///
     /// "After all items have been processed, the backfilling operation is complete and
     /// `Backfilling` is false" (the `Backfilling` doc), which the service reports by
     /// dropping the member: a settled index describes no backfill, exactly as an index
-    /// defined with its table does.
+    /// defined with its table does. An index whose resources are still being allocated has
+    /// not begun reading anything either, so it describes no backfill yet — the state the
+    /// delete rule stated over this member calls `CREATING` with `Backfilling` false
+    /// ([`Self::backfill_starts_at`]).
     pub fn backfilling(&self, now: SystemTime) -> Option<bool> {
         match self {
             Self::WithTable => None,
-            Self::Added { complete_at } => (now < *complete_at).then_some(true),
+            Self::Added {
+                starts_at,
+                complete_at,
+            } => (now >= *starts_at && now < *complete_at).then_some(true),
         }
     }
 
@@ -122,7 +142,7 @@ impl IndexBackfill {
     pub fn settled_at(&self, with_table: SystemTime) -> SystemTime {
         match self {
             Self::WithTable => with_table,
-            Self::Added { complete_at } => (with_table + INDEX_BACKFILL_SPAN).max(*complete_at),
+            Self::Added { complete_at, .. } => (with_table + INDEX_BACKFILL_SPAN).max(*complete_at),
         }
     }
 
@@ -132,15 +152,14 @@ impl IndexBackfill {
     /// An index's build runs through two phases a caller can act differently in: its resources
     /// are allocated while the table's own update settles, and the items the table already held
     /// are read from there ([`INDEX_BACKFILL_SPAN`]). So an index ADDED to a table is allocating
-    /// until one backfill span before it is built, and one defined WITH its table never reaches a
-    /// backfilling phase at all: there was nothing for it to read, so its whole `CREATING` span
-    /// is the allocation of its resources.
+    /// until the instant it STORED for that boundary — `built_at` says nothing about it, and is
+    /// read only for an index defined WITH its table, which never reaches a backfilling phase
+    /// at all: there was nothing for it to read, so its whole `CREATING` span is the allocation
+    /// of its resources and the boundary is the instant it is built.
     pub fn backfill_starts_at(&self, built_at: SystemTime) -> SystemTime {
         match self {
             Self::WithTable => built_at,
-            Self::Added { .. } => built_at
-                .checked_sub(INDEX_BACKFILL_SPAN)
-                .unwrap_or(built_at),
+            Self::Added { starts_at, .. } => *starts_at,
         }
     }
 }
@@ -192,6 +211,43 @@ mod tests {
                 None,
                 "case {case:?}: a built index describes no backfill, got {:?}",
                 backfill.backfilling(built_at)
+            );
+        }
+    }
+
+    #[test]
+    fn no_index_reports_a_backfill_while_its_resources_are_still_being_allocated() {
+        // The phase every build starts in: the index has been asked for and the table's own
+        // update has not settled, so nothing of the table has been read yet. Rows differ
+        // along what the rule generalises over: whether the table held items for the index
+        // to read, and how far into that phase the description is asked for it.
+        let with_table = CALL + STATUS_TRANSITION;
+        for (case, holds_items) in [
+            ("an index added to a table that already holds items", true),
+            ("an index added to a table holding no items at all", false),
+        ] {
+            let backfill = IndexBackfill::added(holds_items, CALL, STATUS_TRANSITION);
+            for (moment, at) in [
+                ("the call that asked for it", CALL),
+                ("halfway through the allocation", CALL + STATUS_TRANSITION / 2),
+            ] {
+                assert_eq!(
+                    backfill.backfilling(at),
+                    None,
+                    "case {case:?} at {moment:?}: an index whose resources are still being \
+                     allocated has read nothing of the table, so it reports no backfill, got \
+                     {:?}",
+                    backfill.backfilling(at)
+                );
+            }
+            // ...and the phase ends where the reading starts, which is the instant the
+            // table's own update settles.
+            assert_eq!(
+                backfill.backfill_starts_at(backfill.settled_at(with_table)),
+                with_table,
+                "case {case:?}: the reading of the table's items starts when the table's own \
+                 update settles, got {:?}",
+                backfill.backfill_starts_at(backfill.settled_at(with_table))
             );
         }
     }

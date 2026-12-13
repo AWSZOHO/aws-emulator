@@ -179,6 +179,237 @@ const FUNCTION_CODE: &str =
     "function handler(event) { event.request.headers['x-estate'] = { value: '1' }; \
      return event.request; }";
 
+/// The source the renaming update below gives the same function, so the update carries a
+/// change to the function itself beside the store it is re-associated with.
+const UPDATED_FUNCTION_CODE: &str =
+    "function handler(event) { event.request.headers['x-estate'] = { value: '2' }; \
+     return event.request; }";
+
+/// The source the update AFTER the replacement gives it, which changes the function alone.
+const TWICE_UPDATED_CODE: &str =
+    "function handler(event) { event.request.headers['x-estate'] = { value: '3' }; \
+     return event.request; }";
+
+/// The store + function stack, in YAML, with the store's NAME and the function's CODE as the
+/// update moves them: the function associates the store through `Fn::GetAtt`, so a store the
+/// update replaces hands the function a new ARN to associate.
+fn function_and_store_template(name: &str, store: &str, code: &str, publish: bool) -> String {
+    [
+        "Resources:",
+        "  Fn:",
+        "    Type: AWS::CloudFront::Function",
+        "    Properties:",
+        &format!("      Name: {name}"),
+        &format!("      AutoPublish: {publish}"),
+        &format!("      FunctionCode: \"{code}\""),
+        "      FunctionConfig:",
+        "        Comment: the function the stack declares",
+        "        Runtime: cloudfront-js-2.0",
+        "        KeyValueStoreAssociations:",
+        "          - KeyValueStoreARN: !GetAtt Kvs.Arn",
+        "  Kvs:",
+        "    Type: AWS::CloudFront::KeyValueStore",
+        "    Properties:",
+        &format!("      Name: {store}"),
+        "Outputs:",
+        "  FunctionRef:",
+        "    Value: !Ref Fn",
+        "  StoreArn:",
+        "    Value: !GetAtt Kvs.Arn",
+        "  StoreRef:",
+        "    Value: !Ref Kvs",
+    ]
+    .join("\n")
+}
+
+/// Every `<LogicalResourceId>[<ResourceStatus>]: <ResourceStatusReason>` the stack's events
+/// carry a reason for, which is what a client reads to learn why a deployment did not converge.
+async fn event_reasons(router: &MultiServiceRouter, stack_name: &str) -> Vec<String> {
+    let (_, events) =
+        cloudformation(router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
+    elements(&events, "ResourceStatusReason")
+}
+
+/// RULE: a stack update that states a create-only property of one resource differently replaces
+/// that resource and hands every dependent the identity of the replacement — so a dependent
+/// updated in the same deployment is updated against a resource its owning service already
+/// holds, and the deployment converges.
+///
+/// Here the create-only property is a key value store's `Name` (no CloudFront call renames a
+/// store), the dependent is the function that associates it by `Fn::GetAtt`, and the function's
+/// own code changes in the same update, so the deployment both replaces one resource and
+/// updates another that references it.
+#[tokio::test]
+async fn a_replaced_resource_hands_its_dependent_the_identity_of_the_replacement() {
+    // The rows differ along what the update ASKS FOR beside the rename: whether the dependent
+    // function's own code changes too, and whether that function carries a published stage
+    // holding the association the replaced store was named by.
+    let rows: [(&str, bool, bool); 4] = [
+        ("the rename alone, on a published function", false, true),
+        ("the rename and the function's code, published", true, true),
+        ("the rename alone, on an unpublished function", false, false),
+        (
+            "the rename and the function's code, unpublished",
+            true,
+            false,
+        ),
+    ];
+
+    for (position, (case, change_code, publish)) in rows.into_iter().enumerate() {
+        let router = build_router();
+        let name = format!("stack-renamed-store-function-{position}");
+        let stack_name = format!("cloudfront-renamed-store-{position}");
+        let (status, created) = cloudformation(
+            &router,
+            "CreateStack",
+            &[
+                ("StackName", &stack_name),
+                (
+                    "TemplateBody",
+                    &function_and_store_template(
+                        &name,
+                        &format!("store-before-the-rename-{position}"),
+                        FUNCTION_CODE,
+                        publish,
+                    ),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {created}"
+        );
+        let described = settled_stack(&router, &stack_name, case).await;
+        assert_eq!(
+            opt_element(&described, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the stack to reach CREATE_COMPLETE, got {described}"
+        );
+
+        let renamed = format!("store-after-the-rename-{position}");
+        let (status, updated) = cloudformation(
+            &router,
+            "UpdateStack",
+            &[
+                ("StackName", &stack_name),
+                (
+                    "TemplateBody",
+                    &function_and_store_template(
+                        &name,
+                        &renamed,
+                        if change_code {
+                            UPDATED_FUNCTION_CODE
+                        } else {
+                            FUNCTION_CODE
+                        },
+                        publish,
+                    ),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {updated}"
+        );
+        let settled = settled_stack(&router, &stack_name, case).await;
+        assert_eq!(
+            opt_element(&settled, "StackStatus").as_deref(),
+            Some("UPDATE_COMPLETE"),
+            "case {case:?}: expected the renaming update to converge, got {settled} with the \
+             reasons {:?}",
+            event_reasons(&router, &stack_name).await
+        );
+
+        // The store the stack now publishes is the replacement, under the name the update
+        // declared, and CloudFront holds it.
+        let outputs = outputs_of(&settled);
+        assert_eq!(
+            outputs.get("StoreRef").map(String::as_str),
+            Some(renamed.as_str()),
+            "case {case:?}: expected the stack to publish the replacement store, got {outputs:?}"
+        );
+        let store_arn = outputs
+            .get("StoreArn")
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the output StoreArn, got {outputs:?}")
+            })
+            .clone();
+        let (status, store) =
+            cloudfront(&router, &format!("/2020-05-31/key-value-store/{renamed}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CloudFront to hold the replacement store, got {status} with \
+             body {store}"
+        );
+        assert_eq!(
+            elements(&store, "ARN").first().map(String::as_str),
+            Some(store_arn.as_str()),
+            "case {case:?}: expected the published ARN to be the replacement store's own, got \
+             {store}"
+        );
+
+        // ...and the function the same update changed associates THAT store, at the stage the
+        // declaration publishes it to.
+        let path = if publish {
+            format!("/2020-05-31/function/{name}/describe?Stage=LIVE")
+        } else {
+            format!("/2020-05-31/function/{name}/describe")
+        };
+        let (status, function) = cloudfront(&router, &path).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CloudFront to describe the updated function, got {status} \
+             with body {function}"
+        );
+        assert_eq!(
+            elements(&function, "KeyValueStoreARN")
+                .first()
+                .map(String::as_str),
+            Some(store_arn.as_str()),
+            "case {case:?}: expected the function to associate the replacement store, got \
+             {function}"
+        );
+
+        // ...and the NEXT update, which changes the function alone, is resolved against the
+        // replacement too: a stack that re-reads `Fn::GetAtt` for an unchanged resource reads
+        // the identity in force, not the one the replaced resource used to have.
+        let (status, again) = cloudformation(
+            &router,
+            "UpdateStack",
+            &[
+                ("StackName", &stack_name),
+                (
+                    "TemplateBody",
+                    &function_and_store_template(&name, &renamed, TWICE_UPDATED_CODE, publish),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the second UpdateStack, got {status} with \
+             body {again}"
+        );
+        let settled = settled_stack(&router, &stack_name, case).await;
+        assert_eq!(
+            opt_element(&settled, "StackStatus").as_deref(),
+            Some("UPDATE_COMPLETE"),
+            "case {case:?}: expected the update that follows the replacement to converge, got \
+             {settled} with the reasons {:?}",
+            event_reasons(&router, &stack_name).await
+        );
+        let (status, function) = cloudfront(&router, &path).await;
+        assert_eq!(
+            (status, elements(&function, "KeyValueStoreARN").first().map(String::as_str)),
+            (200, Some(store_arn.as_str())),
+            "case {case:?}: expected the function to still associate the replacement store, got \
+             {status} with {function}"
+        );
+    }
+}
+
 /// One row of the table.
 struct Row {
     case: &'static str,

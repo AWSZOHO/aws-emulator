@@ -8,13 +8,13 @@
 //! in — "You can delete an index that is being created during the Backfilling phase when
 //! IndexStatus is set to CREATING and Backfilling is true. You can't delete the index that is
 //! being created when IndexStatus is set to CREATING and Backfilling is false"
-//! (`smithy_query(query="doc",shape="VectorIndexDescription",member="Backfilling")`). So an
-//! index the table gave items to read — one whose description reports `Backfilling` true from
-//! the moment it was asked for — is torn down on request straight away, while one with
-//! nothing to read reports no `Backfilling` at all and is refused until its allocation ends,
-//! with the modelled `ResourceInUseException` (HTTP 400 — "The operation conflicts with the
-//! resource's availability ... You tried to update a resource that was already being
-//! updated", `smithy_query(query="operation",operation="UpdateTable")`) worded `Attempt to
+//! (`smithy_query(query="doc",shape="VectorIndexDescription",member="Backfilling")`). An
+//! index's resources are allocated before it reads anything of the table, so the call that
+//! ADDS one answers a description reporting it `CREATING` with no backfill, whatever the table
+//! held for it to read, and a delete asked for there is refused with the modelled
+//! `ResourceInUseException` (HTTP 400 — "The operation conflicts with the resource's
+//! availability ... You tried to update a resource that was already being updated",
+//! `smithy_query(query="operation",operation="UpdateTable")`) worded `Attempt to
 //! change a resource which is still in use: Index creation is in resource allocation phase.
 //! Retry deletion during backfilling phase or when the index is active. Table: <table> Index:
 //! <index>` — fixed text up to `Table:`, with the table and the index taken from the request.
@@ -172,35 +172,17 @@ async fn a_delete_is_served_exactly_when_the_description_publishes_the_index_as_
              build, got {created}",
             row.case
         );
-        // The rule is read off the description the add answered: an index with items to read
-        // is already published as backfilling, and one with nothing to read is not.
-        assert_eq!(
-            past_allocation(&entry),
-            row.items > 0,
-            "case {:?}: expected the backfill reported to follow what the table held, got \
-             {created}",
+        // The rule is read off the description the add answered: the index's resources are
+        // being allocated, so it has read nothing of the table yet and publishes no
+        // backfill — whether or not the table held items for it to read.
+        assert!(
+            !past_allocation(&entry),
+            "case {:?}: an index whose resources are still being allocated must not be \
+             published as past that phase, got {created}",
             row.case
         );
 
         let (status, body) = call(&router, "UpdateTable", remove(row.table, row.index)).await;
-        if past_allocation(&entry) {
-            // Published as backfilling, so the delete the refusal's own sentence tells a
-            // caller to retry "during backfilling phase" is served here and now.
-            assert_eq!(
-                status, 200,
-                "case {:?}: expected the backfilling index's delete served, got {status} with \
-                 {body}",
-                row.case
-            );
-            assert_eq!(
-                vector_index_entry(&body["TableDescription"], row.index)["IndexStatus"],
-                json!("DELETING"),
-                "case {:?}: the served delete must report the index on its way out, got {body}",
-                row.case
-            );
-            continue;
-        }
-
         // Not published as past the allocation, which is the one phase AWS refuses — with the
         // fixed sentence of its class and the names this request carried.
         assert_eq!(
@@ -257,6 +239,46 @@ async fn the_refused_delete_is_served_once_the_index_is_past_that_phase() {
             vector_index_entry(&settled, row.index),
             Value::Null,
             "case {:?}: the cancelled index is gone once the removal falls due, got {settled}",
+            row.case
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_delete_is_served_from_the_moment_the_description_publishes_the_phase_it_names() {
+    let router = emulator();
+
+    // The gate and the member a caller reads the phase off are one phase, so the delete the
+    // refusal told the caller to retry "during backfilling phase or when the index is active"
+    // is served at exactly the reading that names it: the CONDITION polled here is the
+    // DESCRIPTION's own `(IndexStatus, Backfilling)` pair rather than the table's status, so a
+    // caller that gates on the published member is never refused. Over the same rows, which
+    // differ in whether the table held items for the index to read — so in whether the
+    // reading it waits for is a backfill or the settled index itself.
+    for row in ROWS {
+        on_demand_table(&router, row).await;
+        ok(&router, "UpdateTable", add(row.table, row.index, row.distance)).await;
+        let published = table_when(&router, row.case, REGION, row.table, |described| {
+            past_allocation(&vector_index_entry(described, row.index))
+        })
+        .await;
+        let entry = vector_index_entry(&published, row.index);
+        // WHICH reading the poll above stopped on is what the row differs in, and either of
+        // them is one this delete is served at.
+        assert!(
+            entry["Backfilling"].as_bool().unwrap_or(false)
+                || entry["IndexStatus"] == json!("ACTIVE"),
+            "case {:?}: the reading that admits the delete is a backfill the index reports or \
+             the settled index itself, got {published}",
+            row.case
+        );
+
+        let answered = ok(&router, "UpdateTable", remove(row.table, row.index)).await;
+        assert_eq!(
+            vector_index_entry(&answered["TableDescription"], row.index)["IndexStatus"],
+            json!("DELETING"),
+            "case {:?}: a delete asked for at the reading the refusal names must be served and \
+             report the index on its way out, got {answered}",
             row.case
         );
     }

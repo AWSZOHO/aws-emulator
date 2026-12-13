@@ -5,10 +5,12 @@
 //!
 //! The rule pinned here, over both index kinds that report the member: an index ADDED to a
 //! table that already holds items is described as backfilling — `IndexStatus` `CREATING`
-//! with `Backfilling` true — until those items have been processed, and only then as
-//! `ACTIVE` and not backfilling, in that order; an index added to a table holding no items
-//! has nothing to read and never reports a backfill; and an index defined WITH its table
-//! reports no `Backfilling` member at all. That is what the two docs state:
+//! with `Backfilling` true — from the moment it starts reading those items until they have
+//! been processed, and only then as `ACTIVE` and not backfilling, in that order; before the
+//! reading starts it is `CREATING` with no backfill, because its resources are still being
+//! allocated and nothing of the table has been read; an index added to a table holding no
+//! items has nothing to read and never reports a backfill; and an index defined WITH its
+//! table reports no `Backfilling` member at all. That is what the two docs state:
 //! "Backfilling is the process of reading items from the table and determining whether
 //! they can be added to the index. (Not all items will qualify ...) ... After all items
 //! have been processed, the backfilling operation is complete and Backfilling is false" and
@@ -182,6 +184,8 @@ fn add_request(table: &str, kind: Kind) -> Value {
 
 /// Move the stored index's backfill and its transient span to `complete_at`: when the items
 /// the table already held are done being read, which is also when the index is `ACTIVE`.
+/// The reading is held to have STARTED when the index was added, which is the phase the
+/// assertions inside the window are about.
 ///
 /// The span's LENGTH is the service's own and no test waits for it, so it is driven here the
 /// way a later request's clock drives it, through the stored table — the pattern the
@@ -193,6 +197,9 @@ fn move_window(
     kind: Kind,
     complete_at: SystemTime,
 ) {
+    // The reading of the table's items is held to have begun already, so the window the
+    // assertions are made inside is open now and closes at `complete_at`.
+    let started = SystemTime::UNIX_EPOCH;
     let state = service_state(&**engine).expect("the shared engine holds this service's store");
     let mut store = state.lock();
     let table = store
@@ -202,7 +209,10 @@ fn move_window(
         Kind::Vector => {
             for index in table.vector_indexes.iter_mut().filter(|i| i.name == ADDED) {
                 index.active_at = complete_at;
-                index.backfill = IndexBackfill::Added { complete_at };
+                index.backfill = IndexBackfill::Added {
+                    starts_at: started,
+                    complete_at,
+                };
             }
         }
         Kind::Global => {
@@ -212,7 +222,10 @@ fn move_window(
                 .filter(|i| i.name == ADDED)
             {
                 index.active_at = complete_at;
-                index.backfill = IndexBackfill::Added { complete_at };
+                index.backfill = IndexBackfill::Added {
+                    starts_at: started,
+                    complete_at,
+                };
             }
         }
     }
@@ -409,14 +422,16 @@ async fn an_index_added_over_pre_existing_items_backfills_them_before_it_is_acti
         create_table(&router, case, &table, None).await;
         fill(&router, &table, existing, vectors).await;
 
-        // The call that adds the index already reports it reading the table's items.
+        // The call that adds the index reports it being created, with no backfill yet: its
+        // resources are allocated first, so nothing of the table has been read when the call
+        // answers.
         let accepted = ok(&router, "UpdateTable", add_request(&table, kind)).await;
         let added = described_index(&accepted["TableDescription"], kind);
         assert_eq!(
             state(&added),
-            backfilling(),
-            "case {case:?}: the accepted update reports the added index backfilling the items \
-             the table already held, got {accepted}"
+            ("CREATING".to_string(), false),
+            "case {case:?}: the accepted update reports the added index being created before it \
+             has read anything of the table, got {accepted}"
         );
 
         // Hold the window open for the assertions inside it, then read it back over the
@@ -477,12 +492,11 @@ async fn an_index_added_over_pre_existing_items_backfills_them_before_it_is_acti
 }
 
 #[tokio::test]
-async fn the_backfill_window_runs_the_whole_creating_phase_of_the_services_own_span() {
-    // The same rule on the service's OWN span, with nothing driving the clock: whenever a
-    // client's waiter looks, an index added over pre-existing items that is still CREATING
-    // is backfilling — the pair the defect reported, ('CREATING', false), is never a state
-    // such an index is in — and the wait ends on the settled pair. Both kinds, because both
-    // report the member.
+async fn the_backfill_window_is_observed_before_the_index_settles_on_the_services_own_span() {
+    // The same rule on the service's OWN span, with nothing driving the clock: a client's
+    // waiter over an index added over pre-existing items observes it backfilling, and that
+    // pair precedes the settled one — the order the member exists to report. Both kinds,
+    // because both report the member.
     let cases: [(&str, Kind); 2] = [
         ("a vector index on the service's own span", Kind::Vector),
         (
@@ -501,21 +515,27 @@ async fn the_backfill_window_runs_the_whole_creating_phase_of_the_services_own_s
         let added = described_index(&accepted["TableDescription"], kind);
         assert_eq!(
             state(&added),
-            backfilling(),
-            "case {case:?}: the accepted update reports the added index backfilling, got \
+            ("CREATING".to_string(), false),
+            "case {case:?}: the accepted update reports the added index being created, got \
              {accepted}"
         );
 
         let states = observed_states(&router, case, &table, kind).await;
         assert!(
-            !states.contains(&("CREATING".to_string(), false)),
-            "case {case:?}: an index added over pre-existing items is never CREATING without \
-             backfilling, got states {states:?}"
+            states.contains(&backfilling()),
+            "case {case:?}: an index added over pre-existing items is seen reading them, got \
+             states {states:?}"
         );
         assert_eq!(
             states.last(),
             Some(&settled()),
             "case {case:?}: the wait ends on the settled pair, got states {states:?}"
+        );
+        assert!(
+            states.iter().position(|pair| pair == &backfilling())
+                < states.iter().position(|pair| pair == &settled()),
+            "case {case:?}: the backfill must be observed before the index settles, got states \
+             {states:?}"
         );
     }
 }

@@ -209,7 +209,9 @@ async fn an_index_added_to_a_table_still_builds_when_the_table_reports_itself_se
         let table = format!("IndexBuildOutlasts{position}");
         table_with_settled_siblings(&router, &table, items).await;
 
-        // The call that adds the index reports the table UPDATING with that index CREATING.
+        // The call that adds the index reports the table UPDATING with that index CREATING
+        // and no backfill yet: the index's resources are allocated while the table's own
+        // update settles, so nothing of the table has been read when the call answers.
         let accepted = ok(
             &router,
             "UpdateTable",
@@ -221,10 +223,7 @@ async fn an_index_added_to_a_table_still_builds_when_the_table_reports_itself_se
                 accepted["TableDescription"]["TableStatus"].clone(),
                 reported(&accepted["TableDescription"], kind, kind.added()),
             ),
-            (
-                json!("UPDATING"),
-                Some(("CREATING".to_string(), items > 0))
-            ),
+            (json!("UPDATING"), Some(("CREATING".to_string(), false))),
             "case {case:?}: adding an index is work that outlives the call, got {accepted}"
         );
 
