@@ -278,7 +278,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Only an ASSET_MODEL can be instantiated: a COMPONENT_MODEL is includable in
         // other models and an INTERFACE is applied to them, and the model's own docs
-        // say assets cannot be created directly from either.
+        // say assets cannot be created directly from either. The INTERFACE refusal
+        // states the rule for that type, so it names no model.
+        if model.model_type == crate::state::MODEL_TYPE_INTERFACE {
+            return Err(invalid_request(
+                crate::state::asset_from_interface_type_message(),
+            ));
+        }
         if model.model_type != "ASSET_MODEL" {
             let model_type = model.model_type.clone();
             return Err(invalid_request(format!(

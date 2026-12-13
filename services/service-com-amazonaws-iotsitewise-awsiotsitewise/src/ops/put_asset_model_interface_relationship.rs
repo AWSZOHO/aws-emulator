@@ -367,14 +367,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(id) => id,
                 None => {
                     if !configuration.create_missing_property {
-                        return Err(invalid_request(format!(
-                            "The interface asset model property {} ({}) maps to no property of \
-                             the asset model {}: supply an override for it, ask for matching by \
-                             property name, or ask for the missing property to be created.",
-                            property.name,
-                            interface_asset_model_property_id,
-                            input.asset_model_id
-                        )));
+                        // The model the interface is applied to has to carry a
+                        // property for every property the interface declares, so
+                        // a configuration that pairs none of them with this one
+                        // leaves the model not implementing the interface. The
+                        // refusal states that whole-model rule, naming the two
+                        // models the request addressed, which is the same rule a
+                        // later write that would drop a mapped property is
+                        // refused for.
+                        return Err(invalid_request(
+                            crate::state::interface_properties_required_message(
+                                &input.asset_model_id,
+                                &input.interface_asset_model_id,
+                            ),
+                        ));
                     }
                     // Creating the property is only open where the model does not
                     // already declare one of that NAME: two properties of one name
@@ -384,21 +390,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // matching by name NOT asked for, since a name the model holds
                     // would otherwise have matched above. The check is on the NAME
                     // alone, so a stored property carrying no id still blocks the
-                    // duplicate it would become.
+                    // duplicate it would become. The outcome is the one above —
+                    // this interface property ends up mapped to no property of
+                    // the model — so the refusal states the same whole-model
+                    // rule, naming the two models the request addressed.
                     if applied_to
                         .properties
                         .iter()
                         .chain(created.iter())
                         .any(|held| held.name == property.name)
                     {
-                        return Err(invalid_request(format!(
-                            "The asset model {} already declares a property named {}, so the \
-                             interface asset model property {} cannot be created on it: ask for \
-                             matching by property name, or supply an override for it.",
-                            input.asset_model_id,
-                            property.name,
-                            interface_asset_model_property_id
-                        )));
+                        return Err(invalid_request(
+                            crate::state::interface_properties_required_message(
+                                &input.asset_model_id,
+                                &input.interface_asset_model_id,
+                            ),
+                        ));
                     }
                     // The created property is the interface's own definition: its
                     // name, data type, unit and property type, under an id of its

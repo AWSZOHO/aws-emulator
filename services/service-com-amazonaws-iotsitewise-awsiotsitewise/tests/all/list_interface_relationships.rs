@@ -11,7 +11,8 @@
 //! `nextToken` the previous page issued. So the answer follows the store: an
 //! interface nothing was applied to lists nothing, an application adds its
 //! model, deleting a model removes it again, and a label that resolves to no
-//! stored asset model is the modelled refusal rather than an empty page.
+//! stored asset model — or to one that is not of the `INTERFACE` type — is the
+//! modelled refusal rather than an empty page.
 
 use std::collections::BTreeSet;
 
@@ -250,7 +251,6 @@ async fn the_list_is_scoped_to_one_interface_and_follows_the_store() {
     let first = model(&router, case, "First", "INTERFACE", Some("interface.first")).await;
     let second = model(&router, case, "Second", "INTERFACE", None).await;
     let unused = model(&router, case, "Unused", "INTERFACE", None).await;
-    let plain = model(&router, case, "Plain", "ASSET_MODEL", None).await;
     let alpha = model(&router, case, "Alpha", "ASSET_MODEL", None).await;
     let beta = model(&router, case, "Beta", "ASSET_MODEL", None).await;
     let gamma = model(&router, case, "Gamma", "ASSET_MODEL", None).await;
@@ -260,10 +260,10 @@ async fn the_list_is_scoped_to_one_interface_and_follows_the_store() {
     apply(&router, case, &gamma, &second).await;
 
     // Rows: an interface with two applications, one with a single application,
-    // one applied to nothing, a model that is no interface at all (so nothing
-    // can have been applied from it), and the `externalId:` form of a label that
-    // resolves to the first interface.
-    let rows: [(&str, String, BTreeSet<String>); 5] = [
+    // one applied to nothing, and the `externalId:` form of a label that
+    // resolves to the first interface. A model that is no interface at all is
+    // not listed but refused, which the refusal suite below covers.
+    let rows: [(&str, String, BTreeSet<String>); 4] = [
         (
             "two applications",
             first.clone(),
@@ -275,7 +275,6 @@ async fn the_list_is_scoped_to_one_interface_and_follows_the_store() {
             BTreeSet::from([gamma.clone()]),
         ),
         ("applied to nothing", unused, BTreeSet::new()),
-        ("not an interface", plain, BTreeSet::new()),
         (
             "externalId label",
             "externalId:interface.first".to_string(),
@@ -376,12 +375,19 @@ async fn a_label_token_or_page_size_outside_the_contract_is_a_modelled_refusal()
 
     let unknown = "99999999-9999-4999-8999-999999999999";
     let stale = hex_token(unknown);
-    let rows: [(&str, String, u16, &str); 4] = [
+    let not_an_interface = model(&router, case, "Plain", "ASSET_MODEL", None).await;
+    let rows: [(&str, String, u16, &str); 5] = [
         (
             "an interface asset model that does not exist",
             list_uri(unknown, None, None),
             404,
             "ResourceNotFoundException",
+        ),
+        (
+            "an asset model that is not of the INTERFACE type",
+            list_uri(&not_an_interface, None, None),
+            400,
+            "InvalidRequestException",
         ),
         (
             "an externalId label that names nothing stored",

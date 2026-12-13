@@ -21,7 +21,8 @@
 //! * `Type` narrows the report to the images of that visibility;
 //! * a walk of the catalog reports every image exactly once, whatever page size is asked
 //!   for, and the read decides its page size through the one shared rule;
-//! * the read changes nothing: two identical reads answer identically.
+//! * the read changes nothing: two identical reads answer identically, bar the icon URLs
+//!   each render signs against the clock, which address the same objects both times.
 
 use std::collections::BTreeSet;
 
@@ -712,11 +713,76 @@ async fn the_read_changes_nothing_a_later_caller_sees() {
     for (index, (case, request)) in requests.iter().enumerate() {
         let again = emulator.ok(case, "DescribeImages", request.clone()).await;
         assert_eq!(
-            again, first[index],
+            without_icon_urls(&again),
+            without_icon_urls(&first[index]),
             "case {case:?}: a read must answer identically, got {again} then {}",
             first[index]
         );
+        // The icon URLs are re-minted per render, so what has to hold of them across two
+        // reads is the OBJECT each addresses, and that each is still signed and
+        // time-limited.
+        assert_eq!(
+            icon_addresses(case, &again),
+            icon_addresses(case, &first[index]),
+            "case {case:?}: a read must report the same icon objects, got {again} then {}",
+            first[index]
+        );
     }
+}
+
+/// What a `DescribeImages` answer reported, with each application's icon URL taken out.
+///
+/// `Application.IconURL` is a time-limited address signed against the clock of the call
+/// that renders it (`signed_s3_object_url` in `src/state.rs`), so two calls reporting ONE
+/// stored image hand out URLs whose signing date and signature differ as soon as a second
+/// elapses between them, while both address the same object. What two reads reported is
+/// therefore compared without that member — the stability of a read is about the STATE —
+/// and the member itself is asserted by [`icon_addresses`], which holds of every render
+/// whatever the clock says. The same split the application suites make
+/// ([`crate::applications::without_icon_url`]).
+fn without_icon_urls(answer: &Value) -> Value {
+    let mut answer = answer.clone();
+    for image in answer
+        .get_mut("Images")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        for application in image
+            .get_mut("Applications")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(object) = application.as_object_mut() {
+                object.remove("IconURL");
+            }
+        }
+    }
+    answer
+}
+
+/// The object each icon URL of an answer addresses — the part of the URL before its signing
+/// query — in the order the answer reports them. Asserts, per URL, that it is signed and
+/// time-limited, which is the rule that holds of every render.
+fn icon_addresses(case: &str, answer: &Value) -> Vec<String> {
+    let mut addresses = Vec::new();
+    for image in answer["Images"].as_array().into_iter().flatten() {
+        for application in image["Applications"].as_array().into_iter().flatten() {
+            let Some(icon_url) = application["IconURL"].as_str() else {
+                continue;
+            };
+            let (address, _) = icon_url.split_once('?').unwrap_or_else(|| {
+                panic!("case {case:?}: expected a signed IconURL, got {icon_url:?}")
+            });
+            assert!(
+                icon_url.contains("X-Amz-Signature=") && icon_url.contains("X-Amz-Expires="),
+                "case {case:?}: the icon URL must be signed and time-limited, got {icon_url:?}"
+            );
+            addresses.push(address.to_string());
+        }
+    }
+    addresses
 }
 
 #[tokio::test]

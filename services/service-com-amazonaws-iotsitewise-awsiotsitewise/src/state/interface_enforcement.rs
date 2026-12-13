@@ -96,6 +96,13 @@ pub fn interface_type_required_message() -> String {
     "Interface model must be type Interface".to_string()
 }
 
+/// How this service states that no asset can be created from an asset model of
+/// the `INTERFACE` type: an interface is APPLIED to other asset models rather
+/// than instantiated, which is a rule about the type and so names no model.
+pub fn asset_from_interface_type_message() -> String {
+    "Creating Asset from Interface type AssetModel is not allowed.".to_string()
+}
+
 /// How this service states that an INTERFACE asset model another asset model
 /// still implements cannot be removed.
 ///

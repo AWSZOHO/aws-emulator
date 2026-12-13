@@ -169,12 +169,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_asset_model_id(&input.interface_asset_model_id)
             .ok_or_else(|| model_not_found(&input.interface_asset_model_id))?;
 
+        // Only a model of the INTERFACE type can stand on the interface side of a
+        // relationship, so a model of any other type is not an interface whose
+        // applications this enumeration could report: the request is refused for
+        // the TYPE it named — a rule about the kind of model, so it names none —
+        // rather than served the empty page, which would report an ordinary model
+        // as an interface applied nowhere.
+        let interface = store
+            .asset_models
+            .get(&interface_asset_model_id)
+            .ok_or_else(|| model_not_found(&input.interface_asset_model_id))?;
+        if interface.model_type != crate::state::MODEL_TYPE_INTERFACE {
+            return Err(invalid_request(
+                crate::state::interface_type_required_message(),
+            ));
+        }
+
         // The relationships this interface stands on the INTERFACE side of: one per
         // asset model it was applied to, which is what the summary's `id` names
-        // ("The ID of the asset model that has the interface applied to it"). A
-        // model nothing applied this interface to contributes nothing, so a model
-        // that is not an interface, or one no application names, answers the empty
-        // list rather than an invented refusal.
+        // ("The ID of the asset model that has the interface applied to it"). An
+        // interface no application names answers the empty list: it exists, it is
+        // just applied nowhere.
         let mut applied_to: Vec<&crate::state::AssetModelRecord> = store
             .interface_relationships
             .values()
@@ -229,9 +244,14 @@ const DEFAULT_MAX_RESULTS: i32 = 50;
 
 /// HTTP 400 `InvalidRequestException` for a `nextToken` this operation never issued.
 fn invalid_token() -> ListInterfaceRelationshipsError {
+    invalid_request("The nextToken is not a token this operation issued.".to_string())
+}
+
+/// HTTP 400 `InvalidRequestException` carrying `message`.
+fn invalid_request(message: String) -> ListInterfaceRelationshipsError {
     ListInterfaceRelationshipsError::Modeled(
         ListInterfaceRelationshipsErrorModeled::InvalidRequestException(InvalidRequestException {
-            message: "The nextToken is not a token this operation issued.".to_string(),
+            message,
         }),
     )
 }
