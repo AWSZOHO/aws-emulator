@@ -16,6 +16,11 @@
 //!    at its boundary and past it.
 //! 4. `ListAnalysisTemplates` reports its membership's templates, in creation order,
 //!    one page at a time, each summary projected from the stored template.
+//! 5. `UpdateAnalysisTemplate` moves a stored template's METADATA only: the description
+//!    the request carries replaces the stored one, a request carrying none leaves it as
+//!    it was, `updateTime` moves to the instant of the call, and nothing about the
+//!    analysis (its identity, name, format, source or schema) moves — with a description
+//!    outside the bound the model publishes refused and nothing written.
 //!
 //! Each table varies what those rules generalise over (the analysis format, the source
 //! kind, which optional members the request fills in, the shape of the query, which
@@ -107,6 +112,27 @@ pub(crate) async fn get_analysis_template(
         )
         .await
 }
+
+/// `PATCH /memberships/{membershipIdentifier}/analysistemplates/{analysisTemplateIdentifier}`
+/// — the method and URI the model binds `UpdateAnalysisTemplate` to.
+pub(crate) async fn update_analysis_template(
+    emulator: &Emulator,
+    membership: &str,
+    template: &str,
+    body: Value,
+) -> (u16, Value) {
+    emulator
+        .call(
+            "PATCH",
+            &format!("/memberships/{membership}/analysistemplates/{template}"),
+            Some(body),
+        )
+        .await
+}
+
+/// The published maximum of `UpdateAnalysisTemplateInput$description` and of
+/// `AnalysisTemplate$description` (model `ResourceDescription`, `len ..255`).
+const DESCRIPTION_MAX_LEN: usize = 255;
 
 /// A PySpark analysis whose code lives in S3. The artifact members follow the model's
 /// `AnalysisTemplateArtifacts` (`entryPoint`, `additionalArtifacts` of `len 1..1`,
@@ -1101,4 +1127,285 @@ async fn analysis_templates_are_scoped_to_the_membership_in_the_path() {
         "the stored template must be unchanged, got {:?}",
         fetched["analysisTemplate"]
     );
+}
+
+/// One row of the metadata-update table: what the template was created with, the update
+/// request sent for it, and the description the stored template must carry afterwards.
+struct UpdateCase {
+    label: &'static str,
+    /// The `description` the create carried, or `None` for a create that carried none.
+    created_description: Option<String>,
+    /// Whether the analysis is SQL text or PySpark artifacts, so the claim that an update
+    /// moves nothing about the analysis spans both source forms.
+    artifacts: bool,
+    update: Value,
+    expected_description: Option<String>,
+}
+
+fn update_cases() -> Vec<UpdateCase> {
+    // A description the `ResourceDescription` pattern admits in full: printable text plus
+    // the tab, carriage return and line feed the pattern lists beside the printable range.
+    let with_whitespace = "first line\n\tindented\r".to_string();
+    let longest = "d".repeat(DESCRIPTION_MAX_LEN);
+    vec![
+        UpdateCase {
+            label: "no description, and the update carries none either",
+            created_description: None,
+            artifacts: false,
+            update: json!({}),
+            expected_description: None,
+        },
+        UpdateCase {
+            label: "no description, and the update sets one",
+            created_description: None,
+            artifacts: false,
+            update: json!({ "description": "regional roll-up" }),
+            expected_description: Some("regional roll-up".to_string()),
+        },
+        UpdateCase {
+            label: "a description the update replaces with another",
+            created_description: Some("first".to_string()),
+            artifacts: false,
+            update: json!({ "description": "second" }),
+            expected_description: Some("second".to_string()),
+        },
+        UpdateCase {
+            label: "a description the update leaves alone by omitting the member",
+            created_description: Some("kept".to_string()),
+            artifacts: true,
+            update: json!({}),
+            expected_description: Some("kept".to_string()),
+        },
+        UpdateCase {
+            label: "a description replaced by the shortest the model admits (empty)",
+            created_description: Some("was set".to_string()),
+            artifacts: false,
+            update: json!({ "description": "" }),
+            expected_description: Some(String::new()),
+        },
+        UpdateCase {
+            label: "a one-character description",
+            created_description: None,
+            artifacts: true,
+            update: json!({ "description": "d" }),
+            expected_description: Some("d".to_string()),
+        },
+        UpdateCase {
+            label: "a description carrying the whitespace the pattern admits",
+            created_description: Some("plain".to_string()),
+            artifacts: false,
+            update: json!({ "description": with_whitespace.clone() }),
+            expected_description: Some(with_whitespace),
+        },
+        UpdateCase {
+            label: "a description at the published maximum length (255)",
+            created_description: Some("short".to_string()),
+            artifacts: false,
+            update: json!({ "description": longest.clone() }),
+            expected_description: Some(longest),
+        },
+    ]
+}
+
+/// The create request one update row starts from.
+fn update_case_create_body(case: &UpdateCase, index: usize) -> Value {
+    let mut body = if case.artifacts {
+        json!({
+            "name": format!("updated_artifacts_{index}"),
+            "format": ALL_ANALYSIS_FORMATS[1],
+            "source": artifacts_source(),
+            "schema": { "referencedTables": ["sales"] },
+        })
+    } else {
+        json!({
+            "name": format!("updated_sql_{index}"),
+            "format": ALL_ANALYSIS_FORMATS[0],
+            "source": { "text": format!("SELECT id FROM sales_{index}") },
+        })
+    };
+    if let Some(description) = &case.created_description {
+        body["description"] = json!(description);
+    }
+    body
+}
+
+/// RULE: an update of a stored analysis template replaces the metadata members the request
+/// carries, leaves the members it omits as they were and moves `updateTime` to the instant
+/// of the call, while the analysis itself — the template's identity, name, format, source
+/// and schema — is not metadata and does not move; the stored template is what a later read
+/// reports.
+#[tokio::test]
+async fn update_analysis_template_replaces_the_metadata_it_carries() {
+    let emulator = Emulator::new();
+    let membership = membership_id(&emulator, "template-update-collab").await;
+
+    for (index, case) in update_cases().iter().enumerate() {
+        let label = case.label;
+        let (status, created) =
+            create_analysis_template(&emulator, &membership, update_case_create_body(case, index))
+                .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected CreateAnalysisTemplate 200, got {status} with {created}"
+        );
+        let created = created["analysisTemplate"].clone();
+        let id = created["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {label:?}: no analysisTemplate.id in {created}"))
+            .to_string();
+
+        let (status, answered) =
+            update_analysis_template(&emulator, &membership, &id, case.update.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected UpdateAnalysisTemplate 200, got {status} with {answered}"
+        );
+        let updated = answered["analysisTemplate"].clone();
+
+        assert_eq!(
+            updated["description"].as_str().map(str::to_string),
+            case.expected_description,
+            "case {label:?}: expected description {:?}, got {updated}",
+            case.expected_description
+        );
+
+        // The analysis and the template's identity are not metadata: an update moves none
+        // of them.
+        for unchanged in [
+            "id",
+            "arn",
+            "name",
+            "format",
+            "source",
+            "schema",
+            "createTime",
+            "membershipId",
+            "membershipArn",
+            "collaborationId",
+            "collaborationArn",
+        ] {
+            assert_eq!(
+                updated.get(unchanged),
+                created.get(unchanged),
+                "case {label:?}: expected {unchanged} to stay as created {created}, got {updated}"
+            );
+        }
+
+        // `updateTime` is the instant of the update, which is never before the template was
+        // created.
+        let create_time = created["createTime"].as_f64().unwrap_or_default();
+        let update_time = updated["updateTime"].as_f64().unwrap_or_default();
+        assert!(
+            update_time >= create_time,
+            "case {label:?}: expected updateTime {update_time} not to precede createTime \
+             {create_time}"
+        );
+
+        // The response is what the store holds: a later read reports exactly it.
+        let (status, fetched) = get_analysis_template(&emulator, &membership, &id).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected GetAnalysisTemplate 200, got {status} with {fetched}"
+        );
+        assert_eq!(
+            fetched["analysisTemplate"], updated,
+            "case {label:?}: expected the stored template to be the updated one, got {fetched}"
+        );
+
+        // A second update of the same template is answered from that stored template, so a
+        // member the second request omits keeps what the first one wrote.
+        let (status, again) =
+            update_analysis_template(&emulator, &membership, &id, json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected a second UpdateAnalysisTemplate 200, got {status} with \
+             {again}"
+        );
+        assert_eq!(
+            again["analysisTemplate"]["description"],
+            updated["description"],
+            "case {label:?}: expected the second update to keep the description it omitted, got \
+             {again}"
+        );
+    }
+}
+
+/// RULE: a description past the length the model publishes for it fails the input
+/// constraint, so the request is refused with this service's `ValidationException` (HTTP
+/// 400) and the stored template is left exactly as it was.
+#[tokio::test]
+async fn update_analysis_template_refuses_a_description_past_the_published_bound() {
+    let emulator = Emulator::new();
+    let membership = membership_id(&emulator, "template-update-bound-collab").await;
+
+    let (status, created) = create_analysis_template(
+        &emulator,
+        &membership,
+        json!({
+            "name": "bounded",
+            "format": ALL_ANALYSIS_FORMATS[0],
+            "description": "as created",
+            "source": { "text": "SELECT id FROM sales" },
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: CreateAnalysisTemplate: {created}");
+    let created = created["analysisTemplate"].clone();
+    let id = created["id"].as_str().expect("setup: analysisTemplate.id").to_string();
+
+    // One character past the bound, and far past it.
+    for length in [DESCRIPTION_MAX_LEN + 1, DESCRIPTION_MAX_LEN * 4] {
+        let case = format!("a description of {length} characters");
+        let (status, refused) = update_analysis_template(
+            &emulator,
+            &membership,
+            &id,
+            json!({ "description": "d".repeat(length) }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {refused}"
+        );
+    }
+
+    // A description AT the bound is admitted, so the refusals above are about the bound and
+    // not about the member.
+    let at_bound = "d".repeat(DESCRIPTION_MAX_LEN);
+    let (status, updated) = update_analysis_template(
+        &emulator,
+        &membership,
+        &id,
+        json!({ "description": at_bound.clone() }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a description at the bound must be admitted, got {status} with {updated}"
+    );
+    assert_eq!(
+        updated["analysisTemplate"]["description"].as_str(),
+        Some(at_bound.as_str()),
+        "expected the description at the bound to be stored, got {updated}"
+    );
+
+    // Nothing but the metadata moved across the refused and admitted updates.
+    let (status, fetched) = get_analysis_template(&emulator, &membership, &id).await;
+    assert_eq!(
+        status, 200,
+        "the stored template must still be readable, got {status} with {fetched}"
+    );
+    for unchanged in ["id", "arn", "name", "format", "source", "schema", "createTime"] {
+        assert_eq!(
+            fetched["analysisTemplate"].get(unchanged),
+            created.get(unchanged),
+            "expected {unchanged} to stay as created {created}, got {:?}",
+            fetched["analysisTemplate"]
+        );
+    }
 }

@@ -10,8 +10,9 @@
 //! from the request path and nothing after the membership identifier. It is the same
 //! sentence frame this service states a missing privacy budget template in, and it is one
 //! sentence for the whole class, so every operation that addresses a stored analysis
-//! template by identifier (`GetAnalysisTemplate`, `DeleteAnalysisTemplate`) answers it
-//! identically.
+//! template by identifier (`GetAnalysisTemplate`, `DeleteAnalysisTemplate`,
+//! `UpdateAnalysisTemplate`) answers it identically — and the one that would write finds
+//! nothing to write to, so it changes nothing either.
 //!
 //! The table's rows differ along what the rule generalises over: which operation
 //! addresses the template, the FORM of the identifier (ids nothing ever minted, an id
@@ -23,7 +24,7 @@
 use serde_json::{json, Value};
 
 use super::cleanrooms_analysis_templates::{
-    create_analysis_template, get_analysis_template, membership_id,
+    create_analysis_template, get_analysis_template, membership_id, update_analysis_template,
 };
 use super::cleanrooms_collaboration_lifecycle::{error_code, error_message, Emulator};
 
@@ -85,9 +86,14 @@ async fn template_id(emulator: &Emulator, membership: &str, name: &str) -> Strin
         .to_string()
 }
 
-/// Both operations that address a stored analysis template by identifier, so each row of
-/// the table is asserted on every one of them.
-const ADDRESSING_OPERATIONS: [&str; 2] = ["GetAnalysisTemplate", "DeleteAnalysisTemplate"];
+/// Every operation that addresses a stored analysis template by identifier, so each row of
+/// the table is asserted on every one of them — the two that only read it and the one that
+/// would write to it.
+const ADDRESSING_OPERATIONS: [&str; 3] = [
+    "GetAnalysisTemplate",
+    "DeleteAnalysisTemplate",
+    "UpdateAnalysisTemplate",
+];
 
 async fn address_template(
     emulator: &Emulator,
@@ -98,6 +104,15 @@ async fn address_template(
     match operation {
         "GetAnalysisTemplate" => get_analysis_template(emulator, membership, template).await,
         "DeleteAnalysisTemplate" => delete_analysis_template(emulator, membership, template).await,
+        "UpdateAnalysisTemplate" => {
+            update_analysis_template(
+                emulator,
+                membership,
+                template,
+                json!({ "description": "written by a refused update" }),
+            )
+            .await
+        }
         other => panic!("no such addressing operation: {other}"),
     }
 }
@@ -201,12 +216,19 @@ async fn analysis_template_not_found_refusals_state_the_requested_id_and_members
     }
 
     // Every row refused, and nothing the test created (and did not delete itself) moved:
-    // each template still reads back through the membership that holds it.
+    // each template still reads back through the membership that holds it, carrying no
+    // description — none was created with one, and a refused update writes nothing.
     for (membership_of, template) in [(&membership, &kept), (&other_membership, &elsewhere)] {
         let (status, fetched) = get_analysis_template(&emulator, membership_of, template).await;
         assert_eq!(
             status, 200,
             "the template {template} must survive every refusal, got {status} with {fetched}"
+        );
+        assert_eq!(
+            fetched["analysisTemplate"].get("description"),
+            None,
+            "the template {template} must carry no description a refused update wrote, got \
+             {fetched}"
         );
     }
 }
@@ -243,5 +265,10 @@ async fn an_unknown_membership_is_refused_about_the_membership_not_the_template(
     assert_eq!(
         status, 200,
         "the template must survive every refusal, got {status} with {fetched}"
+    );
+    assert_eq!(
+        fetched["analysisTemplate"].get("description"),
+        None,
+        "the template must carry no description a refused update wrote, got {fetched}"
     );
 }
