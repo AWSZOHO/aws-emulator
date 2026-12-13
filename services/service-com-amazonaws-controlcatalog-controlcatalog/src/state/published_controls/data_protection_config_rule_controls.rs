@@ -92,11 +92,8 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "dax-encryption-enabled",
-        // The control's published name, which reads "Checks if …" where the implementing
-        // rule's description below reads "Checks that …": the two are separate published
-        // strings, so neither is rewritten to match the other.
         name: "Checks if Amazon DynamoDB Accelerator (DAX) clusters are encrypted",
-        description: "Checks that Amazon DynamoDB Accelerator (DAX) clusters are \
+        description: "Checks if Amazon DynamoDB Accelerator (DAX) clusters are \
                       encrypted. The rule is NON_COMPLIANT if a DAX cluster is not \
                       encrypted.",
         behavior: DETECTIVE,
@@ -244,13 +241,12 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         slug: "elasticache-repl-grp-encrypted-in-transit",
         name: "Checks if Amazon ElastiCache replication groups have encryption-in-transit \
                enabled",
-        // The implementing rule's own criterion, worded as the criterion of the
-        // encryption-at-rest control over the same resource is: it names the replication
-        // group the setting is read on.
+        // The implementing rule's own criterion, which names the setting's non-compliant
+        // VALUE rather than restating it as a state.
         description: "Checks if Amazon ElastiCache replication groups have \
                       encryption-in-transit enabled. The rule is NON_COMPLIANT for an \
-                      ElastiCache replication group if 'TransitEncryptionEnabled' is \
-                      disabled.",
+                      ElastiCache replication group if 'TransitEncryptionEnabled' is set \
+                      to 'false'.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -335,32 +331,34 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS: &[PublishedCatalogRe
     PublishedCatalogRecord {
         slug: "dax-encryption-enabled",
         identifier: "9msdhdahlvjr0j2jj6kguvzyn",
-        release_time: None,
+        release_time: Some(1_594_166_400),
     },
     PublishedCatalogRecord {
         slug: "kinesis-stream-encrypted",
         identifier: "6u0kww8esj0lcjf72i3duupeu",
-        release_time: None,
+        release_time: Some(1_644_451_200),
     },
+    // The catalog dates the two controls over an ElastiCache replication group's
+    // encryption with one instant: it released them together.
     PublishedCatalogRecord {
         slug: "elasticache-repl-grp-encrypted-at-rest",
         identifier: "6qg13kdauc354l7fv9aowjnkk",
-        release_time: None,
+        release_time: Some(1_667_347_200),
     },
     PublishedCatalogRecord {
         slug: "elasticache-repl-grp-encrypted-in-transit",
         identifier: "bp9l5hn2iig6rjuabn3xvwkf1",
-        release_time: None,
+        release_time: Some(1_667_347_200),
     },
     PublishedCatalogRecord {
         slug: "msk-in-cluster-node-require-tls",
         identifier: "ld3b6fk2215jn9op0jlk15e2",
-        release_time: None,
+        release_time: Some(1_692_230_400),
     },
     PublishedCatalogRecord {
         slug: "opensearch-https-required",
         identifier: "b11dsp1kbt9r0e3wbju3sayip",
-        release_time: None,
+        release_time: Some(1_637_193_600),
     },
     PublishedCatalogRecord {
         slug: "acm-pca-root-ca-disabled",

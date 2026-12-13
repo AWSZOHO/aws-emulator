@@ -26,10 +26,11 @@
 //! The rows span what the rule generalises over: the publishing surface the text comes
 //! from (an implementing AWS Config managed rule's own title-and-criterion wording, and
 //! Amazon Web Services Control Tower's own control description), the criterion the text
-//! states (non-compliance alone, and both the compliant and the non-compliant case),
-//! whether the release instant is shared with another control, instants spanning 2018 to
-//! 2026, and two controls no divergence report named, so the table is not the set of rows
-//! one report listed.
+//! states (non-compliance alone, both the compliant and the non-compliant case, and a
+//! criterion that also scopes the resource states the check looks at), whether the release
+//! instant is shared with another control, instants spanning 2018 to 2026, the shape of the
+//! filter the control is read through, and controls no divergence report named, so the
+//! table is not the set of rows one report listed.
 //!
 //! The session, the ARN form, the page sizes, the signed POST and the paginated walk come
 //! from the sibling `controlcatalog_published_asset_library` suite rather than a second copy
@@ -158,6 +159,88 @@ const PUBLISHED_RECORDS: &[PublishedRecord] = &[
         description: "Reduce vulnerability from weak authentication by using Multi-Factor \
                       Authentication (MFA), which adds an extra authentication code on top \
                       of a user name and password.",
+    },
+    PublishedRecord {
+        rule: "CLOUDTRAIL_S3_DATAEVENTS_ENABLED",
+        identifier: "1m3wi9y66gi199vwyqmu4lm4l",
+        release_time: 1_560_384_000,
+        description: "Checks if at least one AWS CloudTrail trail is logging Amazon Simple \
+                      Storage Service (Amazon S3) data events for all S3 buckets. The rule \
+                      is NON_COMPLIANT if there are trails or if no trails record S3 data \
+                      events.",
+    },
+    PublishedRecord {
+        rule: "DAX_ENCRYPTION_ENABLED",
+        identifier: "9msdhdahlvjr0j2jj6kguvzyn",
+        release_time: 1_594_166_400,
+        description: "Checks if Amazon DynamoDB Accelerator (DAX) clusters are encrypted. \
+                      The rule is NON_COMPLIANT if a DAX cluster is not encrypted.",
+    },
+    PublishedRecord {
+        rule: "EKS_CLUSTER_LOGGING_ENABLED",
+        identifier: "n761ztipe2x0pp5mgaid4dnn",
+        release_time: 1_674_432_000,
+        description: "Checks if an Amazon Elastic Kubernetes Service (Amazon EKS) cluster \
+                      is configured with logging enabled. The rule is NON_COMPLIANT if \
+                      logging for Amazon EKS clusters is not enabled for all log types.",
+    },
+    // The catalog released the two controls over an ElastiCache replication group's
+    // encryption together, so the two rows below carry one instant.
+    PublishedRecord {
+        rule: "ELASTICACHE_REPL_GRP_ENCRYPTED_AT_REST",
+        identifier: "6qg13kdauc354l7fv9aowjnkk",
+        release_time: 1_667_347_200,
+        description: "Checks if Amazon ElastiCache replication groups have \
+                      encryption-at-rest enabled. The rule is NON_COMPLIANT for an \
+                      ElastiCache replication group if 'AtRestEncryptionEnabled' is \
+                      disabled or if the KMS key ARN does not match the approvedKMSKeyArns \
+                      parameter.",
+    },
+    PublishedRecord {
+        rule: "ELASTICACHE_REPL_GRP_ENCRYPTED_IN_TRANSIT",
+        identifier: "bp9l5hn2iig6rjuabn3xvwkf1",
+        release_time: 1_667_347_200,
+        description: "Checks if Amazon ElastiCache replication groups have \
+                      encryption-in-transit enabled. The rule is NON_COMPLIANT for an \
+                      ElastiCache replication group if 'TransitEncryptionEnabled' is set \
+                      to 'false'.",
+    },
+    // Control Tower publishes this one, and its published description states the rule's
+    // criterion and then the cluster states the guardrail looks at.
+    PublishedRecord {
+        rule: "EMR_MASTER_NO_PUBLIC_IP",
+        identifier: "5cnql6so7p7bs0khdjodjr9e2",
+        release_time: 1_638_230_400,
+        description: "Detects whether any Amazon Elastic MapReduce (EMR) cluster master \
+                      nodes have public IP addresses. The rule is NON_COMPLIANT if a \
+                      master node has a public IP. This guardrail checks clusters that are \
+                      in RUNNING or WAITING state.",
+    },
+    PublishedRecord {
+        rule: "KINESIS_STREAM_ENCRYPTED",
+        identifier: "6u0kww8esj0lcjf72i3duupeu",
+        release_time: 1_644_451_200,
+        description: "Checks if Amazon Kinesis streams are encrypted at rest with \
+                      server-side encryption. The rule is NON_COMPLIANT for a Kinesis \
+                      stream if 'StreamEncryption' is not present.",
+    },
+    PublishedRecord {
+        rule: "MSK_IN_CLUSTER_NODE_REQUIRE_TLS",
+        identifier: "ld3b6fk2215jn9op0jlk15e2",
+        release_time: 1_692_230_400,
+        description: "Checks if an Amazon MSK cluster enforces encryption in transit using \
+                      HTTPS (TLS) with the broker nodes of the cluster. The rule is \
+                      NON_COMPLIANT if plain text communication is enabled for in-cluster \
+                      broker node connections.",
+    },
+    PublishedRecord {
+        rule: "OPENSEARCH_HTTPS_REQUIRED",
+        identifier: "b11dsp1kbt9r0e3wbju3sayip",
+        release_time: 1_637_193_600,
+        description: "Checks whether connections to OpenSearch domains are using HTTPS. \
+                      The rule is NON_COMPLIANT if the Amazon OpenSearch domain \
+                      'EnforceHTTPS' is not 'true' or is 'true' and 'TLSSecurityPolicy' is \
+                      not in 'tlsPolicies'.",
     },
 ];
 
@@ -315,6 +398,53 @@ async fn controls_released_together_share_one_instant_and_others_do_not() {
         "case catalog: the table must record both a shared and a distinct release instant, \
          got {shared} shared and {apart} distinct pairs"
     );
+}
+
+/// The published record travels with the control ARN rather than with the reader that
+/// serves it: the listing narrowed by implementation TYPE — the filter that selects every
+/// control an AWS Config managed rule implements — serves each control the same release
+/// instant and the same description as the unfiltered listing does.
+///
+/// The `Implementations` filter only "narrows the results"
+/// (`smithy_query(query="shape", shape="ControlFilter",
+/// model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`),
+/// so the shape of the filter a caller sends may not change a record's content.
+#[tokio::test]
+async fn the_implementation_type_filter_serves_the_same_published_record() {
+    /// Every control implemented as an AWS Config rule, which is what
+    /// `Implementations.Types` filters by: "you can filter for controls implemented as
+    /// Amazon Web Services Config Rules by specifying AWS::Config::ConfigRule as a type".
+    const CONFIG_RULE_FILTER: &str =
+        r#"{"Filter":{"Implementations":{"Types":["AWS::Config::ConfigRule"]}}}"#;
+
+    let router = emulator();
+
+    for page_size in PAGE_SIZES {
+        let listing_case = format!("AWS::Config::ConfigRule maxResults={page_size:?}");
+        let selected = controls(&router, page_size, CONFIG_RULE_FILTER, &listing_case).await;
+
+        for row in PUBLISHED_RECORDS {
+            let arn = catalog_arn("control", row.identifier);
+            let case = format!("{} {listing_case}", row.rule);
+            let control = selected.get(&arn).unwrap_or_else(|| {
+                panic!(
+                    "case {case}: expected the published control {arn} among the controls \
+                     AWS Config managed rules implement"
+                )
+            });
+            assert_eq!(
+                (
+                    control["Description"].as_str(),
+                    create_time(&case, control)
+                ),
+                (Some(row.description), row.release_time),
+                "case {case}: expected the published description {:?} and release instant \
+                 {}, got {control:?}",
+                row.description,
+                row.release_time
+            );
+        }
+    }
 }
 
 /// A published record belongs to the catalog, not to the process serving it: a second

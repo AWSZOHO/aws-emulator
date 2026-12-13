@@ -94,13 +94,11 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
     PublishedControl {
         identifier: "9msdhdahlvjr0j2jj6kguvzyn",
         aliases: &["CONFIG.DAX.DT.2"],
-        // The published name reads "Checks if …" where the description below reads "Checks
-        // that …": two published strings, neither rewritten to match the other.
         name: "Checks if Amazon DynamoDB Accelerator (DAX) clusters are encrypted",
-        description: "Checks that Amazon DynamoDB Accelerator (DAX) clusters are encrypted. \
+        description: "Checks if Amazon DynamoDB Accelerator (DAX) clusters are encrypted. \
                       The rule is NON_COMPLIANT if a DAX cluster is not encrypted.",
         parameter_requirement_summary: "NONE",
-        release_time: None,
+        release_time: Some(1_594_166_400),
         rule: "DAX_ENCRYPTION_ENABLED",
     },
     PublishedControl {
@@ -112,7 +110,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
                       encryption. The rule is NON_COMPLIANT for a Kinesis stream if \
                       'StreamEncryption' is not present.",
         parameter_requirement_summary: "NONE",
-        release_time: None,
+        release_time: Some(1_644_451_200),
         rule: "KINESIS_STREAM_ENCRYPTED",
     },
     PublishedControl {
@@ -127,7 +125,9 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         // The implementing rule takes the approved key ARNs as its input parameter, so the
         // control accepts a parameter and requires none.
         parameter_requirement_summary: "OPTIONAL",
-        release_time: None,
+        // The catalog released the two controls over an ElastiCache replication group's
+        // encryption together, so both carry this instant.
+        release_time: Some(1_667_347_200),
         rule: "ELASTICACHE_REPL_GRP_ENCRYPTED_AT_REST",
     },
     PublishedControl {
@@ -137,10 +137,10 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
                enabled",
         description: "Checks if Amazon ElastiCache replication groups have \
                       encryption-in-transit enabled. The rule is NON_COMPLIANT for an \
-                      ElastiCache replication group if 'TransitEncryptionEnabled' is \
-                      disabled.",
+                      ElastiCache replication group if 'TransitEncryptionEnabled' is set to \
+                      'false'.",
         parameter_requirement_summary: "NONE",
-        release_time: None,
+        release_time: Some(1_667_347_200),
         rule: "ELASTICACHE_REPL_GRP_ENCRYPTED_IN_TRANSIT",
     },
     PublishedControl {
@@ -153,7 +153,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
                       NON_COMPLIANT if plain text communication is enabled for in-cluster \
                       broker node connections.",
         parameter_requirement_summary: "NONE",
-        release_time: None,
+        release_time: Some(1_692_230_400),
         rule: "MSK_IN_CLUSTER_NODE_REQUIRE_TLS",
     },
     PublishedControl {
@@ -167,7 +167,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         // The implementing rule takes the admitted TLS security policies as its input
         // parameter.
         parameter_requirement_summary: "OPTIONAL",
-        release_time: None,
+        release_time: Some(1_637_193_600),
         rule: "OPENSEARCH_HTTPS_REQUIRED",
     },
     PublishedControl {
@@ -181,7 +181,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
                       events.",
         // The implementing rule takes the buckets whose data events a trail has to log.
         parameter_requirement_summary: "OPTIONAL",
-        release_time: None,
+        release_time: Some(1_560_384_000),
         rule: "CLOUDTRAIL_S3_DATAEVENTS_ENABLED",
     },
     PublishedControl {
@@ -193,7 +193,7 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
                       configured with logging enabled. The rule is NON_COMPLIANT if logging \
                       for Amazon EKS clusters is not enabled for all log types.",
         parameter_requirement_summary: "NONE",
-        release_time: None,
+        release_time: Some(1_674_432_000),
         rule: "EKS_CLUSTER_LOGGING_ENABLED",
     },
     PublishedControl {
@@ -202,11 +202,12 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         // Control Tower's own identifier for it, and the text is Control Tower's own.
         aliases: &["AWS-GR_EMR_MASTER_NO_PUBLIC_IP"],
         name: "Detect whether any Amazon EMR cluster master nodes have public IP addresses",
-        description: "Detects whether any Amazon EMR cluster master nodes have public IP \
-                      addresses. The rule is NON_COMPLIANT if the master node has a public \
-                      IP address.",
+        description: "Detects whether any Amazon Elastic MapReduce (EMR) cluster master \
+                      nodes have public IP addresses. The rule is NON_COMPLIANT if a master \
+                      node has a public IP. This guardrail checks clusters that are in \
+                      RUNNING or WAITING state.",
         parameter_requirement_summary: "NONE",
-        release_time: None,
+        release_time: Some(1_638_230_400),
         rule: "EMR_MASTER_NO_PUBLIC_IP",
     },
 ];

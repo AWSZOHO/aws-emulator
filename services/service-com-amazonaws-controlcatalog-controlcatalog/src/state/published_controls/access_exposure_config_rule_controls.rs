@@ -80,13 +80,15 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
         // Control Tower's own published control name and description, which is what the
         // catalog publishes for the control it publishes under an `AWS-GR_…` designator —
         // not the implementing AWS Config managed rule's wording: the name states the
-        // condition the control detects and the description restates it, followed by the
-        // rule's own compliance criterion, as the other detective controls Control Tower
+        // condition the control detects, and the description restates it with the service's
+        // full name, gives the rule's own compliance criterion and then names the cluster
+        // states the guardrail looks at, as the other detective controls Control Tower
         // publishes are worded.
         name: "Detect whether any Amazon EMR cluster master nodes have public IP addresses",
-        description: "Detects whether any Amazon EMR cluster master nodes have public IP \
-                      addresses. The rule is NON_COMPLIANT if the master node has a public \
-                      IP address.",
+        description: "Detects whether any Amazon Elastic MapReduce (EMR) cluster master \
+                      nodes have public IP addresses. The rule is NON_COMPLIANT if a \
+                      master node has a public IP. This guardrail checks clusters that are \
+                      in RUNNING or WAITING state.",
         behavior: DETECTIVE,
         severity: HIGH,
         implementation_type: CONFIG_RULE,
@@ -266,7 +268,7 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS: &[PublishedCatalogRe
     PublishedCatalogRecord {
         slug: "emr-master-no-public-ip",
         identifier: "5cnql6so7p7bs0khdjodjr9e2",
-        release_time: None,
+        release_time: Some(1_638_230_400),
     },
     PublishedCatalogRecord {
         slug: "s3-bucket-level-public-access-prohibited",

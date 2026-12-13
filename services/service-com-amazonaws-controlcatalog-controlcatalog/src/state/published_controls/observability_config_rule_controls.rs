@@ -286,12 +286,12 @@ pub(super) const PUBLISHED_OBSERVABILITY_CATALOG_RECORDS: &[PublishedCatalogReco
     PublishedCatalogRecord {
         slug: "cloudtrail-s3-dataevents-enabled",
         identifier: "1m3wi9y66gi199vwyqmu4lm4l",
-        release_time: None,
+        release_time: Some(1_560_384_000),
     },
     PublishedCatalogRecord {
         slug: "eks-cluster-logging-enabled",
         identifier: "n761ztipe2x0pp5mgaid4dnn",
-        release_time: None,
+        release_time: Some(1_674_432_000),
     },
     PublishedCatalogRecord {
         slug: "security-hub-enabled",
