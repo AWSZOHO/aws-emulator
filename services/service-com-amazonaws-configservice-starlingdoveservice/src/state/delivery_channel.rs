@@ -238,10 +238,11 @@ impl DeliveryChannelEntry {
     /// The configuration-stream delivery info of this channel.
     ///
     /// A channel carrying no `snsTopicARN` has SNS delivery turned off, which
-    /// `ConfigStreamDeliveryInfo$lastStatus` documents as `Not_Applicable`; that status
-    /// was reached when the channel was created without a topic. With a topic
-    /// configured the status is the one of the last notification Config streamed, and
-    /// this emulator has streamed none, so there is nothing to report.
+    /// `ConfigStreamDeliveryInfo$lastStatus` documents as not applicable
+    /// ([`DELIVERY_STATUS_NOT_APPLICABLE`]); that status was reached when the channel was
+    /// created without a topic. With a topic configured the status is the one of the last
+    /// notification Config streamed, and this emulator has streamed none, so there is
+    /// nothing to report.
     pub(super) fn stream_delivery_info(&self) -> Option<ConfigStreamDeliveryInfo> {
         if self.sns_topic_arn.is_some() {
             return None;

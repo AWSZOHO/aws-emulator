@@ -31,6 +31,7 @@ use crate::config_delivery_channel_status::{
     channel_request, epoch_seconds, instant, DEFAULT_SNAPSHOT_INTERVAL, SNAPSHOT_FREQUENCIES,
 };
 use crate::config_setup_and_rule_loop::{recorder_request, Emulator, ROLE_ARN};
+use crate::reported_instant_resolution::within_reported;
 
 /// The name Config assigns a delivery channel (and a configuration recorder) put
 /// without one, which is the channel every case here delivers through.
@@ -189,7 +190,7 @@ async fn a_scheduled_snapshot_is_recorded_as_the_channels_last_delivery_attempt(
             &info["lastAttemptTime"],
         );
         assert!(
-            attempt >= before && attempt <= after,
+            within_reported(attempt, before, after),
             "case {case:?}: the delivery was attempted when it was scheduled, expected \
              an instant in [{before}, {after}], got {attempt}"
         );
@@ -270,7 +271,7 @@ async fn a_delivery_whose_write_fails_is_reported_as_a_failed_delivery() {
             &info["lastAttemptTime"],
         );
         assert!(
-            attempt >= before && attempt <= after,
+            within_reported(attempt, before, after),
             "case {case:?}: the failed delivery keeps the instant it was attempted, \
              expected an instant in [{before}, {after}], got {attempt}"
         );
@@ -337,7 +338,7 @@ async fn every_scheduled_delivery_gets_its_own_snapshot_id_and_supersedes_the_on
         );
         let (before, after) = last_attempt_window;
         assert!(
-            attempt >= before && attempt <= after,
+            within_reported(attempt, before, after),
             "case {case:?}: the reported attempt is the last delivery scheduled, \
              expected an instant in [{before}, {after}], got {attempt}"
         );

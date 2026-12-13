@@ -511,7 +511,11 @@ pub const DELIVERY_STATUS_FAILURE: &str = "FAILURE";
 /// `ConfigStreamDeliveryInfo$lastStatus` documents when it applies: "Providing an SNS
 /// topic on a DeliveryChannel for Config is optional. If the SNS delivery is turned off,
 /// the last status will be Not_Applicable."
-pub const DELIVERY_STATUS_NOT_APPLICABLE: &str = "Not_Applicable";
+///
+/// Upper-cased like the two above, for the same RECORDED reason: a delivery status comes
+/// back in upper snake case whichever of the three values it is, which is the spelling a
+/// client branches on.
+pub const DELIVERY_STATUS_NOT_APPLICABLE: &str = "NOT_APPLICABLE";
 
 /// The `deliveryFrequency` a delivery channel delivers configuration snapshots at
 /// when its `ConfigSnapshotDeliveryProperties` names none.
@@ -3847,9 +3851,29 @@ pub fn default_evaluation_modes() -> Vec<EvaluationModeConfiguration> {
     }]
 }
 
-/// A modelled timestamp for a wall-clock instant.
+/// A modelled timestamp for a wall-clock instant, at the resolution this service
+/// REPORTS an instant at ([`REPORTED_INSTANT_NANOS`]): the millisecond `at` falls in.
+///
+/// RECORDED behaviour: a Config response carries a modelled timestamp as an
+/// epoch-seconds number (the `awsJson1_1` form, which no member of this model overrides)
+/// whose fractional part never runs past three digits, so the remainder of the host
+/// clock's finer reading is no part of the value. Every instant this service reports —
+/// one its own clock stamped and one a request delivered and a read hands back — is
+/// carried through here, so the whole API answers at one resolution, and that is the
+/// resolution a window bound taken off a reported instant is matched at
+/// ([`window_from_nanos`]).
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    reported_instant(::aws_smithy_types::DateTime::from(at))
+}
+
+/// `at` at the resolution this service reports an instant at: the start of the
+/// millisecond it falls in, with its sub-millisecond remainder dropped rather than
+/// rounded, so a reported instant never names one the clock has not reached.
+fn reported_instant(at: ::aws_smithy_types::DateTime) -> ::aws_smithy_types::DateTime {
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        at.secs(),
+        at.subsec_nanos() / REPORTED_INSTANT_SUBSEC_NANOS * REPORTED_INSTANT_SUBSEC_NANOS,
+    )
 }
 
 /// The wall-clock instant a modelled timestamp a REQUEST carried names, or `None` for
@@ -4136,8 +4160,13 @@ pub fn epoch_nanos(at: ::aws_smithy_types::DateTime) -> i128 {
 /// microsecond but nowhere near a nanosecond, so the instant a client sends back is the
 /// one it was given only down to the millisecond AWS reports an instant at. Every bound
 /// of a time window a request states is therefore matched at this resolution
-/// ([`window_from_nanos`], [`window_to_nanos`]).
-pub const REPORTED_INSTANT_NANOS: i128 = 1_000_000;
+/// ([`window_from_nanos`], [`window_to_nanos`]), and every instant this service reports
+/// is carried at it ([`timestamp`]).
+pub const REPORTED_INSTANT_NANOS: i128 = REPORTED_INSTANT_SUBSEC_NANOS as i128;
+
+/// [`REPORTED_INSTANT_NANOS`] in the width a modelled timestamp holds its sub-second
+/// part in, so quantising one needs no conversion.
+const REPORTED_INSTANT_SUBSEC_NANOS: u32 = 1_000_000;
 
 /// How far a window bound may sit from the instant a client read it off, in nanoseconds.
 ///

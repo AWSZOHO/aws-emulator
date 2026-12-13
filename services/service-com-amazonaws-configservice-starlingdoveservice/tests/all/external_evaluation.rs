@@ -28,6 +28,7 @@ use service_com_amazonaws_configservice_starlingdoveservice::state::{
 };
 
 use crate::config_setup_and_rule_loop::{managed_rule, with_recorder_and_channel, Emulator};
+use crate::reported_instant_resolution::within_reported;
 
 /// The `SourceIdentifier` of the Config Managed rule a process check IS. `Source`'s
 /// `SourceIdentifier` is "For Config Managed rules, a predefined identifier from a
@@ -312,7 +313,7 @@ async fn a_delivered_verdict_is_persisted_and_read_back_as_the_rules_result() {
         // this emulator's clock at that moment and not a value from the request.
         let recorded_time = seconds(case, "ResultRecordedTime", &result["ResultRecordedTime"]);
         assert!(
-            (before..=after).contains(&recorded_time),
+            within_reported(recorded_time, before, after),
             "case {case:?}: expected a ResultRecordedTime within [{before}, {after}], got \
              {recorded_time}"
         );

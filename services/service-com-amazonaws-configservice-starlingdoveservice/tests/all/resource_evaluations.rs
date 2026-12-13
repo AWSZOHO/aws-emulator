@@ -31,6 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::config_setup_and_rule_loop::Emulator;
+use crate::reported_instant_resolution::within_reported;
 
 /// Every published `EvaluationMode` value, from
 /// `smithy_query(query="shape", shape="EvaluationMode")`: `DETECTIVE`, `PROACTIVE`.
@@ -337,7 +338,7 @@ async fn a_started_evaluation_is_reported_back_most_recent_first() {
                 panic!("case {case:?}: expected an EvaluationStartTimestamp, got {evaluation}")
             });
         assert!(
-            (*before..=*after).contains(&started_at),
+            within_reported(started_at, *before, *after),
             "case {case:?}: expected an EvaluationStartTimestamp inside [{before}, {after}], \
              got {started_at}"
         );

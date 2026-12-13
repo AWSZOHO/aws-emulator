@@ -43,10 +43,14 @@ pub(crate) const DEFAULT_SNAPSHOT_INTERVAL: u64 = 24 * 3_600;
 /// emulator reports independently of the snapshot frequency.
 const HISTORY_INTERVAL: u64 = 6 * 3_600;
 
-/// The `DeliveryStatus` value a channel with SNS delivery turned off reports, from
-/// `smithy_query(query="shape", shape="DeliveryStatus")`: `Success`, `Failure`,
-/// `Not_Applicable`.
-const NOT_APPLICABLE: &str = "Not_Applicable";
+/// The `DeliveryStatus` value a channel with SNS delivery turned off reports.
+///
+/// RECORDED behaviour, pinned as a LITERAL here rather than read from the service, so
+/// this assertion fails if the spelling regresses to the model enum's `Not_Applicable`
+/// (`smithy_query(query="shape", shape="DeliveryStatus")` spells its members `Success`,
+/// `Failure`, `Not_Applicable`; the service answers them upper-cased, as the sibling
+/// `config_deliver_config_snapshot` suite pins for `FAILURE`).
+const NOT_APPLICABLE: &str = "NOT_APPLICABLE";
 
 /// Wall-clock seconds since the epoch, the unit `awsJson1_1` puts a modelled
 /// timestamp on the wire in.
@@ -227,7 +231,7 @@ async fn reading_the_status_changes_nothing_a_later_caller_sees() {
 #[tokio::test]
 async fn the_stream_delivery_status_follows_whether_a_topic_is_configured() {
     // `ConfigStreamDeliveryInfo$lastStatus`: with SNS delivery turned off the last
-    // status is `Not_Applicable`; with a topic configured nothing has been streamed,
+    // status is not applicable; with a topic configured nothing has been streamed,
     // so the emulator reports no stream status at all.
     let cases: [(&str, Option<&str>); 2] = [
         ("no snsTopicARN", None),
