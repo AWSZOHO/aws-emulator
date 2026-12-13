@@ -12,6 +12,11 @@
 //! with the modelled `ValidationError` (HTTP 400); the modelled 424 `ModelError` answers only an
 //! invocation the model did not serve.
 //!
+//! That holds whatever the component's artifact carries: an artifact holding the model's own
+//! INFERENCE CODE is served by RUNNING it, so the answer is the bytes that code returned under the
+//! content type the CONTAINER set — the type the handler named, and otherwise the one the
+//! container's own HTTP layer gives a response it was handed none for.
+//!
 //! Only a cross-service suite can ask this: the flow spans the services `core/router/src/lib.rs`
 //! mounts on ONE engine — Amazon S3 for the deployed artifact, the SageMaker control plane to
 //! deploy the endpoint and the component, and the SageMaker runtime to invoke. The emulator, the
@@ -21,10 +26,13 @@
 //! The rows differ along what the rule generalises over: how the component deploys its model (by
 //! `ModelName`, or by its own `Container`'s `ArtifactUrl`), how many variants the endpoint lists
 //! and whether the component names the one it is placed on, the model's own width and
-//! parameters, how many records the payload carries, and the media type the answer is asked for.
+//! parameters, how many records the payload carries, the media type the answer is asked for, and
+//! what the artifact carries (the model's parameters, or its own inference code).
 
 use serde_json::{json, Value};
-use service_com_amazonaws_sagemaker_sagemaker::state::{CSV_ANSWER_CONTENT_TYPE, JSON_MEDIA_TYPE};
+use service_com_amazonaws_sagemaker_sagemaker::state::{
+    model_archive, CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE, CSV_ANSWER_CONTENT_TYPE, JSON_MEDIA_TYPE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The artifact's own form, the reading of what its parameters imply and the tolerance between the
@@ -34,6 +42,7 @@ use crate::sagemaker_endpoint_answer_declares_variant_and_content_type::{
     booster_document as artifact_document, linear_prediction as expected_prediction, payload,
     PREDICTION_TOLERANCE,
 };
+use crate::sagemaker_endpoint_serves_declared_model_data::given_bytes;
 use crate::sagemaker_endpoint_serves_a_trained_model::{
     control, control_ok, given_bucket, given_object, image, invoke, predictions, settled, BUCKET,
 };
@@ -533,6 +542,323 @@ async fn a_component_the_endpoint_does_not_host_is_refused() {
         (status, described.get("EndpointStatus").and_then(Value::as_str)),
         (200, Some("InService")),
         "case \"after the refusals\": the endpoint is untouched, got {described}"
+    );
+}
+
+/// One row of the table below: the component deploys an artifact carrying the model's OWN
+/// inference code, and what the invocation must be answered with.
+struct CodeRow {
+    case: &'static str,
+    /// The variant names the endpoint configuration lists, in that order, none of them carrying a
+    /// `ModelName`.
+    variants: Vec<&'static str>,
+    /// `CreateInferenceComponent$VariantName`, when the create names the variant it is placed on.
+    placed_on: Option<&'static str>,
+    deploys: Deploys,
+    /// Whether the artifact's handler NAMES the media type it rendered its answer in, which is the
+    /// pair form `output_fn`/`transform_fn` answers with.
+    names_media_type: bool,
+    /// The factor the artifact's own parameters carry, which its code scales the payload by.
+    factor: i64,
+    /// The values the payload carries.
+    values: Vec<i64>,
+    /// The variant the answer must name.
+    invoked: &'static str,
+    /// The content type the answer must be served under.
+    content_type: &'static str,
+}
+
+fn code_rows() -> Vec<CodeRow> {
+    vec![
+        CodeRow {
+            case: "the component names the model, whose code names no media type",
+            variants: vec!["AllTraffic"],
+            placed_on: None,
+            deploys: Deploys::NamedModel,
+            names_media_type: false,
+            factor: 3,
+            values: vec![2, 5, 11],
+            invoked: "AllTraffic",
+            // The handler returned bare text, so it named no type and the answer carries the one
+            // the container's own HTTP layer gives a response it was handed none for.
+            content_type: CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
+        },
+        CodeRow {
+            case: "the component carries its own container, whose code names application/json",
+            variants: vec!["blue", "green"],
+            placed_on: Some("green"),
+            deploys: Deploys::OwnContainer,
+            names_media_type: true,
+            factor: -2,
+            values: vec![7, 0, 1, 4, 9],
+            invoked: "green",
+            content_type: JSON_MEDIA_TYPE,
+        },
+        CodeRow {
+            case: "the component names no variant, so the endpoint's first one serves",
+            variants: vec!["first-shard-1", "second-shard-2"],
+            placed_on: None,
+            deploys: Deploys::NamedModel,
+            names_media_type: false,
+            factor: 1,
+            values: vec![42],
+            invoked: "first-shard-1",
+            content_type: CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
+        },
+    ]
+}
+
+/// The handler script a framework inference container runs out of the artifact's `code`
+/// directory: its `model_fn` loads the parameters the model directory holds and its `transform_fn`
+/// answers what the payload's own values and those parameters imply.
+///
+/// `names_media_type` renders the answer as the PAIR form a handler names its own media type with;
+/// the other form returns bare text, which names none.
+fn scale_script(names_media_type: bool) -> String {
+    let answered = if names_media_type {
+        "return json.dumps(answered), \"application/json\""
+    } else {
+        "return json.dumps(answered)"
+    };
+    format!(
+        r#"
+import json
+import os
+
+
+def model_fn(model_dir):
+    with open(os.path.join(model_dir, "parameters.json")) as held:
+        return json.load(held)
+
+
+def transform_fn(model, input_data, content_type, accept):
+    values = json.loads(input_data.decode("utf-8"))["values"]
+    factor = model["factor"]
+    answered = {{"count": len(values), "scaled": [value * factor for value in values]}}
+    {answered}
+"#
+    )
+}
+
+/// The artifact such a model is deployed from: ONE gzip-compressed tar archive holding the handler
+/// script in its `code` directory and the parameters that script loads beside it.
+fn script_archive(names_media_type: bool, factor: i64) -> Vec<u8> {
+    let entries = vec![
+        (
+            "code/inference.py".to_string(),
+            scale_script(names_media_type).into_bytes(),
+        ),
+        (
+            "parameters.json".to_string(),
+            json!({ "factor": factor }).to_string().into_bytes(),
+        ),
+    ];
+    model_archive(&entries).expect("the model archive is built")
+}
+
+/// What that code computes for `values` under `factor` — the answer the invocation must carry,
+/// computed here from the row rather than taken from any one run.
+fn scaled_answer(values: &[i64], factor: i64) -> Value {
+    json!({
+        "count": values.len(),
+        "scaled": values.iter().map(|value| value * factor).collect::<Vec<i64>>(),
+    })
+}
+
+/// The rule for a component whose artifact carries the model's OWN inference code: the invocation
+/// is answered HTTP 200 with what that code returned, under the content type the CONTAINER set,
+/// naming the production variant the component is hosted on. The modelled 424 `ModelError` is for
+/// an invocation the model did not serve, so none of these is answered with it.
+#[tokio::test]
+async fn a_component_whose_artifact_carries_inference_code_is_served_by_running_it() {
+    let router = emulator_with_bucket().await;
+
+    for (index, row) in code_rows().iter().enumerate() {
+        let case = row.case;
+        let endpoint = format!("code-endpoint-{index}");
+        let component = format!("code-component-{index}");
+        let key = format!("artifacts/code-{index}.tar.gz");
+        given_bytes(
+            &router,
+            case,
+            &key,
+            script_archive(row.names_media_type, row.factor),
+        )
+        .await;
+        let artifact = format!("s3://{BUCKET}/{key}");
+
+        component_endpoint(
+            &router,
+            case,
+            &format!("code-{index}"),
+            &endpoint,
+            &row.variants,
+        )
+        .await;
+        placed_component(
+            &router,
+            case,
+            &endpoint,
+            &component,
+            row.deploys,
+            &artifact,
+            row.placed_on,
+        )
+        .await;
+
+        let payload = json!({ "values": row.values }).to_string();
+        let answer = invoke(
+            &router,
+            &endpoint,
+            &[
+                ("content-type", JSON_MEDIA_TYPE),
+                (COMPONENT_HEADER, &component),
+            ],
+            payload.as_bytes(),
+        )
+        .await;
+
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case:?}: an invocation the component's own code serves must be answered 200, \
+             got {} with {}",
+            answer.status,
+            answer.text()
+        );
+        assert_eq!(
+            answer.json(),
+            scaled_answer(&row.values, row.factor),
+            "case {case:?}: the answer must be what the component's own code computed for the \
+             payload, got {}",
+            answer.text()
+        );
+        assert_eq!(
+            answer.header("content-type"),
+            row.content_type,
+            "case {case:?}: the answer must carry the content type the container set, got {}",
+            answer.header("content-type")
+        );
+        assert_eq!(
+            answer.header("x-amzn-invoked-production-variant"),
+            row.invoked,
+            "case {case:?}: the answer must name the variant the component is hosted on, got {}",
+            answer.header("x-amzn-invoked-production-variant")
+        );
+    }
+}
+
+/// A handler script that RAISES rather than answering, which is a failure of the model's own code.
+const RAISING_SCRIPT: &str = r#"
+def transform_fn(model, input_data, content_type, accept):
+    raise ValueError("this model serves no payload of that shape")
+"#;
+
+/// The other side of the rule: the modelled 424 `ModelError` is for an invocation THE MODEL did not
+/// serve, so it answers a component whose own code failed — carrying what that code reported — and
+/// a component of the same endpoint whose code answers is still served.
+#[tokio::test]
+async fn model_error_answers_a_component_whose_own_code_failed() {
+    let router = emulator_with_bucket().await;
+    let endpoint = "failing-code-endpoint";
+    component_endpoint(&router, "failing code", "failing", endpoint, &["AllTraffic"]).await;
+
+    let raising = model_archive(&[(
+        "code/inference.py".to_string(),
+        RAISING_SCRIPT.as_bytes().to_vec(),
+    )])
+    .expect("the model archive is built");
+    given_bytes(&router, "raising", "artifacts/raising.tar.gz", raising).await;
+    placed_component(
+        &router,
+        "raising",
+        endpoint,
+        "raising-component",
+        Deploys::OwnContainer,
+        &format!("s3://{BUCKET}/artifacts/raising.tar.gz"),
+        None,
+    )
+    .await;
+
+    given_bytes(
+        &router,
+        "answering",
+        "artifacts/answering.tar.gz",
+        script_archive(false, 4),
+    )
+    .await;
+    placed_component(
+        &router,
+        "answering",
+        endpoint,
+        "answering-component",
+        Deploys::NamedModel,
+        &format!("s3://{BUCKET}/artifacts/answering.tar.gz"),
+        None,
+    )
+    .await;
+
+    let payload = json!({ "values": [1, 6] }).to_string();
+    let refused = invoke(
+        &router,
+        endpoint,
+        &[
+            ("content-type", JSON_MEDIA_TYPE),
+            (COMPONENT_HEADER, "raising-component"),
+        ],
+        payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code().as_str()),
+        (424, "ModelError"),
+        "case \"the component's own code raised\": the invocation the model did not serve must \
+         answer the modelled ModelError, got {} with {}",
+        refused.status,
+        refused.text()
+    );
+    assert!(
+        refused.message().contains("ValueError")
+            && refused
+                .message()
+                .contains("this model serves no payload of that shape"),
+        "case \"the component's own code raised\": the failure must carry what that code reported, \
+         got {:?}",
+        refused.message()
+    );
+
+    // And the component beside it on the same endpoint still serves, so the refusal above is the
+    // CODE's failure rather than the hosting path's.
+    let served = invoke(
+        &router,
+        endpoint,
+        &[
+            ("content-type", JSON_MEDIA_TYPE),
+            (COMPONENT_HEADER, "answering-component"),
+        ],
+        payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        (served.status, served.json()),
+        (200, scaled_answer(&[1, 6], 4)),
+        "case \"the component beside it\": its own code must still serve, got {} with {}",
+        served.status,
+        served.text()
+    );
+    assert_eq!(
+        (
+            served.header("content-type"),
+            served.header("x-amzn-invoked-production-variant"),
+        ),
+        (
+            CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE.to_string(),
+            "AllTraffic".to_string(),
+        ),
+        "case \"the component beside it\": the answer must carry the container's content type and \
+         name the variant, got {} and {}",
+        served.header("content-type"),
+        served.header("x-amzn-invoked-production-variant")
     );
 }
 

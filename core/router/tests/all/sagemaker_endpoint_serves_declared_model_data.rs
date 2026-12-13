@@ -239,7 +239,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// `PUT /<bucket>/<key>` with raw bytes — `PutObject` for model data that is not text.
-async fn given_bytes(router: &MultiServiceRouter, case: &str, key: &str, body: Vec<u8>) {
+pub(crate) async fn given_bytes(router: &MultiServiceRouter, case: &str, key: &str, body: Vec<u8>) {
     let answer = send(
         router,
         "s3",
