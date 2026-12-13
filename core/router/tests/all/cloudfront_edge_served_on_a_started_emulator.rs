@@ -64,7 +64,8 @@ use crate::cloudfront_dialled_edge_scheme_publishes_its_series::{
 };
 use crate::cloudfront_edge_metrics_drive_the_alarm_chain::now_secs;
 use crate::cloudfront_oac_s3_origin_edge::{
-    is_published_edge_address, policy, API_VERSION, CLOUDFRONT_PRINCIPAL, REGION,
+    is_published_edge_address, policy, published_edge_authority, API_VERSION,
+    CLOUDFRONT_PRINCIPAL, REGION,
 };
 use crate::query_wire::element;
 
@@ -160,11 +161,19 @@ fn is_the_published_address(domain: &str) -> bool {
 /// The authority a viewer DIALS to reach the published `domain`, and the path it asks `key`
 /// for.
 ///
-/// The published value IS the address: a client handed it dials it as given, carrying only the
-/// object in the path — which is what a customer of this emulator does with the value its
-/// control plane answered.
+/// The published value IS the address a client handed it composes `<scheme>://<it>/<object>`
+/// from, so the two halves are read out of it: the authority it opens the connection to, and
+/// whatever the value carries beneath that authority
+/// ([`crate::cloudfront_oac_s3_origin_edge::published_edge_authority`]) — the endpoint this
+/// emulator is served at names the distribution beneath it, where one endpoint serves every
+/// resource of every service.
 fn viewer_authority(domain: &str) -> (String, String) {
-    (domain.to_string(), String::new())
+    let authority = published_edge_authority(domain);
+    let beneath = domain
+        .strip_prefix(authority)
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    (authority.to_string(), beneath.to_string())
 }
 
 /// One viewer request made by DIALLING the address the distribution published

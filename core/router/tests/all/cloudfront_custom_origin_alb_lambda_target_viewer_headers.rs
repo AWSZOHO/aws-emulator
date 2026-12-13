@@ -1065,15 +1065,16 @@ async fn the_edge_over_an_alb_custom_origin_forwards_viewer_headers_and_caches_i
     )
     .await;
 
-    // The locality rule, for every address this flow published: a client that read one dials it
-    // as given, so it is a host carrying the port its edge answers on and carries no URI path.
+    // The locality rule, for every address this flow published: a client that read one reaches
+    // this emulator at it, so it is the endpoint this emulator is served at with the
+    // distribution named beneath it.
     for (which, domain) in [
         ("the caching distribution", &caching),
         ("the uncached one", &uncached),
     ] {
         assert!(
             is_published_edge_address(domain),
-            "case {which:?}: expected an address this emulator answers on (host:port), got \
+            "case {which:?}: expected an address a client of this emulator can reach, got \
              {domain:?}"
         );
     }

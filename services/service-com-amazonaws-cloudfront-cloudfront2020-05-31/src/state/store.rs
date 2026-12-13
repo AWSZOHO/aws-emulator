@@ -1787,15 +1787,15 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         }
 
         let id = self.allocate_distribution_id();
-        // The domain name a VIEWER is handed: the authority of the listener this distribution's
-        // edge is served on ([`EdgeEndpoint`]) — a host carrying the port it answers on — so a
-        // client that composes `https://<DomainName>/<object>` from it, or points a DNS record
-        // at it, reaches this distribution. A distribution this emulator has no address to give
-        // — a multi-tenant one, which reports no domain of its own at all
-        // ([`StoredDistribution::reported_domain_name`]), and a create on an engine that vends
-        // no listeners — carries the name CloudFront's own zone would give it.
+        // The domain name a VIEWER is handed: the endpoint THIS EMULATOR IS REACHED AT with
+        // this distribution named beneath it ([`EdgeEndpoint::published_for`]), so a client
+        // that composes `https://<DomainName>/<object>` from it reaches this distribution's
+        // edge — the one address such a client can open a connection to. A distribution this
+        // emulator has no address to give — a multi-tenant one, which reports no domain of its
+        // own at all ([`StoredDistribution::reported_domain_name`]), and a create on an engine
+        // that vends no listeners — carries the name CloudFront's own zone would give it.
         let domain_name = match &edge_endpoint {
-            Some(endpoint) => endpoint.authority().to_string(),
+            Some(endpoint) => endpoint.published_for(&id),
             None => self.allocate_domain_name(),
         };
         let etag = self.next_etag();

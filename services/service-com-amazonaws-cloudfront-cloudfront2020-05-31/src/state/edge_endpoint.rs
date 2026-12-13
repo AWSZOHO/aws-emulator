@@ -10,17 +10,22 @@
 //! a distribution TENANT's own domain is pointed at. Each is the address a VIEWER is handed: a
 //! client takes it and fetches `https://<it>/<object>`.
 //!
-//! Each is an address a client DIALS, so each has to be an address this emulator ANSWERS on.
-//! A name in a zone this emulator does not serve resolves to nothing on the machine it runs on
-//! — the host AWS itself would answer for is reached nowhere near this process — and an
-//! emulator endpoint with the resource carried in a URI path beneath it is no domain name at
-//! all: every consumer of one takes it as a HOST (a Route 53 alias target, a `CNAME` value, a
-//! TLS server name, a `Host` header, the authority of a composed URL). So both members publish
-//! the same thing: the authority of the listener that resource's own traffic is served on — a
-//! loopback `host:port`, which is the one value a client on this machine dials AS GIVEN,
-//! without resolving a name ([`EdgeEndpoint`], and
-//! [`super::ComAmazonawsCloudfrontCloudfront20200531State::minted_routing_endpoint`] for a
-//! connection group).
+//! Each is an address a client DIALS, so each has to be an address this emulator ANSWERS on
+//! AND a client of this emulator can REACH. A name in a zone this emulator does not serve
+//! resolves to nothing on the machine it runs on — the host AWS itself would answer for is
+//! reached nowhere near this process — and a port of this emulator's OWN is a port no client of
+//! it connects to: a client reaches this emulator at the ONE endpoint it is served at, and
+//! nothing else. So a DISTRIBUTION publishes that endpoint with the distribution named beneath
+//! it in the reserved data-plane path this plane already serves on whatever host a request
+//! arrives at ([`EdgeEndpoint::published_for`], `<host:port>/_aws/cloudfront/{id}`): one
+//! endpoint serves every resource of every service, so WHICH distribution a viewer request is
+//! for travels in the path, and the published value stays the one value a client composes
+//! `https://<it>/<object>` from. An emulator served on no port at all has no such endpoint, and
+//! then the address of the listener opened for the resource is the only address there is to
+//! publish — the value a client inside this process dials as given, which is also what a
+//! connection group publishes for its routing endpoint
+//! ([`super::ComAmazonawsCloudfrontCloudfront20200531State::minted_routing_endpoint`]: its
+//! viewers are routed by the DOMAIN they addressed, and a path naming the group carries none).
 //!
 //! The listener is opened through the core (`engine.listeners().tcp_plaintext(..)`, which owns
 //! the socket and the bind interface); an engine that vends none leaves the create with no
@@ -64,9 +69,10 @@
 //! that one data plane, through the in-process transport this emulator reaches itself over,
 //! addressed as the RESERVED data-plane path of the distribution it resolved
 //! (`/_aws/cloudfront/{id}/{viewer-path}`): one serving path, reached from several
-//! addressings — that reserved path is how a request is CARRIED to the data plane and how a
-//! client already talking to this emulator's own endpoint may address the edge, never a value
-//! this service publishes as a name.
+//! addressings — the path a request is CARRIED to the data plane under, the path a client
+//! already talking to this emulator's own endpoint addresses the edge by, and the path a
+//! distribution PUBLISHES beneath that endpoint ([`EdgeEndpoint::published_for`]), which is
+//! the same addressing read on whatever host the request arrives at.
 //!
 //! WHICH distribution that is, is the only thing the two addresses differ in
 //! ([`EdgeTarget`]): a distribution's own address serves the one distribution it was opened
@@ -567,9 +573,12 @@ impl EdgeTarget for ServedConnectionGroup {
 /// Dropping it closes the port, so the record is held for exactly as long as the resource
 /// it belongs to.
 pub struct EdgeEndpoint {
-    /// The `host:port` a viewer dials, which is what the resource publishes — a
-    /// distribution's `DomainName`, a connection group's `RoutingEndpoint`.
+    /// The `host:port` of the listener itself, which an in-process client dials.
     authority: String,
+    /// The `host[:port]` THIS EMULATOR IS REACHED AT, which is what the resource PUBLISHES
+    /// ([`EdgeEndpoint::published_for`]) — `None` for an emulator served on no port at all,
+    /// where this process has no endpoint of its own to publish.
+    front_door: Option<String>,
     /// The resource this listener serves, published to the handler once the create that
     /// opened the listener has minted its id.
     resource: Arc<OnceLock<String>>,
@@ -602,8 +611,33 @@ impl std::fmt::Debug for EdgeEndpoint {
 }
 
 impl EdgeEndpoint {
-    /// The `host:port` a viewer reaches this resource at — a distribution's `DomainName`,
-    /// a connection group's `RoutingEndpoint`.
+    /// The address this resource PUBLISHES for a viewer — a distribution's `DomainName`, a
+    /// connection group's `RoutingEndpoint`.
+    ///
+    /// A client of this emulator reaches it at ONE address: the endpoint it is SERVED at. A
+    /// port of this emulator's own is a port no such client connects to, so an address
+    /// published on one is an address a viewer handed it cannot use — which is why the
+    /// published value is that endpoint, with `resource_id` named beneath it in the reserved
+    /// data-plane path this service serves on whatever host a request arrives at
+    /// ([`EDGE_PATH_PREFIX`]): one endpoint serves every resource of every service, so WHICH
+    /// resource a viewer request is for travels in the path. The published value is what a
+    /// client appends the object path to, and what it appends it to resolves to this resource
+    /// and no other.
+    ///
+    /// An emulator served on NO port at all — an in-process call with no socket behind it — has
+    /// no such endpoint, and then the address of the listener opened for this resource is the
+    /// only address there is to publish: a client inside this process dials it as given.
+    #[must_use]
+    pub fn published_for(&self, resource_id: &str) -> String {
+        match &self.front_door {
+            Some(front_door) => format!("{front_door}{EDGE_PATH_PREFIX}/{resource_id}"),
+            None => self.authority.clone(),
+        }
+    }
+
+    /// The `host:port` the LISTENER this address opened answers on — the address an
+    /// in-process client dials, as opposed to the one a viewer is handed
+    /// ([`EdgeEndpoint::published_for`]).
     pub fn authority(&self) -> &str {
         &self.authority
     }
@@ -623,11 +657,14 @@ impl EdgeEndpoint {
 /// d111111abcdef8.cloudfront.net" — the value a client DIALS: it composes
 /// `https://<DomainName>/<object>` from it, points a DNS record at it, hands it to a TLS client
 /// as the name to present. A name in CloudFront's own zone resolves to nothing on the machine
-/// this emulator runs on, and the emulator's own endpoint with the distribution carried in a
-/// path beneath it is no domain name at all, so what is published is the authority of the
-/// listener this distribution's edge is served on: a host carrying the port it answers on, which
-/// is an address a client dials AS GIVEN, without resolving a name. The edge then serves that
-/// name wherever a request states it as well ([`EdgeTarget::routes_host`]).
+/// this emulator runs on, and a port of this emulator's own is a port no client of it connects
+/// to — a client of this emulator reaches it at the ONE endpoint it is served at — so what is
+/// published is that endpoint with this distribution named beneath it in the reserved
+/// data-plane path ([`EdgeEndpoint::published_for`]), which is the address such a client
+/// appends the object path to. The listener below is the same plane's second address, which a
+/// client INSIDE this process dials, and the only address there is to publish on an emulator
+/// served on no port at all; the edge serves the published value wherever a request states it
+/// as well ([`EdgeTarget::routes_host`]).
 ///
 /// The ONE reading every create of a distribution follows, so `CreateDistribution`,
 /// `CreateDistributionWithTags` and `CopyDistribution` open one address apiece under one
@@ -636,7 +673,29 @@ pub async fn opened_edge_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Option<EdgeEndpoint> {
-    open_edge_endpoint(engine, ctx.callback().clone()).await
+    open_edge_endpoint(engine, ctx.callback().clone(), front_door(ctx)).await
+}
+
+/// The `host[:port]` a VIEWER reaches this emulator at, which is what a resource of this
+/// service publishes an address under ([`EdgeEndpoint::published_for`]) — or `None` for an
+/// emulator served on no port at all, which has no endpoint of its own to publish.
+///
+/// Both halves are the tree's own readings, so this service writes no second rule for which
+/// address is this emulator's: WHETHER this process is served at a port
+/// ([`::service_common::data_plane_addressing::served_endpoint_authority`], which answers `None`
+/// for the base an unserved emulator reports), and WHICH address a value that is STORED and
+/// handed to later callers announces — the endpoint the create itself reached, where its host is
+/// one this process answers on, else the address this process is served at
+/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]).
+fn front_door(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Option<String> {
+    let served_base = ctx.endpoint();
+    ::service_common::data_plane_addressing::served_endpoint_authority(served_base.as_str())?;
+    Some(
+        ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+            ctx.parts(),
+            served_base.as_str(),
+        ),
+    )
 }
 
 /// Open the listener one distribution's edge is served on, and report the address it
@@ -649,6 +708,7 @@ pub async fn opened_edge_endpoint<Eng: Send + Sync + 'static>(
 async fn open_edge_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: EmbeddedEmulator,
+    front_door: Option<String>,
 ) -> Option<EdgeEndpoint> {
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let resource: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
@@ -660,7 +720,7 @@ async fn open_edge_endpoint<Eng: Send + Sync + 'static>(
         key_material: shared.state(),
         announced: Mutex::new(BTreeSet::new()),
     };
-    open(shared, callback, resource, address, Arc::new(target)).await
+    open(shared, callback, front_door, resource, address, Arc::new(target)).await
 }
 
 /// Open the listener one CONNECTION GROUP's routing endpoint is served on, and report the
@@ -670,6 +730,10 @@ async fn open_edge_endpoint<Eng: Send + Sync + 'static>(
 /// The address serves the tenants this group routes: a viewer dials it with the TENANT's
 /// own domain as the host it addressed, and the request is served from the distribution
 /// that tenant belongs to ([`ServedConnectionGroup`]).
+///
+/// A group publishes the LISTENER's own authority ([`EdgeEndpoint::authority`], which is what
+/// `minted_routing_endpoint` reports): its viewers are routed by the DOMAIN they addressed, and
+/// a path naming the group carries no domain, so this address has no front-door form.
 pub async fn open_connection_group_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: EmbeddedEmulator,
@@ -684,7 +748,7 @@ pub async fn open_connection_group_endpoint<Eng: Send + Sync + 'static>(
         key_material: shared.state(),
         announced: Mutex::new(BTreeSet::new()),
     };
-    open(shared, callback, resource, address, Arc::new(target)).await
+    open(shared, callback, None, resource, address, Arc::new(target)).await
 }
 
 /// Open one address of this service, serving `target`: the ONE place a listener of this
@@ -693,6 +757,7 @@ pub async fn open_connection_group_endpoint<Eng: Send + Sync + 'static>(
 async fn open(
     shared: &::engine::InMemoryEngine,
     callback: EmbeddedEmulator,
+    front_door: Option<String>,
     resource: Arc<OnceLock<String>>,
     address: Arc<OnceLock<String>>,
     target: Arc<dyn EdgeTarget>,
@@ -727,6 +792,7 @@ async fn open(
     let _ = address.set(authority.clone());
     Some(EdgeEndpoint {
         authority,
+        front_door,
         resource,
         published,
         _listener: listener,

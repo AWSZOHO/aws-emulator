@@ -239,8 +239,8 @@ async fn minted_distribution(
         "case {case:?}: the created distribution reports no Id: {created}"
     );
     assert!(
-        !domain.contains('/') && domain.parse::<::std::net::SocketAddr>().is_ok(),
-        "case {case:?}: expected an address this emulator answers on (host:port) as the \
+        crate::cloudfront_oac_s3_origin_edge::is_published_edge_address(&domain),
+        "case {case:?}: expected an address a client of this emulator can reach as the \
          published DomainName, got {domain:?}"
     );
     (id, domain)

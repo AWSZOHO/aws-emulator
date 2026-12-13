@@ -52,7 +52,7 @@ use crate::distribution_lifecycle::{
 
 /// The Region every call below is signed for. CloudFront's vended-log control plane is reached
 /// through the partition's one global endpoint, which is this Region's.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// CloudWatch Logs' own endpoint, and the `X-Amz-Target` prefix its `awsJson1_1` operations are
 /// named under (that model's `targetPrefix`).
@@ -61,7 +61,7 @@ const LOGS_TARGET: &str = "Logs_20140328";
 
 /// The one `logType` a CloudFront delivery source sends ("For CloudFront, the valid value is
 /// ACCESS_LOGS").
-const ACCESS_LOGS: &str = "ACCESS_LOGS";
+pub(crate) const ACCESS_LOGS: &str = "ACCESS_LOGS";
 
 /// The `DeliveryDestinationType` of a log-group destination, which a create reports.
 const CWL: &str = "CWL";
@@ -90,7 +90,10 @@ fn authorization(signing_name: &str) -> String {
 }
 
 /// Call one CloudWatch Logs operation and answer its JSON body.
-async fn logs(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
+///
+/// `pub(crate)` so a sibling suite over the same delivery pipeline wires it through this one
+/// call rather than a copy of it.
+pub(crate) async fn logs(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
     let request = ::http::Request::builder()
         .method("POST")
         .uri("/")
@@ -880,13 +883,13 @@ async fn a_log_group_delivery_reports_the_log_group_destination_type() {
 
 /// The `DeliveryDestinationType` of a destination that is an Amazon S3 bucket, and of one that
 /// is a Firehose delivery stream (`smithy_query(query="shape",shape="DeliveryDestinationType")`).
-const S3: &str = "S3";
-const FH: &str = "FH";
+pub(crate) const S3: &str = "S3";
+pub(crate) const FH: &str = "FH";
 
 /// Amazon S3's and Firehose's own endpoints of this Region, and the `X-Amz-Target` prefix
 /// Firehose's `awsJson1_1` operations are named under (that model's `targetPrefix`). IAM is a
 /// partition-global endpoint, so its host carries no Region.
-const S3_HOST: &str = "s3.us-east-1.amazonaws.com";
+pub(crate) const S3_HOST: &str = "s3.us-east-1.amazonaws.com";
 const FIREHOSE_HOST: &str = "firehose.us-east-1.amazonaws.com";
 const FIREHOSE_TARGET: &str = "Firehose_20150804";
 const IAM_HOST: &str = "iam.amazonaws.com";
@@ -913,13 +916,13 @@ const STREAM_ACTIVE: &str = "ACTIVE";
 
 /// The trust policy the delivery role carries: Firehose makes the delivery under it, so that
 /// service principal may assume it.
-const FIREHOSE_TRUST_POLICY: &str = concat!(
+pub(crate) const FIREHOSE_TRUST_POLICY: &str = concat!(
     r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"#,
     r#""firehose.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#
 );
 
 /// The role's permissions: the object write the stream's delivery makes.
-const FIREHOSE_ROLE_POLICY: &str = concat!(
+pub(crate) const FIREHOSE_ROLE_POLICY: &str = concat!(
     r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","#,
     r#""Action":["s3:PutObject"],"Resource":"*"}]}"#
 );
@@ -929,30 +932,42 @@ const FIREHOSE_ROLE_POLICY: &str = concat!(
 /// and the destinations a delivery can name are resources of the other three — so all five have
 /// to be mounted together for a record to have anywhere to land.
 fn emulator_with_delivery_destinations() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    emulator_with_delivery_destinations_on(&Arc::new(engine::InMemoryEngine::new()))
+}
+
+/// [`emulator_with_delivery_destinations`] over an engine the caller HOLDS — for a suite that
+/// also reads the store on it, such as the address this emulator opened for a distribution.
+///
+/// `pub(crate)` so a sibling suite over the same pipeline mounts the same five services rather
+/// than carrying its own copy of this list.
+pub(crate) fn emulator_with_delivery_destinations_on(
+    engine: &Arc<engine::InMemoryEngine>,
+) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(EmulatedService::new(Arc::clone(engine)));
     router.register_service(
         service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
-            &engine,
+            engine,
         )),
     );
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-        Arc::clone(&engine),
+        Arc::clone(engine),
     ));
     router.register_service(
-        service_com_amazonaws_firehose_firehose_20150804::EmulatedService::new(Arc::clone(&engine)),
+        service_com_amazonaws_firehose_firehose_20150804::EmulatedService::new(Arc::clone(engine)),
     );
     router.register_service(
-        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            engine,
+        )),
     );
     router
 }
 
 /// One request to the service `signing_name` serves, addressed to `host`; answers its status
 /// and its body bytes.
-async fn send(
+pub(crate) async fn send(
     router: &MultiServiceRouter,
     signing_name: &str,
     host: &str,
@@ -978,7 +993,7 @@ async fn send(
 }
 
 /// `s3:CreateBucket` for a bucket of this Region, which a destination then names.
-async fn created_bucket(router: &MultiServiceRouter, bucket: &str) {
+pub(crate) async fn created_bucket(router: &MultiServiceRouter, bucket: &str) {
     let (status, body) = send(router, "s3", S3_HOST, "PUT", &format!("/{bucket}"), &[], Vec::new())
         .await;
     assert_eq!(
@@ -1038,7 +1053,11 @@ async fn object_bytes(router: &MultiServiceRouter, bucket: &str, key: &str) -> V
 }
 
 /// One `awsQuery` IAM action that must succeed.
-async fn iam_action(router: &MultiServiceRouter, action: &str, parameters: &[(&str, &str)]) {
+pub(crate) async fn iam_action(
+    router: &MultiServiceRouter,
+    action: &str,
+    parameters: &[(&str, &str)],
+) {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (name, value) in parameters {
         body.push('&');
@@ -1068,7 +1087,11 @@ async fn iam_action(router: &MultiServiceRouter, action: &str, parameters: &[(&s
 }
 
 /// One Firehose operation, answering its JSON body.
-async fn firehose_call(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
+pub(crate) async fn firehose_call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> Value {
     let (status, answered) = send(
         router,
         "firehose",
@@ -1098,7 +1121,7 @@ async fn firehose_call(router: &MultiServiceRouter, operation: &str, body: Value
 /// that status from the moment it was created — or a generous deadline passes.
 ///
 /// The CONDITION is what is waited for, never a span of the host's clock.
-async fn awaited_delivery_stream(router: &MultiServiceRouter, name: &str) {
+pub(crate) async fn awaited_delivery_stream(router: &MultiServiceRouter, name: &str) {
     let deadline = Instant::now() + READY_DEADLINE;
     loop {
         let described = firehose_call(
@@ -1179,7 +1202,7 @@ async fn delivered_records(router: &MultiServiceRouter, bucket: &str, prefix: &s
 /// already served owe it — or a generous deadline passes, which fails the case.
 ///
 /// The CONDITION is what is waited for, never a span of the host's clock.
-async fn awaited_records(
+pub(crate) async fn awaited_records(
     router: &MultiServiceRouter,
     case: &str,
     bucket: &str,
@@ -1201,7 +1224,7 @@ async fn awaited_records(
 }
 
 /// The record of `request_id` among `records`, which is the one record naming that request.
-fn record_of<'r>(case: &str, records: &'r [Value], request_id: &str) -> &'r Value {
+pub(crate) fn record_of<'r>(case: &str, records: &'r [Value], request_id: &str) -> &'r Value {
     let matched: Vec<&Value> = records
         .iter()
         .filter(|record| record["x-edge-request-id"].as_str() == Some(request_id))
@@ -1216,7 +1239,7 @@ fn record_of<'r>(case: &str, records: &'r [Value], request_id: &str) -> &'r Valu
 }
 
 /// Every field of `record`, in the order the record carries them.
-fn fields_of(case: &str, record: &Value) -> Vec<String> {
+pub(crate) fn fields_of(case: &str, record: &Value) -> Vec<String> {
     record
         .as_object()
         .unwrap_or_else(|| panic!("case {case}: the record is no JSON object: {record}"))

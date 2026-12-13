@@ -5,15 +5,16 @@
 //! the internal Application Load Balancer behind its VPC origin.
 //!
 //! RULE: **an address this service publishes for a client to DIAL — `Distribution$DomainName`,
-//! "the domain name that CloudFront assigns when you create a distribution" — is the authority
-//! of the socket this emulator serves that distribution's edge on: a host carrying the port it
-//! answers on, with no scheme and no URI path in it, so a client can both write it in a `Host`
-//! header and dial it as given; it names ONE distribution, so the value every reader of that
-//! distribution reports is the same one and two distributions never share it; and a viewer that
-//! composes `https://<DomainName>/<object>` from it is answered by the edge of THAT
-//! distribution, which fetches the object from the origin its own configuration names.** A name
-//! in a zone AWS publishes its own endpoints in resolves nowhere near this process, so no reader
-//! publishes one.
+//! "the domain name that CloudFront assigns when you create a distribution" — is an address a
+//! client of this emulator can REACH: the endpoint this emulator is served at, with the
+//! distribution named beneath it in the reserved data-plane path, because one endpoint serves
+//! every resource of every service and a port of this emulator's own is a port no client of it
+//! connects to; it names ONE distribution, so the value every reader of that distribution
+//! reports is the same one and two distributions never share it; and a viewer that composes
+//! `https://<DomainName>/<object>` from it is answered by the edge of THAT distribution, which
+//! fetches the object from the origin its own configuration names.** A name in a zone AWS
+//! publishes its own endpoints in resolves nowhere near this process, so no reader publishes
+//! one.
 //!
 //! Why this suite lives here: the hop crosses three services on one engine — EC2 holds the
 //! network the load balancer is placed in, Elastic Load Balancing opens the address the VPC
@@ -651,20 +652,23 @@ async fn every_reader_of_a_vpc_origin_distribution_publishes_the_one_dialable_ed
 
     for (row, id, domain) in &created {
         let case = row.case;
-        // The published value is an address this emulator ANSWERS on — a host carrying the port
-        // its own socket answers on, and never a value with a URI path or a scheme inside it —
-        // and it is the very socket this emulator opened for THIS distribution.
+        // The published value is an address a client of this emulator can REACH, and it names
+        // THIS distribution: the endpoint this emulator is served at carries the distribution
+        // beneath it in the reserved data-plane path, so one published value resolves to one
+        // distribution and no other.
         assert!(
             is_published_edge_address(domain),
-            "case {case:?}: expected an address this emulator answers on (host:port), got \
+            "case {case:?}: expected an address a client of this emulator can reach, got \
              {domain:?}"
         );
-        assert_eq!(
-            edge_listener_authority(&engine, id).as_deref(),
-            Some(domain.as_str()),
-            "case {case:?}: expected the published address to be the socket opened for {id}, got \
-             {:?} against the published {domain:?}",
-            edge_listener_authority(&engine, id)
+        assert!(
+            domain.ends_with(&format!("/_aws/cloudfront/{id}")),
+            "case {case:?}: expected the published address to name the distribution {id} \
+             beneath the endpoint this emulator is served at, got {domain:?}"
+        );
+        assert!(
+            edge_listener_authority(&engine, id).is_some(),
+            "case {case:?}: expected this emulator to have opened an address for {id}, got none"
         );
         // One address names ONE distribution: the other distribution of this table publishes an
         // address of its own.

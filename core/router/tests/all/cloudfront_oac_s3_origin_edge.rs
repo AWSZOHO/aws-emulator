@@ -62,22 +62,49 @@ const CACHING_DISABLED: &str = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
 /// The service principal an origin access control makes CloudFront's origin request as.
 pub(crate) const CLOUDFRONT_PRINCIPAL: &str = "cloudfront.amazonaws.com";
 
-/// Whether `domain` is the address a distribution publishes as its `DomainName`: an address
-/// this emulator ANSWERS on — a host carrying the port it answers on and nothing else, the
-/// authority of the listener that distribution's edge is served on.
+/// Whether `domain` is the address a distribution publishes as its `DomainName`: an address a
+/// client of this emulator can REACH.
 ///
 /// `Distribution$DomainName` is "the distribution's CloudFront domain name. For example:
 /// `d111111abcdef8.cloudfront.net`" — the value a client DIALS: it composes
-/// `https://<DomainName>/<object>` from it, points a DNS record at it, hands it to a TLS client
-/// as the name to present. So the value is a HOST, optionally carrying a port, and never one
-/// with a URI path inside it; and a name in a zone this emulator does not serve resolves to
-/// nothing on the machine it runs on, so what is published is the one address a client here can
-/// dial as given, without resolving a name. `SocketAddr` is exactly that set of values (an IPv6
-/// literal included, which carries brackets).
+/// `https://<DomainName>/<object>` from it. A name in a zone this emulator does not serve
+/// resolves to nothing on the machine it runs on, so what is published is one of the two
+/// addresses such a client has:
+///
+/// * the endpoint this emulator is SERVED at, with the distribution named beneath it in the
+///   reserved data-plane path (`<host:port>/_aws/cloudfront/<id>`) — one endpoint serves every
+///   resource of every service, so WHICH distribution a viewer request is for travels in the
+///   path beneath it;
+/// * on an emulator served on no port at all — an in-process router with no socket behind it —
+///   the authority of the listener that distribution's edge is served on, which a client inside
+///   this process dials as given. `SocketAddr` is exactly that set of values (an IPv6 literal
+///   included, which carries brackets).
 ///
 /// `pub(crate)` so every suite that reads a published domain name holds it to the one rule.
 pub(crate) fn is_published_edge_address(domain: &str) -> bool {
-    !domain.contains('/') && domain.parse::<::std::net::SocketAddr>().is_ok()
+    let (authority, beneath) = match domain.split_once('/') {
+        Some((authority, path)) => (authority, Some(path)),
+        None => (domain, None),
+    };
+    if authority.parse::<::std::net::SocketAddr>().is_err() {
+        return false;
+    }
+    match beneath {
+        None => true,
+        Some(path) => path
+            .strip_prefix("_aws/cloudfront/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/')),
+    }
+}
+
+/// The AUTHORITY a client dials to reach a published edge address — the published value itself
+/// where that value is an authority, and the authority ahead of the reserved data-plane path
+/// where it names the endpoint this emulator is served at.
+///
+/// `pub(crate)` so every suite that opens a connection to a published address takes the address
+/// out of it the one way.
+pub(crate) fn published_edge_authority(domain: &str) -> &str {
+    domain.split('/').next().unwrap_or(domain)
 }
 
 /// The `host:port` of the listener the distribution `id`'s edge is served on, as the store the

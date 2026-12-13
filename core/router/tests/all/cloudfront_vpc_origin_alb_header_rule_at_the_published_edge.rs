@@ -490,9 +490,10 @@ async fn deployed_distribution(
 /// The request a VIEWER handed the published `domain` sends: the host it states and the path it
 /// asks for.
 ///
-/// A domain name states no port, so the port the viewer dials is the one its client reaches this
-/// emulator on — this suite's requests are dispatched in process, so the host is the published
-/// name itself and the path is the object the viewer asked for.
+/// A client composes `<scheme>://<DomainName>/<object>` from the published value, so the host it
+/// states is that value's own authority and the path is whatever the value carries beneath it
+/// followed by the object — this suite's requests are dispatched in process, where the
+/// absolute-form target carries both.
 fn viewer_request(domain: &str, object: &str) -> (String, String) {
     (domain.to_string(), object.to_string())
 }
@@ -554,12 +555,12 @@ async fn the_published_edge_reaches_a_vpc_origin_whose_rule_requires_the_origin_
     let vpc_origin = deployed_vpc_origin(&router, &load_balancer_arn).await;
     let domain = deployed_distribution(&router, &published, &vpc_origin).await;
 
-    // The published value is an address this emulator answers on — a host carrying the port
-    // its edge answers on, whatever address the create was reached at — and a viewer composes
-    // its URL from it.
+    // The published value is an address a client of this emulator can reach — the endpoint this
+    // emulator is served at, with the distribution named beneath it, whatever address the create
+    // was reached at — and a viewer composes its URL from it.
     assert!(
         is_published_edge_address(&domain),
-        "expected an address this emulator answers on (host:port), got {domain:?}"
+        "expected an address a client of this emulator can reach, got {domain:?}"
     );
 
     for row in ROWS {
