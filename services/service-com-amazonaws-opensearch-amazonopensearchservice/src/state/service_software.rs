@@ -408,10 +408,14 @@ impl ServiceSoftware {
             self.rollback_until = None;
         } else {
             // The update that just landed is the one a rollback would undo, for as
-            // long as its window stays open.
+            // long as its window stays open. The instant that window closes is computed
+            // with checked arithmetic, like every other instant this record derives: a
+            // schedule a caller asked for can sit arbitrarily far ahead, and an instant
+            // the clock cannot represent leaves the window closed rather than making a
+            // later read of the record fail.
             self.available_version = None;
             self.rollback_to = Some(came_off);
-            self.rollback_until = Some(deployment.completes_at + ROLLBACK_WINDOW);
+            self.rollback_until = deployment.completes_at.checked_add(ROLLBACK_WINDOW);
         }
     }
 
@@ -499,7 +503,8 @@ impl ServiceSoftware {
         self.rollback_until = None;
         self.deployment = Some(SoftwareDeployment {
             target_version: target.clone(),
-            completes_at: now + DOMAIN_WORK,
+            // Derived with checked arithmetic, for the reason [`Self::settle`] states.
+            completes_at: now.checked_add(DOMAIN_WORK).unwrap_or(now),
             rollback: true,
         });
         Some(RollbackServiceSoftwareOptions {
@@ -662,6 +667,17 @@ pub(super) const UPGRADE_CHECK_STEPS: [&str; 1] = [UPGRADE_STEP_PRE_UPGRADE_CHEC
 /// `UpgradeStatus`'s `IN_PROGRESS`: the run, or the step, is still being performed.
 pub const UPGRADE_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
 
+/// What `UpgradeHistory$UpgradeName` calls an upgrade ELIGIBILITY CHECK: the service names
+/// such a run after the pre-upgrade check it performs ([`UPGRADE_STEP_PRE_UPGRADE_CHECK`])
+/// rather than after the upgrade it does not, so the name a client matches tells a check
+/// apart from a real upgrade (recorded behaviour; the model declares no form for the
+/// member).
+pub const UPGRADE_CHECK_NAMED: &str = "Pre-Upgrade Check";
+
+/// What `UpgradeHistory$UpgradeName` calls a run that performs the upgrade itself; see
+/// [`UPGRADE_CHECK_NAMED`].
+pub const UPGRADE_NAMED: &str = "Upgrade";
+
 /// `UpgradeStatus`'s `SUCCEEDED`: the run, or the step, finished.
 ///
 /// The other two values the model admits — `SUCCEEDED_WITH_ISSUES` and `FAILED` —
@@ -671,6 +687,15 @@ pub const UPGRADE_STATUS_SUCCEEDED: &str = "SUCCEEDED";
 
 /// The progress a finished step reports, and the most any step reports.
 pub(super) const STEP_PROGRESS_COMPLETE: u32 = 100;
+
+/// The progress a step of a run that performs NO upgrade reports.
+///
+/// `UpgradeStepItem$ProgressPercent` is "the floating point value representing the
+/// progress percentage of a particular step" of the UPGRADE the run performs, so a run
+/// that performs none — an eligibility check, which "does not actually perform the
+/// upgrade" — has carried none of it out, whatever its steps have got through
+/// (recorded behaviour).
+pub(super) const STEP_PROGRESS_NONE: u32 = 0;
 
 /// One upgrade, or one upgrade eligibility check, performed on a domain — as this
 /// emulator persists it.
@@ -758,18 +783,33 @@ impl UpgradeRun {
     /// in flight sees the steps advance one after another. A step the run has not
     /// reached is not reported at all: `UpgradeHistory$StepsList` is "a list of each
     /// step performed as part of a specific upgrade or upgrade eligibility check".
+    ///
+    /// The PROGRESS is the share of the upgrade the step has carried out, so a run that
+    /// performs no upgrade reports none of it ([`STEP_PROGRESS_NONE`]) however far through
+    /// its steps it is.
     pub(super) fn step_progress(&self, now: SystemTime) -> Vec<(usize, &'static str, u32)> {
         let steps = self.steps();
         let elapsed = self.elapsed(now);
         let span = self.span();
         let count = u128::try_from(steps.len()).unwrap_or(1).max(1);
+        let performed = |progress: u32| {
+            if self.perform_check_only {
+                STEP_PROGRESS_NONE
+            } else {
+                progress
+            }
+        };
         (0..steps.len())
             .filter_map(|index| {
                 let position = u128::try_from(index).unwrap_or(0);
                 let starts_at = span * position / count;
                 let ends_at = span * (position + 1) / count;
                 if elapsed >= ends_at {
-                    return Some((index, UPGRADE_STATUS_SUCCEEDED, STEP_PROGRESS_COMPLETE));
+                    return Some((
+                        index,
+                        UPGRADE_STATUS_SUCCEEDED,
+                        performed(STEP_PROGRESS_COMPLETE),
+                    ));
                 }
                 if elapsed < starts_at {
                     // A step this run has not started performing yet.
@@ -780,7 +820,7 @@ impl UpgradeRun {
                 Some((
                     index,
                     UPGRADE_STATUS_IN_PROGRESS,
-                    u32::try_from(through).unwrap_or(STEP_PROGRESS_COMPLETE),
+                    performed(u32::try_from(through).unwrap_or(STEP_PROGRESS_COMPLETE)),
                 ))
             })
             .collect()
@@ -803,13 +843,14 @@ impl UpgradeRun {
     /// `UpgradeHistory$UpgradeName`: "a string that describes the upgrade".
     ///
     /// The model declares no form for it, so it is derived from the record rather
-    /// than stored: which engine versions the run went between, and whether it
-    /// performed the upgrade or only checked that it could.
+    /// than stored: WHAT the run is — an upgrade, or the pre-upgrade check an
+    /// eligibility check performs ([`UPGRADE_CHECK_NAMED`]) — and which engine versions
+    /// it went between.
     pub fn upgrade_name(&self) -> String {
         let what = if self.perform_check_only {
-            "Upgrade eligibility check"
+            UPGRADE_CHECK_NAMED
         } else {
-            "Upgrade"
+            UPGRADE_NAMED
         };
         format!(
             "{what} from {} to {}",
@@ -832,13 +873,116 @@ impl UpgradeRun {
                         upgrade_step: steps.get(index).map(|step| (*step).to_string()),
                         upgrade_step_status: Some(status.to_string()),
                         // "A list of strings containing detailed information about the
-                        // errors encountered in a particular step": no step of a run
-                        // this emulator performs encounters one.
-                        issues: Some(Vec::new()),
+                        // errors encountered in a particular step": the list is carried
+                        // only where there is something in it, so a step that encountered
+                        // nothing carries NO list rather than an empty one — the
+                        // difference between "no issues" and "not reported" for a client
+                        // that tests presence. No step of a run this emulator performs
+                        // encounters an error, so none of them carries one.
+                        issues: None,
                         progress_percent: Some(f64::from(progress)),
                     })
                     .collect(),
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record with one release available to move onto — what a domain holds once the
+    /// service publishes a build newer than the one it runs.
+    fn with_an_update_available() -> ServiceSoftware {
+        let mut software = ServiceSoftware::initial("OpenSearch_2.11");
+        software.available_version = Some("OpenSearch_2_19_R20260127".to_string());
+        software
+    }
+
+    /// The furthest instant past `from` this clock can represent, settled by halving the
+    /// span: a schedule is a value the request names, so one can sit at the very edge of
+    /// the clock, where no later instant can be derived from it at all.
+    fn furthest(from: SystemTime) -> SystemTime {
+        let mut representable = Duration::ZERO;
+        let mut past_the_edge = Duration::from_secs(u64::MAX);
+        // Sixty-four halvings settle the boundary of a span counted in 64 bits.
+        for _ in 0..64 {
+            let midpoint = representable + (past_the_edge - representable) / 2;
+            if from.checked_add(midpoint).is_some() {
+                representable = midpoint;
+            } else {
+                past_the_edge = midpoint;
+            }
+        }
+        let at = from
+            .checked_add(representable)
+            .expect("the furthest representable instant");
+        assert!(
+            at.checked_add(ROLLBACK_WINDOW).is_none(),
+            "expected no instant a rollback window past {at:?}"
+        );
+        at
+    }
+
+    /// RULE: every instant this record derives is computed with checked arithmetic, so a
+    /// schedule a caller may name arbitrarily far ahead leaves the record READABLE — the
+    /// deployment lands and the rollback window is offered only where the clock can say
+    /// when it closes — rather than making every later read of the domain fail.
+    #[test]
+    fn a_deployment_scheduled_at_an_extreme_instant_lands_and_stays_readable() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        // (case, the schedule the request named, whether the clock can say when the
+        // rollback window of the landed deployment closes)
+        let rows = [
+            ("a schedule an hour ahead", now + Duration::from_secs(3_600), true),
+            (
+                "a schedule a thousand years ahead",
+                now + Duration::from_secs(31_557_600_000),
+                true,
+            ),
+            (
+                "the furthest schedule the clock can represent",
+                furthest(now),
+                false,
+            ),
+        ];
+
+        for (case, starts_at, window_representable) in rows {
+            let mut software = with_an_update_available();
+            assert!(
+                software.begin_update(now, starts_at).is_some(),
+                "case {case}: expected the available update to be started"
+            );
+            // The clock reaches the scheduled instant, and then the instant the
+            // deployment it began is owed.
+            software.settle(starts_at);
+            let landed_at = starts_at.checked_add(DOMAIN_WORK).unwrap_or(starts_at);
+            software.settle(landed_at);
+
+            assert_eq!(
+                software.current_version, "OpenSearch_2_19_R20260127",
+                "case {case}: expected the domain on the release the deployment carried, \
+                 got {:?}",
+                software.current_version
+            );
+            assert!(
+                !software.deploying(),
+                "case {case}: expected nothing left in flight, got {software:?}"
+            );
+            assert_eq!(
+                software.rollback_until.is_some(),
+                window_representable,
+                "case {case}: expected a rollback window reported only where the clock can \
+                 say when it closes, got {:?}",
+                software.rollback_until
+            );
+            assert_eq!(
+                software.rollback_available(landed_at),
+                window_representable,
+                "case {case}: expected the rollback offered only within a window the clock \
+                 can state, got {software:?}"
+            );
         }
     }
 }

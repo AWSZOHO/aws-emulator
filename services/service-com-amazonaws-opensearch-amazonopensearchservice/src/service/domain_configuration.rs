@@ -672,7 +672,13 @@ pub fn reported_change_progress(
 
 /// The `ChangeProgressDetails` every full descriptor of `domain` carries: the most
 /// recent configuration change, in the status that change is really in.
-fn reported_change_progress_details(domain: &Domain) -> Option<ChangeProgressDetails> {
+///
+/// Reached by `UpgradeDomain` too, whose answer carries the same member: what the member
+/// reports is the configuration change happening on the DOMAIN, so the call that started a
+/// change reports that change and a call that started none — an upgrade eligibility check,
+/// which performs no upgrade — reports the change the domain already holds, exactly as
+/// every other reader of it does.
+pub(crate) fn reported_change_progress_details(domain: &Domain) -> Option<ChangeProgressDetails> {
     let change = domain.latest_change()?;
     let mut details = change.to_details();
     if awaits_provisioning(domain, change) {

@@ -31,7 +31,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 };
 
 use super::domain_lifecycle::{
-    error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    error_code, poll_until, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
+    SETTLE_WAIT,
 };
 
 /// The span the seeded runs below are given: long enough that reading a fraction of it
@@ -262,7 +263,7 @@ async fn the_status_reports_the_step_the_latest_run_is_on() {
             row.step_status
         );
         let expected_name = if row.check_only {
-            "Upgrade eligibility check from OpenSearch_1.0 to OpenSearch_1.3"
+            "Pre-Upgrade Check from OpenSearch_1.0 to OpenSearch_1.3"
         } else {
             "Upgrade from OpenSearch_1.0 to OpenSearch_1.3"
         };
@@ -324,7 +325,12 @@ async fn a_run_driven_through_the_wire_is_polled_to_its_terminal_step() {
          got {upgrade_name:?}"
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The CLOCK finishes the run, so what it owes is waited for rather than a span slept
+    // through: the last step of the upgrade, succeeded.
+    poll_until("landed", || async {
+        reported(&status(&emulator, upgraded).await, "landed").1 == UPGRADE_STATUS_SUCCEEDED
+    })
+    .await;
     let (step, step_status, _) = reported(&status(&emulator, upgraded).await, "landed");
     assert_eq!(
         step, UPGRADE_STEP_UPGRADE,
@@ -352,7 +358,11 @@ async fn a_run_driven_through_the_wire_is_polled_to_its_terminal_step() {
         "case live check start: expected HTTP 200, got {} with {:?}",
         started.status, started.body
     );
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // And the same for the check: the step it performs, succeeded.
+    poll_until("checked", || async {
+        reported(&status(&emulator, checked).await, "checked").1 == UPGRADE_STATUS_SUCCEEDED
+    })
+    .await;
     let (step, step_status, upgrade_name) = reported(&status(&emulator, checked).await, "checked");
     assert_eq!(
         step, UPGRADE_STEP_PRE_UPGRADE_CHECK,
@@ -363,7 +373,7 @@ async fn a_run_driven_through_the_wire_is_polled_to_its_terminal_step() {
         "case checked: expected the step succeeded, got {step_status:?}"
     );
     assert_eq!(
-        upgrade_name, "Upgrade eligibility check from OpenSearch_2.11 to OpenSearch_2.19",
+        upgrade_name, "Pre-Upgrade Check from OpenSearch_2.11 to OpenSearch_2.19",
         "case checked: expected the run described as a check, got {upgrade_name:?}"
     );
     let described = emulator.describe(checked).await;

@@ -6,9 +6,11 @@
 //! domain is going through to perform the configuration change", beside the
 //! `TotalNumberOfStages` that list is the length of.
 //!
-//! A change the service has BEGUN APPLYING to a cluster is applied by deploying that
-//! cluster anew, so the record of the change carries the sequence of phases that
-//! deployment goes through ([`CHANGE_STAGES`]), each with the span of the change's own
+//! A change the service has BEGUN APPLYING carries the sequence of phases the deployment
+//! that applies it goes through ([`change_stages`]) — which phases those are follows from
+//! WHERE the change is applied: one confined to the domain's endpoint configuration is
+//! applied at that endpoint ([`ENDPOINT_CHANGE_STAGES`]) and every other one by deploying
+//! the cluster anew ([`CHANGE_STAGES`]) — each with the span of the change's own
 //! provisioning window it is worked on in. The clock is what advances them: a stage
 //! whose span has begun is being worked on and one whose span has passed is done, so a
 //! caller polling the change watches the stages advance without anything having to be
@@ -47,9 +49,9 @@ pub const STAGE_STATUS_COMPLETED: &str = "COMPLETED";
 /// change it belongs to was stopped before it got there.
 pub const STAGE_STATUS_FAILED: &str = "FAILED";
 
-/// The phases the service goes through to apply a configuration change to a running
-/// cluster, in the order it performs them: a new environment is provisioned, the
-/// domain's data is copied onto it and the domain is switched over to it — the
+/// The phases the service goes through to apply a configuration change by DEPLOYING the
+/// running cluster anew, in the order it performs them: a new environment is provisioned,
+/// the domain's data is copied onto it and the domain is switched over to it — the
 /// deployment `DescribeDomainChangeProgress` is documented to report the progress of.
 ///
 /// Each entry is a stage's `Name` (within the member's own 1..64 bound) and its
@@ -74,10 +76,56 @@ pub const CHANGE_STAGES: [(&str, &str); 4] = [
     ),
 ];
 
-/// How many stages that is — the denominator the change's provisioning window is
-/// divided into shares by, and the `TotalNumberOfStages` a change going through them
-/// reports.
-pub const STAGE_COUNT: u32 = CHANGE_STAGES.len() as u32;
+/// The phases the service goes through to apply a change confined to the domain's
+/// ENDPOINT configuration, in the order it performs them: the proposed configuration is
+/// validated and then applied at the endpoint the domain is reached on.
+///
+/// Such a change replaces no node, so the cluster behind the domain is not deployed anew
+/// ([`CHANGE_STAGES`]) and the stages a client renders are the two of that application —
+/// the names and descriptions the service publishes for them (recorded behaviour; the
+/// model declares neither).
+pub const ENDPOINT_CHANGE_STAGES: [(&str, &str); 2] = [
+    ("Validation", "Validation Succeeded."),
+    (
+        "Applying endpoint related changes",
+        "Successfully applied endpoint related changes.",
+    ),
+];
+
+/// The `DomainConfig` members whose change the service applies AT THE DOMAIN'S ENDPOINT,
+/// as the `OPT_*` constants spell them.
+///
+/// `DomainEndpointOptions` is "additional options for the domain endpoint, such as whether
+/// to require HTTPS for all traffic" — the configuration OF that endpoint — so a change of
+/// it is applied there; every other option configures the cluster or a setting on it.
+pub const ENDPOINT_OPTIONS: [&str; 1] = [OPT_DOMAIN_ENDPOINT_OPTIONS];
+
+/// The phases the deployment applying a change of `properties` goes through: those of the
+/// endpoint application for a change confined to the domain's endpoint configuration
+/// ([`ENDPOINT_OPTIONS`]), and those of a cluster deployment for every other change.
+///
+/// ONE statement of the choice, so the stages a change publishes and the
+/// `TotalNumberOfStages` counted beside them can never be drawn from different lists.
+pub fn change_stages(properties: &[String]) -> &'static [(&'static str, &'static str)] {
+    let at_the_endpoint = !properties.is_empty()
+        && properties
+            .iter()
+            .all(|option| ENDPOINT_OPTIONS.contains(&option.as_str()));
+    if at_the_endpoint {
+        &ENDPOINT_CHANGE_STAGES
+    } else {
+        &CHANGE_STAGES
+    }
+}
+
+/// How many stages a change of `properties` goes through — the denominator its
+/// provisioning window is divided into shares by, and the `TotalNumberOfStages` it
+/// reports. Never zero, so the window is always divisible by it.
+pub fn stage_count(properties: &[String]) -> u32 {
+    u32::try_from(change_stages(properties).len())
+        .unwrap_or(1)
+        .max(1)
+}
 
 /// One stage of a configuration change: the work it performs, the span of the change's
 /// provisioning window it is performed in, and where it has got to.
@@ -151,21 +199,27 @@ impl ChangeStage {
     }
 }
 
-/// The stage sequence of a change admitted at `started_at` that the clock owes
-/// completion at `completes_at`: [`CHANGE_STAGES`] in order, each worked on in an
-/// equal share of that window, with the share already reached materialised.
+/// The stage sequence of a change of `properties` admitted at `started_at` that the clock
+/// owes completion at `completes_at`: the phases that change goes through
+/// ([`change_stages`]) in order, each worked on in an equal share of that window, with the
+/// share already reached materialised.
 ///
 /// The shares partition the change's own window, so the stages can neither finish
 /// before the change does nor outlive it: the first is being worked on the instant the
 /// change is admitted — a caller polling straight afterwards reads a stage in flight,
 /// not a list of stages that have not started — and the last finishes when the change
 /// completes.
-pub fn stage_plan(started_at: SystemTime, completes_at: SystemTime) -> Vec<ChangeStage> {
+pub fn stage_plan(
+    properties: &[String],
+    started_at: SystemTime,
+    completes_at: SystemTime,
+) -> Vec<ChangeStage> {
     let window = completes_at
         .duration_since(started_at)
         .unwrap_or(DOMAIN_WORK);
-    let share = window / STAGE_COUNT;
-    let mut stages: Vec<ChangeStage> = CHANGE_STAGES
+    let count = stage_count(properties);
+    let share = window / count;
+    let mut stages: Vec<ChangeStage> = change_stages(properties)
         .iter()
         .zip(0u32..)
         .map(|((name, description), steps)| {
@@ -180,7 +234,7 @@ pub fn stage_plan(started_at: SystemTime, completes_at: SystemTime) -> Vec<Chang
                 begins_at: offset(steps),
                 // The last stage ends when the change itself does, whatever rounding
                 // dividing the window into shares left over.
-                ends_at: if steps + 1 == STAGE_COUNT {
+                ends_at: if steps + 1 == count {
                     completes_at
                 } else {
                     offset(steps + 1)

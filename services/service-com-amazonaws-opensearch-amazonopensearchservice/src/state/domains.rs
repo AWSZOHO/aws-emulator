@@ -534,7 +534,7 @@ impl Domain {
         self.processing_until = Some(now + domain_status_work_span(status, deploys));
         let completes_at = self.processing_until;
         let stages = match (deploys, completes_at) {
-            (true, Some(due)) => stage_plan(now, due),
+            (true, Some(due)) => stage_plan(&properties, now, due),
             _ => Vec::new(),
         };
         self.changes.push_back(ConfigChange {
@@ -762,7 +762,10 @@ impl Domain {
     /// `Processing` until the clock makes the run due, and only THEN does the domain
     /// report the version it was upgraded to ([`Self::settle`]). A check performs no
     /// upgrade, so it starts no change and moves nothing about the domain — including
-    /// its history: see [`Self::eligibility_check`].
+    /// its history: see [`Self::eligibility_check`]. What the call that performed it
+    /// reports about the domain's configuration changes is therefore the change the
+    /// domain already holds, like every other reader of it
+    /// ([`crate::service::domain_configuration::reported_change_progress_details`]).
     pub fn begin_upgrade(
         &mut self,
         target_version: &str,

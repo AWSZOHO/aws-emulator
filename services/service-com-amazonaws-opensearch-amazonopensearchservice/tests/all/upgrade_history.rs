@@ -30,12 +30,13 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    UpgradeRun, UPGRADE_HISTORY, UPGRADE_STEP_PRE_UPGRADE_CHECK, UPGRADE_STEP_SNAPSHOT,
-    UPGRADE_STEP_UPGRADE,
+    UpgradeRun, UPGRADE_CHECK_NAMED, UPGRADE_HISTORY, UPGRADE_NAMED,
+    UPGRADE_STEP_PRE_UPGRADE_CHECK, UPGRADE_STEP_SNAPSHOT, UPGRADE_STEP_UPGRADE,
 };
 
 use super::domain_lifecycle::{
-    error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    error_code, poll_until, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
+    SETTLE_WAIT,
 };
 
 /// The steps an upgrade performs, in order — the catalog `UpgradeStep` declares, as
@@ -144,15 +145,16 @@ pub(crate) fn names(page: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// `UpgradeHistory$UpgradeName` for a run: "a string that describes the upgrade" —
-/// which versions it went between, and whether it performed the upgrade or only
-/// checked that it could.
+/// `UpgradeHistory$UpgradeName` for a run: "a string that describes the upgrade" — WHAT
+/// the run is, as the service's own vocabulary names it (`state`'s
+/// [`UPGRADE_CHECK_NAMED`] / [`UPGRADE_NAMED`]), and which versions it went between.
 pub(crate) fn expected_name(source: &str, target: &str, check_only: bool) -> String {
-    if check_only {
-        format!("Upgrade eligibility check from {source} to {target}")
+    let what = if check_only {
+        UPGRADE_CHECK_NAMED
     } else {
-        format!("Upgrade from {source} to {target}")
-    }
+        UPGRADE_NAMED
+    };
+    format!("{what} from {source} to {target}")
 }
 
 /// One entry's `StartTimestamp`, as the epoch-second count `restJson1` carries a
@@ -352,9 +354,15 @@ async fn the_history_reports_every_run_of_the_domain_newest_first() {
                 status, "SUCCEEDED",
                 "case {case} / {step}: a step of a finished run has succeeded, got {status}"
             );
+            // The progress a step reports is the share of the UPGRADE it carried out, so
+            // a finished upgrade's steps are complete while an eligibility check, which
+            // performs no upgrade, carried none of it out
+            // ([`crate::upgrade_and_change_progress_vocabulary`] asserts that rule over a
+            // table of runs).
+            let expected = if run.check_only { 0.0 } else { 100.0 };
             assert!(
-                (*progress - 100.0).abs() < f64::EPSILON,
-                "case {case} / {step}: expected a complete step, got {progress}"
+                (*progress - expected).abs() < f64::EPSILON,
+                "case {case} / {step}: expected a progress of {expected}, got {progress}"
             );
         }
     }
@@ -444,7 +452,15 @@ async fn an_upgrade_lands_on_the_clock_and_a_check_leaves_the_domain_alone() {
         );
     }
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The CLOCK lands the upgrade, so the condition it owes is waited for rather than a
+    // span slept through: the domain runs the version the run named and no upgrade is in
+    // process any more.
+    poll_until("landed", || async {
+        let status = emulator.describe(upgraded).await.body["DomainStatus"].clone();
+        status["UpgradeProcessing"].as_bool() == Some(false)
+            && status["EngineVersion"].as_str() == Some("OpenSearch_2.19")
+    })
+    .await;
     let landed = emulator.describe(upgraded).await.body["DomainStatus"].clone();
     assert_eq!(
         landed["UpgradeProcessing"].as_bool(),
@@ -469,11 +485,28 @@ async fn an_upgrade_lands_on_the_clock_and_a_check_leaves_the_domain_alone() {
         check.status, check.body
     );
     assert!(
-        check.body["ChangeProgressDetails"].is_null(),
-        "case check: a check starts no configuration change, got {:?}",
+        check.body["ChangeProgressDetails"]["ChangeId"]
+            .as_str()
+            .is_some(),
+        "case check: expected the change happening on the domain, got {:?}",
         check.body
     );
-    tokio::time::sleep(SETTLE_WAIT).await;
+    assert_eq!(
+        check.body["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),
+        Some("Completed"),
+        "case check: a check starts no change, so it reports the one the domain already \
+         holds, got {:?}",
+        check.body
+    );
+    // And the same for the check: what the clock owes it is the run FINISHING, which the
+    // history reports as its terminal status.
+    poll_until("check", || async {
+        entries(&history(&emulator, checked, "").await, "check")
+            .first()
+            .and_then(|entry| entry["UpgradeStatus"].as_str().map(str::to_owned))
+            == Some("SUCCEEDED".to_owned())
+    })
+    .await;
 
     let after = emulator.describe(checked).await.body["DomainStatus"].clone();
     assert_eq!(

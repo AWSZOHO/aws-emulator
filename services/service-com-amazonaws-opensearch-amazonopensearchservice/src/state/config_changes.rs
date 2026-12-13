@@ -163,17 +163,18 @@ impl ConfigChange {
             completed_properties: Some(completed),
             // "The total number of stages required for the configuration change" is the
             // number of stages the deployment applying it goes through
-            // ([`CHANGE_STAGES`]) — what it REQUIRES, not how many of them it has
-            // published yet: a change that is waiting for the cluster it will be applied
-            // to publishes no stage and still reports the count a caller renders progress
-            // against. A change that applies no configuration at all — the one a delete
-            // records — requires no stage, and the member stays at its own modelled
-            // default. The container is reported either way, empty rather than absent, so
-            // a caller walking the stages has a list to walk.
+            // ([`change_stages`], selected from WHERE this change is applied) — what it
+            // REQUIRES, not how many of them it has published yet: a change that is
+            // waiting for the cluster it will be applied to publishes no stage and still
+            // reports the count a caller renders progress against. A change that applies
+            // no configuration at all — the one a delete records, and the one a call that
+            // changed nothing recorded — requires no stage, and the member stays at its
+            // own modelled default. The container is reported either way, empty rather
+            // than absent, so a caller walking the stages has a list to walk.
             total_number_of_stages: if self.properties.is_empty() {
                 0
             } else {
-                i32::try_from(STAGE_COUNT).unwrap_or(i32::MAX)
+                i32::try_from(stage_count(&self.properties)).unwrap_or(i32::MAX)
             },
             change_progress_stages: Some(
                 self.stages.iter().map(ChangeStage::to_stage).collect(),

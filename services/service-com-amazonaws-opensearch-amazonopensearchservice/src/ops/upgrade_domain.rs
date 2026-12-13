@@ -16,7 +16,11 @@
 //! A check performs nothing, so performing it again records nothing: the domain holds
 //! at most one eligibility-check run per engine version it runs, and a repeat check
 //! reports that run ([`crate::state::Domain::eligibility_check`]) rather than growing
-//! the history.
+//! the history. What the answer says about the domain's CONFIGURATION changes is the
+//! domain's own change-progress summary either way
+//! ([`crate::service::domain_configuration::reported_change_progress_details`]): the
+//! change an upgrade started, and — for a check, which starts none — the change the
+//! domain already holds, the same summary every descriptor of it carries.
 //!
 //! An upgrade is a configuration change of the domain: it goes
 //! `UpgradingEngineVersion` with its `EngineVersion` option `Processing`, and reports
@@ -344,16 +348,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // echoed beside the rest of what it asked for.
             deployment_strategy_options: input.deployment_strategy_options,
             // "Container for information about a configuration change happening on a
-            // domain": the change this upgrade started, the same record
-            // `DescribeDomainChangeProgress` answers about. A check starts none, so it
-            // reports none.
-            change_progress_details: if perform_check_only {
-                None
-            } else {
-                domain
-                    .latest_change()
-                    .map(crate::state::ConfigChange::to_details)
-            },
+            // domain": the change happening on the DOMAIN, which is the change this
+            // upgrade started and — for a check, which starts none — the change the
+            // domain already holds. Projected by the one function every descriptor of the
+            // domain reports the member through, so no two readers can summarise one
+            // change differently.
+            change_progress_details:
+                crate::service::domain_configuration::reported_change_progress_details(domain),
         };
 
         // An upgrade RE-PROVISIONS the cluster, so a VPC-access domain's data nodes are new

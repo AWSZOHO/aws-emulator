@@ -162,10 +162,13 @@ async fn a_repeat_eligibility_check_leaves_the_history_as_the_first_check_left_i
                  {first_id}, got {:?}",
                 repeated.body
             );
-            assert!(
-                repeated.body["ChangeProgressDetails"].is_null(),
-                "case {case} / repeat to {target}: a check starts no configuration \
-                 change, got {:?}",
+            // The repeat performs nothing and starts no configuration change, so what it
+            // says about the domain's changes is the change the domain already holds —
+            // one that has been applied in full.
+            assert_eq!(
+                repeated.body["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),
+                Some("Completed"),
+                "case {case} / repeat to {target}: expected the change on record, got {:?}",
                 repeated.body
             );
             tokio::time::sleep(SETTLE_WAIT).await;
