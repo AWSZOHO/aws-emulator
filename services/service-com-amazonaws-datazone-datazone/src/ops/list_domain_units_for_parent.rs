@@ -226,6 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domain_units
             .contains_key(&input.parent_domain_unit_identifier)
         {
+            // A LISTING answers an unresolvable member the way every other listing of this
+            // service does: this operation models no `ResourceNotFoundException`
+            // (smithy_query operation="ListDomainUnitsForParent"), so a parent that names
+            // nothing in this domain is reported as bad input, naming the member the caller
+            // has to fix. (`CreateDomainUnit` is the one operation this issue's recording
+            // covers, and the service answers ITS parent reference with a denial instead;
+            // nothing recorded says a listing is answered that way, and the rest of this
+            // service's listings report an unresolvable member as input.)
             return Err(ListDomainUnitsForParentErrorModeled::ValidationException(
                 ValidationException {
                     message:

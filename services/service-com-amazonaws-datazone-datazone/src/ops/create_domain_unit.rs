@@ -227,11 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let created_by = caller_user_id();
-        // `CreateDomainUnit` models no `ResourceNotFoundException`, so a request whose
-        // `parentDomainUnitIdentifier` names nothing stored is refused as invalid input,
-        // naming the member the caller has to fix. A domain that IS stored but is not
-        // available is a conflict, not invalid input, so the lookup takes every stored
-        // domain and the status check below decides.
+        // A `parentDomainUnitIdentifier` this domain holds no unit under is answered the way
+        // DataZone answers any reference to a domain unit the caller is not shown: the
+        // service will not separate "not permitted" from "does not exist", so both halves of
+        // the question get one denial.
         let (domain_status, parent_is_stored, name_clash, unit_count) = store
             .domains
             .get(&input.domain_identifier)
@@ -267,10 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         if !parent_is_stored {
-            return Err(CreateDomainUnitErrorModeled::ValidationException(ValidationException {
-                message: "parentDomainUnitIdentifier does not name a domain unit in this domain"
-                    .to_string(),
-            })
+            return Err(CreateDomainUnitErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_or_absent_message(Self::NAME),
+                },
+            )
             .into());
         }
         // A domain unit's name is unique among the CHILDREN OF ONE PARENT, so a second
@@ -317,7 +317,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by,
             created_at_ms: now,
             last_updated_by: None,
-            last_updated_at_ms: None,
+            // Stored from the moment the unit is: nothing has changed it yet, so the
+            // instant it was last written is its creation.
+            last_updated_at_ms: Some(now),
         };
 
         // Stored FIRST, so the ancestors this response reports are read from the

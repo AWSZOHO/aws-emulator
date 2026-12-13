@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDomainUnit
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDomainUnit`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDomainUnit::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies a rename or a re-description to one stored domain unit and reports the record
+//! as it then stands, so a later `GetDomainUnit` or `ListDomainUnitsForParent` reports
+//! exactly what this call wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -168,20 +163,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDomainUnit` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDomainUnitErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDomainUnit"))
+        use crate::state::now_ms;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateDomainUnitErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // update is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateDomainUnitErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The prerequisites, read under the one lock this handler holds before anything is
+        // written. A unit this domain has DELETED is denied the way `GetDomainUnit` denies
+        // a read of it: nothing is held on the id any more, so one answer covers both
+        // halves of the question. An id the domain never held is existence, and this
+        // operation DOES model `ResourceNotFoundException`.
+        let name_clash = {
+            let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+                UpdateDomainUnitErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+            let Some(unit) = domain.domain_units.get(&input.identifier) else {
+                if domain.has_deleted_domain_unit(&input.identifier) {
+                    return Err(UpdateDomainUnitErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: crate::state::not_permitted_or_absent_message(Self::NAME),
+                        },
+                    )
+                    .into());
+                }
+                return Err(UpdateDomainUnitErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::ResourceKind::DomainUnit.not_found_message(),
+                    },
+                )
+                .into());
+            };
+            // A domain unit's name is unique among the CHILDREN OF ONE PARENT, the scope
+            // `CreateDomainUnit` enforces, so a rename to a name a SIBLING already carries
+            // conflicts while this unit re-asserting its own name does not. A domain's root
+            // unit has no parent, so no sibling can hold its name.
+            match (input.name.as_deref(), unit.parent_domain_unit_id.as_deref()) {
+                (Some(name), Some(parent)) => domain
+                    .child_domain_unit_named(parent, name)
+                    .filter(|clash| clash.id != input.identifier)
+                    .map(|clash| clash.id.clone()),
+                _ => None,
+            }
+        };
+        if let Some(clash) = name_clash {
+            return Err(UpdateDomainUnitErrorModeled::ConflictException(ConflictException {
+                message: crate::state::name_conflict_message(
+                    crate::state::HIERARCHY_KIND_DOMAIN_UNIT,
+                    &clash,
+                ),
+            })
+            .into());
+        }
+
+        // The unit was found under this same lock a few lines up, so it is still there; an
+        // impossible disappearance is reported as a server fault rather than answered as
+        // though the update had been applied.
+        let unit = store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .and_then(|domain| domain.domain_units.get_mut(&input.identifier))
+            .ok_or_else(|| {
+                UpdateDomainUnitErrorModeled::InternalServerException(InternalServerException {
+                    message: "the domain unit disappeared while it was being updated".to_string(),
+                })
+            })?;
+        // A member the request carries replaces the stored value; a member it omits leaves
+        // the stored value untouched. The parent, the owners and the create's own audit
+        // members are not this operation's to change — it takes none of them.
+        if let Some(name) = input.name {
+            unit.name = name;
+        }
+        if let Some(description) = input.description {
+            unit.description = Some(description);
+        }
+        // The write is what moves the instant the unit was last written, which is what lets
+        // a client that re-reads the unit detect this change.
+        unit.last_updated_at_ms = Some(now);
+        let output = UpdateDomainUnitOutput {
+            id: unit.id.clone(),
+            domain_id: unit.domain_id.clone(),
+            name: unit.name.clone(),
+            parent_domain_unit_id: unit.parent_domain_unit_id.clone(),
+            description: unit.description.clone(),
+            owners: unit
+                .owners
+                .iter()
+                .map(crate::state::owner_properties)
+                .collect(),
+            created_at: Some(crate::state::date_time(unit.created_at_ms)),
+            created_by: Some(unit.created_by.clone()),
+            last_updated_at: unit.last_updated_at_ms.map(crate::state::date_time),
+            last_updated_by: unit.last_updated_by.clone(),
+        };
+
+        // The chain of this unit's ancestors, which the live wire reports beside the
+        // modelled members and no generated shape can carry a member for: it is a fact of
+        // the domain's stored hierarchy, so this call — which knows which unit it answers
+        // with — resolves it and the layer that renders a body writes it (see
+        // [`crate::service::recorded_response_members`]). Read after the write, so the
+        // chain reported is the one the next caller sees.
+        let ancestors = store
+            .domains
+            .get(&input.domain_identifier)
+            .map(|domain| crate::state::ancestor_domain_unit_ids(domain, &output.id))
+            .unwrap_or_default();
+        crate::service::recorded_response_members::hold_domain_unit_ancestors(
+            crate::service::recorded_response_members::ServedDomainUnit {
+                domain_id: output.domain_id.clone(),
+                unit_id: output.id.clone(),
+            },
+            ancestors,
+        );
+        Ok(output)
     }
 }

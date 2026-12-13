@@ -11,8 +11,8 @@
 //!
 //! 1. `CreateDomainUnit` persists the whole record under the parent the request names,
 //!    and a later `GetDomainUnit` reports what was stored.
-//! 2. `ancestorDomainUnitIds` is the chain of parents of the created unit, nearest
-//!    first and the domain's root unit last — so its length is the unit's depth.
+//! 2. `ancestorDomainUnitIds` is the chain of parents of the created unit, ROOT FIRST
+//!    and the unit's own parent last — so its length is the unit's depth.
 //! 3. A domain's root unit exists from the moment the domain does: it is readable at
 //!    `rootDomainUnitId`, carries the domain's name and has no parent.
 //! 4. A repeated `clientToken` answers with the unit the first request created.
@@ -214,12 +214,12 @@ async fn created_domain_units_are_persisted_and_reported_by_get() {
             ),
         }
 
-        // RULE 2: the ancestors are the chain of parents, nearest first, root last.
-        let expected_ancestors: Vec<String> = chain.iter().rev().cloned().collect();
+        // RULE 2: the ancestors are the chain of parents, ROOT first, parent last.
+        let expected_ancestors: Vec<String> = chain.clone();
         assert_eq!(
             id_list(&created, "ancestorDomainUnitIds"),
             expected_ancestors,
-            "case {:?}: expected the parent chain nearest-first, got {:?}",
+            "case {:?}: expected the parent chain root-first, got {:?}",
             case.label,
             id_list(&created, "ancestorDomainUnitIds")
         );
@@ -275,9 +275,17 @@ async fn created_domain_units_are_persisted_and_reported_by_get() {
             case.label,
             got.body.get("owners")
         );
+        assert_eq!(
+            got.body.get("lastUpdatedAt"),
+            got.body.get("createdAt"),
+            "case {:?}: nothing updated the unit, so the instant it was last written is its \
+             creation, got {:?}",
+            case.label,
+            got.body
+        );
         assert!(
-            got.body.get("lastUpdatedAt").is_none() && got.body.get("lastUpdatedBy").is_none(),
-            "case {:?}: nothing updated the unit, so neither lastUpdated member is reported, got {:?}",
+            got.body.get("lastUpdatedBy").is_none(),
+            "case {:?}: nothing updated the unit, so no principal last changed it, got {:?}",
             case.label,
             got.body
         );
@@ -465,11 +473,14 @@ async fn a_domain_unit_needs_a_stored_domain_an_available_domain_and_a_stored_pa
             "AccessDeniedException",
         ),
         (
+            // A parent the domain holds no unit under is answered the way DataZone
+            // answers any reference to a unit the caller is not shown: one denial for
+            // both "not permitted" and "does not exist".
             "unknown parent in a stored domain",
             format!("/v2/domains/{domain}/domain-units"),
             json!({ "name": "orphan", "parentDomainUnitIdentifier": "nosuchparent" }),
-            400,
-            "ValidationException",
+            403,
+            "AccessDeniedException",
         ),
     ];
 

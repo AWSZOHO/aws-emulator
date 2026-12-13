@@ -1270,8 +1270,11 @@ pub struct DomainUnit {
     pub owners: Vec<DomainUnitOwner>,
     pub created_by: String,
     pub created_at_ms: i64,
-    /// Who last changed the unit, and when — absent until something does.
+    /// Who last changed the unit — absent until something does.
     pub last_updated_by: Option<String>,
+    /// WHEN the unit was last written: its creation instant for a unit nothing has
+    /// changed yet, and the instant of the last `UpdateDomainUnit` after that, so a
+    /// client can tell a changed unit from an unchanged one by reading it alone.
     pub last_updated_at_ms: Option<i64>,
 }
 
@@ -3733,15 +3736,24 @@ pub fn root_domain_unit(domain: &Domain, created_by: &str, now: i64) -> DomainUn
         id: domain.root_domain_unit_id.clone(),
         domain_id: domain.id.clone(),
         name: domain_unit_name_from(&domain.name, &domain.id),
-        description: None,
+        description: Some(ROOT_DOMAIN_UNIT_DESCRIPTION.to_string()),
         parent_domain_unit_id: None,
         owners: vec![DomainUnitOwner::User(created_by.to_string())],
         created_by: created_by.to_string(),
         created_at_ms: now,
         last_updated_by: None,
-        last_updated_at_ms: None,
+        // A domain unit carries the instant it was last written from the moment it is
+        // stored: nothing has changed it yet, so that instant is its creation.
+        last_updated_at_ms: Some(now),
     }
 }
+
+/// The description the ROOT domain unit of every domain carries.
+///
+/// Recorded behaviour, and FIXED text: the root unit is created by the service rather
+/// than by a caller, and the service gives every one of them this same description —
+/// nothing from the domain or from the request appears in it.
+pub const ROOT_DOMAIN_UNIT_DESCRIPTION: &str = "Root Domain Unit";
 
 /// A `DomainUnitName` for the root unit of a domain called `domain_name`.
 ///
@@ -4048,8 +4060,12 @@ pub fn owner_properties(
     }
 }
 
-/// The ids of `unit_id`'s ancestors in `domain`: its parent first, then that unit's
-/// parent, up to and including the domain's root unit.
+/// The ids of `unit_id`'s ancestors in `domain`, ROOT FIRST: the domain's root unit,
+/// then each unit down the chain, ending with `unit_id`'s own parent.
+///
+/// The order is the hierarchy's own, from the top of the tree down to the unit, so
+/// element 0 is the root and the last element is the parent — the order a breadcrumb is
+/// rendered in, and the one the service reports.
 ///
 /// Empty for the root unit, which has no ancestor. Only ids with a stored record are
 /// reported, and the walk is bounded by the number of stored units, so neither a
@@ -4071,6 +4087,9 @@ pub fn ancestor_domain_unit_ids(domain: &Domain, unit_id: &str) -> Vec<String> {
         cursor = parent.parent_domain_unit_id.clone();
         ancestors.push(id);
     }
+    // Walked from the unit UPWARDS, so the chain is reported bottom-up here and
+    // reversed once into the top-down order the service answers with.
+    ancestors.reverse();
     ancestors
 }
 

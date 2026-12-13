@@ -6,7 +6,7 @@
 //! # The gap this closes
 //!
 //! The model a service crate is generated from is a SNAPSHOT of the API, and the live wire
-//! has moved past it in four places:
+//! has moved past it in five places:
 //!
 //! * The domain listing's 200 body carries its domain summaries under `domains`, while the
 //!   model snapshot declares the member as `items`
@@ -32,6 +32,14 @@
 //!   (`smithy_query(query="operation",operation="GetSubscriptionRequestDetails")`), the
 //!   display name of the user that made the ask, under `creatorName`. An approval screen
 //!   showing who asked for the access renders an empty requester without it.
+//! * Every answer that reports a domain UNIT carries that unit's own id a second time under
+//!   `domainUnitId` — the member name the rest of the API uses for this entity (a project's
+//!   and an account pool's `domainUnitId`, `smithy_query(query="shape",shape="ProjectSummary")`)
+//!   — beside the modelled `id` it duplicates, and an answer that reports ONE unit carries
+//!   the chain of its ancestors under `ancestorDomainUnitIds`, which the model declares on
+//!   `CreateDomainUnitOutput` alone (`smithy_query(query="operation",operation="CreateDomainUnit,GetDomainUnit")`).
+//!   A client walking the tree keys off `domainUnitId` and renders the breadcrumb from the
+//!   ancestor chain; without them a read reports neither.
 //!
 //! A member the model does not declare cannot be a field of a generated shape, so it cannot
 //! be written from a handler. It is written HERE instead, at the one seam where this service
@@ -98,8 +106,14 @@ use super::response_body::with_body;
 /// domain listing.
 const LIST_DOMAINS: &str = "ListDomains";
 
+/// The member a paginated listing carries its entries under, which is what the model
+/// declares on both listings this module writes into: the domain listing's summaries and
+/// the domain-unit listing's
+/// (`smithy_query(query="operation",operation="ListDomains,ListDomainUnitsForParent")`).
+const ITEMS: &str = "items";
+
 /// The member name the MODEL declares the domain summaries under.
-const MODELLED_DOMAIN_SUMMARIES: &str = "items";
+const MODELLED_DOMAIN_SUMMARIES: &str = ITEMS;
 
 /// The member name the live wire renders them under as well.
 const SERVED_DOMAIN_SUMMARIES: &str = "domains";
@@ -114,6 +128,25 @@ const GET_SUBSCRIPTION_REQUEST_DETAILS: &str = "GetSubscriptionRequestDetails";
 
 /// The member name the served wire reports that user's display name under.
 const SERVED_CREATOR_NAME: &str = "creatorName";
+
+/// The operations whose success body reports ONE domain unit as an entity: its create, its
+/// read and its update, which the model gives the same members
+/// (`smithy_query(query="operation",operation="CreateDomainUnit,GetDomainUnit,UpdateDomainUnit")`).
+/// `DeleteDomainUnit` is not one of them: its output declares no member at all, so it
+/// reports no unit to carry these.
+const DOMAIN_UNIT_OPERATIONS: &[&str] = &["CreateDomainUnit", "GetDomainUnit", "UpdateDomainUnit"];
+
+/// The operation whose success body reports a PAGE of domain-unit summaries, each of which
+/// reports one unit and so carries the served id as well.
+const LIST_DOMAIN_UNITS_FOR_PARENT: &str = "ListDomainUnitsForParent";
+
+/// The member name the served wire reports a domain unit's own id under, duplicating the
+/// modelled `id`.
+const SERVED_DOMAIN_UNIT_ID: &str = "domainUnitId";
+
+/// The member name a domain unit's chain of ancestors is reported under, which the model
+/// declares on the CREATE's output only.
+const SERVED_ANCESTOR_DOMAIN_UNIT_IDS: &str = "ancestorDomainUnitIds";
 
 /// The one operation whose success body is a stored PAYLOAD rather than members this service
 /// rendered: `GetLineageEvent` serves the posted event back as its `@httpPayload` blob
@@ -207,6 +240,14 @@ pub struct ServedSubscriptionRequest {
     pub request_id: String,
 }
 
+/// WHICH domain unit a resolved ancestor chain belongs to: the two members a domain-unit
+/// body names its own answer by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedDomainUnit {
+    pub domain_id: String,
+    pub unit_id: String,
+}
+
 thread_local! {
     /// The form metadata of the listing revision THIS response reports, and the listing
     /// revision it was resolved for.
@@ -226,6 +267,15 @@ thread_local! {
     /// stored profile rather than to the rendered body; emptied again by the next answer this
     /// service writes, success or failure, exactly as the form metadata beside it is.
     static SUBSCRIPTION_REQUEST_CREATOR_NAME: RefCell<Option<(ServedSubscriptionRequest, String)>> =
+        const { RefCell::new(None) };
+
+    /// The ancestors of the domain unit THIS response reports, root first, and the unit they
+    /// were resolved for.
+    ///
+    /// Filled by the operation that reports the unit, because the chain is a fact of the
+    /// domain's stored hierarchy rather than of the rendered body; emptied again by the next
+    /// answer this service writes, success or failure, exactly as the slots beside it are.
+    static DOMAIN_UNIT_ANCESTORS: RefCell<Option<(ServedDomainUnit, Vec<String>)>> =
         const { RefCell::new(None) };
 }
 
@@ -256,6 +306,7 @@ fn take_asset_forms_metadata() -> Option<(ServedListing, Vec<ServedFormMetadata>
 pub fn forget_resolved_response_members() {
     let _ = take_asset_forms_metadata();
     let _ = take_subscription_request_creator_name();
+    let _ = take_domain_unit_ancestors();
 }
 
 /// Hold the display name of the user that made the subscription request being reported.
@@ -269,6 +320,21 @@ pub fn hold_subscription_request_creator_name(request: ServedSubscriptionRequest
 /// is the one it was resolved for — single-use, the way the form metadata beside it is.
 fn take_subscription_request_creator_name() -> Option<(ServedSubscriptionRequest, String)> {
     SUBSCRIPTION_REQUEST_CREATOR_NAME.with(|slot| slot.borrow_mut().take())
+}
+
+/// Hold the ancestors of the domain unit being reported, ROOT FIRST — the chain read off the
+/// domain's stored hierarchy by the operation that reports the unit
+/// (`crate::state::ancestor_domain_unit_ids`), empty for a domain's root unit.
+///
+/// Replaces whatever was held, so one call's answer never leaks into another's.
+pub fn hold_domain_unit_ancestors(unit: ServedDomainUnit, ancestors: Vec<String>) {
+    DOMAIN_UNIT_ANCESTORS.with(|slot| *slot.borrow_mut() = Some((unit, ancestors)));
+}
+
+/// TAKE whatever ancestor chain this thread holds, whether or not the body about to be
+/// written is the one it was resolved for — single-use, like every slot beside it.
+fn take_domain_unit_ancestors() -> Option<(ServedDomainUnit, Vec<String>)> {
+    DOMAIN_UNIT_ANCESTORS.with(|slot| slot.borrow_mut().take())
 }
 
 /// The member `name` of `object` as the non-empty text it carries, or `None` — a listing's own
@@ -290,6 +356,7 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     // one answer written after it, so it is gone by the time the next one is rendered.
     let held = take_asset_forms_metadata();
     let held_creator_name = take_subscription_request_creator_name();
+    let held_ancestors = take_domain_unit_ancestors();
     if PAYLOAD_BODY_OPERATIONS.contains(&operation) {
         return None;
     }
@@ -300,6 +367,7 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     let mut written = with_served_domain_summaries(operation, &mut document);
     written |= with_served_asset_forms_metadata(operation, &mut document, held);
     written |= with_served_creator_name(operation, &mut document, held_creator_name);
+    written |= with_served_domain_unit_members(operation, &mut document, held_ancestors);
     written |= with_served_rendering_configs(&mut document, MAX_REWRITE_DEPTH);
     if !written {
         return None;
@@ -435,6 +503,94 @@ fn with_served_creator_name(
     true
 }
 
+/// The members every answer that reports a domain UNIT carries beside the modelled ones: the
+/// unit's own id under the served name, and — for a body reporting ONE unit — the chain of
+/// its ancestors from `held`, what the operation that answered THIS body resolved.
+///
+/// A body this rule owns nothing about — another operation's, or one reporting another unit —
+/// is answered unchanged, and the resolution is discarded with it. A member the model already
+/// declares (the create's own ancestor chain) is left exactly as the framework renderer wrote
+/// it.
+fn with_served_domain_unit_members(
+    operation: &str,
+    document: &mut Value,
+    held: Option<(ServedDomainUnit, Vec<String>)>,
+) -> bool {
+    if operation == LIST_DOMAIN_UNITS_FOR_PARENT {
+        // A page reports one summary per unit, so each entry carries the served id; a page
+        // reports no ancestor chain, since a summary names no unit's hierarchy.
+        return with_served_summary_domain_unit_ids(document);
+    }
+    if !DOMAIN_UNIT_OPERATIONS.contains(&operation) {
+        return false;
+    }
+    let Some(object) = document.as_object_mut() else {
+        return false;
+    };
+    let written = with_served_domain_unit_id(object);
+    if object.contains_key(SERVED_ANCESTOR_DOMAIN_UNIT_IDS) {
+        return written;
+    }
+    // Both identifiers, or no unit this body could carry a resolution for: an incomplete
+    // identity is never compared against what was held.
+    let reported = match (text(object, DOMAIN_ID), text(object, ID)) {
+        (Some(domain_id), Some(unit_id)) => ServedDomainUnit { domain_id, unit_id },
+        _ => return written,
+    };
+    let Some(ancestors) = held
+        .filter(|(held_for, _)| held_for == &reported)
+        .map(|(_, ancestors)| ancestors)
+    else {
+        // A unit is reported WITH this member — as an empty list for a domain's root unit,
+        // which has no ancestor — so a body written without one resolved for it is a gap in
+        // this service rather than an answer: it is reported without the member, never with
+        // another answer's chain, and said out loud.
+        ::tracing::warn!(
+            operation,
+            "no ancestor chain was resolved for the domain unit being reported, so it is not \
+             on the wire"
+        );
+        return written;
+    };
+    object.insert(
+        SERVED_ANCESTOR_DOMAIN_UNIT_IDS.to_string(),
+        Value::Array(ancestors.into_iter().map(Value::String).collect()),
+    );
+    true
+}
+
+/// `object` — a body or a page entry reporting one domain unit — carrying that unit's id
+/// under the served name as well, read off the modelled `id` the renderer already wrote, so
+/// the two names always report one value.
+fn with_served_domain_unit_id(object: &mut Map<String, Value>) -> bool {
+    if object.contains_key(SERVED_DOMAIN_UNIT_ID) {
+        return false;
+    }
+    let Some(id) = text(object, ID) else {
+        return false;
+    };
+    object.insert(SERVED_DOMAIN_UNIT_ID.to_string(), Value::String(id));
+    true
+}
+
+/// Every entry of a domain-unit page carrying the served id of the unit it reports.
+fn with_served_summary_domain_unit_ids(document: &mut Value) -> bool {
+    let Some(items) = document
+        .as_object_mut()
+        .and_then(|object| object.get_mut(ITEMS))
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut written = false;
+    for item in items.iter_mut() {
+        if let Some(object) = item.as_object_mut() {
+            written |= with_served_domain_unit_id(object);
+        }
+    }
+    written
+}
+
 /// One form of the published asset as its metadata entry: the form's name, and the type it
 /// is an instance of when it names one. The rendering configuration is added by the walk
 /// every reported form goes through ([`with_served_rendering_configs`]).
@@ -532,11 +688,11 @@ pub fn with_served_success_body(operation: &str, resp: Response) -> Response {
 #[cfg(test)]
 mod tests {
     use super::{
-        forget_resolved_response_members, hold_asset_forms_metadata,
+        forget_resolved_response_members, hold_asset_forms_metadata, hold_domain_unit_ancestors,
         hold_subscription_request_creator_name, served_success_body, with_served_success_body,
-        ServedFormMetadata, ServedListing, ServedSubscriptionRequest,
-        SERVED_ASSET_FORMS_METADATA, SERVED_CREATOR_NAME, SERVED_DOMAIN_SUMMARIES,
-        SERVED_RENDERING_CONFIG,
+        ServedDomainUnit, ServedFormMetadata, ServedListing, ServedSubscriptionRequest,
+        SERVED_ANCESTOR_DOMAIN_UNIT_IDS, SERVED_ASSET_FORMS_METADATA, SERVED_CREATOR_NAME,
+        SERVED_DOMAIN_SUMMARIES, SERVED_DOMAIN_UNIT_ID, SERVED_RENDERING_CONFIG,
     };
     use aws_smithy_types::body::SdkBody;
     use serde_json::{json, Value};
@@ -1129,5 +1285,135 @@ mod tests {
             served_success_body("GetSubscriptionRequestDetails", &bytes).is_none(),
             "a failure in between must drop the resolution"
         );
+    }
+
+    /// Hold the ancestor chain `ancestors` for the unit `dzd_held`/`unit1`.
+    fn hold_ancestors(ancestors: &[&str]) {
+        hold_domain_unit_ancestors(
+            ServedDomainUnit {
+                domain_id: "dzd_held".to_string(),
+                unit_id: "unit1".to_string(),
+            },
+            ancestors.iter().map(|id| (*id).to_string()).collect(),
+        );
+    }
+
+    /// RULE over the bodies the framework renderer writes for a domain-unit answer: the unit's
+    /// id is carried under the served name as well — in a body reporting one unit and in every
+    /// entry of a page — and a body reporting ONE unit carries the ancestor chain resolved for
+    /// it, root first, exactly as resolved and empty when the unit has no ancestor. The rows
+    /// differ along which operation is answered, whether the chain is already modelled, how
+    /// long it is, and how many entries a page reports.
+    #[test]
+    fn every_domain_unit_answer_carries_the_served_id_and_its_resolved_ancestors() {
+        // (case, the operation, the body the renderer wrote, the chain resolved for it, the
+        //  chain expected on the wire)
+        type Row<'a> = (&'a str, &'a str, Value, &'a [&'a str], Option<Value>);
+        let rows: &[Row<'_>] = &[
+            (
+                "a create, whose chain the model already declares",
+                "CreateDomainUnit",
+                json!({
+                    "domainId": "dzd_held",
+                    "id": "unit1",
+                    "ancestorDomainUnitIds": ["root", "parent"],
+                }),
+                &[],
+                Some(json!(["root", "parent"])),
+            ),
+            (
+                "a read of a unit two levels down",
+                "GetDomainUnit",
+                json!({ "domainId": "dzd_held", "id": "unit1", "name": "sales" }),
+                &["root", "parent"],
+                Some(json!(["root", "parent"])),
+            ),
+            (
+                "a read of a root unit, which has no ancestor",
+                "GetDomainUnit",
+                json!({ "domainId": "dzd_held", "id": "unit1" }),
+                &[],
+                Some(json!([])),
+            ),
+            (
+                "an update",
+                "UpdateDomainUnit",
+                json!({ "domainId": "dzd_held", "id": "unit1", "name": "renamed" }),
+                &["root"],
+                Some(json!(["root"])),
+            ),
+            (
+                "a page of summaries reports no chain",
+                "ListDomainUnitsForParent",
+                json!({ "items": [{ "id": "unit1", "name": "a" }, { "id": "unit2" }] }),
+                &["root"],
+                None,
+            ),
+        ];
+
+        for (case, operation, rendered, resolved, expected_chain) in rows {
+            hold_ancestors(resolved);
+            let document = rewritten(case, operation, rendered);
+            match document.get("items").and_then(Value::as_array) {
+                Some(items) => {
+                    for entry in items {
+                        assert_eq!(
+                            entry.get(SERVED_DOMAIN_UNIT_ID),
+                            entry.get("id"),
+                            "case {case:?}: every entry carries its own id under the served \
+                             name, got {document}"
+                        );
+                    }
+                }
+                None => assert_eq!(
+                    document.get(SERVED_DOMAIN_UNIT_ID),
+                    rendered.get("id"),
+                    "case {case:?}: expected the unit's id under the served name, got {document}"
+                ),
+            }
+            assert_eq!(
+                document.get(SERVED_ANCESTOR_DOMAIN_UNIT_IDS),
+                expected_chain.as_ref(),
+                "case {case:?}: unexpected ancestor chain, got {document}"
+            );
+            assert_eq!(
+                document.get("name"),
+                rendered.get("name"),
+                "case {case:?}: every other member must be unchanged, got {document}"
+            );
+        }
+
+        // No chain is written onto a body the resolution was not made for, and none of these
+        // bodies is rewritten at all.
+        let not_its_own: &[(&str, &str, Value)] = &[
+            (
+                "another unit's read",
+                "GetDomainUnit",
+                json!({ "domainId": "dzd_held", "id": "unit2", "domainUnitId": "unit2" }),
+            ),
+            (
+                "a body naming no unit in full",
+                "GetDomainUnit",
+                json!({ "id": "unit1", "domainUnitId": "unit1" }),
+            ),
+            (
+                "an operation that reports no domain unit",
+                "GetProject",
+                json!({ "domainId": "dzd_held", "id": "unit1" }),
+            ),
+            (
+                "a page whose entries already carry the served id",
+                "ListDomainUnitsForParent",
+                json!({ "items": [{ "id": "unit1", "domainUnitId": "unit1" }] }),
+            ),
+        ];
+        for (case, operation, rendered) in not_its_own {
+            hold_ancestors(&["root"]);
+            let bytes = serde_json::to_vec(rendered).expect("the row serializes");
+            assert!(
+                served_success_body(operation, &bytes).is_none(),
+                "case {case:?}: expected no rewrite"
+            );
+        }
     }
 }

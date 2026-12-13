@@ -206,6 +206,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
+        // The chain of this unit's ancestors, which the live wire reports beside the
+        // modelled members and no generated shape can carry a member for: it is a fact of
+        // the domain's stored hierarchy, so this read — which knows which unit it answers
+        // with — resolves it and the layer that renders a body writes it (see
+        // [`crate::service::recorded_response_members`]). Empty for a domain's root unit.
+        let ancestors = store
+            .domains
+            .get(&input.domain_identifier)
+            .map(|domain| crate::state::ancestor_domain_unit_ids(domain, &unit.id))
+            .unwrap_or_default();
+        crate::service::recorded_response_members::hold_domain_unit_ancestors(
+            crate::service::recorded_response_members::ServedDomainUnit {
+                domain_id: unit.domain_id.clone(),
+                unit_id: unit.id.clone(),
+            },
+            ancestors,
+        );
+
         Ok(GetDomainUnitOutput {
             id: unit.id.clone(),
             domain_id: unit.domain_id.clone(),
@@ -215,7 +233,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             owners: unit.owners.iter().map(owner_properties).collect(),
             created_at: Some(date_time(unit.created_at_ms)),
             created_by: Some(unit.created_by.clone()),
-            // Both absent until something updates the unit.
+            // The instant the unit was last written — its creation until an update moves
+            // it — and who made that change, which only an update records.
             last_updated_at: unit.last_updated_at_ms.map(date_time),
             last_updated_by: unit.last_updated_by.clone(),
         })
