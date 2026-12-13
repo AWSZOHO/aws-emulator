@@ -20,10 +20,13 @@
 //! script cannot reach.
 //!
 //! What the step reports is what that run came to: the declared outputs selected out of the
-//! handler's own return value ([`super::selectors`]), the exception it raised as the step's
-//! failure, or the bound it ran past. A runtime this emulator embeds no engine for is a
-//! script that did not run, and the step says exactly that rather than reporting an outcome
-//! nothing produced.
+//! handler's own return value ([`super::selectors`]) beside the four outputs a script run
+//! reports of ITSELF — the whole answer, the runtime it ran in, the id of that run and whether
+//! that runtime is one the service moved the step to ([`OUTPUT_PAYLOAD_OUTPUT`],
+//! [`EXECUTED_RUNTIME_OUTPUT`], [`SCRIPT_EXECUTION_ID_OUTPUT`],
+//! [`IS_RUNTIME_AUTO_UPGRADED_OUTPUT`]) — the exception it raised as the step's failure, or the
+//! bound it ran past. A runtime this emulator embeds no engine for is a script that did not run,
+//! and the step says exactly that rather than reporting an outcome nothing produced.
 
 use ::serde_json::{Map, Value};
 
@@ -67,6 +70,28 @@ pub const PYTHON_RUNTIME_PREFIX: &str = "python";
 /// The member of the step's answer the handler's own return value is reported under, which is
 /// what every `$.Payload…` selector of such a step reads.
 pub const PAYLOAD_MEMBER: &str = "Payload";
+
+/// The step's own output carrying the WHOLE answer the handler returned, as one value: what a
+/// read of the step reports for a script run beside the outputs the runbook declared.
+pub const OUTPUT_PAYLOAD_OUTPUT: &str = "OutputPayload";
+
+/// The step's own output naming the runtime the script RAN in, which is the `Runtime` the step
+/// declared.
+pub const EXECUTED_RUNTIME_OUTPUT: &str = "ExecutedRuntime";
+
+/// The step's own output identifying that ONE script run: a draw of this crate's identifier
+/// source per run, so two runs of one step's script are told apart.
+pub const SCRIPT_EXECUTION_ID_OUTPUT: &str = "ScriptExecutionId";
+
+/// The step's own output saying whether the runtime the script RAN in is one Systems Manager
+/// moved it to rather than the one the step declared — which it is when the declared runtime is
+/// one the service no longer runs.
+pub const IS_RUNTIME_AUTO_UPGRADED_OUTPUT: &str = "IsRuntimeAutoUpgraded";
+
+/// The value [`IS_RUNTIME_AUTO_UPGRADED_OUTPUT`] carries for a run of the runtime the step
+/// DECLARED: this emulator runs the release the step named ([`PYTHON_RUNTIME_PREFIX`]) and moves
+/// no step to another, so nothing was upgraded under it.
+const NOT_AUTO_UPGRADED: &str = "false";
 
 /// The module this emulator runs the step's own script FROM, which its traceback frames name.
 const SCRIPT_MODULE: &str = "ssm_automation_script";
@@ -217,13 +242,17 @@ pub async fn run(claimed: &ClaimedAction, access: Option<AwsAccess>) -> ActionOu
             _ => return ActionOutcome::Failed(gave_up(claimed)),
         }
     };
-    read_outcome(claimed, &finished.completion)
+    read_outcome(claimed, &runtime, &finished.completion)
 }
 
 /// What the step reports for a run the interpreter answered for.
-fn read_outcome(claimed: &ClaimedAction, completion: &python::Completion) -> ActionOutcome {
+fn read_outcome(
+    claimed: &ClaimedAction,
+    runtime: &str,
+    completion: &python::Completion,
+) -> ActionOutcome {
     match completion {
-        python::Completion::Returned(returned) => answered(claimed, returned),
+        python::Completion::Returned(returned) => answered(claimed, runtime, returned),
         // A run bounded by this emulator answers ONE value, so nothing of such a step
         // streams; a run that answered in writes answered nothing this step can select.
         python::Completion::Streamed { .. } => ActionOutcome::Failed(format!(
@@ -250,20 +279,57 @@ fn read_outcome(claimed: &ClaimedAction, completion: &python::Completion) -> Act
     }
 }
 
-/// The step's outputs, selected out of the value the handler RETURNED.
+/// The step's outputs: the three an `aws:executeScript` step produces whatever it declares,
+/// and the declared ones selected out of the value the handler RETURNED.
 ///
 /// The return value is reported under [`PAYLOAD_MEMBER`], which is the document such a step's
 /// selectors read: `$.Payload.value` is the `value` member of what the handler answered.
-fn answered(claimed: &ClaimedAction, returned: &str) -> ActionOutcome {
+///
+/// Beside those, a run of a script reports what it RAN as its own outputs, which is what a
+/// read of the step then carries: the whole answer as one value ([`OUTPUT_PAYLOAD_OUTPUT`]),
+/// the runtime it ran in ([`EXECUTED_RUNTIME_OUTPUT`]), the id of that one script run
+/// ([`SCRIPT_EXECUTION_ID_OUTPUT`]) and whether that runtime is one the service moved the step
+/// to ([`IS_RUNTIME_AUTO_UPGRADED_OUTPUT`]). They are the step's own, not the runbook's, so a
+/// step that declares no output still reports them — and a declared output of the same name is
+/// the runbook's and wins, because that is the value its own selector produced.
+///
+/// The whole answer is the text the RUN answered with, byte for byte: it is the handler's own
+/// return value rendered once, by the runtime that called it, so nothing about it — the member
+/// order its own object carries above all — is decided by how a reader of it happens to be
+/// built.
+fn answered(claimed: &ClaimedAction, runtime: &str, returned: &str) -> ActionOutcome {
     let payload: Value = ::serde_json::from_str(returned).unwrap_or(Value::Null);
+    let mut outputs: ::std::collections::BTreeMap<String, Vec<String>> = [
+        (
+            OUTPUT_PAYLOAD_OUTPUT.to_string(),
+            vec![returned.to_string()],
+        ),
+        (
+            EXECUTED_RUNTIME_OUTPUT.to_string(),
+            vec![runtime.to_string()],
+        ),
+        (
+            SCRIPT_EXECUTION_ID_OUTPUT.to_string(),
+            vec![crate::state::new_uuid()],
+        ),
+        (
+            IS_RUNTIME_AUTO_UPGRADED_OUTPUT.to_string(),
+            vec![NOT_AUTO_UPGRADED.to_string()],
+        ),
+    ]
+    .into_iter()
+    .collect();
     let mut answer = Map::new();
     answer.insert(PAYLOAD_MEMBER.to_string(), payload);
     let answer = Value::Object(answer);
     if claimed.outputs.is_empty() {
-        return ActionOutcome::Succeeded(::std::collections::BTreeMap::new());
+        return ActionOutcome::Succeeded(outputs);
     }
     match selectors::selected(&answer, &claimed.outputs) {
-        Ok(selected) => ActionOutcome::Succeeded(selected),
+        Ok(selected) => {
+            outputs.extend(selected);
+            ActionOutcome::Succeeded(outputs)
+        }
         Err(why) => ActionOutcome::Failed(why),
     }
 }

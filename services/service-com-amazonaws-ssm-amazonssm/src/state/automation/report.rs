@@ -219,6 +219,39 @@ impl AutomationExecutionRecord {
         }
     }
 
+    /// Whether this execution is one a rate-controlled start RELEASED rather than the start's
+    /// own: it carries the parent's id ("the `AutomationExecutionId` of the parent
+    /// automation"), which is what tells a child from the parent that fanned it out.
+    pub fn is_rate_control_child(&self) -> bool {
+        self.parent_execution_id.is_some()
+    }
+
+    /// The RATE CONTROL members a read of this execution reports: "the name of the parameter
+    /// used as the target resource for the rate-controlled execution"
+    /// (`TargetParameterName`), "the maximum number of targets allowed to run this task in
+    /// parallel" (`MaxConcurrency`) and "the number of errors that are allowed before the
+    /// system stops running the automation on additional targets" (`MaxErrors`) — in that
+    /// order, each `None` for an execution that reports it not at all.
+    ///
+    /// They describe the FAN-OUT, which is the parent's: the parent is the execution that was
+    /// given a target parameter, that holds the resolved targets and that releases its
+    /// children at the rate those two members name, while a child is the run of the runbook
+    /// for ONE of those targets and reports that target alone
+    /// (`AutomationExecution$Target`). So a child reports none of the three, and every
+    /// execution that is not a child — a rate-controlled parent and a plain execution alike —
+    /// reports all three, as the one reading both the execution read and the metadata report
+    /// take of them.
+    pub fn reported_rate_control(&self) -> (Option<String>, Option<String>, Option<String>) {
+        if self.is_rate_control_child() {
+            return (None, None, None);
+        }
+        (
+            self.target_parameter_name.clone(),
+            Some(self.max_concurrency.clone()),
+            Some(self.max_errors.clone()),
+        )
+    }
+
     /// The modelled `AutomationExecutionMetadata` for this execution: "Details about a
     /// specific Automation execution", every member either echoed from the start as it was
     /// received, resolved by the start, or written by the walk. A member nothing has
@@ -233,8 +266,12 @@ impl AutomationExecutionRecord {
     /// every row instead of a null. The same four the execution READ always carries
     /// ([`AutomationExecutionRecord::to_automation_execution`]), so one execution reads
     /// alike through either.
+    ///
+    /// The rate-control members are the exception the other way: they describe the fan-out and
+    /// so belong to the parent alone ([`AutomationExecutionRecord::reported_rate_control`]).
     pub fn to_automation_execution_metadata(&self) -> AutomationExecutionMetadata {
         let running: Option<&StepExecutionRecord> = self.running_step();
+        let (target_parameter_name, max_concurrency, max_errors) = self.reported_rate_control();
         AutomationExecutionMetadata {
             automation_execution_id: Some(self.execution_id.clone()),
             document_name: Some(self.document_name.clone()),
@@ -258,15 +295,15 @@ impl AutomationExecutionRecord {
             current_action: running.map(|step| step.definition.action.clone()),
             failure_message: self.failure_message.clone(),
             warning_message: None,
-            target_parameter_name: self.target_parameter_name.clone(),
+            target_parameter_name,
             targets: Some(self.targets.clone()),
             target_maps: (!self.target_maps.is_empty()).then(|| self.target_maps.clone()),
             resolved_targets: Some(ResolvedTargets {
                 parameter_values: Some(self.resolved_target_values.clone()),
                 truncated: false,
             }),
-            max_concurrency: Some(self.max_concurrency.clone()),
-            max_errors: Some(self.max_errors.clone()),
+            max_concurrency,
+            max_errors,
             target: self.target.clone(),
             automation_type: Some(self.automation_type().to_string()),
             alarm_configuration: self.alarm_configuration.clone(),
@@ -290,9 +327,11 @@ impl ComAmazonawsSsmAmazonssmState {
     /// Every automation execution `region` holds, in the order a report reads them: the
     /// most recently started first, which is the order Automation reports its history in.
     ///
-    /// Two executions started at the one instant — a rate-controlled parent and the
-    /// children it released, say — are ordered by their ids, which is what makes the order
-    /// total and a page of it resumable.
+    /// A rate-controlled parent and the children it released start at the ONE instant its
+    /// start minted them all, and the children are what that parent then started — so a tie
+    /// reports the children first, the parent being the earlier of the two to have begun. Two
+    /// executions still tied are ordered by their ids, which is what makes the order total and
+    /// a page of it resumable.
     pub fn automation_executions_in_order(
         &self,
         region: &str,
@@ -307,6 +346,11 @@ impl ComAmazonawsSsmAmazonssmState {
             right
                 .started_at
                 .cmp(&left.started_at)
+                .then_with(|| {
+                    right
+                        .is_rate_control_child()
+                        .cmp(&left.is_rate_control_child())
+                })
                 .then_with(|| left.execution_id.cmp(&right.execution_id))
         });
         ordered

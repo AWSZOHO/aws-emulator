@@ -240,11 +240,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .record_session_token(&region, &input.session_id, &token_value);
 
         // The SOCKET the re-established stream is carried on is the one every session of this
-        // store is carried on, opened on the first session and kept for its life
+        // store is carried on, opened on the first session and kept for its life, and
+        // announced at the address THIS caller reached this emulator at
         // ([`crate::state::session_data_channel`]).
         let Some(authority) = crate::state::session_data_channel::ensure_session_data_channel(
             &self.engine,
             ctx.callback().clone(),
+            ctx.parts(),
         )
         .await
         else {

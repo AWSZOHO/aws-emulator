@@ -115,6 +115,12 @@ pub mod actions;
 /// instances it names, in that service itself.
 pub mod instance_state;
 
+/// The system variables every execution resolves its steps' references against: the
+/// `automation:` and `global:` namespaces Systems Manager binds whatever the runbook declares.
+pub mod system_variables;
+
+pub use system_variables::system_variables;
+
 /// The `AutomationExecutionStatus` an execution is minted with: nothing has picked it up
 /// yet. From the modelled enum (`crate::ops::types::AUTOMATION_EXECUTION_STATUS_VALUES`).
 pub const STATUS_PENDING: &str = "Pending";
@@ -2614,22 +2620,8 @@ impl AutomationExecutionRecord {
                 );
             }
         }
-        variables.insert(
-            "automation:EXECUTION_ID".to_string(),
-            self.execution_id.clone(),
-        );
-        variables.insert(
-            "global:ACCOUNT_ID".to_string(),
-            ::engine::emulator_account_id().to_string(),
-        );
-        variables.insert("global:REGION".to_string(), self.region.clone());
-        if let Ok(stamped) = crate::state::wire_instant(now)
-            .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        {
-            if let Some(date) = stamped.get(..10) {
-                variables.insert("global:DATE".to_string(), date.to_string());
-            }
-            variables.insert("global:DATE_TIME".to_string(), stamped);
+        for (name, value) in system_variables(&self.execution_id, &self.region, now) {
+            variables.insert(name, value);
         }
         variables
     }
@@ -2684,8 +2676,12 @@ impl AutomationExecutionRecord {
     /// supplied no parameter, a runbook that declares no output, a start that named no
     /// target and an execution that walks no step of its own, rather than being left out: a
     /// client that indexes any of them finds it on every read.
+    ///
+    /// The rate-control members are the exception the other way: they describe the fan-out and
+    /// so belong to the parent alone ([`Self::reported_rate_control`]).
     pub fn to_automation_execution(&self, targets_summary: Option<TargetsSummary>) -> AutomationExecution {
         let running = self.running_step();
+        let (target_parameter_name, max_concurrency, max_errors) = self.reported_rate_control();
         AutomationExecution {
             automation_execution_id: Some(self.execution_id.clone()),
             document_name: Some(self.document_name.clone()),
@@ -2719,15 +2715,15 @@ impl AutomationExecutionRecord {
             executed_by: Some(self.executed_by.clone()),
             current_step_name: running.map(|step| step.definition.name.clone()),
             current_action: running.map(|step| step.definition.action.clone()),
-            target_parameter_name: self.target_parameter_name.clone(),
+            target_parameter_name,
             targets: Some(self.targets.clone()),
             target_maps: (!self.target_maps.is_empty()).then(|| self.target_maps.clone()),
             resolved_targets: Some(ResolvedTargets {
                 parameter_values: Some(self.resolved_target_values.clone()),
                 truncated: false,
             }),
-            max_concurrency: Some(self.max_concurrency.clone()),
-            max_errors: Some(self.max_errors.clone()),
+            max_concurrency,
+            max_errors,
             target: self.target.clone(),
             target_locations: (!self.target_locations.is_empty())
                 .then(|| self.target_locations.clone()),

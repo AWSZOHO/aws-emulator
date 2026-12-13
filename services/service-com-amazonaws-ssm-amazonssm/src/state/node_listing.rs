@@ -195,9 +195,12 @@ pub fn page_cursor(token: &str) -> Option<(&str, &str)> {
 ///
 /// * `AgentType` — nothing records WHICH agent implementation reported, the same position
 ///   [`super::inventory`] takes of that attribute of the `AWS:InstanceInformation` item.
-/// * `AvailabilityZoneId` — a node reports the zone it runs in by NAME
-///   (`InstanceProperty$AvailabilityZone`, which is what Amazon EC2's own instance record
-///   carries); nothing holds that zone's id.
+///
+/// `AvailabilityZone` and `AvailabilityZoneId` are the two halves of the ONE zone a node runs
+/// in: the record holds the zone's NAME (`InstanceProperty$AvailabilityZone`, which is what
+/// Amazon EC2's own instance record carries) and the id is that name's own
+/// ([`super::ManagedNodeRecord::availability_zone_id`]), so a filter on either selects the
+/// node by the same fact.
 ///
 /// `InstanceStatus` is the node's own state (`InstanceProperty$InstanceState`, "the current
 /// state of the node"), the same attribute the inventory item reports under that name.
@@ -205,29 +208,40 @@ pub fn filter_values<'a>(
     node: &'a ManagedNodeRecord,
     region: &'a str,
     key: &str,
-) -> Vec<&'a str> {
-    fn one(value: &Option<String>) -> Vec<&str> {
-        value.as_deref().into_iter().collect()
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    fn one(value: &Option<String>) -> Vec<::std::borrow::Cow<'_, str>> {
+        value
+            .as_deref()
+            .map(::std::borrow::Cow::Borrowed)
+            .into_iter()
+            .collect()
     }
     let held = &node.properties;
     match key {
-        "AccountId" => vec![::engine::emulator_account_id()],
+        "AccountId" => vec![::std::borrow::Cow::Borrowed(::engine::emulator_account_id())],
         "AgentType" => Vec::new(),
         "AgentVersion" => one(&held.agent_version),
         "AvailabilityZone" => one(&held.availability_zone),
-        "AvailabilityZoneId" => Vec::new(),
+        "AvailabilityZoneId" => node
+            .availability_zone_id()
+            .map(::std::borrow::Cow::Owned)
+            .into_iter()
+            .collect(),
         "ComputerName" => one(&held.computer_name),
         "InstanceId" => one(&held.instance_id),
         "InstanceStatus" => one(&held.instance_state),
         "IpAddress" => one(&held.ip_address),
         // Every node held here is managed, and `All` is the value that covers managed and
         // unmanaged nodes alike, so a node answers a filter for either.
-        "ManagedStatus" => vec![MANAGED_STATUS_MANAGED, MANAGED_STATUS_ALL],
+        "ManagedStatus" => vec![
+            ::std::borrow::Cow::Borrowed(MANAGED_STATUS_MANAGED),
+            ::std::borrow::Cow::Borrowed(MANAGED_STATUS_ALL),
+        ],
         "OrganizationalUnitId" | "OrganizationalUnitPath" => Vec::new(),
         "PlatformName" => one(&held.platform_name),
         "PlatformType" => one(&held.platform_type),
         "PlatformVersion" => one(&held.platform_version),
-        "Region" => vec![region],
+        "Region" => vec![::std::borrow::Cow::Borrowed(region)],
         "ResourceType" => one(&held.resource_type),
         "SourceId" => one(&held.source_id),
         "SourceLocation" => one(&held.source_location),
@@ -315,8 +329,9 @@ fn instance_info(node: &ManagedNodeRecord) -> InstanceInfo {
         source_id: held.source_id.clone(),
         source_location: held.source_location.clone(),
         availability_zone: held.availability_zone.clone(),
-        // Nothing holds the id of the zone a node runs in (see [`filter_values`]).
-        availability_zone_id: None,
+        // The id of that same zone, read back out of its name
+        // ([`super::ManagedNodeRecord::availability_zone_id`]).
+        availability_zone_id: node.availability_zone_id(),
     }
 }
 

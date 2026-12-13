@@ -41,32 +41,10 @@ pub struct DescribeInstanceInformationOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#InstanceInformation")]
-#[derive(Debug, Clone, Default)]
-pub struct InstanceInformation {
-    pub instance_id: Option<String>,
-    pub ping_status: Option<String>,
-    pub last_ping_date_time: Option<::aws_smithy_types::DateTime>,
-    pub agent_version: Option<String>,
-    pub is_latest_version: Option<bool>,
-    pub platform_type: Option<String>,
-    pub platform_name: Option<String>,
-    pub platform_version: Option<String>,
-    pub activation_id: Option<String>,
-    pub iam_role: Option<String>,
-    pub registration_date: Option<::aws_smithy_types::DateTime>,
-    pub resource_type: Option<String>,
-    pub name: Option<String>,
-    pub ip_address: Option<String>,
-    pub computer_name: Option<String>,
-    pub association_status: Option<String>,
-    pub last_association_execution_date: Option<::aws_smithy_types::DateTime>,
-    pub last_successful_association_execution_date: Option<::aws_smithy_types::DateTime>,
-    pub association_overview: Option<InstanceAggregatedAssociationOverview>,
-    pub source_id: Option<String>,
-    pub source_type: Option<String>,
-    pub source_location: Option<String>,
-}
+// `InstanceInformation` itself is NOT declared here: every report of this Region's managed
+// nodes answers with `super::instance_information_wire`'s declaration — the model's own
+// member list plus the two zone members the on-disk model does not declare — which is what
+// `types` exports under this name and so what the member above resolves to.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ssm#InvalidInstanceInformationFilterValue")]
 #[derive(Debug, Clone, Default)]

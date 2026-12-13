@@ -231,7 +231,7 @@ fn group(
     if UNRECORDED_TYPE_NAMES.contains(&aggregator.type_name.as_str()) {
         return;
     }
-    let mut groups: BTreeMap<&str, Vec<(&str, &ManagedNodeRecord)>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<(&str, &ManagedNodeRecord)>> = BTreeMap::new();
     for (region, node) in selected {
         // A node that holds no value for the attribute is in no group of it (see the module
         // docs): a count is of the nodes that carry the value it names.
@@ -241,7 +241,7 @@ fn group(
     }
     for (value, nodes) in groups {
         let mut narrowed = grouped_by.to_vec();
-        narrowed.push((aggregator.attribute_name.clone(), value.to_string()));
+        narrowed.push((aggregator.attribute_name.clone(), value.clone()));
         match aggregator.aggregators.as_deref() {
             Some(nested) if !nested.is_empty() => {
                 for refinement in nested {
@@ -291,15 +291,15 @@ pub const UNRECORDED_ATTRIBUTES: &[&str] =
 /// ([`super::node_listing::filter_values`]): a summary and a listing of the same request can
 /// never disagree about what a node holds.
 #[must_use]
-pub fn attribute_value<'a>(
-    node: &'a ManagedNodeRecord,
-    region: &'a str,
+pub fn attribute_value(
+    node: &ManagedNodeRecord,
+    region: &str,
     attribute: &str,
-) -> Option<&'a str> {
+) -> Option<String> {
     if UNRECORDED_ATTRIBUTES.contains(&attribute) {
         return None;
     }
     super::node_listing::filter_values(node, region, attribute)
         .first()
-        .copied()
+        .map(|held| held.to_string())
 }

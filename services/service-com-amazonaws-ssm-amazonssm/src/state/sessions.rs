@@ -13,9 +13,15 @@
 //! The members a session carries about ITSELF — its id, its owner, the instant it began and
 //! the instant it ended — are this service's own; the ones the caller supplied (the target,
 //! the document, the reason) are persisted as given. The ones Session Manager fills in from
-//! a preferences document it holds none of (`MaxSessionDuration`), and the two the model
-//! documents as "Reserved for future use" (`Details`, `OutputUrl`), are left unset rather
-//! than invented.
+//! a preferences document it holds none of (`MaxSessionDuration`), and the one the model
+//! documents as "Reserved for future use" with no structure of its own (`Details`), are left
+//! unset rather than invented.
+//!
+//! `OutputUrl` is the exception among those: it is a STRUCTURE every reported session carries,
+//! holding no URL when nothing stated where the session's output goes, rather than being left
+//! out — so a client reading where a session's output is finds the modelled structure on every
+//! session instead of a null. Its own two members are what the model documents as "Reserved for
+//! future use", and nothing fills them.
 
 use std::time::SystemTime;
 
@@ -437,7 +443,13 @@ impl SessionRecord {
             access_type: Some(ACCESS_TYPE_STANDARD.to_string()),
             // Reserved for future use, per the model, and filled by nothing here.
             details: None,
-            output_url: None,
+            // The structure every session reports, whose own members the model reserves (see
+            // the module docs): a session nothing stated an output location for carries it
+            // holding neither URL.
+            output_url: Some(crate::ops::types::SessionManagerOutputUrl {
+                s3_output_url: None,
+                cloud_watch_output_url: None,
+            }),
             // Set from the account's Session Manager preferences document, which this
             // store holds none of.
             max_session_duration: None,
@@ -572,9 +584,10 @@ const MAX_SESSION_ID_NAME_CHARS: usize = 32;
 /// data-channel path the model documents that URL's format with.
 ///
 /// `authority` is the `host[:port]` the SOCKET this emulator serves that channel on is
-/// reached at ([`super::session_data_channel`]), never a Systems Manager hostname: a URL this
-/// emulator hands a client to connect to later has to lead back to this emulator, which is
-/// the only address a client on this machine can reach.
+/// announced to THIS caller at ([`super::session_data_channel`]) — the address that caller
+/// reached this emulator at, with the channel's own port — never a Systems Manager hostname: a
+/// URL this emulator hands a client to connect to later has to lead back to this emulator,
+/// which is the only address such a client can reach.
 pub fn stream_url(authority: &str, session_id: &str) -> String {
     let scheme = super::session_data_channel::DATA_CHANNEL_SCHEME;
     let path = super::session_data_channel::DATA_CHANNEL_PATH_PREFIX;

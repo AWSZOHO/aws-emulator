@@ -106,6 +106,7 @@ pub mod get_parameter_history_types;
 pub mod get_parameter_types;
 pub mod get_parameters_by_path_types;
 pub mod get_parameters_types;
+pub mod instance_information_wire;
 pub mod get_patch_baseline_for_patch_group_types;
 pub mod get_patch_baseline_types;
 pub mod get_resource_policies_types;
@@ -505,4 +506,11 @@ pub use document_description_wire::{DocumentDescription, DOCUMENT_DESCRIPTION_SC
 // derive cannot express. Stated explicitly for the same reason as `Command` above, with the
 // schema static the generated per-operation error enums resolve by name.
 pub use validation_exception_wire::{ValidationException, SCHEMA_VALIDATION_EXCEPTION};
+
+// The `InstanceInformation` every report of this Region's managed nodes answers with is this
+// crate's own hand-written declaration (`instance_information_wire`), which carries the two
+// zone members Systems Manager reports that the on-disk model does not declare. Stated
+// explicitly for the same reason as `Command` above, so it is the `InstanceInformation` every
+// module reaching these types resolves.
+pub use instance_information_wire::{InstanceInformation, INSTANCE_INFORMATION_SCHEMA};
 

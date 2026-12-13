@@ -420,12 +420,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The SOCKET the session's stream is carried on, opened on the first session of this
         // store and kept for its life ([`crate::state::session_data_channel`]) — with no store
-        // guard held, because binding is the core's own asynchronous work. A start that could
-        // not open one reports no `StreamUrl`, because there would be nothing at it: the
-        // session is not recorded for a client that cannot reach its stream.
+        // guard held, because binding is the core's own asynchronous work, and announced at the
+        // address THIS caller reached this emulator at. A start that could not open one reports
+        // no `StreamUrl`, because there would be nothing at it: the session is not recorded for
+        // a client that cannot reach its stream.
         let channel = crate::state::session_data_channel::ensure_session_data_channel(
             &self.engine,
             ctx.callback().clone(),
+            ctx.parts(),
         )
         .await;
         let Some(authority) = channel else {

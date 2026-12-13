@@ -1659,4 +1659,12 @@ pub const VALIDATION_FINDING_SCOPE_TYPE_VALUES: &[&str] = &["azure:subscription"
 /// The values `ValidationFindingType` accepts on the wire.
 pub const VALIDATION_FINDING_TYPE_VALUES: &[&str] = &["ERROR", "INFO", "WARN"];
 
+// `InstanceInformation` is NOT declared here: every report of this Region's managed nodes
+// answers with [`super::instance_information_wire`]'s declaration — the model's own member
+// list plus the two Availability Zone members Systems Manager reports that the on-disk model
+// does not declare — and that one is what `types` exports under this name, so the derive's
+// own narrower copy of the same shape would be a second schema and a second codec compiled
+// into every binary that links this crate for nothing. A model refresh that declares the two
+// members only has to put the derive back in that module.
+
 

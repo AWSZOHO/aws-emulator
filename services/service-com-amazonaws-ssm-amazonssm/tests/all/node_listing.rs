@@ -384,8 +384,9 @@ async fn an_enabled_listing_reports_what_registering_persisted() {
         ("SourceType", json!("AWS::IoT::Thing")),
         ("SourceId", json!("thing-1")),
         ("SourceLocation", json!("edge-site-1")),
-        // Nothing records which agent implementation reported, the zone id of a node, and —
-        // for a hybrid node — its own instance status, address, host name or zone.
+        // Nothing records which agent implementation reported and, for a hybrid node, its
+        // own instance status, address, host name or zone — so neither half of the zone pair
+        // either.
         ("AgentType", Value::Null),
         ("AvailabilityZone", Value::Null),
         ("AvailabilityZoneId", Value::Null),
@@ -411,6 +412,9 @@ async fn an_enabled_listing_reports_what_registering_persisted() {
         ("IpAddress", json!("10.0.1.17")),
         ("ComputerName", json!("ip-10-0-1-17.us-west-2.compute.internal")),
         ("AvailabilityZone", json!("us-west-2a")),
+        // The id of that same zone, which a node reports beside its name — this account's
+        // own mapping of the name onto a physical zone, as Amazon EC2 publishes it.
+        ("AvailabilityZoneId", json!("usw2-az2")),
         ("ResourceType", json!("EC2Instance")),
     ] {
         assert_eq!(
@@ -456,8 +460,10 @@ async fn a_filter_selects_the_nodes_whose_attribute_it_names_matches() {
         ("AgentVersion", &["3.1.1.0", "3.3.2746.0"], &[EC2_WINDOWS, HYBRID]),
         ("AgentVersion", &["9.9.9.9"], &[]),
         ("AvailabilityZone", &["us-west-2a"], &[EC2_LINUX]),
-        // Nothing holds the id of the zone a node runs in.
-        ("AvailabilityZoneId", &["usw2-az1"], &[]),
+        // The id of a zone is the other half of the pair that names it, so a filter on it
+        // selects the node running in that zone.
+        ("AvailabilityZoneId", &["usw2-az2"], &[EC2_LINUX]),
+        ("AvailabilityZoneId", &["usw2-az9"], &[]),
         ("ComputerName", &["EC2AMAZ-WIN"], &[EC2_WINDOWS]),
         ("InstanceId", &[HYBRID], &[HYBRID]),
         ("InstanceId", &[EC2_LINUX, HYBRID], &[EC2_LINUX, HYBRID]),

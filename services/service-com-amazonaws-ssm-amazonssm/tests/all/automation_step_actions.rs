@@ -890,18 +890,41 @@ async fn an_execute_script_step_computes_its_outputs_in_the_declared_runtime() {
                     "Success",
                     "case {case:?}: expected the automation to reach Success, got {execution}"
                 );
-                assert_eq!(
-                    compute["Outputs"], expected,
-                    "case {case:?}: expected the step outputs {expected}, got {compute}"
-                );
-                // The document's own outputs project the same values under
-                // `<step>.<output>`.
+                // The DECLARED outputs, each selected out of the handler's own answer.
                 for (output, values) in expected.as_object().cloned().unwrap_or_default() {
+                    assert_eq!(
+                        compute["Outputs"][&output], values,
+                        "case {case:?}: expected the step output {output} to be {values}, got \
+                         {compute}"
+                    );
+                    // The document's own outputs project the same values under
+                    // `<step>.<output>`.
                     assert_eq!(
                         execution["Outputs"][format!("compute.{output}")],
                         values,
                         "case {case:?}: expected compute.{output} to project {values}, got \
                          {execution}"
+                    );
+                }
+                // Beside them, what a script RUN reports of itself: the whole answer, the
+                // runtime it ran in, the id of that one run, and whether that runtime is one
+                // the service moved the step to.
+                assert_eq!(
+                    compute["Outputs"]["ExecutedRuntime"],
+                    json!([runtime]),
+                    "case {case:?}: expected the step to report the runtime it ran in, got \
+                     {compute}"
+                );
+                assert_eq!(
+                    compute["Outputs"]["IsRuntimeAutoUpgraded"],
+                    json!(["false"]),
+                    "case {case:?}: expected the step to report that the runtime it declared is \
+                     the one it ran in, got {compute}"
+                );
+                for own in ["OutputPayload", "ScriptExecutionId"] {
+                    assert!(
+                        compute["Outputs"][own][0].as_str().is_some_and(|value| !value.is_empty()),
+                        "case {case:?}: expected the step to report {own}, got {compute}"
                     );
                 }
             }

@@ -46,10 +46,12 @@ pub const DATA_CHANNEL_STREAM: &str = "input";
 /// The store OWNS the listener: dropping it closes the port and severs every connection on it,
 /// so it must outlive every `StreamUrl` handed out — which is the whole life of the store.
 pub struct SessionDataChannelEndpoint {
-    /// `host:port`, the authority the announced `wss://` URL carries.
+    /// `host:port`, the address the CORE says this socket is dialable at.
     authority: String,
-    /// Held only to keep the port open; the core owns the socket and its lifetime.
-    _listener: ::emulator_server::ResourceListener,
+    /// The socket itself. Held to keep the port open — the core owns it and its lifetime —
+    /// and read to work out which of this machine's addresses a given caller is announced
+    /// ([`Self::published_authority`]).
+    listener: ::emulator_server::ResourceListener,
 }
 
 /// Written by hand rather than derived: a [`::emulator_server::ResourceListener`] is a live
@@ -65,10 +67,27 @@ impl ::std::fmt::Debug for SessionDataChannelEndpoint {
 }
 
 impl SessionDataChannelEndpoint {
-    /// The `host:port` this channel is dialled at.
+    /// The `host:port` the core says this channel is dialable at.
     #[must_use]
     pub fn authority(&self) -> &str {
         &self.authority
+    }
+
+    /// The `host:port` a caller that reached this emulator at `reached` dials this channel
+    /// at, which is the authority the `StreamUrl` announced to THAT caller carries.
+    ///
+    /// The one reading of that question this workspace has
+    /// ([`::service_common::data_plane_addressing::published_listener_authority_reached_at`]):
+    /// a socket bound on one address is announced that address, and one bound on every
+    /// address of the machine is announced the address the caller reached this emulator at —
+    /// with this socket's own port either way, because the channel answers on a socket of its
+    /// own rather than on the port the control plane was reached at.
+    #[must_use]
+    pub fn published_authority(&self, reached: Option<&str>) -> String {
+        ::service_common::data_plane_addressing::published_listener_authority_reached_at(
+            &self.listener,
+            reached,
+        )
     }
 }
 
@@ -80,24 +99,45 @@ impl ComAmazonawsSsmAmazonssmState {
             .as_ref()
             .map(|endpoint| endpoint.authority().to_string())
     }
+
+    /// The `host:port` a caller that reached this emulator at `reached` is announced this
+    /// store's session data channel at ([`SessionDataChannelEndpoint::published_authority`]).
+    #[must_use]
+    pub fn published_session_data_channel_authority(
+        &self,
+        reached: Option<&str>,
+    ) -> Option<String> {
+        self.session_data_channel
+            .as_ref()
+            .map(|endpoint| endpoint.published_authority(reached))
+    }
 }
 
-/// The `host:port` every session of this store's data channel is reached at, opening the
-/// socket on first use.
+/// The `host:port` the caller whose request `parts` is announced every session of this
+/// store's data channel at, opening the socket on first use.
 ///
-/// Idempotent: the first listener opened is kept, so the value is the same for every session
-/// and for as long as the store lives — a client can key a session on it. `None` when this
-/// service was mounted on an engine with no listener surface or no store, or when the core
-/// could not bind: the caller then refuses the call rather than reporting a `StreamUrl`
-/// nothing serves.
+/// Idempotent: the first listener opened is kept, so the socket is the same for every session
+/// and for as long as the store lives — a client can key a session on it. What is announced
+/// FOR it is read per caller ([`SessionDataChannelEndpoint::published_authority`]), because an
+/// address is dialled by the caller it was handed to: a caller that reached this emulator over
+/// one of several addresses it answers on is announced the address it is already talking to,
+/// not another of them. `None` when this service was mounted on an engine with no listener
+/// surface or no store, or when the core could not bind: the caller then refuses the call
+/// rather than reporting a `StreamUrl` nothing serves.
 pub async fn ensure_session_data_channel<Eng: Send + Sync + 'static>(
     engine: &::std::sync::Arc<Eng>,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
+    parts: &::http::request::Parts,
 ) -> Option<String> {
+    let reached =
+        ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(parts);
     let state = service_state(&**engine)?;
     // The guard is taken and dropped before the await below: a lock held across an await
     // would make this future non-`Send`.
-    if let Some(authority) = state.lock().session_data_channel_authority() {
+    if let Some(authority) = state
+        .lock()
+        .published_session_data_channel_authority(reached.as_deref())
+    {
         return Some(authority);
     }
     let listeners = (&**engine as &dyn ::std::any::Any)
@@ -117,17 +157,20 @@ pub async fn ensure_session_data_channel<Eng: Send + Sync + 'static>(
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
 
     let mut store = state.lock();
-    // Another call may have opened one while this was binding; keep the first, so an
-    // announced address never changes under a client. Dropping the loser closes its port.
-    if let Some(held) = store.session_data_channel_authority() {
+    // Another call may have opened one while this was binding; keep the first, so the socket
+    // an announced address names never changes under a client. Dropping the loser closes its
+    // port.
+    if let Some(held) = store.published_session_data_channel_authority(reached.as_deref()) {
         return Some(held);
     }
-    store.session_data_channel = Some(SessionDataChannelEndpoint {
+    let endpoint = SessionDataChannelEndpoint {
         authority: authority.clone(),
-        _listener: listener,
-    });
+        listener,
+    };
+    let published = endpoint.published_authority(reached.as_deref());
+    store.session_data_channel = Some(endpoint);
     ::tracing::info!(%authority, "opened the Session Manager sessions' data channel");
-    Some(authority)
+    Some(published)
 }
 
 /// The session id the data-channel path `path` names, and `None` for a path that is not one

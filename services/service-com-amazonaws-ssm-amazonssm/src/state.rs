@@ -4291,8 +4291,9 @@ impl ManagedNodeRecord {
     /// with.
     ///
     /// Every member is copied from what was persisted; the ones `InstanceProperty` does
-    /// not carry (`IsLatestVersion`) come from the record's own field, and the ones
-    /// neither carries are left unset rather than invented.
+    /// not carry (`IsLatestVersion`) come from the record's own field, the ID of the zone
+    /// the node runs in is that zone's name's own ([`Self::availability_zone_id`]), and the
+    /// ones neither carries are left unset rather than invented.
     pub fn to_instance_information(&self) -> InstanceInformation {
         let held = &self.properties;
         InstanceInformation {
@@ -4319,7 +4320,25 @@ impl ManagedNodeRecord {
             source_id: held.source_id.clone(),
             source_type: held.source_type.clone(),
             source_location: held.source_location.clone(),
+            availability_zone: held.availability_zone.clone(),
+            availability_zone_id: self.availability_zone_id(),
         }
+    }
+
+    /// The ID of the Availability Zone this node runs in, and `None` for a node that runs in
+    /// none this emulator can place — a hybrid node, which runs outside an Availability Zone
+    /// altogether.
+    ///
+    /// A zone's NAME and its id are the same derived pair, so the id is read back out of the
+    /// zone the node reports through the ONE reading of that pair this emulator has
+    /// ([`::service_com_amazonaws_ec2_amazonec2::state::zone_id_for_zone_name`]) rather than
+    /// stored a second time beside the name — which is what keeps the zone a node reports and
+    /// the zone its instance reports from being two different facts.
+    pub fn availability_zone_id(&self) -> Option<String> {
+        self.properties
+            .availability_zone
+            .as_deref()
+            .and_then(::service_com_amazonaws_ec2_amazonec2::state::zone_id_for_zone_name)
     }
 }
 
