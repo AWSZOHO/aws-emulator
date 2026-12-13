@@ -329,11 +329,11 @@ async fn a_member_outside_its_constraint_is_refused_before_the_role() {
 
 /// RULE (the role leg of that order, over the answers IAM can give about a role): the role a
 /// create names is resolved against THIS account's IAM, and the create is refused with
-/// Lambda's fixed sentence — storing nothing — exactly when IAM HOLDS a role under that name
-/// whose trust policy withholds the principal. Every value IAM answers nothing of the kind
-/// about is served and stored as supplied: a name this account's IAM holds no role under (an
-/// execution role is routinely provisioned out of band, so its absence from this store is no
-/// evidence about the role) as much as a role of another account.
+/// Lambda's fixed sentence — storing nothing — exactly when IAM ANSWERS that the assume
+/// cannot succeed: this account's IAM holds NO role under the name the ARN carries, or it
+/// holds one whose trust policy withholds the principal. Every value IAM answers nothing of
+/// the kind about is served and stored as supplied: a role of ANOTHER account, which this
+/// emulator's IAM is not the one to ask about.
 ///
 /// The rows differ along what IAM answers and along the form of the ARN: unheld at the
 /// account root, unheld under a path, unheld under a name holding every character class the
@@ -362,19 +362,19 @@ async fn a_role_iam_answers_cannot_be_assumed_is_refused_and_stores_nothing() {
         (
             "a name this account's IAM holds no role under",
             format!("arn:aws:iam::{ACCOUNT}:role/precondition-order-never-created"),
-            true,
+            false,
         ),
         (
             "an unheld role under a path",
             format!("arn:aws:iam::{ACCOUNT}:role/service-role/precondition-order-never-created"),
-            true,
+            false,
         ),
         (
             // Every character class the model's `RoleArn` pattern admits in a role name
             // (`smithy_query(query="shape", shape="RoleArn")`).
             "an unheld role name holding every admitted character class",
             format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            true,
+            false,
         ),
         (
             "a role this account's IAM holds, trusting another service",

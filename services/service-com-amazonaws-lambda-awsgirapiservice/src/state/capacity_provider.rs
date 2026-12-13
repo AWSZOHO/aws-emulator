@@ -384,10 +384,12 @@ pub const OPERATOR_ROLE_INVALID_MESSAGE: &str =
 /// cross-service suite `core/router/tests/all/lambda_capacity_provider_operator_role.rs`
 /// pins over its table of operator roles: the role a provider manages compute as is part of
 /// what the client provisions in this account, so "this account's IAM holds no role under
-/// that name" IS an answer about the role the request named. A function's EXECUTION role is
-/// read the other way ([`super::execution_role_is_unassumable`]) because it is routinely
-/// provisioned out of band. Neither reading restates which role of this account an ARN
-/// names, how IAM is asked, or how a trust document is read.
+/// that name" IS an answer about the role the request named — the same reading a function's
+/// EXECUTION role is resolved by ([`super::execution_role_is_unassumable`]), since both are
+/// roles this service has to assume. The surfaces differ only in the sentence each refusal
+/// carries and in the cross-account arm ([`operator_role_is_of_another_account`]). Neither
+/// reading restates which role of this account an ARN names, how IAM is asked, or how a trust
+/// document is read.
 ///
 /// `false` — do not refuse — for every other case, wherever nothing is KNOWN: a value that
 /// names no role of THIS account (another account's IAM is not this emulator's to ask, and

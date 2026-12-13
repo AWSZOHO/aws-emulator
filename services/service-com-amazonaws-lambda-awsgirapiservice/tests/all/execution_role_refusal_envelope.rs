@@ -5,15 +5,16 @@
 //!
 //! RULE: an operation that STORES the execution role a function runs as resolves that role
 //! against this account's IAM BEFORE it persists anything, and refuses the write whole when
-//! IAM HOLDS a role under that name whose trust policy does not let `lambda.amazonaws.com`
-//! perform `sts:AssumeRole` on it: HTTP 400 with the modelled `InvalidParameterValueException`
-//! (`errorKind` client, `httpError` 400, members `Type` and `message`:
-//! `smithy_query(query="shape", shape="InvalidParameterValueException")`), the shape named in
-//! the `x-amzn-errortype` header the protocol carries an error code in, `Type` naming the
-//! class of a caller-caused failure, and `message` carrying Lambda's fixed sentence for this
-//! error class — fixed text that names nothing of the request. A value this account's IAM
-//! answers nothing of the kind about — a name it holds no role under, or a role of another
-//! account — is served and stored as supplied.
+//! IAM answers that the assume cannot succeed — it holds NO role of this account under the
+//! name the ARN carries, or it holds one whose trust policy does not let
+//! `lambda.amazonaws.com` perform `sts:AssumeRole` on it: HTTP 400 with the modelled
+//! `InvalidParameterValueException` (`errorKind` client, `httpError` 400, members `Type` and
+//! `message`: `smithy_query(query="shape", shape="InvalidParameterValueException")`), the
+//! shape named in the `x-amzn-errortype` header the protocol carries an error code in, `Type`
+//! naming the class of a caller-caused failure, and `message` carrying Lambda's fixed sentence
+//! for this error class — fixed text that names nothing of the request. A value this account's
+//! IAM answers nothing of the kind about — a role of ANOTHER account, which this emulator's
+//! IAM is not the one to ask about — is served and stored as supplied.
 //!
 //! What this suite adds to its siblings: `create_function_precondition_order.rs` pins WHEN the
 //! role is screened and WHICH sentence is answered, `execution_role_resolution.rs` pins what
@@ -129,21 +130,22 @@ async fn rows(router: &MultiServiceRouter) -> Vec<Row> {
         Row {
             case: "a name this account's IAM holds no role under",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/refusal-envelope-never-created"),
-            served: true,
+            served: false,
         },
         Row {
             case: "an unheld role under a path",
             role_arn: format!(
                 "arn:aws:iam::{ACCOUNT}:role/service-role/refusal-envelope-never-created"
             ),
-            served: true,
+            served: false,
         },
         Row {
             // Every character class the model's `RoleArn` pattern admits in a role name
-            // (`smithy_query(query="shape", shape="RoleArn")`).
+            // (`smithy_query(query="shape", shape="RoleArn")`), under a name nothing was
+            // created under.
             case: "an unheld role name holding every admitted character class",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            served: true,
+            served: false,
         },
         Row {
             case: "a held role whose trust policy names another service",

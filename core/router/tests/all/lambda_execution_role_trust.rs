@@ -5,13 +5,11 @@
 //! RULE: an operation that STORES the execution role a function runs as resolves that role
 //! against this account's IAM records first and refuses the write with
 //! `InvalidParameterValueException` (HTTP 400) — persisting nothing — when IAM answers that
-//! this service cannot assume it: this account's IAM HOLDS a role under that name and the
-//! trust policy it carries does not let `lambda.amazonaws.com` perform `sts:AssumeRole` on
-//! it. A name this account's IAM holds NO role under is served, because a role record exists
-//! in this emulator's IAM only where a client created it here while an execution role is
-//! routinely provisioned out of band; so is an ARN naming ANOTHER account's role, which this
-//! emulator's IAM does not hold and answers nothing about. Both write paths ask:
-//! `CreateFunction` for the role a new function is created with, and
+//! this service cannot assume it: this account's IAM holds NO role under the name the ARN
+//! carries, or it HOLDS one whose trust policy does not let `lambda.amazonaws.com` perform
+//! `sts:AssumeRole` on it. An ARN naming ANOTHER account's role is served, because this
+//! emulator's IAM is not the one that holds it and answers nothing about it. Both write paths
+//! ask: `CreateFunction` for the role a new function is created with, and
 //! `UpdateFunctionConfiguration` for a role that replaces it.
 //!
 //! The role is resolved against the ACCOUNT's IAM records, which is why this suite lives
@@ -644,12 +642,11 @@ async fn update_function_configuration_refuses_a_role_whose_trust_policy_withhol
 }
 
 /// RULE (the complement): the refusal is grounded in what IAM ANSWERED about the role, and
-/// "this account holds no role under that name" is NOT such an answer — a role record exists
-/// in this emulator's IAM only where a client created it HERE, while a function's execution
-/// role is routinely provisioned out of band — so both write paths serve it, storing the role
-/// as supplied, exactly as they serve an ARN naming ANOTHER account's role, which this
-/// emulator's IAM is not the one that holds. Only a role this account's IAM HOLDS whose trust
-/// policy withholds this service is refused.
+/// "this account holds no role under that name" IS such an answer — the function would run as a
+/// role there is nothing to assume, so both write paths refuse it exactly as they refuse a held
+/// role whose trust policy withholds this service. An ARN naming ANOTHER account's role is the
+/// complement: this emulator's IAM is not the one that holds it, so nothing is known about it
+/// and both paths serve it, storing the role as supplied.
 ///
 /// The rows differ along which IAM the ARN names and what it holds: this account's, unheld
 /// (at the default path, under a path, and with the punctuation a role name admits), and
@@ -659,19 +656,19 @@ fn unheld_rows() -> Vec<(&'static str, String, bool)> {
         (
             "a role this account's IAM does not hold",
             "arn:aws:iam::000000000000:role/never-created".to_string(),
-            true,
+            false,
         ),
         (
             "a role under a path this account's IAM does not hold",
             "arn:aws:iam::000000000000:role/service-role/never-created".to_string(),
-            true,
+            false,
         ),
         (
             // The characters IAM admits in a role name, per the model's `RoleArn` pattern
             // (`smithy_query(query="shape", shape="RoleArn")`).
             "an unheld role name holding every admitted character class",
             "arn:aws:iam::000000000000:role/a_b-1+2=3,4.5@6".to_string(),
-            true,
+            false,
         ),
         (
             "another account's role",
@@ -692,7 +689,7 @@ fn unheld_rows() -> Vec<(&'static str, String, bool)> {
 }
 
 #[tokio::test]
-async fn create_function_refuses_only_a_held_role_whose_trust_policy_withholds_this_service() {
+async fn create_function_refuses_every_role_iam_answers_it_cannot_assume() {
     let (router, _engine) = emulator();
 
     // The held rows are created through the real `CreateRole` on the same engine, so the
@@ -795,11 +792,12 @@ async fn create_function_refuses_only_a_held_role_whose_trust_policy_withholds_t
     }
 }
 
-/// RULE (the same, on the OTHER write path): `UpdateFunctionConfiguration` stores a role this
-/// account's IAM withholds nothing about — one it holds nothing under as much as one of
-/// another account — and the stored role is what a later read reports.
+/// RULE (the same, on the OTHER write path): `UpdateFunctionConfiguration` refuses a role this
+/// account's IAM answers it cannot assume — one it holds nothing under as much as one whose
+/// trust policy withholds this service — leaving the role the function already ran as in place,
+/// and stores a role it answers nothing about, which is what a later read then reports.
 #[tokio::test]
-async fn update_function_configuration_serves_a_role_this_accounts_iam_does_not_hold() {
+async fn update_function_configuration_refuses_a_role_this_accounts_iam_does_not_hold() {
     let (router, engine) = emulator();
 
     let admitting = create_role(

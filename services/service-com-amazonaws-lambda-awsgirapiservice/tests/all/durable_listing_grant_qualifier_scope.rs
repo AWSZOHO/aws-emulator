@@ -297,6 +297,39 @@ async fn a_durable_listing_is_authorized_against_the_qualifier_the_request_names
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_with_identity(&engine);
 
+    // The function RUNS AS the execution role its create names, and IAM is mounted here to
+    // answer about it, so that role is created — trusting this service — before the function
+    // that runs as it. The name is the last segment of the ARN [`ROLE`] carries, which is the
+    // name IAM holds a role under.
+    query(
+        &router,
+        "iam",
+        "2010-05-08",
+        "CreateRole",
+        &[
+            (
+                "RoleName",
+                ROLE.rsplit('/')
+                    .next()
+                    .expect("the execution role ARN carries a name")
+                    .to_string(),
+            ),
+            (
+                "AssumeRolePolicyDocument",
+                json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": { "Service": "lambda.amazonaws.com" },
+                        "Action": "sts:AssumeRole",
+                    }],
+                })
+                .to_string(),
+            ),
+        ],
+    )
+    .await;
+
     // The function the listing is made on, with one published version so a request naming a
     // version resolves to something.
     let created = create_function(

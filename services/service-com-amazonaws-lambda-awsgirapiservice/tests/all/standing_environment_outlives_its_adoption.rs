@@ -42,8 +42,8 @@ use crate::synchronous_invoke_run::package;
 /// Where the function operations of this suite are bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// The execution role the function names. IAM holds no role under it here, which is a role
-/// provisioned out of band as far as this service is concerned, so the create is served.
+/// The execution role the function names. No IAM is mounted in this suite, so nothing is
+/// known about the role and the create is served.
 const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/standing-environment";
 
 /// The runtime and handler of the function, which is the interpreter this pool stands

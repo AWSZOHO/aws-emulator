@@ -27,8 +27,8 @@
 //! nothing, so it stands with or without an IAM mounted.
 //!
 //! The role a provider manages compute as is part of what the client provisions in this
-//! account — unlike a function's EXECUTION role, which is routinely provisioned out of band —
-//! so "IAM holds no role under that name" is an answer about the role the request named. That
+//! account, so "IAM holds no role under that name" is an answer about the role the request
+//! named — the same answer a function's EXECUTION role gets. That
 //! is the reading `state::capacity_provider::operator_role_is_unassumable` takes
 //! (`service_common::iam_role::role_is_unassumable`), beside
 //! `state::capacity_provider::operator_role_is_of_another_account` for the pass, and this

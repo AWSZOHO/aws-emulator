@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An execution role PROVISIONED OUT OF BAND: a role the client created somewhere other than
-//! this emulator's IAM.
+//! An execution role PROVISIONED OUT OF BAND: a role no client created in this emulator's
+//! IAM, named on a write that stores the role a function runs as.
 //!
-//! RULE: an operation that STORES the execution role a function runs as refuses the write
-//! with `InvalidParameterValueException` (HTTP 400), persisting nothing, exactly when this
-//! account's IAM HOLDS a role under the name the ARN carries whose trust policy does not let
-//! `lambda.amazonaws.com` perform `sts:AssumeRole` on it. A name this account's IAM holds NO
-//! role under is NOT such an answer and is served, storing the role as supplied: a role
-//! record exists in this emulator's IAM only where a client created it HERE, while an
-//! execution role is a precondition a client routinely provisions before it ever calls this
-//! service, so its absence from this store is evidence about the store and not about the
-//! role.
+//! RULE: an operation that STORES the execution role a function runs as resolves that role
+//! against the IAM records of the account the ARN names and refuses the write with
+//! `InvalidParameterValueException` (HTTP 400), persisting nothing, exactly when IAM ANSWERED
+//! that the assume this service makes cannot succeed — this account's IAM holds NO role under
+//! the name the ARN carries, or the role it does hold carries a trust policy that does not let
+//! `lambda.amazonaws.com` perform `sts:AssumeRole` on it. The two answers are one condition:
+//! the function would run as a role this service cannot take on, and there is nothing to run
+//! it as. A role of ANOTHER account is served and stored as supplied: this emulator's IAM is
+//! not the one to ask about it, so nothing is known about that role and nothing is refused.
 //!
 //! Why that matters beyond the create: the role is screened before the deployment package, so
-//! a client whose role lives elsewhere would otherwise be unable to create a function at all
-//! — and with no function, every invocation and the teardown delete answer not-found. The
-//! last test therefore drives the whole path the create opens (`Invoke` synchronously, an
-//! `Event` invoke, `InvokeAsync`, and `DeleteFunction`) on a function created under such a
-//! role.
+//! a client whose role this account's IAM holds nothing under is told to fix the ROLE, with no
+//! function created and nothing said about its package. The last test is the complement — a
+//! function created under a role IAM does hold serves the whole path the create opens
+//! (`Invoke` synchronously, an `Event` invoke, `InvokeAsync`, and `DeleteFunction`).
 //!
-//! The rows differ along what the rule generalises over: where the unheld role sits in IAM's
+//! The rows differ along what the rule generalises over: where the role sits in IAM's
 //! namespace (the account root, a one-segment path, a nested path), which characters its name
-//! holds, which partition the ARN names, and, on the other side of the rule, a held role that
-//! admits this service and a held role that withholds it. Each table is driven on BOTH write
-//! paths that store the member: `CreateFunction` and `UpdateFunctionConfiguration`.
+//! holds, which partition the ARN names, whose account it names, and, on the other side of the
+//! rule, a held role that admits this service and a held role that withholds it. Each table is
+//! driven on BOTH write paths that store the member: `CreateFunction` and
+//! `UpdateFunctionConfiguration`.
 //!
 //! IAM is mounted BESIDE Lambda on ONE engine, exactly as `core/router/src/lib.rs` mounts
 //! them, and every held role is created through IAM's own `CreateRole`, so what the check
@@ -89,34 +89,34 @@ async fn rows(router: &MultiServiceRouter, prefix: &str) -> Vec<Row> {
 
     vec![
         Row {
-            case: "a role provisioned out of band at the account root",
+            case: "a role this account's IAM holds nothing under at the account root",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/{prefix}-out-of-band"),
-            served: true,
+            served: false,
         },
         Row {
-            case: "a role provisioned out of band under a path",
+            case: "a role this account's IAM holds nothing under, under a path",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/service-role/{prefix}-out-of-band"),
-            served: true,
+            served: false,
         },
         Row {
-            case: "a role provisioned out of band under a nested path",
+            case: "a role this account's IAM holds nothing under, under a nested path",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/team/platform/{prefix}-out-of-band"),
-            served: true,
+            served: false,
         },
         Row {
             // Every character class the model's `RoleArn` pattern admits in a role name
-            // (`smithy_query(query="shape", shape="RoleArn")`).
-            case: "an out-of-band role name holding every admitted character class",
+            // (`smithy_query(query="shape", shape="RoleArn")`), under a name nothing holds.
+            case: "an unheld role name holding every admitted character class",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            served: true,
+            served: false,
         },
         Row {
-            case: "an out-of-band role of this account in another partition",
+            case: "an unheld role of this account in another partition",
             role_arn: format!("arn:aws-us-gov:iam::{ACCOUNT}:role/{prefix}-out-of-band"),
-            served: true,
+            served: false,
         },
         Row {
-            case: "another account's role, which this emulator's IAM does not hold",
+            case: "another account's role, which this emulator's IAM is not the one to ask about",
             role_arn: "arn:aws:iam::123456789012:role/remote-exec".to_string(),
             served: true,
         },
@@ -198,11 +198,12 @@ fn assert_no_body_members(case: &str, answer: &Answer) {
     );
 }
 
-/// RULE (above), on the create path: a role this emulator's IAM holds nothing under is stored
-/// as supplied and the function is created, while a held role whose trust policy withholds
-/// this service is refused and nothing is persisted.
+/// RULE (above), on the create path: a role of this account IAM holds nothing under, and a
+/// held role whose trust policy withholds this service, are both refused with nothing
+/// persisted, while a role nothing is known about — another account's — and a held role that
+/// admits this service are stored as supplied.
 #[tokio::test]
-async fn create_function_serves_a_role_provisioned_out_of_band() {
+async fn create_function_resolves_a_role_provisioned_out_of_band() {
     let (router, _engine) = router_with_iam();
 
     for (index, row) in rows(&router, "out-of-band-create").await.iter().enumerate() {
@@ -250,7 +251,7 @@ async fn create_function_serves_a_role_provisioned_out_of_band() {
 /// for the same answers, and a refused update leaves the role the function already ran as in
 /// place.
 #[tokio::test]
-async fn update_function_configuration_serves_a_role_provisioned_out_of_band() {
+async fn update_function_configuration_resolves_a_role_provisioned_out_of_band() {
     let (router, engine) = router_with_iam();
     let rows = rows(&router, "out-of-band-update").await;
 
@@ -319,15 +320,22 @@ async fn update_function_configuration_serves_a_role_provisioned_out_of_band() {
     }
 }
 
-/// RULE (the consequence the rule exists for): the create a role provisioned out of band opens
-/// serves the whole path that depends on it. One function, created under such a role, is
-/// invoked synchronously (200 with the handler's own document), asynchronously (202 carrying
-/// no payload member), through the legacy `InvokeAsync` route (202, likewise), and then
-/// deleted (204, likewise), after which it reads back as absent.
+/// RULE (the consequence the refusal exists for): once the role resolves, the create it admits
+/// serves the whole path that depends on it. One function, created under a role this account's
+/// IAM holds whose trust policy admits this service, is invoked synchronously (200 with the
+/// handler's own document), asynchronously (202 carrying no payload member), through the legacy
+/// `InvokeAsync` route (202, likewise), and then deleted (204, likewise), after which it reads
+/// back as absent.
 #[tokio::test]
-async fn a_function_created_under_an_out_of_band_role_serves_its_whole_path() {
+async fn a_function_created_under_a_resolvable_role_serves_its_whole_path() {
     let (router, engine) = router_with_iam();
-    let role = format!("arn:aws:iam::{ACCOUNT}:role/service-role/out-of-band-path");
+    let role = given_role(
+        &router,
+        "the function's role",
+        "out-of-band-path",
+        &trust("Allow", LAMBDA_PRINCIPAL),
+    )
+    .await;
     let name = "out-of-band-path";
     let source = "def lambda_handler(event, context):\n    \
                   return {'statusCode': 200, 'body': event.get('say', 'hello')}\n";
