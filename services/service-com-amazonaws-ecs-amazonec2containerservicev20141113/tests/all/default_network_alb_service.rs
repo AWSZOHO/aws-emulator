@@ -143,7 +143,11 @@ const ROWS: [Row; 3] = [
 /// A router carrying this service, Amazon EC2 and Elastic Load Balancing v2 over ONE shared
 /// engine — the three stores this rule reads across, mounted the way the production router
 /// mounts them.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)`: the sibling suite that dials the address such a load balancer PUBLISHES needs
+/// the same three stores on one engine, and a second copy of this mounting is how the two would
+/// come to drive different emulators.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -164,7 +168,9 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One ELBv2 call that must succeed, as the body it answered.
-async fn elb_ok(
+///
+/// `pub(crate)` for the reason [`emulator`] is.
+pub(crate) async fn elb_ok(
     router: &MultiServiceRouter,
     action: &str,
     params: &[(&str, &str)],
@@ -180,11 +186,13 @@ async fn elb_ok(
 
 /// The network one row places its service in: the VPC, its two subnets, and the two security
 /// groups — the load balancer's own, and the task's, which admits the checked port from it.
-struct Network {
-    vpc: String,
-    subnets: Vec<String>,
-    load_balancer_group: String,
-    task_group: String,
+///
+/// `pub(crate)` for the reason [`emulator`] is.
+pub(crate) struct Network {
+    pub(crate) vpc: String,
+    pub(crate) subnets: Vec<String>,
+    pub(crate) load_balancer_group: String,
+    pub(crate) task_group: String,
 }
 
 /// The account's DEFAULT VPC and two of its default subnets, as the account's own records
@@ -328,8 +336,9 @@ pub(crate) async fn security_group(
 /// controls the traffic that is allowed to reach ... the resources that it is associated with"
 /// (Amazon VPC User Guide).
 ///
-/// Shared by the suites of this module for the reason [`gatewayed_vpc`] is.
-async fn paired_security_groups(
+/// Shared by the suites of this module for the reason [`gatewayed_vpc`] is, and `pub(crate)` for
+/// the reason [`emulator`] is.
+pub(crate) async fn paired_security_groups(
     router: &MultiServiceRouter,
     vpc: &str,
     label: &str,

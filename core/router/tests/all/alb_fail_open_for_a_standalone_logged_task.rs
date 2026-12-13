@@ -24,9 +24,10 @@
 //! checks did not return an expected HTTP code"; `ModifyListener$DefaultActions` is "the actions
 //! for the default rule", which is what decides WHICH target group a request is forwarded to.
 //!
-//! Why it is pinned HERE as well as in process. The in-process rule is already spanned by
-//! [`crate::alb_fails_open_to_its_unhealthy_ecs_target`] (a service's task, on a router a test
-//! assembles) and by [`crate::ecs_run_task_serves_as_its_own_alb_target`] (a standalone task,
+//! Why it is pinned HERE as well as in process. The in-process rule is already spanned by the
+//! Amazon ECS crate's own `tests/all/alb_published_address_dialled_by_a_client.rs` (a service's
+//! task, on a router a test assembles) and by
+//! [`crate::ecs_run_task_serves_as_its_own_alb_target`] (a standalone task,
 //! same router). What is new here is everything a router a test dispatches to cannot show: the
 //! whole chain driven through SIGNED calls against the started binary, the `awslogs` delivery
 //! performed under an execution role IAM really holds, and the per-resource socket a load

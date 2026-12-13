@@ -25,9 +25,10 @@
 //! documentation states both the fail-open and the `503` a load balancer with no target to route
 //! to answers.
 //!
-//! Why it is pinned here, beside the two suites that already measure the fail-open rule
-//! ([`crate::alb_fails_open_to_its_unhealthy_ecs_target`], a service's task on a router a test
-//! assembles, and [`crate::alb_fail_open_for_a_standalone_logged_task`], a standalone task on the
+//! Why it is pinned here, beside the two suites that already measure the fail-open rule (the
+//! Amazon ECS crate's own `tests/all/alb_published_address_dialled_by_a_client.rs`, a service's
+//! task on a router a test assembles, and
+//! [`crate::alb_fail_open_for_a_standalone_logged_task`], a standalone task on the
 //! started binary): neither takes the group through the REGISTRATION lifecycle. Both reach the
 //! load balancer's own `503` by pointing the listener at a second group that never held a
 //! registration, and both return the target to `healthy` without it ever having left the group.

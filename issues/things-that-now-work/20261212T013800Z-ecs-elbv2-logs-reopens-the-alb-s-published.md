@@ -40,3 +40,9 @@ Names, ids and ports are per-run values; the requirement is a port-less host the
 1. ecs: create a cluster and a Fargate service whose container serves HTTP; elbv2: CreateTargetGroup(TargetType=ip), CreateLoadBalancer(Type=application, Scheme=internet-facing), CreateListener(HTTP:80 forward -> tg).
 2. Read LoadBalancer.DNSName and GET http://<DNSName>/ . Observed: the published value is <name>-<id>.<region>.elb.localhost:<port>, an authority the emulator is not reached on, so no request is sent.
 3. Intended continuation: deregister/empty the group and expect the ALB's own 503; make the container health check fail and expect the service to replace the task and the ALB to drop the old target; attempt UpdateService with a different network mode and expect the rejection.
+
+## Resolution
+`CreateLoadBalancer` publishes, as `DNSName`, the `host:port` of the socket the emulator opens for that load balancer (the interface the core binds, on the port it assigned), and the name Elastic Load Balancing's form gives the load balancer is kept beside that address, where the emulator's own resolvers answer it. Three of this issue's four recorded units pass, and none of the four is refused at the published address any more.
+
+The fourth unit (`alb-unhealthy-only-target-fails-open-empty-group-returns-503`) now runs past the published address and is cut off by the check's own 60 s budget inside `_assert_stays`, which is a different cause and is tracked by the open issue `20261209T114320Z-ecs-elbv2-logs-the-alb-fail-open-empty--r3.md`. The two behaviours that check grades — the fail-open to a registration the checks rejected with `Target.ResponseCodeMismatch`, and the load balancer's own 503 for a group with no target to send a request to — are both reached through the published address within seconds by
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/alb_published_address_dialled_by_a_client.rs`.

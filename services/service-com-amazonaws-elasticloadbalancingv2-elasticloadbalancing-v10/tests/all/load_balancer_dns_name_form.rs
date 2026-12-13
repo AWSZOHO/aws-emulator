@@ -46,8 +46,8 @@ use std::sync::Arc;
 use crate::provisioning_loop::{action, call_in_region, emulator, p, Reply};
 use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
 use service_common::data_plane_addressing::{
-    addressed_port, authority_names_a_bound_socket, host_only, names_the_loopback_interface,
-    AWS_ENDPOINT_DNS_SUFFIXES, LOOPBACK_ZONE,
+    addressed_port, authority_names_a_bound_socket, host_only, AWS_ENDPOINT_DNS_SUFFIXES,
+    LOOPBACK_ZONE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -65,17 +65,19 @@ pub(crate) fn published_host_and_port(published: &str) -> (&str, Option<u16>) {
     (host_only(published), port)
 }
 
-/// Whether `published` is a value a client DIALS as it stands: a host that names the LOOPBACK
-/// interface this emulator's listeners are bound on — the tree's one reading of that question
-/// ([`names_the_loopback_interface`]), which admits a loopback address, the literal `localhost`
-/// and the names RFC 6761 reserves under it for that same interface — on the port that socket
-/// answers at.
+/// Whether `published` is a value a client DIALS as it stands: the tree's one reading of that
+/// question ([`authority_names_a_bound_socket`] — a port within the range a TCP port is numbered
+/// in, on a host that names the interface this emulator's listeners are BOUND on, which is the
+/// only interface a listener of this process is reached at).
+///
+/// A NAME of this emulator's own is not such a host, whatever zone it sits in: nothing on the
+/// machine a client outside this process runs on resolves it. That name is kept beside the
+/// address ([`published_host`]) and answered by this emulator's own resolvers.
 ///
 /// `pub(crate)` so every suite that asserts on a published address reads "an address a client
 /// can dial" from one definition.
 pub(crate) fn is_reachable_authority(published: &str) -> bool {
-    let (host, port) = published_host_and_port(published);
-    port.is_some_and(|port| port > 0) && names_the_loopback_interface(host)
+    authority_names_a_bound_socket(published)
 }
 
 /// The port of a published address, which is the port a case dials on loopback.
@@ -438,9 +440,14 @@ async fn the_published_value_opens_with_the_prefix_of_its_scheme_and_family() {
                 .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", read.body));
 
             for (stage, value) in [("the create", &published), ("a later read", &reported)] {
-                // The name the load balancer is given, looked up by the address the member
-                // reports at this stage: the member carries an address a client dials, and the
-                // name is the value kept beside it ([`published_host`]).
+                // The MEMBER is the address this emulator serves the load balancer at, at either
+                // stage, and the NAME its form gives it is the value kept beside that address
+                // ([`published_host`]) — which is where the prefix and the first label are read.
+                assert!(
+                    is_reachable_authority(value),
+                    "case {case:?} in {region} ({stage}): expected an address a client can dial, \
+                     got {value:?}"
+                );
                 let lowered = published_host(&engine, value).to_ascii_lowercase();
                 assert_eq!(
                     lowered.starts_with(INTERNAL_PREFIX),
