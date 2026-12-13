@@ -678,6 +678,11 @@ pub mod front_door;
 /// `greengrass` — the 2017-06-07 and 2020-11-30 API versions of one product, which AWS
 /// serves from one endpoint and tells apart by the `restJson1` route a request addresses.
 pub mod greengrass;
+/// The OPERATING SYSTEM RELEASE METADATA of a machine's guest — the `os-release` file a Linux
+/// guest publishes about itself, read off the family its image name states — for the service
+/// that publishes that file into a guest and the one that reports its `NAME` and `VERSION_ID`
+/// as a node's platform.
+pub mod guest_os_release;
 /// The PACKAGE QUERY a guest's package database is read with — the option grammar `rpm` takes
 /// a query in, the glob a query names a package by, and the format it renders one under — for
 /// every service that installs that program into a guest's session.

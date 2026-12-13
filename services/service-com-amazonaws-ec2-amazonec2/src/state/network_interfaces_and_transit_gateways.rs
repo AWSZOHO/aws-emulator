@@ -3082,6 +3082,148 @@ pub fn associate_transit_gateway_route_table<E>(
     Ok(view)
 }
 
+impl ComAmazonawsEc2Amazonec2State {
+    /// Associate the resource attachment `transit_gateway_attachment_id` with the DEFAULT
+    /// route tables of the transit gateway `transit_gateway_id`, and propagate its routes into
+    /// them, as far as that gateway's own options ask for it.
+    ///
+    /// "Indicates whether resource attachments are automatically associated with the default
+    /// association route table" (`TransitGatewayOptions$DefaultRouteTableAssociation`) and
+    /// "indicates whether resource attachments automatically propagate routes to the default
+    /// propagation route table" (`$DefaultRouteTablePropagation`) — both enabled by default —
+    /// so creating a resource attachment on such a gateway is what WRITES the association and
+    /// the propagation a client then reads back
+    /// ([`ComAmazonawsEc2Amazonec2State::transit_gateway_route_table_associations`],
+    /// `GetTransitGatewayRouteTablePropagations`), rather than leaving a gateway whose
+    /// forwarding follows a table nothing is attached to.
+    ///
+    /// Which table serves each role is the gateway's own report of it
+    /// (`TransitGatewayOptions$AssociationDefaultRouteTableId` /
+    /// `$PropagationDefaultRouteTableId`), which it names only while that role is ENABLED — so
+    /// a gateway created or modified with a role disabled has nothing to associate with here
+    /// and this writes nothing for it. Whatever each is, the record is the very record the
+    /// explicit calls write ([`associate_transit_gateway_route_table`],
+    /// [`decide_transit_gateway_route_table_propagation`]), so the two cannot disagree about
+    /// one association; and an attachment that already has an association of its own keeps it
+    /// ("you can associate only one route table with an attachment"), which is what makes this
+    /// safe to ask for any attachment.
+    ///
+    /// Each of the two reaches its terminal state when the ATTACHMENT it is of is in service:
+    /// nothing is associated before the attachment exists, so the span is the attachment's own
+    /// ([`Self::transit_gateway_attachment_ready_in`]) and never shorter than one
+    /// [`TRANSITION_DELAY`] — a caller acting straight after the create still sees the
+    /// association being made.
+    ///
+    /// Silent where it cannot write: a gateway the store does not hold, a role naming a table
+    /// the store does not hold, and a store at its record or byte ceiling leave the attachment
+    /// unassociated rather than refusing the create that made it, exactly as the ceilings the
+    /// explicit calls enforce do.
+    pub fn associate_new_attachment_with_default_route_tables(
+        &mut self,
+        transit_gateway_id: &str,
+        transit_gateway_attachment_id: &str,
+    ) {
+        let Some(options) = self
+            .transit_gateways
+            .get(transit_gateway_id)
+            .and_then(|transit_gateway| transit_gateway.options.as_ref())
+        else {
+            return;
+        };
+        let association_table = options.association_default_route_table_id.clone();
+        let propagation_table = options.propagation_default_route_table_id.clone();
+        let Some(attachment) = self
+            .transit_gateway_attachments
+            .get(transit_gateway_attachment_id)
+        else {
+            return;
+        };
+        let resource_id = attachment.view.resource_id().map(str::to_string);
+        let resource_type = attachment.view.resource_type().to_string();
+        let ready_in = self.transit_gateway_attachment_ready_in(transit_gateway_attachment_id);
+
+        if let Some(route_table_id) = association_table.filter(|route_table_id| {
+            self.transit_gateway_route_tables.contains_key(route_table_id)
+                && self
+                    .transit_gateway_route_table_association_of_attachment(
+                        transit_gateway_attachment_id,
+                    )
+                    .is_none()
+                && self.has_transit_gateway_association_capacity()
+                && !self.would_exceed_stored_bytes(STORED_RECORD_OVERHEAD_BYTES)
+        }) {
+            let record = TransitGatewayRouteTableAssociationRecord {
+                transit_gateway_route_table_id: route_table_id.clone(),
+                transit_gateway_attachment_id: transit_gateway_attachment_id.to_string(),
+                resource_id: resource_id.clone(),
+                resource_type: resource_type.clone(),
+                state: TRANSIT_GATEWAY_ASSOCIATION_STATE_ASSOCIATING.to_string(),
+                pending: Some(PendingStateMove {
+                    to: TRANSIT_GATEWAY_ASSOCIATION_STATE_ASSOCIATED.to_string(),
+                    due_at: Instant::now() + ready_in,
+                }),
+            };
+            self.add_stored_bytes(STORED_RECORD_OVERHEAD_BYTES);
+            self.transit_gateway_associations.insert(
+                (
+                    route_table_id,
+                    transit_gateway_attachment_id.to_string(),
+                ),
+                record,
+            );
+        }
+
+        if let Some(route_table_id) = propagation_table.filter(|route_table_id| {
+            self.transit_gateway_route_tables.contains_key(route_table_id)
+                && !self.transit_gateway_propagations.contains_key(&(
+                    route_table_id.clone(),
+                    transit_gateway_attachment_id.to_string(),
+                ))
+                && self.has_transit_gateway_propagation_capacity()
+                && !self.would_exceed_stored_bytes(STORED_RECORD_OVERHEAD_BYTES)
+        }) {
+            let record = TransitGatewayPropagationRecord {
+                transit_gateway_route_table_id: route_table_id.clone(),
+                transit_gateway_attachment_id: transit_gateway_attachment_id.to_string(),
+                resource_id,
+                resource_type,
+                // No announcement asked for this propagation: the gateway's own default did.
+                transit_gateway_route_table_announcement_id: None,
+                state: PROPAGATION_STATE_ENABLING.to_string(),
+                pending: Some(PropagationTransition::due_in(
+                    PropagationMove::Enabled,
+                    ready_in,
+                )),
+            };
+            self.add_stored_bytes(STORED_RECORD_OVERHEAD_BYTES);
+            self.transit_gateway_propagations.insert(
+                (
+                    route_table_id,
+                    transit_gateway_attachment_id.to_string(),
+                ),
+                record,
+            );
+        }
+    }
+
+    /// How long until the transit gateway attachment `transit_gateway_attachment_id` is in
+    /// SERVICE: what is left of the move its create recorded for it, and one
+    /// [`TRANSITION_DELAY`] for an attachment the clock owes no move — the floor that keeps the
+    /// span of anything written WITH an attachment from being zero.
+    fn transit_gateway_attachment_ready_in(
+        &self,
+        transit_gateway_attachment_id: &str,
+    ) -> ::std::time::Duration {
+        let now = Instant::now();
+        self.transit_gateway_attachments
+            .get(transit_gateway_attachment_id)
+            .and_then(|record| record.pending.as_ref())
+            .map(|pending| pending.due_at.saturating_duration_since(now))
+            .unwrap_or(TRANSITION_DELAY)
+            .max(TRANSITION_DELAY)
+    }
+}
+
 /// Take the association of the transit gateway attachment `transit_gateway_attachment_id`
 /// with the transit gateway route table `transit_gateway_route_table_id` down, and answer the
 /// association as it now stands.

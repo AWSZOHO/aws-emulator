@@ -74,10 +74,45 @@ pub const CONNECTION_PROTOCOL: &str = "tcp";
 
 /// The port a connection comes FROM, as the one offered to a firewall's criteria states it: a
 /// client's own port is one the kernel picks out of the ephemeral range, and nothing of this
-/// emulator's state decides which. It is in that range (the IANA dynamic range starts at
-/// 49152), so a rule naming a SOURCE port range matches a connection the way it matches a
-/// client's.
+/// emulator's state decides which. It is in that range ([`EPHEMERAL_PORT_RANGE`], and the IANA
+/// dynamic range starts at 49152), so a rule naming a SOURCE port range matches a connection
+/// the way it matches a client's.
 const EPHEMERAL_SOURCE_PORT: u16 = 49_152;
+
+/// The path the kernel publishes the EPHEMERAL PORT RANGE at: "`ip_local_port_range` …
+/// contains two numbers defining the minimum and maximum of the range of port numbers used by
+/// TCP and UDP to choose the local port" (`ip(7)`), written as two numbers separated by a tab.
+///
+/// It is where a program inside the guest reads which ports the connections it OPENS come
+/// from, which is what a client has to know to write the rules that admit its own return
+/// traffic — the ports a stateless network ACL has to admit inbound for a connection the
+/// machine made outbound.
+pub const GUEST_EPHEMERAL_PORT_RANGE_PATH: &str = "/proc/sys/net/ipv4/ip_local_port_range";
+
+/// The range those ports are picked from, as the kernel of these images is configured: the
+/// Linux default of `32768 60999`, which is what an Amazon Linux guest publishes at
+/// [`GUEST_EPHEMERAL_PORT_RANGE_PATH`].
+///
+/// The port this emulator reports a guest's own connections coming from
+/// ([`EPHEMERAL_SOURCE_PORT`]) is inside it, so the range a program reads and the port the
+/// account's own flow records carry cannot disagree.
+pub const EPHEMERAL_PORT_RANGE: (u16, u16) = (32_768, 60_999);
+
+/// What the kernel publishes about its own NETWORKING to a guest, as `(path, contents)`.
+///
+/// The parameters under `/proc/sys/net` are the kernel's own configuration rather than
+/// anything of one instance, so every guest of this emulator publishes the same ones: the
+/// ephemeral port range its connections come from ([`GUEST_EPHEMERAL_PORT_RANGE_PATH`]). They
+/// are published by the service that owns the machine ([`super::guest_console::guest_volume`]
+/// seals them) and are readable by a program of the guest, never writable by it.
+#[must_use]
+pub fn published_network_sysctl_files() -> Vec<(String, String)> {
+    let (low, high) = EPHEMERAL_PORT_RANGE;
+    vec![(
+        GUEST_EPHEMERAL_PORT_RANGE_PATH.to_string(),
+        format!("{low}\t{high}\n"),
+    )]
+}
 
 /// The id prefix a VPC endpoint carries, which is what makes a route's gateway target an
 /// endpoint rather than a gateway (`com.amazonaws.ec2#CreateRouteRequest$VpcEndpointId` is
@@ -1029,4 +1064,42 @@ pub fn reachable_addresses(view: &GuestNetworkView) -> BTreeMap<String, Vec<i32>
 #[must_use]
 pub fn no_network() -> Arc<GuestNetworkView> {
     Arc::new(GuestNetworkView::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        published_network_sysctl_files, EPHEMERAL_PORT_RANGE, EPHEMERAL_SOURCE_PORT,
+        GUEST_EPHEMERAL_PORT_RANGE_PATH,
+    };
+
+    /// RULE: the ephemeral port range the kernel publishes to a guest is the range the
+    /// connections of that guest really come from — so the port this emulator reports a guest's
+    /// own connection coming from is inside the range a program of that guest reads, and the
+    /// file carries the two numbers the way the kernel writes them.
+    #[test]
+    fn the_published_port_range_holds_the_port_a_guests_connections_come_from() {
+        let (low, high) = EPHEMERAL_PORT_RANGE;
+        assert!(
+            low < high,
+            "case \"the published range\": expected a range, got {low}..{high}"
+        );
+        assert!(
+            (low..=high).contains(&EPHEMERAL_SOURCE_PORT),
+            "case \"the source port of a guest's own connection\": expected {EPHEMERAL_SOURCE_PORT} \
+             inside the published range {low}..{high}"
+        );
+        let published = published_network_sysctl_files();
+        let range = published
+            .iter()
+            .find(|(path, _)| path == GUEST_EPHEMERAL_PORT_RANGE_PATH)
+            .map(|(_, contents)| contents.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            range,
+            format!("{low}\t{high}\n"),
+            "case \"the published file\": expected the two numbers the kernel writes, got \
+             {range:?}"
+        );
+    }
 }

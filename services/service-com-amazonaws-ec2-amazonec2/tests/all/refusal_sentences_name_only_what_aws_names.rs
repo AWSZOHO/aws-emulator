@@ -451,14 +451,11 @@ async fn a_second_route_table_association_names_only_the_attachment() {
     let attachment_id =
         element(&body, "transitGatewayAttachmentId").expect("a created attachment reports its id");
 
-    ok_body(
-        "the first association",
-        &router,
-        "AssociateTransitGatewayRouteTable",
-        &association_params(&first_table, &attachment_id),
-    )
-    .await;
-
+    // The attachment already has an association: "resource attachments are automatically
+    // associated with the default association route table"
+    // (`TransitGatewayOptions$DefaultRouteTableAssociation`, enabled by default), which is the
+    // table the create above reported — so the FIRST association of this attachment is the one
+    // creating it made, and every request below is a second one.
     let expected =
         format!("Transit Gateway Attachment {attachment_id} is already associated to a route table.");
     for (case, route_table_id) in [

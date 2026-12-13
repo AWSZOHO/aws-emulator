@@ -59,6 +59,7 @@ impl ComAmazonawsEc2Amazonec2State {
         mut view: TransitGatewayConnect,
     ) -> Option<String> {
         view.state = Some(TRANSIT_GATEWAY_ATTACHMENT_STATE_PENDING.to_string());
+        let transit_gateway_id = view.transit_gateway_id.clone().unwrap_or_default();
         let attachment_id =
             self.insert_transit_gateway_attachment(TransitGatewayAttachmentView::Connect(view))?;
         if let Some(record) = self.transit_gateway_attachments.get_mut(&attachment_id) {
@@ -66,6 +67,14 @@ impl ComAmazonawsEc2Amazonec2State {
                 TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE,
             ));
         }
+        // ... and the gateway's own default route tables take the new attachment on, as far as
+        // its options ask ([`Self::associate_new_attachment_with_default_route_tables`]): a
+        // Connect attachment is a RESOURCE attachment of its transit gateway like the VPC
+        // attachment below, so the gateway's defaults apply to it the same way.
+        self.associate_new_attachment_with_default_route_tables(
+            &transit_gateway_id,
+            &attachment_id,
+        );
         Some(attachment_id)
     }
 
@@ -84,6 +93,10 @@ impl ComAmazonawsEc2Amazonec2State {
     /// so the move it owes falls due one [`TRANSITION_DELAY`] after the gateway's own move to
     /// `available` is due ([`Self::transit_gateway_available_at`]) — and one span after this
     /// call for a gateway that is in service already. Nothing is slept for either way.
+    ///
+    /// The gateway's own DEFAULT route tables take the attachment on as part of the same write
+    /// ([`Self::associate_new_attachment_with_default_route_tables`]), as far as its options
+    /// ask for it.
     pub fn insert_transit_gateway_vpc_attachment(
         &mut self,
         mut view: TransitGatewayVpcAttachment,
@@ -97,6 +110,7 @@ impl ComAmazonawsEc2Amazonec2State {
             .copied()
             .unwrap_or(now);
         let due_at = now.max(gateway_ready_at) + TRANSITION_DELAY;
+        let transit_gateway_id = view.transit_gateway_id.clone().unwrap_or_default();
         let attachment_id =
             self.insert_transit_gateway_attachment(TransitGatewayAttachmentView::Vpc(view))?;
         if let Some(record) = self.transit_gateway_attachments.get_mut(&attachment_id) {
@@ -105,6 +119,17 @@ impl ComAmazonawsEc2Amazonec2State {
                 due_at,
             });
         }
+        // ... and the gateway's own default route tables take the new attachment on, as far as
+        // its options ask: "resource attachments are automatically associated with the default
+        // association route table" and "automatically propagate routes to the default
+        // propagation route table" (`TransitGatewayOptions$DefaultRouteTableAssociation` /
+        // `$DefaultRouteTablePropagation`, both enabled by default) — so what a client reads
+        // back out of those tables is what creating the attachment really did
+        // ([`Self::associate_new_attachment_with_default_route_tables`]).
+        self.associate_new_attachment_with_default_route_tables(
+            &transit_gateway_id,
+            &attachment_id,
+        );
         Some(attachment_id)
     }
 

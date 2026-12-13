@@ -39,6 +39,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use ::service_common::guest_os_release::OsRelease as GuestOsRelease;
 use ::service_common::posix_shell_session::{
     Bounds, OutputLimits, SessionConfig, ShellSession,
 };
@@ -63,6 +64,15 @@ pub const GUEST_MACHINE_ID_PATH: &str = "/etc/machine-id";
 
 /// The path a guest reads its own host name from.
 pub const GUEST_HOSTNAME_PATH: &str = "/etc/hostname";
+
+/// The path a guest reads its own operating system's RELEASE METADATA from: the os-release
+/// file, which "`. /etc/os-release`" is how a script inside a guest asks which distribution it
+/// is on and which release of it.
+///
+/// The one path this workspace publishes that file at
+/// ([`::service_common::guest_os_release::OS_RELEASE_PATH`], the shared catalog of what it
+/// carries).
+pub const GUEST_OS_RELEASE_PATH: &str = ::service_common::guest_os_release::OS_RELEASE_PATH;
 
 /// The path the kernel publishes the command line it was booted with at.
 pub const GUEST_CMDLINE_PATH: &str = "/proc/cmdline";
@@ -199,6 +209,16 @@ pub struct GuestMachine {
     pub launch_time: SystemTime,
     /// The kernel release the guest runs ([`image_kernel_release`]).
     pub kernel_release: String,
+    /// What the guest's own operating system says about itself — the `ID`, `NAME` and
+    /// `VERSION_ID` of its os-release file — read off the image the instance was launched from
+    /// ([`ComAmazonawsEc2Amazonec2State::image_os_release`]) and published to the guest at
+    /// [`GUEST_OS_RELEASE_PATH`], which is where every script inside a guest asks which
+    /// distribution it is on.
+    ///
+    /// `None` for a machine whose image publishes no such file: a Windows image, one whose name
+    /// names no family, and one the account cannot see — which publishes no file at all rather
+    /// than release metadata nothing was read for.
+    pub os_release: Option<GuestOsRelease>,
     /// The device its root volume is attached at, and that volume's size in GiB.
     pub root_device: Option<(String, i32)>,
     /// The vCPUs and the memory (in MiB) the instance type gives the guest, where the
@@ -367,6 +387,11 @@ impl ComAmazonawsEc2Amazonec2State {
             public_ip: instance.public_ip.clone(),
             launch_time: instance.launch_time,
             kernel_release: self.image_kernel_release(instance.image_id.as_deref()),
+            // What the machine's own operating system says about itself, read off the image it
+            // was launched from — the one reading of that question, so the file the guest
+            // publishes and the platform a managed node of the same instance reports cannot
+            // disagree.
+            os_release: self.image_os_release(instance.image_id.as_deref()),
             root_device: self
                 .launched_root_device(instance.image_id.as_deref())
                 .and_then(|(device, ebs)| ebs.volume_size.map(|size| (device, size))),
@@ -492,6 +517,26 @@ impl ComAmazonawsEc2Amazonec2State {
                 })
             })
             .collect()
+    }
+
+    /// The RELEASE METADATA the guest of a machine launched from `image_id` publishes about
+    /// its own operating system — the os-release file's `ID`, `NAME` and `VERSION_ID`.
+    ///
+    /// An image's contents are not modelled, so what operating system a guest holds is read
+    /// off the family the image's published NAME states, through the one catalog of that
+    /// question this workspace holds ([`::service_common::guest_os_release`]) — the same
+    /// catalog the service that reports a managed node's platform reads, so a program inside
+    /// the guest and a report of the node it is cannot disagree about one machine.
+    ///
+    /// A WINDOWS image (`Image$Platform` is [`super::IMAGE_PLATFORM_WINDOWS`]) publishes no
+    /// os-release file at all — that format is the Linux one — and neither does an image whose
+    /// name names no family, or one the account cannot see.
+    pub fn image_os_release(&self, image_id: Option<&str>) -> Option<GuestOsRelease> {
+        let image = self.images.get(image_id?)?;
+        if image.platform.as_deref() == Some(super::IMAGE_PLATFORM_WINDOWS) {
+            return None;
+        }
+        ::service_common::guest_os_release::linux_os_release(image.name.as_deref()?)
     }
 
     /// The kernel release a guest launched from `image_id` runs.
@@ -1284,6 +1329,11 @@ fn directories_above(path: &str) -> Vec<String> {
 /// one whose memory size this emulator does not hold no memory figures, and one with nothing
 /// attached none of the latter.
 ///
+/// Beside them stand the two facts of the SYSTEM rather than of the hardware: the release
+/// metadata the machine's own operating system publishes ([`GUEST_OS_RELEASE_PATH`], for a
+/// machine whose image publishes any) and what the kernel publishes about its networking
+/// ([`super::guest_network_paths::published_network_sysctl_files`]).
+///
 /// The ONE listing of that seed, so every program a guest runs reads the same published
 /// values and the budget above is computed from exactly what is seeded.
 fn guest_published_files(
@@ -1320,6 +1370,16 @@ fn guest_published_files(
     if let Some(user_data) = machine.user_data.clone() {
         published.push((GUEST_USER_DATA_PATH.to_string(), user_data));
     }
+    // What the machine's own operating system says about itself: the os-release file its
+    // distribution publishes, which is what a script inside the guest sources to learn which
+    // distribution and release it is on. A machine whose image publishes none holds no such
+    // file, exactly as a guest of an image that carries none does.
+    if let Some(os_release) = machine.os_release.as_ref() {
+        published.push((GUEST_OS_RELEASE_PATH.to_string(), os_release.file_contents()));
+    }
+    // What the kernel publishes about its own NETWORKING, which a program of the guest reads
+    // under `/proc/sys/net` ([`super::guest_network_paths::published_network_sysctl_files`]).
+    published.extend(super::guest_network_paths::published_network_sysctl_files());
     if let Some(cpu) = machine.cpu {
         published.extend(super::guest_cpu::published_cpu_files(cpu));
     }
@@ -1390,6 +1450,13 @@ mod tests {
             public_ip: Some("54.1.2.3".to_string()),
             launch_time: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
             kernel_release: "6.1.0".to_string(),
+            // The release metadata of the image this machine was launched from, as a guest of
+            // the published Amazon Linux 2023 name publishes it.
+            os_release: Some(::service_common::guest_os_release::OsRelease {
+                id: "amzn".to_string(),
+                name: "Amazon Linux".to_string(),
+                version_id: Some("2023".to_string()),
+            }),
             root_device: Some(("/dev/xvda".to_string(), 8)),
             processor: Some((2, 1024)),
             cpu: Some(super::super::guest_cpu::GuestCpu {

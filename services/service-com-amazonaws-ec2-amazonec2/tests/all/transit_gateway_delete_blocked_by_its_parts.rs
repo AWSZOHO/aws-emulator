@@ -79,8 +79,23 @@ fn member(case: &str, body: &str, name: &str) -> String {
 }
 
 /// A fresh transit gateway of the account, as its id.
+///
+/// Created with the DEFAULT ASSOCIATION ROLE DISABLED
+/// (`TransitGatewayOptions$DefaultRouteTableAssociation`): "resource attachments are
+/// automatically associated with the default association route table" while that role is
+/// enabled, and "you can associate only one route table with an attachment"
+/// (`AssociateTransitGatewayRouteTable`) — so a gateway that takes its new attachments on
+/// itself leaves a row below nothing to associate with a table of its own. What these rows are
+/// about is the refusal a resource its PARTS hold answers, so each row makes those parts
+/// itself.
 async fn transit_gateway(case: &str, router: &MultiServiceRouter) -> String {
-    let body = invoke_ok(case, router, "CreateTransitGateway", &[]).await;
+    let body = invoke_ok(
+        case,
+        router,
+        "CreateTransitGateway",
+        &[param("Options.DefaultRouteTableAssociation", "disable")],
+    )
+    .await;
     member(case, &body, "transitGatewayId")
 }
 

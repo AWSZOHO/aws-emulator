@@ -334,6 +334,7 @@ mod tests {
             public_ip: None,
             launch_time: ::std::time::SystemTime::UNIX_EPOCH,
             kernel_release: "6.1.0".to_string(),
+            os_release: None,
             root_device: None,
             processor: None,
             cpu,
