@@ -489,9 +489,19 @@ pub fn names_the_loopback_interface(host: &str) -> bool {
 /// The address a service announces for a resource whose plane is served at the front door,
 /// for a request that addressed one of AWS's own hosts: an in-process call of another
 /// service is announced the one address this process answers on, so the caller of that
-/// service can reach the resource too. [`reached_emulator_endpoint`] is the reading for the
-/// request that addressed the emulator's own endpoint directly, and this one the fallback
-/// behind it.
+/// service can reach the resource too. WHICH of the two readings leads depends on WHO will
+/// dial the announced address:
+///
+/// * the REQUESTING caller, which resolves nothing but the endpoint it is already talking to:
+///   [`reached_emulator_endpoint`] leads and this one is the fallback behind it;
+/// * a LATER, DIFFERENT client, handed the address inside a document this emulator delivers or
+///   publishes for it to fetch or follow: this reading leads, because that holder stated no
+///   address of its own, a request may state any `host[:port]` it likes, and only this
+///   process's own listener answers — the reading
+///   [`emulator_endpoint_authority`] states for an address a discovery
+///   operation publishes, and the one `service-com-amazonaws-sns-amazonsimplenotificationservice`'s
+///   `state::notification_signature::announced_authority` reads for the URL members of a
+///   delivered notification.
 ///
 /// Only a value SHAPED like a host is taken ([`is_host_shaped`]), so nothing that is not an
 /// address reaches a URL a service announces.

@@ -5,20 +5,22 @@
 //!
 //! The RULE asserted here: one document SNS delivers names ONE HOST in EVERY URL member it
 //! carries — the `SigningCertURL` (`SigningCertUrl` in a function's event record) beside its
-//! `SubscribeURL` / `UnsubscribeURL` siblings — and that host is one a CLIENT reaches this
-//! emulator at. For a document a CLIENT OF THIS EMULATOR reads out of the resource it was
+//! `SubscribeURL` / `UnsubscribeURL` siblings — and that host is one THIS EMULATOR ANSWERS ON.
+//! For a document a CLIENT OF THIS EMULATOR reads out of the resource it was
 //! delivered into — the body of a message on a queue — every one of those members names the
-//! `host:port` such a reader dials: the emulator's own endpoint the request that produced the
-//! document arrived on, and the address this process is SERVED at for a request that addressed
-//! one of AWS's own hosts instead; for one POSTED to an endpoint this emulator serves itself — a
+//! `host:port` this process is SERVED at, whichever address the request that produced the
+//! document stated it had arrived at: such a reader DIALS what it reads there and stated no
+//! address itself; for one POSTED to an endpoint this emulator serves itself — a
 //! subscribed URL, or a function handed an event record — the LINKS still name that dialable
 //! address, because the owner of the endpoint follows them with an ordinary client, while the
 //! certificate that subscriber FETCHES ITSELF is announced on the host alone, on the default
 //! `https` port, since its fetch is resolved inside this process by the host it names and that
-//! is the form AWS publishes the document at. All of them fall back to Amazon SNS's own
-//! endpoint host for the Region the TOPIC is in, `sns.<region>.amazonaws.com`, on a router
-//! served on NO port — which is what every row below that publishes no base drives: there
-//! every reader of a document is inside the process and resolves that host there. The
+//! is the form AWS publishes the document at. On a router served on NO port — which is what
+//! every row below that publishes no base drives — the address a call states it arrived at is
+//! one that router answers on, because there every reader of a document is inside the process
+//! and a request is resolved by the address it names rather than dialled; a call that states
+//! no address of it at all is announced Amazon SNS's own endpoint host for the Region the TOPIC
+//! is in, `sns.<region>.amazonaws.com`, which such a reader resolves there too. The
 //! certificate's path names the certificate file (`/SimpleNotificationService-<id>.pem`), and
 //! an UNAUTHENTICATED fetch of that URL answers the X.509 certificate whose public key
 //! verifies the message's signature.
@@ -34,8 +36,8 @@
 //!
 //! The rows differ along what the rule generalises over: the Region the topic lives in, the
 //! `SignatureVersion` the topic signs under (both published values, which select the two
-//! digests), the address this emulator is published at and the one the publishing client
-//! reached, and the KIND of document the URL travels in — the JSON envelope a queue
+//! digests), the address this emulator is published at and the one the publishing client states
+//! it reached, and the KIND of document the URL travels in — the JSON envelope a queue
 //! subscriber receives and the `Records` envelope a subscribed function receives, which spell
 //! the member differently and are read by recipients of the two kinds.
 
@@ -431,9 +433,10 @@ async fn a_delivered_envelope_names_the_certificate_on_the_sns_endpoint_of_its_r
 /// A publish whose request reached THE EMULATOR'S OWN ENDPOINT — the address a client on the
 /// machine this process runs on talks to — names the certificate AT THAT ADDRESS, and the
 /// address answers the document: a client of this emulator is the reader of what was delivered
-/// into the queue, it reaches this emulator where the publisher did, and the endpoint this
-/// request arrived on is the only statement of that address this process has when the socket
-/// it is served on is not the one clients dial. The rows differ along the authority the request
+/// into the queue, and on a router served on NO port the address a call states it arrived at is
+/// one this router answers on, since every reader of a document is then inside the process and
+/// a request is resolved by the address it names rather than dialled. The rows differ along the
+/// authority the request
 /// reached: a loopback address with a port, a host name with one, a host name with none, and an
 /// IPv6 literal.
 #[tokio::test]
@@ -746,8 +749,8 @@ fn assert_announced_at(case: &str, member: &str, announced: &str, url: &str) {
     );
 }
 
-/// One row: the authority the publishing request reaches this emulator at, the Region its
-/// topic lives in, and the authority every URL member of the document it produces must then
+/// One row: the authority the publishing request states it reached this emulator at, the Region
+/// its topic lives in, and the authority every URL member of the document it produces must then
 /// name.
 struct AuthorityRow {
     case: &'static str,
@@ -756,9 +759,9 @@ struct AuthorityRow {
     /// The Region the topic is created in, which is the Region the delivered message belongs
     /// to.
     region: &'static str,
-    /// The authority the delivered document announces: the emulator's own endpoint the call
-    /// reached, and this service's own endpoint host for the Region for a call that reached
-    /// one of AWS's own hosts instead.
+    /// The authority the delivered document announces: on this unserved router, the address the
+    /// call states it arrived at, and this service's own endpoint host for the Region for a call
+    /// that states one of AWS's own hosts instead.
     announced: &'static str,
 }
 
@@ -809,14 +812,16 @@ fn authority_rows() -> Vec<AuthorityRow> {
     ]
 }
 
-/// RULE: every URL member of ONE delivered notification envelope names ONE authority — the
-/// address a client of this emulator reaches it at, which is the emulator's own endpoint the
-/// publishing call arrived on — and that authority SERVES both of the documents those members
+/// RULE: every URL member of ONE delivered notification envelope names ONE authority — an
+/// address this emulator ANSWERS ON — and that authority SERVES both of the documents those
+/// members
 /// lead to: the signing certificate the envelope's `Signature` verifies against, and the
-/// unsubscribe call its sibling link writes. This router is served on no port, so a call that
-/// reached one of AWS's own hosts instead is announced this service's own endpoint host for
+/// unsubscribe call its sibling link writes. This router is served on no port, so the address
+/// the publishing call states it arrived at is one it answers on — a request there is resolved
+/// by the address it names rather than dialled — and a call that stated one of AWS's own hosts
+/// instead is announced this service's own endpoint host for
 /// the message's Region, on the default `https` port; a SERVED process announces the address
-/// it is served at to such a caller
+/// it is served at to every caller
 /// ([`every_url_member_names_the_address_this_emulator_is_served_at`]).
 #[tokio::test]
 async fn every_url_member_of_a_delivered_envelope_names_one_served_authority() {
@@ -925,15 +930,14 @@ async fn every_url_member_of_a_delivered_envelope_names_one_served_authority() {
 }
 
 /// One row of the rule below: the address this emulator is PUBLISHED at, the host the
-/// publishing client reached, the Region the message belongs to, and the authority every URL
-/// member of the delivered envelope must then name.
+/// publishing client states it reached, the Region the message belongs to, and the authority
+/// every URL member of the delivered envelope must then name.
 struct ServedRow {
     case: &'static str,
     /// The base URL the data port is published at, or `None` for a process served on no port.
     served_at: Option<&'static str>,
-    /// The host the PUBLISH reached: the emulator's own endpoint where the caller is a client
-    /// of this emulator, and one of AWS's own names where it resolves those instead — which
-    /// is the caller the published base is announced to.
+    /// The host the PUBLISH states it reached: the emulator's own endpoint where the caller is
+    /// a client of this emulator, and one of AWS's own names where it resolves those instead.
     reached: &'static str,
     region: &'static str,
     /// The authority — `host[:port]` — every URL member of the delivered envelope names.
@@ -943,8 +947,9 @@ struct ServedRow {
 /// The rows differ along the FORM of the published address (a loopback address on the
 /// default data port and on an OS-assigned one, a host name carrying a port, an IPv6
 /// literal), along the Region the message belongs to, and along the host the publishing
-/// client itself reached — one of AWS's own names, which is announced the published base, and
-/// another address of this process, which is announced the address that call arrived on. The
+/// client itself claims to have reached — one of AWS's own names and another address of this
+/// process, neither of which moves the announcement off the socket this process is served on,
+/// because that is the address it answers on. The
 /// last row is a process served on NO port reached at one of AWS's own names, where the one
 /// address a caller inside it reaches this service at is this service's own endpoint host for
 /// the message's Region.
@@ -958,19 +963,19 @@ fn served_rows() -> Vec<ServedRow> {
             announced: "127.0.0.1:9297",
         },
         ServedRow {
-            case: "a publish that reached another address of this process than the published \
+            case: "a publish that states another address of this process than the published \
                    base, as a front end re-addressing its traffic here makes every call",
             served_at: Some("https://127.0.0.1:9436"),
             reached: "127.0.0.1:9382",
             region: "us-west-2",
-            announced: "127.0.0.1:9382",
+            announced: "127.0.0.1:9436",
         },
         ServedRow {
             case: "a host name carrying a port",
             served_at: Some("https://localhost:9382"),
             reached: "localhost:9297",
             region: "eu-central-1",
-            announced: "localhost:9297",
+            announced: "localhost:9382",
         },
         ServedRow {
             case: "an IPv6 literal",
@@ -990,11 +995,10 @@ fn served_rows() -> Vec<ServedRow> {
 }
 
 /// RULE: every URL member of ONE delivered document names ONE authority, and that authority
-/// is the address THE RECIPIENT OF THAT DOCUMENT reaches this service at. Here the recipient
-/// is a CLIENT OF THIS EMULATOR — the consumer that polls the queue the envelope was
-/// delivered into — so the authority is an address a client of this emulator reaches it at:
-/// the emulator's own endpoint the publishing call arrived on, and the address this process is
-/// SERVED at for a call that reached one of AWS's own hosts instead. Either way it ANSWERS
+/// is an address THIS PROCESS ANSWERS ON — the socket it is SERVED at, whichever address the
+/// publishing call stated it had arrived at, because the recipient of the document (here a
+/// CLIENT OF THIS EMULATOR, the consumer that polls the queue the envelope was delivered into)
+/// DIALS what it reads and stated no address itself. Either way it ANSWERS
 /// both documents those members lead to: the signing certificate, and the unsubscribe call the
 /// sibling link writes. (The other recipient of the same rule, an endpoint this emulator
 /// serves itself, is driven by the function- and URL-subscriber tests below and by the

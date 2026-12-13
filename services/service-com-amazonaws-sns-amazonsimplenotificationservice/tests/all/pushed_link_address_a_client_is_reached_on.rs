@@ -7,11 +7,12 @@
 //! `SubscribeURL` a confirmation request states and the `UnsubscribeURL` a notification carries,
 //! "a URL that you can use to unsubscribe the endpoint from this topic. If you visit this URL,
 //! Amazon SNS unsubscribes the endpoint" (Amazon SNS Developer Guide, "Parsing message formats")
-//! — names ONE authority, and that authority is the `host:port` A CLIENT REACHES THIS EMULATOR
-//! AT: the address the call that produced the document arrived on, where that names an interface
-//! this process listens on (the address a front end re-addressing traffic here states its client
-//! dialled, else the `Host` the call carries), and the address this process is SERVED at for a
-//! call that reached one of AWS's own hosts instead. The PORT is part of it because such a
+//! — names ONE authority, and that authority is the `host:port` THIS PROCESS ANSWERS ON: the
+//! address it is SERVED at, whichever address the call that produced the document stated it had
+//! arrived at (the address a front end re-addressing traffic here states its client dialled,
+//! else the `Host` the call carries), since a `host:port` taken off a request is one this
+//! process may well not serve and the holder of the document stated no address at all. The PORT
+//! is part of it because such a
 //! member is DIALLED by whoever holds the document: a link dropping it names the default `https`
 //! port, which this process does not answer on, so the one-click action the member exists for
 //! would reach nothing. Following the link AT THE ADDRESS IT NAMES, with no credential — which
@@ -33,9 +34,9 @@
 //! the publishing call carries (a front end's, then the `Host` of a client dialling this process
 //! directly, then one of AWS's own hosts, which names no address of this process), and the FORM
 //! of that address (a loopback literal with a port, the loopback name with one, an IPv6 literal).
-//! Every row publishes a base OTHER than the address its client reached, which is what a front
-//! end re-addressing traffic to this process makes of every call, so each row says which of the
-//! two addresses the announcement follows.
+//! Every row publishes a base OTHER than the address its client claims, which is what a front
+//! end re-addressing traffic to this process makes of every call, so each row shows the
+//! announcement following this process's own socket rather than the claim.
 //!
 //! `announced_link_address.rs` spans the form of the PUBLISHED base for the same subscriber and
 //! reads the sibling `SigningCertURL` — the member such a subscriber FETCHES itself, announced on
@@ -97,8 +98,8 @@ struct Row {
 }
 
 /// The rows: a front end's statement of the client's address, the `Host` of a client dialling
-/// this process directly in three forms, and one of AWS's own hosts — which names no address of
-/// this process, so the announcement stays on the base this process is served at.
+/// this process directly in three forms, and one of AWS's own hosts — none of which moves the
+/// announcement off the base this process is served at, which is the address it answers on.
 ///
 /// Every port written here is below the range the operating system assigns a listener this
 /// emulator opens on loopback (Linux's `ip_local_port_range`, 32768 upwards): the endpoint
@@ -112,28 +113,28 @@ const ROWS: &[Row] = &[
         served_at: "https://127.0.0.1:9297",
         reached: "127.0.0.1:9297",
         forwarded: Some("127.0.0.1:9463"),
-        announced: "127.0.0.1:9463",
+        announced: "127.0.0.1:9297",
     },
     Row {
         case: "a client dialling this process on an address other than the published base",
         served_at: "https://127.0.0.1:9297",
         reached: "127.0.0.1:9463",
         forwarded: None,
-        announced: "127.0.0.1:9463",
+        announced: "127.0.0.1:9297",
     },
     Row {
         case: "the loopback name on a port of its own",
         served_at: "https://localhost:9436",
         reached: "localhost:9382",
         forwarded: None,
-        announced: "localhost:9382",
+        announced: "localhost:9436",
     },
     Row {
         case: "an IPv6 loopback literal carrying a port",
         served_at: "https://[::1]:9297",
         reached: "[::1]:9382",
         forwarded: None,
-        announced: "[::1]:9382",
+        announced: "[::1]:9297",
     },
     Row {
         case: "a publish that reached one of AWS's own hosts, announced the served address",
@@ -425,14 +426,14 @@ async fn the_link_a_pushed_notification_carries_names_the_address_its_client_rea
             subscribed_and_confirmed(&emulator, &mut capture, row, &visited_topic, &endpoint)
                 .await;
 
-        // The link the confirmation request stated is announced on the address this client
-        // reaches: both documents a subscriber is handed name that ONE authority.
+        // The link the confirmation request stated is announced on the address this process
+        // answers on: both documents a subscriber is handed name that ONE authority.
         let subscribe_url = member_of(case, &confirmation, "SubscribeURL");
         assert_eq!(
             https_authority(case, "SubscribeURL", &subscribe_url),
             row.announced,
-            "case {case:?}: SubscribeURL must name the address this client reaches this emulator \
-             at, port included ({announced:?}), got {subscribe_url:?}",
+            "case {case:?}: SubscribeURL must name the address this process answers on, port \
+             included ({announced:?}), got {subscribe_url:?}",
             announced = row.announced
         );
 
@@ -477,8 +478,8 @@ async fn the_link_a_pushed_notification_carries_names_the_address_its_client_rea
         assert_eq!(
             https_authority(case, "UnsubscribeURL", &unsubscribe_url),
             row.announced,
-            "case {case:?}: UnsubscribeURL must name the address this client reaches this \
-             emulator at, port included ({announced:?}), got {unsubscribe_url:?}",
+            "case {case:?}: UnsubscribeURL must name the address this process answers on, port \
+             included ({announced:?}), got {unsubscribe_url:?}",
             announced = row.announced
         );
         assert!(
@@ -539,8 +540,8 @@ async fn the_link_a_pushed_notification_carries_names_the_address_its_client_rea
         assert_eq!(
             https_authority(case, "SubscribeURL", &restore_url),
             row.announced,
-            "case {case:?}: the cancellation's SubscribeURL must name the address this client \
-             reaches this emulator at, port included ({announced:?}), got {restore_url:?}",
+            "case {case:?}: the cancellation's SubscribeURL must name the address this process \
+             answers on, port included ({announced:?}), got {restore_url:?}",
             announced = row.announced
         );
         let (status, restored) = fetch(&emulator, &restore_url).await;

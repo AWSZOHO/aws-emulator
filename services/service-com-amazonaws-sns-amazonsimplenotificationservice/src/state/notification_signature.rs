@@ -371,45 +371,48 @@ fn canonical_string(
 /// "a URL that you can use to unsubscribe the endpoint from this topic" (Amazon SNS Developer
 /// Guide, "Parsing message formats").
 ///
-/// It is the address A CLIENT OF THIS EMULATOR REACHES IT AT, chosen by the readings every
-/// address this emulator announces for a client to dial is chosen by
-/// (`::service_common::data_plane_addressing`):
+/// It is an address THIS PROCESS ANSWERS ON, because the reader of such a member DIALS it: a
+/// document delivered into a queue or a stream is read later by another client of this
+/// emulator, which fetches the certificate and may follow the link, and an authority nothing
+/// of this process listens on refuses the connection before any HTTP status exists. The
+/// address is therefore read off what this process is SERVED at rather than off what a
+/// request CLAIMED, through the readings every address this emulator announces for a client
+/// to dial is chosen by (`::service_common::data_plane_addressing`):
 ///
-/// * the EMULATOR'S OWN endpoint THIS REQUEST ARRIVED ON
+/// * the address this process is SERVED at
+///   ([`::service_common::data_plane_addressing::served_endpoint_authority`], the base
+///   [`::smithy_server_runtime::OperationContext::endpoint`] reports, which is "the base URL a
+///   later request addresses") — the ONE socket this process answers on, whichever address the
+///   call that produced the document stated it had arrived at. A request states any
+///   `host[:port]` it likes, and a front end between the clients and this process re-addresses
+///   it to whatever it dials, while what this emulator answers on is its own listener: a PORT
+///   taken off a request is a port this process may well not serve, so announcing one would
+///   name an origin that refuses every connection — and the reader of a delivered document is
+///   somebody else, who never stated that address at all. It is the reading a DISCOVERY
+///   operation publishes an address for a client to dial by
+///   ([`::service_common::data_plane_addressing::emulator_endpoint_authority`]: "it is the data
+///   port's own published base, so it does not depend on which host the request that read it
+///   carried"), so a document and a discovered endpoint cannot name two addresses for one
+///   emulator;
+/// * else the emulator's own endpoint THIS REQUEST ARRIVED ON
 ///   ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`], the
 ///   address a front end that re-addressed the request states the client dialled, else the
 ///   `Host` it carries), where that address names the interface this process's listeners are
 ///   BOUND on
-///   ([`::service_common::data_plane_addressing::host_names_the_bound_interface`]) — a client
-///   configured with one local endpoint resolves nothing else, and this is the only statement
-///   of that address that survives a front end which re-addresses a request to the socket this
-///   process is served on: where such a front end stands between the clients and this process,
-///   the socket's own address is one NO client dials. The reader of a delivered document is a
-///   client of this emulator too — it polls the queue or the stream the document was left in,
-///   at the same endpoint the publisher reached — so the address that reached THIS service is
-///   the address that reaches it for that reader as well, and is the same one Amazon SQS
-///   reports the queue's own url at (`service-com-amazonaws-sqs-amazonsqs`'s
-///   `reported_endpoint_authority`), so one client is never handed two addresses for one
-///   emulator. The bound-interface reading is what keeps it an address THIS process answers
-///   on: a request may state any host it likes, and a document delivered to somebody else
-///   names an origin its reader FETCHES, so a host this process does not listen on is not
-///   taken from it;
-/// * else the address this process is SERVED at
-///   ([`::service_common::data_plane_addressing::served_endpoint_authority`], the base
-///   [`::smithy_server_runtime::OperationContext::endpoint`] reports) — the reading for a
-///   request that addressed one of AWS's own hosts, or any other host this process does not
-///   listen on, an in-process call of another service included, so that caller, and whatever
-///   reads what it published, is announced the one address this process answers on;
-/// * else Amazon SNS's own endpoint host for the message's Region, for a process served on no
-///   port at all — a router embedded in another program, or a test
-///   ([`::smithy_server_runtime::UNSERVED_URL_BASE`] names no address at all) — where every
-///   reader of a document is inside the process and resolves that host there.
+///   ([`::service_common::data_plane_addressing::host_names_the_bound_interface`]) — the
+///   reading for a process served on NO port at all, a router embedded in another program or a
+///   test ([`::smithy_server_runtime::UNSERVED_URL_BASE`] names no address): there every
+///   reader of a document is inside the process, where a request is resolved by the address it
+///   names rather than dialled, so the address its callers state is one this router answers on;
+/// * else Amazon SNS's own endpoint host for the message's Region, for such a process reached
+///   at one of AWS's own hosts, or any other host it does not listen on — where that reader
+///   resolves this service's own name in the process too.
 ///
 /// The PORT is part of it because such a member is DIALLED: a link exists for the owner of
 /// the subscribed endpoint, who performs the one-click action it writes with an ordinary HTTP
 /// client — the endpoint itself, or whatever the endpoint hands the document to, which is a
 /// client outside this process — and the address a client on this machine can dial is the one
-/// it reaches this emulator on. A link that dropped the port would name the default `https`
+/// this emulator answers on. A link that dropped the port would name the default `https`
 /// port, which this process does not answer on, so the self-service action the member exists
 /// for would reach nothing: for a `SubscriptionConfirmation` that is the `Token` never
 /// reaching `ConfirmSubscription`, the only path a subscription to a URL has to being
@@ -421,14 +424,14 @@ pub fn announced_authority(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> String {
-    ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts())
-        .filter(|authority| {
-            ::service_common::data_plane_addressing::host_names_the_bound_interface(authority)
-        })
+    ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str())
         .or_else(|| {
-            ::service_common::data_plane_addressing::served_endpoint_authority(
-                ctx.endpoint().as_str(),
+            ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+                ctx.parts(),
             )
+            .filter(|authority| {
+                ::service_common::data_plane_addressing::host_names_the_bound_interface(authority)
+            })
         })
         .unwrap_or_else(|| {
             ::service_common::data_plane_addressing::service_endpoint_host(
@@ -450,8 +453,8 @@ pub fn announced_authority(
 /// on:
 ///
 /// * a [`Recipient::ClientOfTheEmulator`] polls the queue or the stream the document was
-///   delivered into and DIALS what it reads there, so it is handed the `host:port` a client
-///   reaches this emulator at ([`announced_authority`]), exactly as the document's links are;
+///   delivered into and DIALS what it reads there, so it is handed the `host:port` this process
+///   is served at ([`announced_authority`]), exactly as the document's links are;
 /// * an [`Recipient::EndpointThisEmulatorServes`] is POSTed the document inside this process
 ///   and makes its fetch there too, where a request is resolved by the HOST it names rather
 ///   than dialled. Such a subscriber is handed the host alone, on the DEFAULT `https` port:

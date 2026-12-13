@@ -7,29 +7,29 @@
 //! EMULATOR — the `SigningCertURL` a subscriber "retrieve[s] … and extract[s] the public key
 //! from" and the `UnsubscribeURL` it may follow (Amazon SNS Developer Guide, "Verifying the
 //! signatures of Amazon SNS messages" and "Parsing message formats") — names ONE authority,
-//! and that authority is one a client of this emulator REACHES IT AT:
+//! and that authority is one THIS PROCESS ANSWERS ON:
 //!
-//! * the emulator's own endpoint the call that produced the document ARRIVED ON — the address
-//!   a front end that re-addressed the request states the client dialled, else the `Host` the
-//!   request carries — where that address names an interface this process's listeners are
-//!   BOUND on. A client of this emulator resolves no other address, and when a front end
-//!   re-addresses traffic to the socket this process is served on, that statement is the only
-//!   one of the client's address which survives the hop: the socket's own `host:port` is then
-//!   one no client dials, so a document naming it leads the reader nowhere. A call may state
-//!   any host it likes, and what it publishes is read by somebody else, so a host this process
-//!   does not listen on is not taken from it;
-//! * else the address this process is SERVED at, for a call that addressed one of AWS's own
-//!   hosts, or any other host this process does not listen on — a client that resolves those,
-//!   or an in-process call of another service;
-//! * else this service's own endpoint host for the message's Region, for a process served on
-//!   no port at all, where every reader of a document is inside the process.
+//! * the address this process is SERVED at, whichever address the call that produced the
+//!   document stated it had arrived at. A request states any `host[:port]` it likes, and a
+//!   front end between the clients and this process re-addresses it to whatever it dials,
+//!   while what this emulator answers on is its own listener — and the reader of a delivered
+//!   document is somebody else, who stated no address at all. A `host:port` taken off a
+//!   request is one this process may well not serve, and a member naming it refuses the
+//!   reader's connection before any HTTP status exists;
+//! * else the emulator's own endpoint the call ARRIVED ON — the address a front end that
+//!   re-addressed the request states the client dialled, else the `Host` the request carries —
+//!   where that address names an interface this process's listeners are BOUND on, which is the
+//!   reading for a process served on no port at all: there every reader of a document is inside
+//!   the process, where a request is resolved by the address it names rather than dialled;
+//! * else this service's own endpoint host for the message's Region, for such a process reached
+//!   at a host it does not listen on.
 //!
 //! Both members name that ONE authority, and it ANSWERS what they lead to: a credential-less
 //! fetch of the certificate address returns the PEM, and following the sibling link performs
 //! the unsubscribe it writes. `signing_certificate_address.rs` spans the Regions, signature
 //! versions and document kinds of the same rule; the rows here differ along WHERE the client
-//! is reached against where this process is served, and along WHICH statement of the client's
-//! address the request carries.
+//! states it was reached against where this process is served, and along WHICH statement of
+//! that address the request carries.
 //!
 //! Nothing here waits a span out: every step is a call this suite makes itself.
 
@@ -43,16 +43,24 @@ use crate::topics_subscriptions_publish::percent_encode;
 /// that polls for the document and DIALS what it reads there.
 const SQS_PROTOCOL: &str = "sqs";
 
-/// The header a forwarding front end states the host a client dialled it at in, which is the
-/// only statement of that address that survives a re-addressed hop.
+/// The headers a forwarding front end states the address its client dialled in: the host, which
+/// is the only statement of that address that survives a re-addressed hop, and the port on its
+/// own when the host entry carries none.
 const FORWARDED_HOST: &str = "x-forwarded-host";
+const FORWARDED_PORT: &str = "x-forwarded-port";
 
 /// One awsQuery call against SNS that must succeed, addressed to `host` and carrying
-/// `forwarded` as the address a front end says the client dialled, when a row names one.
-async fn sns_reached_at(
+/// `forwarded` as the address a front end says the client dialled, with `forwarded_port` where
+/// that front end states the dialled port in its own field, when a row names them.
+///
+/// `pub(crate)`: the ONE statement of an SNS call ARRIVING somewhere over this harness, so the
+/// suites that drive the announced-address rule along different dimensions cannot drift on how
+/// a call states where it arrived (`announced_authority_is_the_served_socket.rs`).
+pub(crate) async fn sns_reached_at(
     emulator: &Emulator,
     host: &str,
     forwarded: Option<&str>,
+    forwarded_port: Option<&str>,
     region: &str,
     action: &str,
     params: &[(&str, &str)],
@@ -73,6 +81,9 @@ async fn sns_reached_at(
     if let Some(stated) = forwarded {
         request = request.header(FORWARDED_HOST, stated);
     }
+    if let Some(stated) = forwarded_port {
+        request = request.header(FORWARDED_PORT, stated);
+    }
     let request = request
         .body(bytes::Bytes::from(body))
         .expect("the test request is well formed");
@@ -81,8 +92,8 @@ async fn sns_reached_at(
     let text = String::from_utf8_lossy(response.body()).to_string();
     assert_eq!(
         status, 200,
-        "{action} reached at {host:?} (forwarded {forwarded:?}): expected HTTP 200, got \
-         {status} / {text}"
+        "{action} reached at {host:?} (forwarded {forwarded:?}, port {forwarded_port:?}): \
+         expected HTTP 200, got {status} / {text}"
     );
     text
 }
@@ -109,12 +120,14 @@ struct Row {
 /// (a loopback literal with a port, the loopback name with one, an IPv6 literal), and along
 /// whether such a statement is there at all: a caller that addressed one of AWS's own hosts,
 /// and one that stated a host this process does not listen on, name no address of this process
-/// and are announced the address this process is served at — or, served on no port, this
-/// service's own endpoint host for the message's Region.
+/// at all. A SERVED process announces its own socket to every one of them, because that is the
+/// address it answers on; a process served on no port announces the address the call states it
+/// arrived at, and this service's own endpoint host for the message's Region to a caller that
+/// states none.
 ///
-/// Every served row publishes a base OTHER than the address its client is reached on, which is
-/// what a front end re-addressing traffic to this process makes of every call, so each row says
-/// which of the two addresses the announcement follows.
+/// Every served row publishes a base OTHER than the address its client claims to have been
+/// reached on, which is what a front end re-addressing traffic to this process makes of every
+/// call, so each row says which of the two addresses the announcement follows.
 ///
 /// Every port written here is below the range the operating system assigns a listener this
 /// emulator opens on loopback (Linux's `ip_local_port_range`, 32768 upwards): a service
@@ -129,7 +142,7 @@ fn rows() -> Vec<Row> {
             host: "127.0.0.1:9297",
             forwarded: Some("127.0.0.1:9463"),
             region: "us-west-2",
-            announced: "127.0.0.1:9463",
+            announced: "127.0.0.1:9297",
         },
         Row {
             case: "a client dialling this process on an address other than the published base",
@@ -137,7 +150,7 @@ fn rows() -> Vec<Row> {
             host: "127.0.0.1:9463",
             forwarded: None,
             region: "us-east-1",
-            announced: "127.0.0.1:9463",
+            announced: "127.0.0.1:9297",
         },
         Row {
             case: "the loopback name on a port of its own",
@@ -145,7 +158,7 @@ fn rows() -> Vec<Row> {
             host: "localhost:9382",
             forwarded: None,
             region: "eu-central-1",
-            announced: "localhost:9382",
+            announced: "localhost:9436",
         },
         Row {
             case: "an IPv6 loopback literal",
@@ -153,7 +166,7 @@ fn rows() -> Vec<Row> {
             host: "[::1]:9382",
             forwarded: None,
             region: "us-west-2",
-            announced: "[::1]:9382",
+            announced: "[::1]:9297",
         },
         Row {
             case: "a caller that resolves AWS's own names, announced the served address",
@@ -196,10 +209,10 @@ fn rows() -> Vec<Row> {
 }
 
 /// RULE: both URL members of the notification envelope delivered into a subscribed queue name
-/// the ONE authority a client of this emulator reaches it at — the address the publishing call
-/// arrived on where that names an interface this process listens on, else the one this process
-/// is served at, else this service's own endpoint host for the message's Region — and that
-/// authority answers both documents they lead to.
+/// the ONE authority this process answers on — the address it is SERVED at, else (served on no
+/// port) the address the publishing call states it arrived at where that names an interface
+/// this process listens on, else this service's own endpoint host for the message's Region —
+/// and that authority answers both documents they lead to.
 #[tokio::test]
 async fn both_url_members_name_the_address_a_client_reaches_this_emulator_at() {
     for (index, row) in rows().iter().enumerate() {
@@ -212,6 +225,7 @@ async fn both_url_members_name_the_address_a_client_reaches_this_emulator_at() {
                 &emulator,
                 row.host,
                 row.forwarded,
+                None,
                 region,
                 "CreateTopic",
                 &[("Name", &named)],
@@ -225,6 +239,7 @@ async fn both_url_members_name_the_address_a_client_reaches_this_emulator_at() {
                 &emulator,
                 row.host,
                 row.forwarded,
+                None,
                 region,
                 "Subscribe",
                 &[
@@ -241,6 +256,7 @@ async fn both_url_members_name_the_address_a_client_reaches_this_emulator_at() {
             &emulator,
             row.host,
             row.forwarded,
+            None,
             region,
             "Publish",
             &[("TopicArn", &topic), ("Message", "a body for one reader")],
@@ -263,8 +279,8 @@ async fn both_url_members_name_the_address_a_client_reaches_this_emulator_at() {
             let authority = https_authority(case, member, url);
             assert_eq!(
                 authority, row.announced,
-                "case {case:?}: {member} must name the address this client reaches this \
-                 emulator at ({announced:?}) and no other, got {url:?}",
+                "case {case:?}: {member} must name the address this process answers on \
+                 ({announced:?}) and no other, got {url:?}",
                 announced = row.announced
             );
         }
