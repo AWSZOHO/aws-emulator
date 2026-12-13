@@ -26,17 +26,19 @@
 //! form per family, scheme and Region, and `published_load_balancer_names`, which resolves the
 //! name — is the two values read TOGETHER on one load balancer at a time: the member judged as
 //! an address this emulator answers on, with a real connection opened to it, the name beside it
-//! judged as a name, and BOTH read again after a configuration change, because neither moves
-//! while the load balancer lives.
+//! judged as a name AND as the name this emulator's own resolvers answer with that load
+//! balancer's nodes (while the address itself is no name any of them answers), and BOTH read
+//! again after a configuration change, because neither moves while the load balancer lives.
 //!
-//! The rows differ along what the rule generalises over: the FAMILY, the SCHEME (`internal`,
-//! `internet-facing`, and a request naming none, whose documented default is the public one), the
-//! shape and length of the caller's `Name`, and how many subnets the load balancer is placed
-//! across. No row asserts a literal port or a literal generated id: the core assigns the one and
-//! the service mints the other.
+//! The rows differ along what the rule generalises over: the FAMILY (every value the model's
+//! `LoadBalancerTypeEnum` names), the SCHEME (`internal`, `internet-facing`, a request naming
+//! none — whose documented default is the public one — and a family that carries none at all),
+//! the shape and length of the caller's `Name`, how many subnets the load balancer is placed
+//! across, and the Region it is created in. No row asserts a literal host, port or generated id:
+//! the core assigns the address and the service mints the id.
 //!
-//! The wire harness (`emulator`, `action`, `call`, `p`) is `provisioning_loop`'s and the readings
-//! of a published address and of the name beside it (`is_reachable_authority`,
+//! The wire harness (`emulator`, `action`, `call_in_region`, `p`) is `provisioning_loop`'s and the
+//! readings of a published address and of the name beside it (`is_reachable_authority`,
 //! `published_host_and_port`, `published_port`, `published_host`) are
 //! `load_balancer_dns_name_form`'s; nothing here restates them.
 
@@ -44,12 +46,17 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use service_common::published_resource_names::PublishedResourceNameRegister;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::load_balancer_dns_name_form::{
     is_reachable_authority, published_host, published_host_and_port, published_port,
 };
-use crate::provisioning_loop::{action, call, emulator, p};
+use crate::provisioning_loop::{action, call_in_region, emulator, p};
+
+/// The two Regions the rows run in: the one every other suite signs for, and a second one, so
+/// neither value may depend on one Region.
+const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
 /// How long one dial may take. Generous on purpose: everything waited for happens in this
 /// process, so the deadline is here only so a failure is a failure rather than a hang.
@@ -104,16 +111,29 @@ const ROWS: &[Row] = &[
         scheme: Some("internet-facing"),
         subnets: 2,
     },
+    Row {
+        // "You can't specify a scheme for a Gateway Load Balancer", so this row names none at
+        // all — the other way a request carries no `Scheme`.
+        case: "a gateway load balancer",
+        name: "served-gwlb",
+        lb_type: "gateway",
+        scheme: None,
+        subnets: 1,
+    },
 ];
 
-/// Create the load balancer `row` asks for, and answer its ARN beside the `DNSName` it
-/// published.
-async fn create(router: &MultiServiceRouter, row: &Row) -> (String, String) {
+/// Create the load balancer `row` asks for in `region`, and answer its ARN beside the `DNSName`
+/// it published.
+async fn create(router: &MultiServiceRouter, region: &str, row: &Row) -> (String, String) {
     let mut form = action("CreateLoadBalancer");
     form.push(p("Name", row.name));
     form.push(p("Type", row.lb_type));
     if let Some(scheme) = row.scheme {
         form.push(p("Scheme", scheme));
+    }
+    if row.lb_type == "gateway" {
+        // A Gateway Load Balancer carries IPv4 addresses alone.
+        form.push(p("IpAddressType", "ipv4"));
     }
     for index in 1..=row.subnets {
         form.push(p(
@@ -121,7 +141,7 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> (String, String) {
             &format!("subnet-{index}{index}{index}{index}{index}{index}{index}{index}"),
         ));
     }
-    let reply = call(router, &form).await;
+    let reply = call_in_region(router, region, &form).await;
     assert_eq!(
         reply.status, 200,
         "case {:?}: expected the create to be served, got {} body {}",
@@ -137,10 +157,15 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> (String, String) {
 }
 
 /// The `DNSName` a later `DescribeLoadBalancers` reports for `arn`.
-async fn described(router: &MultiServiceRouter, case: &str, arn: &str) -> String {
+async fn described(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    arn: &str,
+) -> String {
     let mut form = action("DescribeLoadBalancers");
     form.push(p("LoadBalancerArns.member.1", arn));
-    let read = call(router, &form).await;
+    let read = call_in_region(router, region, &form).await;
     assert_eq!(
         read.status, 200,
         "case {case:?}: expected the read to be served, got {} body {}",
@@ -193,7 +218,8 @@ async fn assert_answers_there(case: &str, published: &str) {
 }
 
 /// Judge the host NAME the load balancer is given, which the member does not carry: a name of
-/// several labels, with no port and no address literal in it, in a zone of this emulator's own.
+/// several labels, with no port and no address literal in it, in a zone of this emulator's own,
+/// and the name the resolvers of this emulator answer with that load balancer's nodes.
 fn assert_is_a_host_name(case: &str, engine: &Arc<engine::InMemoryEngine>, published: &str) {
     let name = published_host(engine, published);
     assert!(
@@ -223,53 +249,82 @@ fn assert_is_a_host_name(case: &str, engine: &Arc<engine::InMemoryEngine>, publi
         "case {case:?}: the name and the address this emulator serves the load balancer at are \
          two values, got {name:?} for both"
     );
+    // Not even as the HOST of the published value: a name with the socket's port glued on is
+    // neither an address a client dials nor a host name anything resolves.
+    assert!(
+        !published.contains(&name),
+        "case {case:?}: expected the name {name:?} nowhere in the published address, got \
+         {published:?}"
+    );
+    // And the name is the one every resolver of this emulator answers with this load balancer's
+    // nodes, while the published ADDRESS is no name any of them answers: that is what makes the
+    // two values the two KINDS of value the rule says they are.
+    let register = PublishedResourceNameRegister::of(&**engine)
+        .expect("the shared engine vends the published-name register");
+    let resolved = register.addresses_of(&name);
+    assert!(
+        !resolved.is_empty(),
+        "case {case:?}: expected {name:?} to resolve to this load balancer's nodes, got \
+         {resolved:?}"
+    );
+    let resolved_address = register.addresses_of(published);
+    assert!(
+        resolved_address.is_empty(),
+        "case {case:?}: an address is no name a resolver answers, got {resolved_address:?} for \
+         {published:?}"
+    );
 }
 
 /// RULE: see the module docs — every family and scheme publishes, as its `DNSName`, the address
 /// this emulator serves that load balancer at; a client dials it as it stands, the host name
-/// beside it is a name, every read reports the same published value, no two load balancers
-/// publish one, and a configuration change moves none of them.
+/// beside it is a name and resolves to that load balancer's nodes, every read reports the same
+/// published value, no two load balancers publish one, and a configuration change moves none of
+/// them.
 #[tokio::test]
 async fn a_published_dns_name_is_an_address_this_emulator_answers_on() {
-    let (router, engine) = emulator();
     // Every value seen, so no two load balancers publish the same one.
     let mut seen: Vec<String> = Vec::new();
 
-    for row in ROWS {
-        let case = row.case;
-        let (arn, published) = create(&router, row).await;
-        assert_answers_there(case, &published).await;
-        assert_is_a_host_name(case, &engine, &published);
-        assert_eq!(
-            described(&router, case, &arn).await,
-            published,
-            "case {case:?}: a read must report the value the create published"
-        );
-        assert!(
-            !seen.contains(&published),
-            "case {case:?}: every load balancer publishes an address of its own, {published:?} \
-             repeated"
-        );
-        seen.push(published.clone());
+    for region in REGIONS {
+        let (router, engine) = emulator();
+        for row in ROWS {
+            let case = row.case;
+            let (arn, published) = create(&router, region, row).await;
+            assert_answers_there(case, &published).await;
+            assert_is_a_host_name(case, &engine, &published);
+            assert_eq!(
+                described(&router, region, case, &arn).await,
+                published,
+                "case {case:?} in {region}: a read must report the value the create published"
+            );
+            assert!(
+                !seen.contains(&published),
+                "case {case:?} in {region}: every load balancer publishes an address of its own, \
+                 {published:?} repeated"
+            );
+            seen.push(published.clone());
 
-        // A configuration change is not a change of address or of name: a write of an attribute
-        // leaves both where they were, and the socket still answers there.
-        let mut form = action("ModifyLoadBalancerAttributes");
-        form.push(p("LoadBalancerArn", &arn));
-        form.push(p("Attributes.member.1.Key", "deletion_protection.enabled"));
-        form.push(p("Attributes.member.1.Value", "true"));
-        let written = call(&router, &form).await;
-        assert_eq!(
-            written.status, 200,
-            "case {case:?}: expected the attribute write to be served, got {} body {}",
-            written.status, written.body
-        );
-        let after = described(&router, case, &arn).await;
-        assert_eq!(
-            after, published,
-            "case {case:?}: expected the published address to survive a configuration change"
-        );
-        assert_answers_there(case, &after).await;
-        assert_is_a_host_name(case, &engine, &after);
+            // A configuration change is not a change of address or of name: a write of an
+            // attribute leaves both where they were, and the socket still answers there.
+            let mut form = action("ModifyLoadBalancerAttributes");
+            form.push(p("LoadBalancerArn", &arn));
+            form.push(p("Attributes.member.1.Key", "deletion_protection.enabled"));
+            form.push(p("Attributes.member.1.Value", "true"));
+            let written = call_in_region(&router, region, &form).await;
+            assert_eq!(
+                written.status, 200,
+                "case {case:?} in {region}: expected the attribute write to be served, got {} \
+                 body {}",
+                written.status, written.body
+            );
+            let after = described(&router, region, case, &arn).await;
+            assert_eq!(
+                after, published,
+                "case {case:?} in {region}: expected the published address to survive a \
+                 configuration change"
+            );
+            assert_answers_there(case, &after).await;
+            assert_is_a_host_name(case, &engine, &after);
+        }
     }
 }

@@ -93,7 +93,7 @@ pub(crate) fn published_port(published: &str) -> u16 {
 /// The host NAME Elastic Load Balancing's form gives the load balancer that published
 /// `published`, read off the one store the control plane writes — the name every resolver of
 /// this emulator answers with that load balancer's nodes, which the `DNSName` member does not
-/// carry because that member is an address a client dials.
+/// carry because that member is the address a client dials.
 ///
 /// `pub(crate)` so every suite that reads that name reads it one way.
 pub(crate) fn published_host(engine: &Arc<engine::InMemoryEngine>, published: &str) -> String {
@@ -402,7 +402,8 @@ async fn the_published_value_carries_the_name_of_its_family_and_scheme() {
 /// Application Load Balancer's name carries ([`INTERNAL_PREFIX`]) and with nothing else: the
 /// prefix is part of the name Elastic Load Balancing gives such a load balancer
 /// (`internal-my-load-balancer-1234567890.us-west-2.elb.amazonaws.com`), and no load balancer of
-/// another scheme or family carries it.
+/// another scheme or family carries it. The `DNSName` member itself carries that load balancer's
+/// ADDRESS, so the prefix is asserted where the name lives.
 ///
 /// Asserted on the NAME the load balancer is given, looked up by the value the create answered
 /// AND by the one a later `DescribeLoadBalancers` reports, over every row of the table above —

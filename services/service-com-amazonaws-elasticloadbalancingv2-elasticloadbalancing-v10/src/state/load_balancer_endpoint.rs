@@ -3,8 +3,7 @@
 //! The ADDRESS a load balancer is reached at, and the socket that answers there.
 //!
 //! `LoadBalancer$DNSName` is "the public DNS name of the load balancer", and it is the
-//! address a CLIENT is handed: a client takes that name and sends its traffic to it. Two
-//! things are therefore true of the value at once, and the publication below is both.
+//! address a CLIENT is handed: a client takes that value and sends its traffic to it.
 //!
 //! RULE: the value published is the `host:port` of a socket of this LOAD BALANCER's own, opened
 //! through the core (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind
