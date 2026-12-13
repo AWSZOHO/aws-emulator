@@ -43,7 +43,10 @@ use crate::key_value_store_lifecycle::{
 
 /// `PUT /2020-05-31/key-value-store/{Name}` with `Comment` in the request document and
 /// `if_match` in the `If-Match` header (absent when `None`).
-async fn update_key_value_store(
+///
+/// `pub(crate)` so the suite that walks what this surface reads the name LABEL as drives the
+/// update through this one call path rather than a second copy of it.
+pub(crate) async fn update_key_value_store(
     router: &MultiServiceRouter,
     name: &str,
     comment: &str,

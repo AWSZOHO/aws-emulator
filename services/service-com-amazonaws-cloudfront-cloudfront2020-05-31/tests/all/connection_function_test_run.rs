@@ -23,8 +23,8 @@
 //! * the stage decides WHICH stored record runs: a request naming no stage tests the stage a
 //!   connection function is created in, `LIVE` tests what a publish copied there, and a stage
 //!   no stored connection function has — the `LIVE` stage of one nothing published among
-//!   them — is an entity that was not found (`EntityNotFound`, HTTP 404), as is an id no
-//!   connection function answers to;
+//!   them — is an entity that was not found (`EntityNotFound`, HTTP 404), as is an id of the
+//!   shape those ids take that the store holds nothing under;
 //! * `IfMatch` is "The current version (ETag value) of the connection function", checked
 //!   against the version of the STAGE being tested: a header that is no version token at all
 //!   is missing or not valid (`InvalidIfMatchVersion`, HTTP 400) and a well-formed token that
@@ -655,8 +655,10 @@ async fn the_stage_the_request_names_decides_which_record_runs() {
 }
 
 /// The operation addresses the resource by "The connection function ID" the create minted, so
-/// every other identifier — the name it was created under among them — names no connection
-/// function to test: HTTP 404 `EntityNotFound`.
+/// an id of the shape those ids take that the store holds nothing under names no connection
+/// function to test: HTTP 404 `EntityNotFound`. (A value outside that shape is no identifier
+/// at all and is refused as an unreadable argument instead; the suite that owns that rule is
+/// `path_parameter_refusal_class`.)
 #[tokio::test]
 async fn an_id_no_connection_function_answers_to_is_not_found() {
     let router = emulator();
@@ -669,7 +671,6 @@ async fn an_id_no_connection_function_answers_to_is_not_found() {
     .await;
 
     let unknown = [
-        ("the name the create was given", name.to_string()),
         ("an id of the minted shape nothing holds", {
             let mut other = created.id.clone();
             // Flip the last character of a real id, so the value has the shape this service
@@ -677,7 +678,10 @@ async fn an_id_no_connection_function_answers_to_is_not_found() {
             other.pop();
             format!("{other}0")
         }),
-        ("a value of no particular shape", "missing".to_string()),
+        (
+            "another id of the minted shape nothing holds",
+            format!("cf_{}", "0".repeat(27)),
+        ),
     ];
 
     for (case, id) in unknown {

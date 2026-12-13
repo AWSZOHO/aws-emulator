@@ -71,7 +71,10 @@ const UNHELD_VERSION_TOKEN: &str = "E1ABCDEFGHIJKL";
 /// `DELETE /2020-05-31/key-value-store/{Name}`, carrying `if_match` as the `If-Match`
 /// header the operation binds its required `IfMatch` member to (left out entirely when
 /// `None`).
-async fn delete_key_value_store(
+///
+/// `pub(crate)` so the suite that walks what this surface reads the name LABEL as drives the
+/// delete through this one call path rather than a second copy of it.
+pub(crate) async fn delete_key_value_store(
     router: &MultiServiceRouter,
     name: &str,
     if_match: Option<&str>,

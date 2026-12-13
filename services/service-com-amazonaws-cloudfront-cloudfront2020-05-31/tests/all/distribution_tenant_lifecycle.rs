@@ -158,6 +158,14 @@ const TENANT_CONFIG: &str = "<TenantConfig><ParameterDefinitions>\
      <Required>false</Required></StringSchema></Definition></member>\
      </ParameterDefinitions></TenantConfig>";
 
+/// The sentence CloudFront refuses a distribution tenant `Name` whose form it cannot read
+/// with — the member the model names it by, followed by the fixed text — spelled out here so
+/// a wrong constant in the crate cannot make the assertion pass.
+///
+/// `pub(crate)` so the suite that walks this rule across the surfaces it holds for drives the
+/// same sentence rather than a second copy of it.
+pub(crate) const TENANT_NAME_FORMAT_SENTENCE: &str = "Name format is invalid";
+
 /// A `DistributionConfig` with one origin and a default cache behaviour, plus whatever
 /// `extra` the caller adds at the configuration level.
 fn distribution_config_xml(caller_reference: &str, extra: &str) -> String {
@@ -1471,9 +1479,9 @@ async fn a_read_refuses_an_identifier_no_tenant_answers_to() {
     }
 }
 
-/// `DistributionTenant$Name` is `pattern ^[a-zA-Z0-9][a-zA-Z0-9-.]{1,126}[a-zA-Z0-9]$`: a
-/// name outside it is refused before anything is stored — a request this API cannot read,
-/// which it answers under `MalformedXML` whichever binding the member travelled in.
+/// `CreateDistributionTenant$Name` is `pattern ^[a-zA-Z0-9][a-zA-Z0-9-.]{1,126}[a-zA-Z0-9]$`:
+/// a name outside that form is refused as an argument this API cannot read — HTTP 400
+/// `InvalidArgument` naming the member — before anything is stored.
 #[tokio::test]
 async fn a_name_outside_the_modelled_pattern_is_refused() {
     let router = emulator();
@@ -1509,9 +1517,14 @@ async fn a_name_outside_the_modelled_pattern_is_refused() {
         );
         assert_eq!(
             answer.error_code(),
-            "MalformedXML",
-            "case {case}: expected MalformedXML for {name:?}, got {}",
+            "InvalidArgument",
+            "case {case}: expected InvalidArgument for {name:?}, got {}",
             answer.raw
+        );
+        let message = answer.root().find_text("Message").unwrap_or_default();
+        assert_eq!(
+            message, TENANT_NAME_FORMAT_SENTENCE,
+            "case {case}: expected the unreadable-name sentence for {name:?}, got {message:?}"
         );
     }
 }

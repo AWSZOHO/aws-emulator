@@ -516,6 +516,10 @@ async fn an_id_no_connection_function_answers_to_has_no_version_to_publish_at() 
             other.pop();
             format!("{other}0")
         }),
+        (
+            "another id of the minted shape nothing holds",
+            format!("cf_{}", "0".repeat(27)),
+        ),
         ("a value of no particular shape", "missing".to_string()),
     ];
 

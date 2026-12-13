@@ -28,7 +28,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     ConnectionFunctionSummary, DistributionConfig, EntityAlreadyExists, EntityNotFound,
-    EntitySizeLimitExceeded, FunctionConfig,
+    EntitySizeLimitExceeded, FunctionConfig, InvalidArgument,
 };
 
 use super::{
@@ -531,6 +531,34 @@ pub fn connection_function_location_uri(
     arn: &str,
 ) -> String {
     super::location_uri(ctx, &connection_function_path(arn))
+}
+
+/// The PATH PARAMETER the connection function routes carry their identifier in, as
+/// CloudFront names it in a refusal of a value it cannot read.
+///
+/// The model names the member `Id` on the routes addressed by the minted id and `Identifier`
+/// on the ones that resolve a name or an ARN as well, and the service names the parameter
+/// those routes share — `DescribeConnectionFunction`'s "The connection function's identifier"
+/// — in the sentence it refuses an unreadable one with.
+pub const CONNECTION_FUNCTION_IDENTIFIER_PARAMETER: &str = "identifier";
+
+/// The modelled `InvalidArgument` (HTTP 400) for a value that is no connection function
+/// identifier at all — one outside the shape the ids this service mints take
+/// ([`is_connection_function_id`]).
+///
+/// The shape of an identifier is a property of the REQUEST, so an operation addressed by the
+/// minted `Id` decides it BEFORE it resolves anything against the store: a value that was
+/// never an id of this resource kind is an argument CloudFront cannot read rather than a
+/// connection function that is absent, which is the split
+/// [`super::invalid_id_format`] makes for the surfaces that word it as a format. Fixed text
+/// naming the path parameter ([`CONNECTION_FUNCTION_IDENTIFIER_PARAMETER`]); the value
+/// submitted is no part of it.
+pub fn invalid_connection_function_identifier() -> InvalidArgument {
+    InvalidArgument {
+        message: Some(super::invalid_parameter_received_message(
+            CONNECTION_FUNCTION_IDENTIFIER_PARAMETER,
+        )),
+    }
 }
 
 /// The sentence a connection function this store does not hold is refused with, in the form

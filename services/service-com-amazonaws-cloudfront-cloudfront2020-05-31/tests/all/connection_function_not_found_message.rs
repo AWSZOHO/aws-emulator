@@ -21,7 +21,10 @@
 //!   that was never allocated, a name nothing was created under, and the id, the name and —
 //!   where the operation takes the identifier as a query parameter rather than as a path
 //!   label, which no ARN can travel in — the ARN of a connection function that really
-//!   existed and was deleted;
+//!   existed and was deleted. The DELETE, addressed by the minted `Id` alone, resolves no
+//!   other namespace, so its rows name ids of that shape: a value outside it is no identifier
+//!   at all and is refused as an unreadable argument instead
+//!   (`path_parameter_refusal_class`);
 //! * the shape and the size of the identifier: one character, the longest name the model
 //!   admits, and a value in no namespace this service mints;
 //! * the STAGE: none at all, `DEVELOPMENT`, `LIVE`, and a stage a connection function this
@@ -167,7 +170,7 @@ async fn every_connection_function_refusal_carries_the_fixed_sentence() {
         (
             "describe, a minted-shaped id never allocated, no stage named",
             Op::Describe(None),
-            "cf_0000000000000".to_string(),
+            format!("cf_{}", "0".repeat(27)),
             "",
         ),
         (
@@ -239,7 +242,7 @@ async fn every_connection_function_refusal_carries_the_fixed_sentence() {
         (
             "the delete, a minted-shaped id never allocated, a token nothing holds",
             Op::Delete,
-            "cf_1111111111111".to_string(),
+            format!("cf_{}", "1".repeat(27)),
             UNHELD_VERSION_TOKEN,
         ),
         (

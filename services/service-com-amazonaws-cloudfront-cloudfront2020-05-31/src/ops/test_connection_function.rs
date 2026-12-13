@@ -161,6 +161,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::store_unavailable());
         };
 
+        // "The connection function ID": the identifier this route carries is the id the
+        // create minted, so a value outside the shape those ids take
+        // (`crate::state::is_connection_function_id`) is no connection function identifier
+        // at all — an argument this API cannot read, refused before anything is looked up
+        // and before the caller's code could be run.
+        if !crate::state::is_connection_function_id(&input.id) {
+            return Err(TestConnectionFunctionErrorModeled::InvalidArgument(
+                crate::state::invalid_connection_function_identifier(),
+            )
+            .into());
+        }
+
         // The stage, the code and the version token this test runs against are read from the
         // ONE stored connection function record, under the lock, and the lock is released
         // before any of that code runs — the run is the caller's own code, so it never

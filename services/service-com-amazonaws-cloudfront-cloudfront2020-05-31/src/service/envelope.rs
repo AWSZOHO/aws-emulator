@@ -76,6 +76,26 @@
 //!   member's own numeric type, so a floating-point member's carry a decimal fraction
 //!   ([`with_fractional_bounds`]).
 //!
+//! Two more are about the value a ROUTE of this API carries, where which refusal a surface
+//! makes is the surface's own and the boundary's constraint is not the rule:
+//!
+//! * a key value store route addresses ONE store by the NAME in its path, and this service
+//!   reads that label as a path label of this API and nothing more
+//!   ([`is_unreserved_path_label`]): a label it can read is RESOLVED against the store, so
+//!   one no store is held under is the absent store those operations model (404
+//!   `EntityNotFound`) whatever the modelled length and pattern of the member would have
+//!   made of it, while a label carrying a character the URI itself reserves is no value this
+//!   API can read out of the request line and is refused as the bad parameter it is (400
+//!   `InvalidArgument`, [`crate::state::INVALID_PARAMETER_RECEIVED_MESSAGE`]). Answering the
+//!   lookup's own refusal here claims nothing about the store: a store is only ever held
+//!   under a name its create accepted, and that create is refused for the very constraint
+//!   such a label broke;
+//! * the distribution tenant surface reads the NAME a create submits against the form this
+//!   API publishes for a tenant name, and refuses a value outside it as an identifier it
+//!   cannot read (400 `InvalidArgument`, [`crate::state::id_format_invalid_message`]) — the
+//!   way every other unreadable identifier of this service is refused — rather than as a
+//!   constraint violation of the request document.
+//!
 //! All of them leave every other refusal exactly as the layer that made it rendered it: a
 //! request the boundary read, and an operation's refusal that reports another rule, are
 //! never second-guessed here.
@@ -131,6 +151,32 @@ const SENDER: &str = "Sender";
 /// The wire code for an argument the operation models but cannot take
 /// (`com.amazonaws.cloudfront#InvalidArgument`, HTTP 400).
 const INVALID_ARGUMENT: &str = "InvalidArgument";
+
+/// The wire code and status of the modelled error every operation that ADDRESSES one of
+/// these resources answers for a resource this account does not hold
+/// (`com.amazonaws.cloudfront#EntityNotFound`, HTTP 404).
+const ENTITY_NOT_FOUND: &str = "EntityNotFound";
+const ABSENT: u16 = 404;
+
+/// The route every operation that addresses ONE key value store carries, up to the label
+/// that names it: `/2020-05-31/key-value-store/{Name}`, the route the describe, the update
+/// and the delete share. The create and the listing address the COLLECTION
+/// (`/2020-05-31/key-value-store`), so neither carries a label and neither is read here.
+const KEY_VALUE_STORE_NAME_ROUTE: &str = "/2020-05-31/key-value-store/";
+
+/// The member a key value store route binds the name in its path to, as a refusal about that
+/// value names the member.
+const KEY_VALUE_STORE_NAME_MEMBER: &str = "name";
+
+/// The route a distribution tenant is CREATED on (`POST /2020-05-31/distribution-tenant`),
+/// which addresses the collection and carries the tenant's name in its request document.
+const DISTRIBUTION_TENANT_COLLECTION_ROUTE: &str = "/2020-05-31/distribution-tenant";
+
+/// The member that create binds the tenant's name to, as a refusal about that value names
+/// the member, and the name the MODEL gives it — which is the one variable part of the
+/// sentence this service refuses an unreadable one with.
+const TENANT_NAME_MEMBER: &str = "name";
+const TENANT_NAME_MODELLED_MEMBER: &str = "Name";
 
 /// The wire code CloudFront's front door names a request that matches no action of this API
 /// ([`unknown_action`]).
@@ -321,6 +367,7 @@ const PLURAL_COUNT: &str = "1 validation errors detected:";
 /// the first clause, which the count prefix opens. It is what tells a clause BOUNDARY from the
 /// `; ` an escaped apostrophe inside a clause ends with ([`stated_clauses`]).
 const CLAUSE_OPENING: &str = "Value ";
+
 /// A fresh request id for one response, from the one mint this service has for it
 /// ([`crate::state::new_request_id`]).
 ///
@@ -897,6 +944,51 @@ fn member_path(clause: &str) -> Option<&str> {
     })
 }
 
+/// The clauses of `refusal` that are about `member` — the constraints the request broke on
+/// that one member, as the layer that wrote the refusal stated them.
+///
+/// Read through [`stated_clauses`], so a refusal reporting several violations is split the
+/// way the layer that wrote it joined them and a clause that merely CARRIES the member's name
+/// inside an echoed value is not mistaken for one about it.
+fn clauses_about(refusal: &str, member: &str) -> Vec<String> {
+    let Some(message) = element_text(refusal, "Message") else {
+        return Vec::new();
+    };
+    stated_clauses(message)
+        .into_iter()
+        .filter(|clause| member_path(clause) == Some(member))
+        .collect()
+}
+
+/// The key value store name a request ADDRESSES: the label beside the resource segment of
+/// the route, decoded the way the request boundary decodes a path label — and `None` for
+/// every request that addresses no single store (the collection routes among them).
+fn addressed_key_value_store_name(req: &RtRequest) -> Option<String> {
+    let label = ::service_common::request_path(req.uri()).strip_prefix(KEY_VALUE_STORE_NAME_ROUTE)?;
+    (!label.is_empty() && !label.contains('/'))
+        .then(|| ::service_common::percent_decode_path_label(label))
+}
+
+/// Whether `label` is written in the characters a URI leaves UNRESERVED — ASCII letters and
+/// digits, `-`, `.`, `_` and `~` (RFC 3986 section 2.3) — which is what this API reads a
+/// value a route carries in its path as.
+///
+/// Every other character is one the URI itself gives a meaning to (a delimiter, a reserved
+/// character, or one that has to be escaped to travel at all), so a label carrying one is no
+/// value this API can read out of the request line, whether it arrived escaped or raw.
+fn is_unreserved_path_label(label: &str) -> bool {
+    !label.is_empty()
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
+}
+
+/// Whether the request CREATES a distribution tenant: the route that addresses the tenant
+/// collection, which is the one request whose document carries a tenant name.
+fn creates_a_distribution_tenant(req: &RtRequest) -> bool {
+    ::service_common::request_path(req.uri()) == DISTRIBUTION_TENANT_COLLECTION_ROUTE
+}
+
 /// `refusal` answered under `code`, with everything else the boundary rendered — its
 /// `Message` above all — left exactly as it stands.
 ///
@@ -1017,6 +1109,54 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
             &with_stated_enum_values(refusal),
             FRAMEWORK_REFUSAL_CODE,
             MALFORMED_XML,
+        ));
+    }
+
+    // A key value store route addresses ONE store by the NAME in its path, and this service
+    // reads that label as a path label of this API and nothing more
+    // ([`is_unreserved_path_label`]): a label it can read is RESOLVED against the store, so
+    // one no store is held under is the absent store those operations model — whatever the
+    // modelled length and pattern of the member would have made of it — while a label
+    // carrying a character the URI itself reserves is no value this API can read out of the
+    // request line, which it refuses as the bad parameter it is. Answering the lookup's own
+    // refusal here is not a guess about the store: a store can only be held under a name its
+    // create accepted, and that create is refused for the very constraint this label broke,
+    // so no such label can name a stored store. The label is read FIRST because it says
+    // WHICH resource the request is about, so a refusal reporting the label and the request
+    // document together is still answered for the resource that is not there.
+    if let Some(name) = addressed_key_value_store_name(req) {
+        if !clauses_about(refusal, KEY_VALUE_STORE_NAME_MEMBER).is_empty() {
+            return Some(if is_unreserved_path_label(&name) {
+                error_response(
+                    ABSENT,
+                    ENTITY_NOT_FOUND,
+                    crate::state::KEY_VALUE_STORE_NOT_FOUND_MESSAGE,
+                )
+            } else {
+                error_response(
+                    REFUSED,
+                    INVALID_ARGUMENT,
+                    crate::state::INVALID_PARAMETER_RECEIVED_MESSAGE,
+                )
+            });
+        }
+    }
+
+    // The distribution tenant surface reads the NAME a create submits against the FORM this
+    // API publishes for a tenant name, and refuses a value outside it as an identifier it
+    // cannot read — the sentence every other unreadable identifier of this service is refused
+    // with, naming the member the model names and echoing nothing of the value. It is the
+    // FORM that is read, so a refusal about that member reporting any other constraint keeps
+    // the wording the layer that made it wrote.
+    if creates_a_distribution_tenant(req)
+        && clauses_about(refusal, TENANT_NAME_MEMBER)
+            .iter()
+            .any(|clause| clause.contains(PATTERN_MARKER))
+    {
+        return Some(error_response(
+            REFUSED,
+            INVALID_ARGUMENT,
+            &crate::state::id_format_invalid_message(TENANT_NAME_MODELLED_MEMBER),
         ));
     }
 
@@ -1717,18 +1857,18 @@ mod tests {
 
     #[test]
     fn an_absent_member_is_restated_as_malformed_xml_whatever_binding_it_travels_in() {
-        // (the null member the boundary reports, the code the service answers) — a member
-        // nested inside the body's payload is the absent payload, and a member nested in
-        // nothing is bound somewhere other than the body (a header, a query parameter); a
-        // request that states no value for either is one this API cannot read, so both are
-        // answered under the code it answers an unreadable request with.
-        let cases = [
-            ("distributionConfig.callerReference", MALFORMED_XML),
-            ("invalidationBatch.paths.quantity", MALFORMED_XML),
-            ("alias", MALFORMED_XML),
-            ("ifMatch", MALFORMED_XML),
+        // The null member the boundary reports, in each binding a member of this API travels
+        // in: nested inside the body's payload, a member of the request document itself, and
+        // one bound to a header. A request that states no value for any of them is one this
+        // API cannot read, and what the defect is does not depend on the binding, so all of
+        // them are answered under the one code it answers an unreadable request with.
+        let members = [
+            "distributionConfig.callerReference",
+            "invalidationBatch.paths.quantity",
+            "alias",
+            "ifMatch",
         ];
-        for (member, expected) in cases {
+        for member in members {
             let mut req = RtRequest::new(SdkBody::empty());
             req.set_uri("/2020-05-31/distribution").expect("a valid uri");
             req.set_method("POST").expect("a valid method");
@@ -1749,8 +1889,70 @@ mod tests {
             let code = element_text(&body, "Code");
             assert_eq!(
                 code,
-                Some(expected),
-                "case {member:?}: expected code {expected}, got {code:?} in {body}"
+                Some(MALFORMED_XML),
+                "case {member:?}: expected code {MALFORMED_XML}, got {code:?} in {body}"
+            );
+        }
+
+        // The control: a refusal that reports no CONSTRAINT at all — a value the codec could
+        // not read as the parameter's type — is not one of this class, so it keeps the wording
+        // the boundary gave it.
+        let mut req = RtRequest::new(SdkBody::empty());
+        req.set_uri("/2020-05-31/distribution").expect("a valid uri");
+        req.set_method("GET").expect("a valid method");
+        let coercion = {
+            let mut resp = RtResponse::new(
+                StatusCode::try_from(REFUSED).expect("400"),
+                SdkBody::from(format!(
+                    "<ErrorResponse><Error><Code>{FRAMEWORK_REFUSAL_CODE}</Code>\
+                     <Message>invalid i32 `many`</Message></Error></ErrorResponse>"
+                )),
+            );
+            resp.headers_mut().insert("content-type", "application/xml");
+            resp
+        };
+        let answered = restated(&req, &coercion).unwrap_or(coercion);
+        let body = body_text(&answered).expect("an in-memory body").to_string();
+        let code = element_text(&body, "Code");
+        assert_eq!(
+            code,
+            Some(FRAMEWORK_REFUSAL_CODE),
+            "case a coercion failure: expected code {FRAMEWORK_REFUSAL_CODE}, got {code:?} in \
+             {body}"
+        );
+    }
+
+    #[test]
+    fn a_path_label_is_read_as_the_unreserved_characters_of_a_uri() {
+        // (the label, whether this API can read it as a path label). The set is RFC 3986's
+        // unreserved characters: the rows walk each class it admits — letters, digits, `-`,
+        // `.`, `_` and `~` — and then one reserved character of each kind a label can
+        // carry: a sub-delimiter, a generic delimiter, the space and a non-ASCII character.
+        let cases = [
+            ("plain", true),
+            ("Mixed9", true),
+            ("with-dash", true),
+            ("with.dot", true),
+            ("with_underscore", true),
+            ("with~tilde", true),
+            ("a-b.c_d~9", true),
+            ("with!bang", false),
+            ("with+plus", false),
+            ("with,comma", false),
+            ("with=equals", false),
+            ("with:colon", false),
+            ("with@at", false),
+            ("with/slash", false),
+            ("with space", false),
+            ("with%percent", false),
+            ("naïve", false),
+            ("", false),
+        ];
+        for (label, expected) in cases {
+            let actual = is_unreserved_path_label(label);
+            assert_eq!(
+                actual, expected,
+                "case {label:?}: expected readable={expected}, got {actual}"
             );
         }
     }

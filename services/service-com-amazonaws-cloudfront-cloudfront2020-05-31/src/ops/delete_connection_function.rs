@@ -171,6 +171,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "The connection function's ID": the identifier this route carries is the id the
+        // create minted, so a value outside the shape those ids take
+        // (`crate::state::is_connection_function_id`) is no connection function identifier
+        // at all — an argument this API cannot read, which is decided from the REQUEST alone
+        // and so refused before the store is reached, let alone looked up.
+        if !crate::state::is_connection_function_id(&input.id) {
+            return Err(DeleteConnectionFunctionErrorModeled::InvalidArgument(
+                crate::state::invalid_connection_function_identifier(),
+            )
+            .into());
+        }
+
         // The engine is reachable from `&self` (constructor-injected); this operation
         // needs nothing from the request metadata the context carries.
         let Some(state) = crate::state::service_state(&*self.engine) else {

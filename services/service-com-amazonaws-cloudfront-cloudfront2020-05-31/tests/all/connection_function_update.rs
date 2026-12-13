@@ -16,9 +16,9 @@
 //!   `InvalidIfMatchVersion` (HTTP 400), a well-formed token that is not the current one is
 //!   `PreconditionFailed` (HTTP 412), and the token the update replaces no longer satisfies
 //!   an `If-Match`;
-//! * the operation addresses the resource by "The connection function ID", so every other
-//!   identifier its URI label can carry — the name it was created under among them — names
-//!   no connection function to update: `EntityNotFound` (HTTP 404);
+//! * the operation addresses the resource by "The connection function ID", so an id of the
+//!   shape those ids take that the store holds nothing under names no connection function to
+//!   update: `EntityNotFound` (HTTP 404);
 //! * an update the service cannot hold — code past the published function-code quota, or a
 //!   configuration describing no connection function it can hold — is refused with the
 //!   error the model names for it, exactly as the create path refuses the same payload;
@@ -648,11 +648,12 @@ async fn an_update_needs_the_current_version_of_the_stage_it_writes() {
     }
 }
 
-/// The operation addresses the resource by "The connection function ID" the create minted,
-/// so every other identifier the label can carry — the name it was created under among them
-/// — names no connection function to update: HTTP 404 `EntityNotFound`, and nothing is
-/// written. (The ARN the create minted is not among the rows because it carries path
-/// separators, so it never reaches this operation at all.)
+/// The operation addresses the resource by "The connection function ID" the create minted, so
+/// an id of the shape those ids take that the store holds nothing under names no connection
+/// function to update: HTTP 404 `EntityNotFound`, and nothing is written. (A value outside that
+/// shape is no identifier at all — the ARN the create minted among them, which carries path
+/// separators and never reaches this operation — and is refused as an unreadable argument
+/// instead; the suite that owns that rule is `path_parameter_refusal_class`.)
 #[tokio::test]
 async fn an_id_no_connection_function_answers_to_is_not_found() {
     let router = emulator();
@@ -673,7 +674,6 @@ async fn an_id_no_connection_function_answers_to_is_not_found() {
     };
 
     let unknown = [
-        ("the name the create was given", create.name.clone()),
         ("an id of the minted shape nothing holds", {
             let mut other = created.id.clone();
             // Flip the last character of a real id, so the value has the shape this service
@@ -681,7 +681,10 @@ async fn an_id_no_connection_function_answers_to_is_not_found() {
             other.pop();
             format!("{other}0")
         }),
-        ("a value of no particular shape", "missing".to_string()),
+        (
+            "another id of the minted shape nothing holds",
+            format!("cf_{}", "0".repeat(27)),
+        ),
     ];
 
     for (case, identifier) in unknown {

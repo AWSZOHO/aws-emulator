@@ -162,6 +162,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::store_unavailable());
         };
 
+        // "The connection function ID": the identifier this route carries is the id the
+        // create minted, so a value outside the shape those ids take
+        // (`crate::state::is_connection_function_id`) is no connection function identifier
+        // at all — an argument this API cannot read, refused before anything is looked up.
+        if !crate::state::is_connection_function_id(&input.id) {
+            return Err(UpdateConnectionFunctionErrorModeled::InvalidArgument(
+                crate::state::invalid_connection_function_identifier(),
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         store.settle(now);

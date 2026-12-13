@@ -11,8 +11,8 @@
 //!   tags held on it — so afterwards the describe, the code read and the listing all report
 //!   an entity that was not found, its ARN names no resource for a tag read, and the name is
 //!   free for a later create to claim, while every other connection function stands;
-//! * the operation addresses the resource by the `Id` its create minted, so every other
-//!   identifier — the name it was created under among them — names no connection function to
+//! * the operation addresses the resource by the `Id` its create minted, so an id of the
+//!   shape those ids take that the store holds nothing under names no connection function to
 //!   delete: HTTP 404 `EntityNotFound`, and nothing is removed;
 //! * the removal only happens at the version its caller read: `IfMatch` is "The current
 //!   version (ETag value) of the connection function you are deleting", which is the version
@@ -480,9 +480,11 @@ async fn a_delete_needs_the_current_version_of_the_connection_function() {
 }
 
 /// The operation addresses the resource by "The connection function's ID" the create minted,
-/// so every other identifier — the name it was created under among them — names no connection
+/// so an id of the shape those ids take that the store holds nothing under names no connection
 /// function to delete: HTTP 404 `EntityNotFound`, whatever the `If-Match` carries, and nothing
-/// is removed.
+/// is removed. (A value outside that shape is no identifier at all and is refused as an
+/// unreadable argument instead; the suite that owns that rule is
+/// `path_parameter_refusal_class`.)
 #[tokio::test]
 async fn an_id_no_connection_function_answers_to_is_not_found() {
     let router = emulator();
@@ -497,7 +499,6 @@ async fn an_id_no_connection_function_answers_to_is_not_found() {
     let created = create_one(&router, &create).await;
 
     let unknown = [
-        ("the name the create was given", create.name.clone()),
         ("an id of the minted shape nothing holds", {
             // Flip the last character of a real id, so the value has the shape this service
             // mints and still names nothing.
@@ -505,7 +506,10 @@ async fn an_id_no_connection_function_answers_to_is_not_found() {
             other.pop();
             format!("{other}0")
         }),
-        ("a value of no particular shape", "missing".to_string()),
+        (
+            "another id of the minted shape nothing holds",
+            format!("cf_{}", "0".repeat(27)),
+        ),
     ];
 
     for (case, identifier) in unknown {

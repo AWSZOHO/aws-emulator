@@ -965,6 +965,30 @@ pub const MISSING_TENANT_PARAMETER_MESSAGE: &str =
     "A parameter referenced in the multi-tenant distribution configuration is missing. \
      Specify the parameter and try again.";
 
+/// The FIXED text CloudFront refuses a parameter it cannot READ with — a value that is no
+/// value of the parameter it arrived in, rather than a resource that is absent.
+///
+/// It is the whole sentence where the service names no parameter beside it (the name a key
+/// value store route carries in its path, which `crate::service::envelope` answers), and the
+/// head of the sentence where it does ([`invalid_parameter_received_message`]). Nothing the
+/// request supplied reaches the wire either way: the offending value is never echoed back.
+///
+/// A DIFFERENT family from [`super::invalid_parameter_message`] ("The parameter <member> is
+/// invalid."), which is how this service words a parameter whose value it read and will not
+/// take; this one is how it words a value it could not read as that parameter at all.
+pub const INVALID_PARAMETER_RECEIVED_MESSAGE: &str = "Invalid parameter received.";
+
+/// That sentence naming the PARAMETER that is wrong — [`INVALID_PARAMETER_RECEIVED_MESSAGE`]
+/// followed by the parameter's name, which is its one variable part.
+///
+/// The ONE producer of that form in this crate, so every refusal worded this way reads alike;
+/// [`INVALID_RESOURCE_TYPE_PARAMETER_MESSAGE`] and
+/// [`super::REALTIME_LOG_CONFIG_IDENTIFIER_INVALID_MESSAGE`] are the same form spelled whole
+/// as the `&'static str` their surfaces serve.
+pub fn invalid_parameter_received_message(parameter: &str) -> String {
+    format!("{INVALID_PARAMETER_RECEIVED_MESSAGE} {parameter}")
+}
+
 /// The message a refusal CloudFront states no fixed sentence of its own for carries: the
 /// modelled `InvalidArgument` prose ("An argument is invalid.") followed by the constraint the
 /// request broke.
