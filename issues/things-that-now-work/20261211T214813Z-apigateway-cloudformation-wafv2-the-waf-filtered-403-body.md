@@ -37,3 +37,24 @@ Not requirements (per-run values): the stack name, Web ACL name/id/ARN, REST API
 4. Expect HTTP 403 with body bytes exactly `{"message":"Forbidden"}`. Observed: 403 with `{"message":"Forbidden"}\n`.
 5. Delete the stack and confirm the same request is served again (this part already behaves).
 6. Compare the response body BYTES (e.g. `curl -s ... | xxd | tail -1`), not a parsed JSON value.
+
+## Resolution
+Coverage only — the trailing newline has no producer in the data plane any more.
+A blocked request is answered through one writer
+(`src/service/invoke/gateway_refusal.rs::refusal_rendering`, which renders either the
+`WAF_FILTERED` response type's own default template via `default_refusal_body` or the api's
+`PutGatewayResponse` customization via `rendered_gateway_template`) and leaves the edge through
+`src/service/invoke.rs::response_with`, which announces `content-length` as the body's own
+length and appends nothing after the rendered document; a blocking action that configures its
+own `CustomResponse` is served through the same writer from the web ACL's
+`CustomResponseBody$Content`. What was missing was the check: every existing WAF suite asserted
+the blocked answer through the PARSED `message` member
+(`tests/all/stage_web_acl_edge.rs`, `tests/all/stage_web_acl_precedence.rs`), so an appended
+byte would have failed no test, and no suite asserted the declared `content-length` of a
+refusal the edge decided. Pinned now by `tests/all/web_acl_refused_body_framing.rs`, whose rows
+span both renderings (the uncustomized default template and four customizations, including one
+whose own text ends with a line terminator and one that is not JSON at all), the statuses, the
+component the rule inspected (URI path, one header, the query string) and both verbs, asserting
+each whole body verbatim and the content-length of the document alone — plus the same two
+assertions for a blocking action's own custom response across every published
+`ResponseContentType`.
