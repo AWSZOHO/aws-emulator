@@ -36,7 +36,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
-    not_found_message, service_state, DataSegmentRecord, RESOURCE_DATASET, RESOURCE_WORKSPACE,
+    dataset_not_found_message, not_found_message, service_state, DataSegmentRecord,
+    RESOURCE_WORKSPACE,
 };
 
 use crate::asset_lifecycle::{call, error_code, router_with_engine};
@@ -187,12 +188,7 @@ fn assert_accepted(case: &str, status: u16, body: &Value) {
 
 /// Assert that `body` is the modelled absence of `dataset_id`, for `case`.
 fn assert_absent(case: &str, status: u16, body: &Value, dataset_id: &str) {
-    assert_absent_resource(
-        case,
-        status,
-        body,
-        &not_found_message(RESOURCE_DATASET, dataset_id),
-    );
+    assert_absent_resource(case, status, body, &dataset_not_found_message(dataset_id));
 }
 
 /// Assert that `body` is the modelled absence stated by `expected`, for `case` —
@@ -584,19 +580,19 @@ async fn an_id_the_request_does_not_resolve_is_refused_and_removes_nothing() {
             "an id that names no dataset",
             ABSENT_DATASET.to_string(),
             None,
-            not_found_message(RESOURCE_DATASET, ABSENT_DATASET),
+            dataset_not_found_message(ABSENT_DATASET),
         ),
         (
             "an id one nibble from a stored one",
             neighbour.clone(),
             None,
-            not_found_message(RESOURCE_DATASET, &neighbour),
+            dataset_not_found_message(&neighbour),
         ),
         (
             "a stored id scoped to another workspace",
             dataset.clone(),
             Some(OTHER_WORKSPACE),
-            not_found_message(RESOURCE_DATASET, &dataset),
+            dataset_not_found_message(&dataset),
         ),
         (
             "a stored id scoped to a workspace nobody opened",
@@ -608,7 +604,7 @@ async fn an_id_the_request_does_not_resolve_is_refused_and_removes_nothing() {
             "a dataset of no workspace scoped to one",
             external.clone(),
             Some(WORKSPACE),
-            not_found_message(RESOURCE_DATASET, &external),
+            dataset_not_found_message(&external),
         ),
     ];
 

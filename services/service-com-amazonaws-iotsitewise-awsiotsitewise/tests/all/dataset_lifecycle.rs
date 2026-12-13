@@ -433,13 +433,13 @@ fn update_cases() -> Vec<UpdateCase> {
             },
         },
         UpdateCase {
-            label: "source switched to Kendra with no sourceDetail",
+            label: "source switched to Kendra, whose detail the model declares",
             body: DatasetBody {
-                name: "No detail".to_string(),
-                description: Some("a Kendra source with no detail".to_string()),
+                name: "With its detail".to_string(),
+                description: Some("a Kendra source carrying its detail".to_string()),
                 config: None,
                 metadata: None,
-                source: json!({ "sourceType": "KENDRA", "sourceFormat": "KNOWLEDGE_BASE" }),
+                source: kendra_source("playbooks"),
             },
         },
     ]

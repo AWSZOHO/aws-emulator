@@ -285,7 +285,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // not hold is the absence every other operation addressing it
                 // reports.
                 if !store.workspaces.contains_key(workspace) {
-                    return Err(not_found(crate::state::RESOURCE_WORKSPACE, workspace));
+                    return Err(not_found(crate::state::not_found_message(
+                        crate::state::RESOURCE_WORKSPACE,
+                        workspace,
+                    )));
                 }
                 // `workspaceName` is "the name of the workspace that CONTAINS the
                 // session dataset", so the lookup is scoped to it: a dataset of
@@ -296,7 +299,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .datasets
                     .get(dataset_id)
                     .filter(|dataset| dataset.workspace_name.as_deref() == Some(workspace))
-                    .ok_or_else(|| not_found(crate::state::RESOURCE_DATASET, dataset_id))?
+                    .ok_or_else(|| {
+                        not_found(crate::state::dataset_not_found_message(dataset_id))
+                    })?
                     .dataset_type
                     .clone();
 
@@ -545,12 +550,14 @@ fn limit_exceeded(message: String) -> CreateBulkImportJobError {
     ))
 }
 
-/// HTTP 404 `ResourceNotFoundException` naming the resource kind the request
-/// addressed and the identifier it supplied.
-fn not_found(resource: &str, requested: &str) -> CreateBulkImportJobError {
+/// HTTP 404 `ResourceNotFoundException` stating `message` — the absence of the
+/// workspace the request addressed ([`crate::state::not_found_message`]) or of the
+/// dataset it named as its destination
+/// ([`crate::state::dataset_not_found_message`]).
+fn not_found(message: String) -> CreateBulkImportJobError {
     CreateBulkImportJobError::Modeled(
         CreateBulkImportJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-            message: crate::state::not_found_message(resource, requested),
+            message,
         }),
     )
 }

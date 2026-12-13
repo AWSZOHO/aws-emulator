@@ -22,10 +22,12 @@
 //!    table is walked
 //!    (`service_common::validation_message::in_hashed_enum_order`), which is not the
 //!    order the model declares the type's values in.
-//! 3. a member that broke SEVERAL of its requirements states the expression it had
-//!    to match first (`service_common::validation_message::in_pattern_first_order`):
-//!    the expression is the shape of the value and every other requirement is a
-//!    bound on it.
+//! 3. a member that broke SEVERAL of its requirements states the LENGTH FLOOR it
+//!    fell under first, then the expression it had to match, then every other
+//!    requirement (`service_common::validation_message::in_length_floor_first_order`):
+//!    a value carrying too little for the expression to measure is reported against
+//!    the floor first, and a value outside its expression and some OTHER bound is
+//!    reported against the expression first.
 //! 4. the expression a `@pattern` requirement quotes is the one the ANSWERING
 //!    endpoint publishes for the member's shape ([`published_expression_at`]).
 //!
@@ -53,7 +55,7 @@ use ::aws_smithy_schema::Schema;
 use ::service_common::validation::{unanchored, unanchored_at_the_close};
 use ::service_common::validation_message::{
     aws_validation_refusal_over_elements_stating_withholding, in_hashed_enum_order,
-    in_pattern_first_order,
+    in_length_floor_first_order,
 };
 use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
@@ -79,6 +81,25 @@ const THE_REQUEST_IS_NOT_VALID: &str = "The request isn't valid.";
 /// the ENDPOINT rather than about one shape ([`published_expression_at`]).
 const PUBLISHED_UNANCHORED_AT_THE_CLOSE: [&str; 1] = [crate::state::CUSTOM_ID_PATTERN];
 
+/// The `@pattern` the model declares on `ClientToken`, verbatim
+/// (`smithy_query(query="shape", shape="ClientToken")`).
+///
+/// Transcribed because what this module decides about an expression is keyed by the
+/// expression itself; the CHECK is the model's own trait, as written.
+const CLIENT_TOKEN_PATTERN: &str = r"^\S{36,64}$";
+
+/// The expressions those endpoints publish without the PAIR of anchors the model
+/// wraps them in, keyed by the expression for the reason the list above is: what is
+/// published belongs to the member's SHAPE, so it holds for every member targeting
+/// it.
+///
+/// `ClientToken`'s is one: a refusal of a `clientToken` that fell under its length
+/// floor quotes `\S{36,64}`, the expression itself. Which of the three renderings a
+/// shape is published with cannot be read off the text — all of them are spelled
+/// `^…$` — so it is reference data about the shape; the DROP itself is the shared
+/// home's, called rather than restated.
+const PUBLISHED_UNANCHORED: [&str; 1] = [CLIENT_TOKEN_PATTERN];
+
 /// `regex` as every endpoint OTHER than the data plane publishes it, which is what
 /// a `@pattern` requirement of one of their operations quotes back.
 ///
@@ -91,6 +112,9 @@ const PUBLISHED_UNANCHORED_AT_THE_CLOSE: [&str; 1] = [crate::state::CUSTOM_ID_PA
 pub fn published_expression(regex: &str) -> String {
     if PUBLISHED_UNANCHORED_AT_THE_CLOSE.contains(&regex) {
         return unanchored_at_the_close(regex);
+    }
+    if PUBLISHED_UNANCHORED.contains(&regex) {
+        return unanchored(regex);
     }
     regex.to_string()
 }
@@ -113,9 +137,9 @@ pub fn published_expression_at(data_endpoint: bool, regex: &str) -> String {
 }
 
 /// The violations one report is stated over, in the order it states them: those the
-/// walk found plus the requirement it could not apply, each member's expression ahead
-/// of that member's other requirements, and each enumerated value set in the order
-/// this service lists one.
+/// walk found plus the requirement it could not apply, each member's length floor
+/// ahead of its expression and its expression ahead of that member's other
+/// requirements, and each enumerated value set in the order this service lists one.
 ///
 /// The `@pattern` RENDERING is not applied here: the report below hands
 /// [`published_expression`] to the shared home, which quotes every clause's
@@ -123,7 +147,7 @@ pub fn published_expression_at(data_endpoint: bool, regex: &str) -> String {
 /// included.
 fn restated(violations: &[Violation]) -> Vec<Violation> {
     let restored = super::input_shape::with_unapplied_patterns(violations);
-    in_pattern_first_order(&restored)
+    in_length_floor_first_order(&restored)
         .into_iter()
         .map(in_hashed_enum_order)
         .collect()
@@ -257,12 +281,13 @@ mod tests {
     }
 
     /// RULE: an expression is quoted as the service publishes it — the `CustomID`
-    /// reference less the anchor that closes it, every other expression of this model
-    /// as the model declares it.
+    /// reference less the anchor that closes it, the `ClientToken` expression less
+    /// the pair that wraps it, every other expression of this model as the model
+    /// declares it.
     #[test]
     fn an_expression_is_quoted_as_the_service_publishes_it() {
         let custom_id = crate::state::CUSTOM_ID_PATTERN;
-        let rows: [(&str, &str, String); 4] = [
+        let rows: [(&str, &str, String); 5] = [
             (
                 "the CustomID reference",
                 custom_id,
@@ -270,6 +295,11 @@ mod tests {
                     .strip_suffix('$')
                     .expect("the declared expression closes with an anchor")
                     .to_string(),
+            ),
+            (
+                "a client token",
+                CLIENT_TOKEN_PATTERN,
+                r"\S{36,64}".to_string(),
             ),
             (
                 "an asset-model version filter",
@@ -403,24 +433,57 @@ mod tests {
     }
 
     /// RULE: the report counts its clauses, and a member that broke several of its
-    /// requirements states the expression it had to match first.
+    /// requirements states the length FLOOR it fell under first, the expression it
+    /// had to match next, and every other requirement behind them.
     #[test]
-    fn the_report_counts_its_clauses_and_states_an_expression_first() {
-        let length = violation("hierarchyId", ViolationKind::MinLength(13), Some("Turbines"));
-        let pattern = violation(
+    fn the_report_counts_its_clauses_and_states_a_length_floor_first() {
+        let floor = violation("hierarchyId", ViolationKind::MinLength(13), Some("Turbines"));
+        let expression = violation(
             "hierarchyId",
             ViolationKind::Pattern("^[0-9a-f]{8}$".to_string()),
             Some("Turbines"),
         );
-        let actual = stated(vec![length, pattern]);
-        let expected = "2 validation errors detected: Value at 'hierarchyId' failed to satisfy \
-                        constraint: Member must satisfy regular expression pattern: \
-                        ^[0-9a-f]{8}$; Value at 'hierarchyId' failed to satisfy constraint: \
-                        Member must have length greater than or equal to 13";
-        assert_eq!(
-            actual, expected,
-            "expected {expected:?}, got {actual:?}"
+        let ceiling = violation(
+            "hierarchyId",
+            ViolationKind::MaxLength(139),
+            Some("Turbines"),
         );
+        // (case, the violations the walk found, the report) — the walk's own order is
+        // varied between the rows, so the order stated is this service's and not the
+        // order the clauses arrived in.
+        let rows: [(&str, Vec<Violation>, &str); 3] = [
+            (
+                "a floor reported after the expression",
+                vec![expression.clone(), floor.clone()],
+                "2 validation errors detected: Value at 'hierarchyId' failed to satisfy \
+                 constraint: Member must have length greater than or equal to 13; Value at \
+                 'hierarchyId' failed to satisfy constraint: Member must satisfy regular \
+                 expression pattern: ^[0-9a-f]{8}$",
+            ),
+            (
+                "a floor reported before the expression",
+                vec![floor, expression.clone()],
+                "2 validation errors detected: Value at 'hierarchyId' failed to satisfy \
+                 constraint: Member must have length greater than or equal to 13; Value at \
+                 'hierarchyId' failed to satisfy constraint: Member must satisfy regular \
+                 expression pattern: ^[0-9a-f]{8}$",
+            ),
+            (
+                "a bound that is no floor, which the expression precedes",
+                vec![ceiling, expression],
+                "2 validation errors detected: Value at 'hierarchyId' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: ^[0-9a-f]{8}$; \
+                 Value at 'hierarchyId' failed to satisfy constraint: Member must have length \
+                 less than or equal to 139",
+            ),
+        ];
+        for (case, broken, expected) in rows {
+            let actual = stated(broken);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: an enumerated type's value set is listed in the order the set's own hash

@@ -18,8 +18,9 @@
 //!    standing in for the value it never carried;
 //! 2. an enumerated type's value set is listed in the order the set's own hash table
 //!    is walked, which is NOT the order the model declares its values in;
-//! 3. a member that broke several of its requirements states them ALL, the
-//!    expression it had to match first, and the envelope counts them;
+//! 3. a member that broke several of its requirements states them ALL, the length
+//!    FLOOR it fell under first and the expression it had to match next, and the
+//!    envelope counts them;
 //! 4. an expression written with look-around — every `CustomID` reference's is,
 //!    to exclude the nil UUID — is applied like any other, so it is stated beside
 //!    the member's other requirements rather than passed over;
@@ -61,9 +62,11 @@ const EXTERNAL_ID_PATTERN: &str = r"^[a-zA-Z0-9_][a-zA-Z_\-0-9.:]*[a-zA-Z0-9_]+$
 /// (`smithy_query(query="shape", shape="AssetModelVersionFilter")`).
 const VERSION_FILTER_PATTERN: &str = "^(LATEST|ACTIVE)$";
 
-/// The `@pattern` the model declares on `ClientToken`, verbatim
-/// (`smithy_query(query="shape", shape="ClientToken")`).
-const CLIENT_TOKEN_PATTERN: &str = r"^\S{36,64}$";
+/// The `@pattern` the model declares on `ClientToken`
+/// (`smithy_query(query="shape", shape="ClientToken")`), written out BY HAND less
+/// the pair of anchors that wraps it, which is how this service publishes that
+/// expression.
+const CLIENT_TOKEN_PATTERN: &str = r"\S{36,64}";
 
 /// The `@pattern` the model declares on `Description`, verbatim
 /// (`smithy_query(query="shape", shape="Description")`): one character or more,
@@ -257,25 +260,27 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // The empty string breaks BOTH of this member's requirements: its
-            // expression admits one character or more, so the report states both.
+            // expression admits one character or more, and the floor it fell under
+            // is stated ahead of the expression.
             case: "an assetModelDescription under its published length",
             method: "POST",
             uri: "/asset-models".to_string(),
             body: Some(create_body(vec![("assetModelDescription", json!(""))])),
             message: report(&[
-                clause("assetModelDescription", &must_match(DESCRIPTION_PATTERN)),
                 clause("assetModelDescription", &at_least(1)),
+                clause("assetModelDescription", &must_match(DESCRIPTION_PATTERN)),
             ]),
         },
-        // --- several requirements of ONE member, expression first ---
+        // --- several requirements of ONE member: the length floor first, then the
+        // --- expression, and a bound that is no floor behind the expression
         Row {
             case: "an assetModelExternalId under its length and outside its expression",
             method: "POST",
             uri: "/asset-models".to_string(),
             body: Some(create_body(vec![("assetModelExternalId", json!("_"))])),
             message: report(&[
-                clause("assetModelExternalId", &must_match(EXTERNAL_ID_PATTERN)),
                 clause("assetModelExternalId", &at_least(2)),
+                clause("assetModelExternalId", &must_match(EXTERNAL_ID_PATTERN)),
             ]),
         },
         Row {
@@ -288,8 +293,8 @@ fn rows() -> Vec<Row> {
                 "clientToken": "a b",
             })),
             message: report(&[
-                clause("clientToken", &must_match(CLIENT_TOKEN_PATTERN)),
                 clause("clientToken", &at_least(36)),
+                clause("clientToken", &must_match(CLIENT_TOKEN_PATTERN)),
             ]),
         },
         // --- the same, for the expression written with look-around: a reference
@@ -300,8 +305,8 @@ fn rows() -> Vec<Row> {
             uri: format!("/assets/{WELL_FORMED_ID}/associate"),
             body: Some(json!({"hierarchyId": "Turbines", "childAssetId": WELL_FORMED_ID})),
             message: report(&[
-                clause("hierarchyId", &must_match(CUSTOM_ID_PATTERN)),
                 clause("hierarchyId", &at_least(13)),
+                clause("hierarchyId", &must_match(CUSTOM_ID_PATTERN)),
             ]),
         },
         Row {
@@ -416,10 +421,10 @@ async fn a_request_breaking_two_members_is_reported_over_both() {
     assert_eq!(status, 400, "expected 400, got {status} {answered}");
     let stated = answered["message"].as_str().unwrap_or("");
     let expected = report(&[
-        clause("hierarchyId", &must_match(CUSTOM_ID_PATTERN)),
         clause("hierarchyId", &at_least(13)),
-        clause("clientToken", &must_match(CLIENT_TOKEN_PATTERN)),
+        clause("hierarchyId", &must_match(CUSTOM_ID_PATTERN)),
         clause("clientToken", &at_least(36)),
+        clause("clientToken", &must_match(CLIENT_TOKEN_PATTERN)),
     ]);
     assert_eq!(
         stated, expected,

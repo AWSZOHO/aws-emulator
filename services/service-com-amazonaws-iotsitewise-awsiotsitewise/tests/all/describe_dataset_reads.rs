@@ -359,7 +359,8 @@ fn pattern_clause(member: &str, pattern: &str) -> String {
 }
 
 /// The whole report over the clauses one request incurred: the envelope counts them,
-/// and a member that broke several of its requirements states the expression first.
+/// and a member that broke several of its requirements states the length FLOOR it
+/// fell under first, then the expression.
 fn report(clauses: &[String]) -> String {
     match clauses {
         [one] => format!("1 validation error detected: {one}"),
@@ -374,6 +375,13 @@ fn report(clauses: &[String]) -> String {
 /// How this service states an absence, written out by hand.
 fn absent(kind: &str, identifier: &str) -> String {
     format!("{kind} with ID {identifier} not found")
+}
+
+/// How it states the absence of a DATASET, which is a family of its own: the
+/// member a request addresses one by and the id it carried. Written out by hand
+/// here as the oracle.
+fn absent_dataset(dataset_id: &str) -> String {
+    format!("Dataset not found, datasetId={dataset_id}")
 }
 
 /// The pattern `Version` publishes — what `datasetVersion` targets.
@@ -413,8 +421,8 @@ fn refusals(held: &str) -> Vec<Refusal> {
             status: 400,
             code: "InvalidRequestException",
             message: report(&[
-                pattern_clause("datasetId", ID_PATTERN),
                 length_clause("datasetId", "greater than or equal to", 36),
+                pattern_clause("datasetId", ID_PATTERN),
             ]),
         },
         Refusal {
@@ -464,21 +472,21 @@ fn refusals(held: &str) -> Vec<Refusal> {
             uri: describe_uri(UNMINTED_DATASET, None, None),
             status: 404,
             code: "ResourceNotFoundException",
-            message: absent("Dataset", UNMINTED_DATASET),
+            message: absent_dataset(UNMINTED_DATASET),
         },
         Refusal {
             label: "the lowest datasetVersion the pattern admits, which no write produced",
             uri: describe_uri(held, None, Some("0")),
             status: 404,
             code: "ResourceNotFoundException",
-            message: absent("Dataset", held),
+            message: absent_dataset(held),
         },
         Refusal {
             label: "a datasetVersion later than the one the last write produced",
             uri: describe_uri(held, None, Some("2")),
             status: 404,
             code: "ResourceNotFoundException",
-            message: absent("Dataset", held),
+            message: absent_dataset(held),
         },
         Refusal {
             label: "a workspaceName inside its bounds that this service does not hold",

@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
-    not_found_message, service_state, DataSegmentRecord, RESOURCE_DATASET,
+    dataset_not_found_message, service_state, DataSegmentRecord,
 };
 
 use crate::asset_lifecycle::{call, error_code, hex_token, is_modelled_id, router_with_engine};
@@ -790,7 +790,7 @@ async fn a_dataset_that_resolves_to_nothing_is_the_modelled_not_found() {
         );
         assert_eq!(
             body["message"].as_str().unwrap_or_default(),
-            not_found_message(RESOURCE_DATASET, dataset_id),
+            dataset_not_found_message(dataset_id),
             "case {case:?}: the message names the dataset the request asked for, got {body}"
         );
     }

@@ -186,6 +186,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
+        // `datasetId` is a modelled `ID`: a non-nil lowercase-hexadecimal UUID and
+        // nothing else. Its syntax is decided before anything else this request says
+        // is acted on — a value that is no id at all names no dataset in any account,
+        // so the answer is that the request is malformed and not that a resource is
+        // missing. The boundary walk cannot state this half of the member's
+        // constraints for a request carrying no other fault (see
+        // [`crate::state::modelled_id_clause`]), so the write states it.
+        if let Some(message) = crate::state::modelled_id_report([(
+            crate::state::DATASET_ID_MEMBER.to_string(),
+            input.dataset_id.as_str(),
+        )]) {
+            return Err(invalid_request(message));
+        }
+
+        // What the dataset's source has to carry for the source type it names, which
+        // is the same rule the create applies: a source whose detail is missing names
+        // nothing for its type, so it is refused before the stored dataset is given
+        // it ([`crate::state::check_dataset_source`]).
+        crate::state::check_dataset_source(&input.dataset_source).map_err(invalid_request)?;
+
         // `clientToken` makes this update idempotent, as the member documents: "A
         // unique case-sensitive identifier that you can provide to ensure the
         // idempotency of the request." A retry carries the token of the call it
@@ -243,7 +263,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ways reports the resource that is absent.
         if let Some(workspace) = input.workspace_name.as_deref() {
             if !store.workspaces.contains_key(workspace) {
-                return Err(not_found(crate::state::RESOURCE_WORKSPACE, workspace));
+                return Err(not_found(crate::state::not_found_message(
+                    crate::state::RESOURCE_WORKSPACE,
+                    workspace,
+                )));
             }
         }
 
@@ -260,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none()
                     || input.workspace_name == dataset.workspace_name
             })
-            .ok_or_else(|| not_found(crate::state::RESOURCE_DATASET, &input.dataset_id))?;
+            .ok_or_else(|| not_found(crate::state::dataset_not_found_message(&input.dataset_id)))?;
 
         // The caller-owned members are REPLACED by what this request carries, so an
         // omitted optional member clears the stored one: the request describes the
@@ -310,14 +333,21 @@ fn token_spent(dataset_id: &str, resource_arn: String) -> UpdateDatasetError {
     ))
 }
 
-/// HTTP 404 `ResourceNotFoundException` naming the resource KIND that is absent and
-/// the identifier the request supplied for it — the workspace the request names when
-/// this service holds no such workspace, otherwise the dataset id that resolved to
-/// nothing.
-fn not_found(resource: &str, requested: &str) -> UpdateDatasetError {
+/// HTTP 400 `InvalidRequestException` for a request that is malformed: a member
+/// outside the constraints the model declares for it, or a `datasetSource` carrying
+/// no detail for the source type it names.
+fn invalid_request(message: String) -> UpdateDatasetError {
+    UpdateDatasetError::Modeled(UpdateDatasetErrorModeled::InvalidRequestException(
+        InvalidRequestException { message },
+    ))
+}
+
+/// HTTP 404 `ResourceNotFoundException` stating `message` — the absence of the
+/// workspace the request names when this service holds no such workspace
+/// ([`crate::state::not_found_message`]), otherwise of the dataset its id resolved
+/// nothing for ([`crate::state::dataset_not_found_message`]).
+fn not_found(message: String) -> UpdateDatasetError {
     UpdateDatasetError::Modeled(UpdateDatasetErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: crate::state::not_found_message(resource, requested),
-        },
+        ResourceNotFoundException { message },
     ))
 }

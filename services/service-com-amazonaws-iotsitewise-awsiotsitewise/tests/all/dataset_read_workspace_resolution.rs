@@ -55,10 +55,9 @@ const OTHER_HELD: &str = "writing-room";
 /// `^(?!00000000-0000-0000-0000-000000000000)[0-9a-f]{8}-…$`.
 const UNKNOWN_DATASET: &str = "aaaaaaaa-1111-2222-3333-444444444444";
 
-/// The resource KINDS this service words its absences with, as the wire reports
-/// them.
+/// The resource KIND this service words a workspace's absence with, as the wire
+/// reports it.
 const WORKSPACE_KIND: &str = "Workspace";
-const DATASET_KIND: &str = "Dataset";
 
 /// The `datasetVersion` a dataset carries when nothing has rewritten it since the
 /// create.
@@ -72,6 +71,13 @@ const SOURCE_TYPE: &str = "SITEWISE";
 /// How this service states an absence, written out by hand.
 fn absent(kind: &str, identifier: &str) -> String {
     format!("{kind} with ID {identifier} not found")
+}
+
+/// How it states the absence of a DATASET, which is a family of its own: the
+/// member a request addresses one by and the id it carried. Written out by hand
+/// here as the oracle.
+fn absent_dataset(dataset_id: &str) -> String {
+    format!("Dataset not found, datasetId={dataset_id}")
 }
 
 /// Workspace names no `CreateWorkspace` of this suite opens, each inside the
@@ -301,7 +307,7 @@ async fn a_held_workspace_leaves_the_dataset_and_the_version_to_report_themselve
     }
 
     for (label, uri, named) in rows {
-        let expected = absent(DATASET_KIND, &named);
+        let expected = absent_dataset(&named);
         let (status, answer) = call(&router, "GET", &uri, None).await;
         assert_eq!(
             status, 404,

@@ -261,10 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(CreateDatasetExportJobError::Modeled(
                     CreateDatasetExportJobErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
-                            message: crate::state::not_found_message(
-                                crate::state::RESOURCE_DATASET,
-                                &item.dataset_id,
-                            ),
+                            message: crate::state::dataset_not_found_message(&item.dataset_id),
                         },
                     ),
                 ));

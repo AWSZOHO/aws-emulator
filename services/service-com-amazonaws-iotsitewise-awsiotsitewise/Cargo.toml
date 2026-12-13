@@ -91,6 +91,9 @@ emulator-core-build-support = { workspace = true }
 smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, which is what makes `tests/all/main.rs`
+# the whole integration target: a new suite is picked up by being a file in that directory.
+automod = { workspace = true }
 # The capture-import suite mounts Amazon S3 beside this service on ONE engine,
 # exactly as the assembled router mounts them, and stages the video an import reads
 # through that service's OWN `PutObject`. DEV-ONLY: this crate depends on no other

@@ -49,10 +49,21 @@ const OTHER_UNKNOWN_DATASET: &str = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
 /// A `TimeSeriesId` (len 36..73) no data stream answers to.
 const UNKNOWN_SERIES: &str = "eeeeeeee-ffff-aaaa-bbbb-cccccccccccc";
 
-/// The resource KINDS this service words its absences with, as the wire reports
-/// them.
+/// The resource KIND this service words a workspace's absence with, as the wire
+/// reports it.
 const WORKSPACE_KIND: &str = "Workspace";
-const DATASET_KIND: &str = "Dataset";
+
+/// How this service states an absence, written out by hand.
+fn absent(kind: &str, identifier: &str) -> String {
+    format!("{kind} with ID {identifier} not found")
+}
+
+/// How it states the absence of a DATASET, which is a family of its own: the
+/// member a request addresses one by and the id it carried. Written out by hand
+/// here as the oracle.
+fn absent_dataset(dataset_id: &str) -> String {
+    format!("Dataset not found, datasetId={dataset_id}")
+}
 
 /// Workspace names no `CreateWorkspace` of this suite opens, each inside the
 /// modelled `WorkspaceName` (len 1..64, pattern `^[a-zA-Z0-9_-]+$`): the shortest
@@ -63,11 +74,6 @@ const UNKNOWN_WORKSPACES: [&str; 3] = [
     "Shop_9-ghost",
     "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
 ];
-
-/// How this service states an absence, written out by hand.
-fn absent(kind: &str, identifier: &str) -> String {
-    format!("{kind} with ID {identifier} not found")
-}
 
 /// A `TimeInNanos` on the wire, at a second inside the modelled range
 /// (`timeInSeconds` `@range(min: 1, max: 9223372036854774)`).
@@ -265,7 +271,7 @@ async fn a_held_workspace_leaves_the_dataset_to_report_its_own_absence() {
         );
         assert_eq!(
             error_message(&answer),
-            absent(DATASET_KIND, UNKNOWN_DATASET),
+            absent_dataset(UNKNOWN_DATASET),
             "case {}: with the workspace held, the refusal must name the dataset, got {answer}",
             case.label
         );

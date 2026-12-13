@@ -36,8 +36,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
-    empty_span_message, not_found_message, service_state, DataSegmentRecord, ACTIVATION_DELAY,
-    MAX_DATA_SEGMENTS_PER_DATASET, RESOURCE_DATA_SEGMENT, RESOURCE_DATASET, RESOURCE_WORKSPACE,
+    dataset_not_found_message, empty_span_message, not_found_message, service_state,
+    DataSegmentRecord, ACTIVATION_DELAY, MAX_DATA_SEGMENTS_PER_DATASET, RESOURCE_DATA_SEGMENT,
+    RESOURCE_WORKSPACE,
 };
 
 use crate::asset_lifecycle::{call, error_code, router_with_engine};
@@ -827,7 +828,7 @@ async fn a_request_the_dataset_does_not_answer_is_refused_and_removes_nothing() 
             WORKSPACE,
             404,
             "ResourceNotFoundException",
-            not_found_message(RESOURCE_DATASET, ABSENT_DATASET),
+            dataset_not_found_message(ABSENT_DATASET),
         ),
         (
             "the dataset scoped to another workspace",
@@ -835,7 +836,7 @@ async fn a_request_the_dataset_does_not_answer_is_refused_and_removes_nothing() 
             OTHER_WORKSPACE,
             404,
             "ResourceNotFoundException",
-            not_found_message(RESOURCE_DATASET, &fixture.target),
+            dataset_not_found_message(&fixture.target),
         ),
         (
             "a dataset that belongs to no workspace",
@@ -843,7 +844,7 @@ async fn a_request_the_dataset_does_not_answer_is_refused_and_removes_nothing() 
             WORKSPACE,
             404,
             "ResourceNotFoundException",
-            not_found_message(RESOURCE_DATASET, &external),
+            dataset_not_found_message(&external),
         ),
         (
             "a session dataset",

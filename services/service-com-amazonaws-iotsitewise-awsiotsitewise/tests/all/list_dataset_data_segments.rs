@@ -35,8 +35,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::ops::types::TimeInNanos;
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
-    not_found_message, service_state, DataSegmentRecord, ACTIVATION_DELAY, RESOURCE_DATASET,
-    RESOURCE_WORKSPACE,
+    dataset_not_found_message, not_found_message, service_state, DataSegmentRecord,
+    ACTIVATION_DELAY, RESOURCE_WORKSPACE,
 };
 
 use crate::asset_lifecycle::{
@@ -695,42 +695,42 @@ async fn a_dataset_the_request_does_not_resolve_is_refused_rather_than_empty() {
             ABSENT_TIME_SERIES.to_string(),
             WORKSPACE,
             Vec::new(),
-            not_found_message(RESOURCE_DATASET, ABSENT_TIME_SERIES),
+            dataset_not_found_message(ABSENT_TIME_SERIES),
         ),
         (
             "an id no dataset carries, with a page size",
             ABSENT_TIME_SERIES.to_string(),
             WORKSPACE,
             vec!["maxResults=1".to_string()],
-            not_found_message(RESOURCE_DATASET, ABSENT_TIME_SERIES),
+            dataset_not_found_message(ABSENT_TIME_SERIES),
         ),
         (
             "the stored dataset under another workspace",
             fixture.dataset_id.clone(),
             OTHER_WORKSPACE,
             Vec::new(),
-            not_found_message(RESOURCE_DATASET, &fixture.dataset_id),
+            dataset_not_found_message(&fixture.dataset_id),
         ),
         (
             "a dataset held by no workspace",
             outside.clone(),
             WORKSPACE,
             Vec::new(),
-            not_found_message(RESOURCE_DATASET, &outside),
+            dataset_not_found_message(&outside),
         ),
         (
             "a datasetVersion the store does not hold",
             fixture.dataset_id.clone(),
             WORKSPACE,
             vec!["datasetVersion=2".to_string()],
-            not_found_message(RESOURCE_DATASET, &fixture.dataset_id),
+            dataset_not_found_message(&fixture.dataset_id),
         ),
         (
             "the version a dataset reaches only after a write",
             fixture.dataset_id.clone(),
             WORKSPACE,
             vec!["datasetVersion=7".to_string()],
-            not_found_message(RESOURCE_DATASET, &fixture.dataset_id),
+            dataset_not_found_message(&fixture.dataset_id),
         ),
         (
             "a workspace this service does not hold",

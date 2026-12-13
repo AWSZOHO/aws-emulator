@@ -274,8 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // plane, so one no dataset holds is the modelled not-found refusal.
         let dataset_id = crate::state::enrichment_job_target(&input.job_configuration).0;
         if !store.datasets.contains_key(dataset_id) {
-            return Err(not_found(crate::state::not_found_message(
-                crate::state::RESOURCE_DATASET,
+            return Err(not_found(crate::state::dataset_not_found_message(
                 dataset_id,
             )));
         }

@@ -183,6 +183,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock is already bounded.
         let mut store = state.lock();
 
+        // `datasetId` is a modelled `ID`: a non-nil lowercase-hexadecimal UUID and
+        // nothing else. Its syntax is decided before anything else this request says
+        // is acted on — a value that is no id at all names no dataset in any account
+        // — and the boundary walk cannot state this half of the member's constraints
+        // for a request carrying no other fault (see
+        // [`crate::state::modelled_id_clause`]), so the batch states it.
+        if let Some(message) = crate::state::modelled_id_report([(
+            crate::state::DATASET_ID_MEMBER.to_string(),
+            input.dataset_id.as_str(),
+        )]) {
+            return Err(invalid_request(message));
+        }
+
         // `clientToken` makes this batch idempotent, as the member documents: "A
         // unique case-sensitive identifier that you can provide to ensure the
         // idempotency of the request." A retry carries the token of the call it
@@ -243,10 +256,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // crate resolves the workspace before the resource scoped to it: a request
         // that is wrong in both ways reports the resource that is absent.
         if !store.workspaces.contains_key(&input.workspace_name) {
-            return Err(not_found(
+            return Err(not_found(crate::state::not_found_message(
                 crate::state::RESOURCE_WORKSPACE,
                 &input.workspace_name,
-            ));
+            )));
         }
 
         // `workspaceName` names "the name of the workspace that contains the
@@ -257,7 +270,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .datasets
             .get(&input.dataset_id)
             .filter(|dataset| dataset.workspace_name.as_deref() == Some(&input.workspace_name))
-            .ok_or_else(|| not_found(crate::state::RESOURCE_DATASET, &input.dataset_id))?;
+            .ok_or_else(|| not_found(crate::state::dataset_not_found_message(&input.dataset_id)))?;
         let dataset_type = dataset.dataset_type.clone();
         // The version the dataset reports if this call accepts no deletion at all.
         let unchanged_version = dataset.version_label();
@@ -434,16 +447,15 @@ fn token_spent(dataset_id: &str, resource_arn: String) -> BatchDeleteDatasetData
     )
 }
 
-/// HTTP 404 `ResourceNotFoundException` naming the resource KIND that is absent and
-/// the identifier the request supplied for it — the workspace the request names when
-/// this service holds no such workspace, otherwise the dataset id that resolved to
-/// nothing in the workspace the request named.
-fn not_found(resource: &str, requested: &str) -> BatchDeleteDatasetDataSegmentsError {
+/// HTTP 404 `ResourceNotFoundException` stating `message` — the absence of the
+/// workspace the request names when this service holds no such workspace
+/// ([`crate::state::not_found_message`]), otherwise of the dataset its id resolved
+/// nothing for in the workspace the request named
+/// ([`crate::state::dataset_not_found_message`]).
+fn not_found(message: String) -> BatchDeleteDatasetDataSegmentsError {
     BatchDeleteDatasetDataSegmentsError::Modeled(
         BatchDeleteDatasetDataSegmentsErrorModeled::ResourceNotFoundException(
-            ResourceNotFoundException {
-                message: crate::state::not_found_message(resource, requested),
-            },
+            ResourceNotFoundException { message },
         ),
     )
 }

@@ -36,8 +36,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
-    empty_span_message, not_found_message, service_state, DataSegmentRecord, ACTIVATION_DELAY,
-    MAX_DATA_SEGMENTS_PER_DATASET, RESOURCE_DATASET, RESOURCE_TIME_SERIES,
+    dataset_not_found_message, empty_span_message, not_found_message, service_state,
+    DataSegmentRecord, ACTIVATION_DELAY, MAX_DATA_SEGMENTS_PER_DATASET, RESOURCE_TIME_SERIES,
 };
 
 use crate::asset_lifecycle::{call, error_code, router_with_engine};
@@ -615,10 +615,7 @@ fn expected_message(fixture: &Fixture, entry: &Entry, code: &str) -> Option<Stri
             RESOURCE_TIME_SERIES,
             fixture.series(entry.series),
         )),
-        RESOURCE_NOT_FOUND => Some(not_found_message(
-            RESOURCE_DATASET,
-            fixture.dataset(entry.source),
-        )),
+        RESOURCE_NOT_FOUND => Some(dataset_not_found_message(fixture.dataset(entry.source))),
         VALIDATION_ERROR if entry.start >= entry.end => Some(empty_span_message()),
         // The two remaining validation failures and the overlap are checked by
         // what they must NAME rather than by a whole message, since each states a

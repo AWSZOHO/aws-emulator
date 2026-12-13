@@ -186,6 +186,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
 
+        // `datasetId` is a modelled `ID`: a non-nil lowercase-hexadecimal UUID and
+        // nothing else. Its syntax is decided before any lookup — a value that is no
+        // id at all names no dataset in any account, so the answer is that the
+        // request is malformed and not that a resource is missing. The boundary walk
+        // cannot state this half of the member's constraints for a request carrying
+        // no other fault (see [`crate::state::modelled_id_clause`]), so the read
+        // states it.
+        if let Some(message) = crate::state::modelled_id_report([(
+            crate::state::DATASET_ID_MEMBER.to_string(),
+            input.dataset_id.as_str(),
+        )]) {
+            return Err(invalid_request(message));
+        }
+
         // A `workspaceName` the request names is resolved FIRST, as every
         // workspace-scoped entry point in this crate resolves the resource its
         // request names before the one nested in it: a request that is wrong in both
@@ -195,7 +209,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // workspace the registry does not hold.
         if let Some(workspace) = input.workspace_name.as_deref() {
             if !store.workspaces.contains_key(workspace) {
-                return Err(not_found(crate::state::RESOURCE_WORKSPACE, workspace));
+                return Err(not_found(crate::state::not_found_message(
+                    crate::state::RESOURCE_WORKSPACE,
+                    workspace,
+                )));
             }
         }
 
@@ -217,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .is_none_or(|version| *version == dataset.version_label())
             })
-            .ok_or_else(|| not_found(crate::state::RESOURCE_DATASET, &input.dataset_id))?;
+            .ok_or_else(|| not_found(crate::state::dataset_not_found_message(&input.dataset_id)))?;
 
         Ok(DescribeDatasetOutput {
             dataset_id: dataset.id.clone(),
@@ -249,14 +266,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// HTTP 404 `ResourceNotFoundException` naming the resource KIND that is absent and
-/// the identifier the request supplied for it — the workspace the request names when
-/// this service holds no such workspace, otherwise the dataset id that resolved to
-/// nothing.
-fn not_found(resource: &str, requested: &str) -> DescribeDatasetError {
+/// HTTP 400 `InvalidRequestException` for a request that is malformed: a member
+/// outside the constraints the model declares for it.
+fn invalid_request(message: String) -> DescribeDatasetError {
+    DescribeDatasetError::Modeled(DescribeDatasetErrorModeled::InvalidRequestException(
+        InvalidRequestException { message },
+    ))
+}
+
+/// HTTP 404 `ResourceNotFoundException` stating `message` — the absence of the
+/// workspace the request names when this service holds no such workspace
+/// ([`crate::state::not_found_message`]), otherwise of the dataset its id resolved
+/// nothing for ([`crate::state::dataset_not_found_message`]).
+fn not_found(message: String) -> DescribeDatasetError {
     DescribeDatasetError::Modeled(DescribeDatasetErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: crate::state::not_found_message(resource, requested),
-        },
+        ResourceNotFoundException { message },
     ))
 }

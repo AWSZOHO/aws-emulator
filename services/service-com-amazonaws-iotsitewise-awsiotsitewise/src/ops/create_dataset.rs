@@ -196,6 +196,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
+        // A caller-supplied `datasetId` is a modelled `ID`: a non-nil
+        // lowercase-hexadecimal UUID and nothing else. Its syntax is decided before
+        // anything is stored — an id the shape admits no spelling of is no dataset's
+        // id — and the boundary walk cannot state this half of the member's
+        // constraints for a request carrying no other fault (see
+        // [`crate::state::modelled_id_clause`]), so the create states it.
+        if let Some(message) = crate::state::modelled_id_report(
+            input
+                .dataset_id
+                .as_deref()
+                .map(|id| (crate::state::DATASET_ID_MEMBER.to_string(), id)),
+        ) {
+            return Err(invalid_request(message));
+        }
+
+        // What the dataset's source has to carry for the source type it names: a
+        // source whose detail is missing names nothing for its type, so the dataset
+        // is refused rather than stored with a source that resolves to nothing
+        // ([`crate::state::check_dataset_source`]).
+        crate::state::check_dataset_source(&input.dataset_source).map_err(invalid_request)?;
+
         // Where a dataset lives is the caller's to state, and the model states the
         // rule on `workspaceName` itself: "Required for session and curated datasets.
         // Omit this field for datasets that connect to an external datasource." It is
@@ -376,7 +397,10 @@ const DATASET_TYPE_CURATED: &str = "CURATED";
 /// See [`DATASET_TYPE_SESSION`].
 const DATASET_TYPE_EXTERNAL: &str = "EXTERNAL";
 
-/// HTTP 400 `InvalidRequestException` carrying `message`.
+/// HTTP 400 `InvalidRequestException` carrying `message`: a member outside the
+/// constraints the model declares for it, a `workspaceName` the dataset's type
+/// forbids or requires, a tag key outside its bound, or a `datasetSource` carrying
+/// no detail for the source type it names.
 fn invalid_request(message: String) -> CreateDatasetError {
     CreateDatasetError::Modeled(CreateDatasetErrorModeled::InvalidRequestException(
         InvalidRequestException { message },

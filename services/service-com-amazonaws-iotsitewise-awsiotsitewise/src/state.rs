@@ -169,6 +169,9 @@ use crate::ops::types::{
 //   reads over.
 // * `bulk_import_rows` — what the `csv` files of an accepted bulk import really
 //   ingest, and which of their rows could not be landed.
+// * `dataset_refusals` — what every operation addressing a dataset refuses a
+//   request with: how a dataset's absence is stated, and the per-source-type
+//   detail a dataset source has to carry.
 mod asset_model_settle;
 mod assistant;
 mod asset_records;
@@ -179,6 +182,7 @@ mod capture_rendering;
 mod computation_models;
 mod data_plane_paging;
 mod data_plane_refusals;
+mod dataset_refusals;
 mod id_references;
 mod interface_enforcement;
 mod jobs;
@@ -200,6 +204,7 @@ pub use capture_rendering::*;
 pub use computation_models::*;
 pub use data_plane_paging::*;
 pub use data_plane_refusals::*;
+pub use dataset_refusals::*;
 pub use id_references::*;
 pub use interface_enforcement::*;
 pub use jobs::*;

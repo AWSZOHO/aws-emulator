@@ -169,15 +169,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports whatever an association or a disassociation did to the store.
         let store = state.lock();
 
+        // `datasetId` is a modelled `ID`: a non-nil lowercase-hexadecimal UUID and
+        // nothing else. Its syntax is decided before any lookup — a value that is no
+        // id at all names no dataset in any account — and the boundary walk cannot
+        // state this half of the member's constraints for a request carrying no other
+        // fault (see [`crate::state::modelled_id_clause`]), so the listing states it.
+        if let Some(message) = crate::state::modelled_id_report([(
+            crate::state::DATASET_ID_MEMBER.to_string(),
+            input.dataset_id.as_str(),
+        )]) {
+            return Err(invalid_request(message));
+        }
+
         // The workspace the REQUEST names is resolved FIRST — it rides the query
         // string here rather than the path — as every workspace-scoped entry point
         // in this crate resolves the workspace before the resource scoped to it: a
         // request that is wrong in both ways reports the resource that is absent.
         if !store.workspaces.contains_key(&input.workspace_name) {
-            return Err(not_found(
+            return Err(not_found(crate::state::not_found_message(
                 crate::state::RESOURCE_WORKSPACE,
                 &input.workspace_name,
-            ));
+            )));
         }
 
         // The dataset this request addresses, scoped the way every other
@@ -191,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .datasets
             .get(&input.dataset_id)
             .filter(|dataset| dataset.workspace_name.as_deref() == Some(&input.workspace_name))
-            .ok_or_else(|| not_found(crate::state::RESOURCE_DATASET, &input.dataset_id))?;
+            .ok_or_else(|| not_found(crate::state::dataset_not_found_message(&input.dataset_id)))?;
         let source_dataset_id = dataset.id.clone();
 
         let mut summaries = relationships(&store, &source_dataset_id, &input.workspace_name);
@@ -313,23 +325,26 @@ fn resume_key(summary: &DataSegmentRelationshipSummary) -> String {
 /// HTTP 400 `InvalidRequestException` for a `nextToken` this operation never
 /// issued.
 fn invalid_token() -> ListDatasetDataSegmentRelationshipsError {
+    invalid_request("The nextToken is not a token this operation issued.".to_string())
+}
+
+/// HTTP 400 `InvalidRequestException` carrying `message`: a member outside the
+/// constraints the model declares for it.
+fn invalid_request(message: String) -> ListDatasetDataSegmentRelationshipsError {
     ListDatasetDataSegmentRelationshipsErrorModeled::InvalidRequestException(
-        InvalidRequestException {
-            message: "The nextToken is not a token this operation issued.".to_string(),
-        },
+        InvalidRequestException { message },
     )
     .into()
 }
 
-/// HTTP 404 `ResourceNotFoundException` naming the resource KIND that is absent and
-/// the identifier the request supplied for it — the workspace the request names
-/// when this service holds no such workspace, otherwise the dataset id that
-/// resolved to nothing in the workspace the request named.
-fn not_found(resource: &str, requested: &str) -> ListDatasetDataSegmentRelationshipsError {
+/// HTTP 404 `ResourceNotFoundException` stating `message` — the absence of the
+/// workspace the request names when this service holds no such workspace
+/// ([`crate::state::not_found_message`]), otherwise of the dataset its id resolved
+/// nothing for in the workspace the request named
+/// ([`crate::state::dataset_not_found_message`]).
+fn not_found(message: String) -> ListDatasetDataSegmentRelationshipsError {
     ListDatasetDataSegmentRelationshipsErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: crate::state::not_found_message(resource, requested),
-        },
+        ResourceNotFoundException { message },
     )
     .into()
 }
