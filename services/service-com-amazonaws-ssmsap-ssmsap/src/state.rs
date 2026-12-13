@@ -149,9 +149,14 @@
 //! [`RegionState::resource_policy`] — so a grant is observable by every later read in
 //! that Region, a revocation disappears from every later read at once, and no handler
 //! writes a policy document of its own. The target of a
-//! grant is a resource this Region holds ([`RegionState::holds_resource`], the same
-//! resolution the tagging calls run), so the policy a read reports always belongs to a
-//! resource some registration brought into being, and the grants go when it does.
+//! grant is a SAP HANA DATABASE this Region holds ([`RegionState::holds_database`]):
+//! these permissions are database-scoped, which is where the ARN-keyed calls of this
+//! service deliberately differ in WHAT they resolve — the tagging calls take every
+//! resource a registration brought into being ([`RegionState::holds_resource`]), the
+//! permission calls only the databases among them, so an application's own ARN or a
+//! component's is refused as an invalid database ARN by all three of them even though
+//! this Region holds that resource. The policy a read reports therefore always belongs
+//! to a database some registration named, and the grants go when that database does.
 
 /// The hop into Amazon EC2: the one client this crate asks the owner of an instance
 /// through.
@@ -1488,8 +1493,10 @@ impl StoredApplication {
     /// The ARNs of every resource this registration gives rise to: the application's own
     /// ARN, the ARNs of the SAP HANA databases derived from it ([`Self::databases`]) and
     /// the ARNs of its components ([`component_arn`]) — each one a resource this service
-    /// reports an ARN for and keeps tags and resource permissions under, keyed by exactly
-    /// that spelling.
+    /// reports an ARN for and keeps tags under, keyed by exactly that spelling, and the
+    /// databases among them the resources a permission is also keyed by
+    /// ([`RegionState::holds_database`], the narrower resolution the resource-permission
+    /// calls run).
     ///
     /// This is the ONE enumeration of a registration's resources, so the resolver that
     /// decides whether an ARN names something ([`RegionState::holds_resource`]) and the
