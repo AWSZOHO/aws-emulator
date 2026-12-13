@@ -76,11 +76,16 @@ pub fn data_migration_name_in_use_message(name: &str, existing_arn: &str) -> Str
 /// the account.
 ///
 /// Fixed text, with no variable part: the filters the request carried are not quoted back,
-/// and neither is the identifier one of them named — the same shape as the sentence the
-/// sibling reports answer ([`super::NO_MIGRATION_PROJECT_MATCHES_MESSAGE`],
-/// [`super::NO_DATA_PROVIDER_MATCHES_MESSAGE`]), worded for the resource this one is about.
+/// and neither is the identifier one of them named. DMS words this verdict per resource KIND
+/// and publishes no template to derive one report's sentence from another's — this one names
+/// the resource in the plural as the API spells it ("Data Migrations", as the recorded answer
+/// of this report words it), where the migration project's names it in the singular
+/// ([`super::NO_MIGRATION_PROJECT_MATCHES_MESSAGE`]) and the instance profile's and data
+/// provider's name theirs in the plural ([`super::NO_INSTANCE_PROFILE_MATCHES_MESSAGE`],
+/// [`super::NO_DATA_PROVIDER_MATCHES_MESSAGE`]) — so each is carried beside the resource it
+/// is about and reproduced as that report's own answer words it.
 pub const NO_DATA_MIGRATION_MATCHES_MESSAGE: &str =
-    "DMS can't find data migration that match the provided filters. Change the filter \
+    "DMS can't find Data Migrations that match the provided filters. Change the filter \
      values, and try again.";
 
 /// One data migration.

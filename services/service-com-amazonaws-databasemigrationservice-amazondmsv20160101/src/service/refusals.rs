@@ -15,19 +15,37 @@
 //! rendering AWS's constraint envelope carries):
 //!
 //! * the error code, which is [`super::INVALID_PARAMETER_VALUE_EXCEPTION`] where the shared
-//!   entry points answer the generic one;
-//! * the one sentence DMS words itself, for an argument longer than the maximum its shape
-//!   declares ([`argument_too_long_message`]);
+//!   entry points answer the generic one — except for the operations DMS validates against
+//!   the MODEL itself ([`super::model_validated::MODEL_VALIDATED_OPERATIONS`]), which answer
+//!   the modelled-validation code the framework already renders;
+//! * the three sentences DMS words itself rather than stating in the envelope: an argument
+//!   longer than the maximum its shape declares ([`argument_too_long_message`]), a required
+//!   parameter naming a resource by ARN that the request left out
+//!   ([`parameter_must_be_provided_message`]), and a value outside the event source types DMS
+//!   announces (`crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE`, the one catalog this
+//!   service's handlers read the same member against);
 //! * which order an enumerated type's value set is stated in, whose DATA rows live beside
 //!   this file ([`super::enum_value_sets`]) and whose matching is the shared
-//!   [`in_stated_enum_order`];
+//!   [`in_stated_enum_order`] for a row keyed by the value set and
+//!   [`super::enum_value_sets::published_at_member`] for one a MEMBER's documentation
+//!   publishes;
 //! * the collection a clause about a collection's ELEMENTS quotes, which no violation
-//!   carries ([`quoted_collections`]).
+//!   carries ([`quoted_collections`]);
+//! * that a value an endpoint's engine-settings block does not admit is stated by DMS's
+//!   endpoint-settings layer, which needs the role the request declared the endpoint in and
+//!   so is worded once the response exists ([`super::endpoint_settings`]).
 //!
 //! Everything else — the envelope, the member paths, every requirement sentence, the
 //! grouping of an element's refusal onto the collection that carried it and the empty
 //! collection a clause quotes — comes from that shared module, so no sentence of this
 //! service can drift from the same sentence of another.
+//!
+//! WHICH operation was addressed decides the code and two of the sentences, and the
+//! framework hands this seam the violations alone: the operation is the one the shared
+//! operation wrapper put in scope
+//! ([`::service_common::restated_refusal::served_operation`], reached through
+//! [`super::endpoint_settings::REFUSAL_OPERATION`]). [`stated`] reads it there and hands it
+//! down, so every rule below is a function of the operation it was given.
 
 use std::collections::BTreeMap;
 
@@ -57,20 +75,60 @@ pub(crate) fn argument_too_long_message(
     )
 }
 
+/// What DMS answers a required parameter the request did not carry.
+///
+/// Fixed text — "The parameter " and " must be provided and must not be blank." — around one
+/// variable part, the parameter as the MODEL spells it (PascalCase, not the lowerCamel a wire
+/// member is read under). The sentence states both halves of the requirement DMS checks for
+/// such a parameter, whichever half the request broke.
+pub(crate) fn parameter_must_be_provided_message(parameter: &str) -> String {
+    format!("The parameter {parameter} must be provided and must not be blank.")
+}
+
+/// The suffix the model spells a member carrying a resource's Amazon Resource Name with
+/// (`ReplicationConfigArn`, `ReplicationTaskArn`, `EndpointArn`, …), which is how a refusal
+/// recognises the class of parameter DMS checks for itself
+/// ([`parameter_must_be_provided_message`]) rather than reporting in the envelope.
+const ARN_ARGUMENT_SUFFIX: &str = "Arn";
+
+/// The member every operation of this model carries an event source type in, as the wire
+/// reads it — the type "of DMS resource that generates events", whose value set is
+/// `crate::state::EVENT_SOURCE_TYPES`.
+const EVENT_SOURCE_TYPE_MEMBER: &str = "sourceType";
+
 /// How DMS states `refusal`, or `None` to keep the framework's own code and wording — an
 /// authentication refusal, and a constraint refusal with nothing to state.
 pub(crate) fn stated(refusal: &Refusal) -> Option<Refused> {
+    stated_for(
+        ::service_common::restated_refusal::served_operation().as_deref(),
+        refusal,
+    )
+}
+
+/// [`stated`] for a named operation, which is what decides the code and the sentences that
+/// belong to one operation rather than to one broken rule.
+pub(crate) fn stated_for(operation: Option<&str>, refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    // The per-argument sentence names ONE argument, so a request that broke more than one
+    // The per-argument sentences name ONE argument, so a request that broke more than one
     // rule is stated in the envelope, which carries a clause for each.
     if let [only] = violations.as_slice() {
-        if let Some(sentence) = too_long_message(only) {
-            return Some(answered(sentence));
+        if let Some(sentence) = per_argument_message(only) {
+            return Some(answered(sentence, operation));
         }
     }
-    let stated: Vec<Violation> = violations.iter().map(as_dms_states_it).collect();
+    // A value an engine-settings block does not admit is stated by the endpoint-settings
+    // layer, whose sentence names the role the REQUEST declared the endpoint in; this seam is
+    // handed no request, so the member is noted here and the sentence written once the
+    // response exists ([`super::endpoint_settings::restate`]).
+    if let Some(member) = super::endpoint_settings::refused_settings_member(operation, violations) {
+        ::service_common::restated_refusal::note_refusal(&member);
+    }
+    let stated: Vec<Violation> = violations
+        .iter()
+        .map(|violation| as_dms_states_it(violation, operation))
+        .collect();
     let quoted = quoted_collections(&stated);
     let sets = element_sets(&stated);
     let grouped = aws_validation_refusal_over_elements_stating(
@@ -82,27 +140,67 @@ pub(crate) fn stated(refusal: &Refusal) -> Option<Refused> {
         |collection| quoted.get(collection).cloned(),
         |collection| sets.get(collection).cloned(),
     )?;
-    Some(answered(grouped.message))
+    Some(answered(grouped.message, operation))
 }
 
-/// `message` under the code DMS answers a refused argument with.
-fn answered(message: String) -> Refused {
+/// The sentence DMS words itself for ONE broken rule, or `None` for a rule it states in the
+/// envelope.
+///
+/// Three classes have a sentence of their own, each about the argument rather than about the
+/// constraint: a value past the maximum length its shape declares, a required parameter
+/// naming a resource by ARN that the request left out, and a value outside the event source
+/// types DMS announces.
+fn per_argument_message(violation: &Violation) -> Option<String> {
+    too_long_message(violation)
+        .or_else(|| missing_parameter_message(violation))
+        .or_else(|| invalid_event_source_type_message(violation))
+}
+
+/// `message` under the code DMS answers a refused argument of `operation` with.
+fn answered(message: String, operation: Option<&str>) -> Refused {
     Refused {
-        code: super::INVALID_PARAMETER_VALUE_EXCEPTION.to_string(),
+        code: super::model_validated::refusal_code(operation).to_string(),
         message,
     }
 }
 
 /// `violation` with the two values DMS states differently from the framework re-stated, and
 /// nothing else touched: an enumerated type's value set listed in the order this service
-/// states that set in ([`super::enum_value_sets::STATED_ENUM_VALUE_SETS`]), and an EMPTY
+/// states that set in ([`super::enum_value_sets`]), and an EMPTY
 /// collection quoted by the value the request sent rather than by the size the boundary
 /// renders it under.
-fn as_dms_states_it(violation: &Violation) -> Violation {
+fn as_dms_states_it(violation: &Violation, operation: Option<&str>) -> Violation {
+    let published = in_published_member_order(violation, operation);
     quoting_an_empty_submitted_collection(in_stated_enum_order(
-        violation,
+        &published,
         super::enum_value_sets::STATED_ENUM_VALUE_SETS,
     ))
+}
+
+/// `violation` with an enumerated member's value set listed in the order the MEMBER's own
+/// documentation publishes it ([`super::enum_value_sets::published_at_member`]), and any
+/// other violation — and any member whose documentation publishes no list — returned
+/// unchanged.
+///
+/// The counterpart of the shared set-keyed restatement for an order that belongs to one
+/// member rather than to the enum behind it. Only the set moves: the member path, the echoed
+/// value and the requirement's wording keep coming from the one place that writes them.
+fn in_published_member_order(violation: &Violation, operation: Option<&str>) -> Violation {
+    if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
+        return violation.clone();
+    }
+    let Some(published) = super::enum_value_sets::published_at_member(operation, &violation.path)
+    else {
+        return violation.clone();
+    };
+    Violation {
+        path: violation.path.clone(),
+        kind: ViolationKind::EnumValue(
+            published.iter().map(|value| (*value).to_string()).collect(),
+        ),
+        value: violation.value.clone(),
+        sensitive: violation.sensitive,
+    }
 }
 
 /// The collection each clause stated at a COLLECTION member quotes, keyed by that member.
@@ -210,9 +308,62 @@ fn argument_name(path: &str) -> Option<String> {
     if path.contains('.') {
         return None;
     }
-    let mut characters = path.chars();
-    let first = characters.next()?;
-    Some(first.to_uppercase().chain(characters).collect())
+    Some(as_the_model_spells_it(path))
+}
+
+/// `member` as the MODEL spells it: the wire's lowerCamel with its first character
+/// upper-cased, which is the name every sentence DMS words itself states a member by.
+pub(crate) fn as_the_model_spells_it(member: &str) -> String {
+    let mut characters = member.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+/// DMS's per-argument sentence for a required parameter the request did not carry, or `None`
+/// when this violation is not one of those.
+///
+/// Three things have to hold, and each is what makes the sentence the right one:
+///
+/// * the rule broken is the member's `@required` — a value that is PRESENT but outside some
+///   bound is a different verdict, stated in the envelope or in its own sentence;
+/// * the parameter is one of the request's own arguments and not a member nested inside a
+///   structure, a list or a map ([`argument_name`]), which has no parameter name to state;
+/// * that parameter names a resource by its Amazon Resource Name
+///   ([`ARN_ARGUMENT_SUFFIX`]), which is the class of parameter DMS checks for itself
+///   before the model's own rules are reported — every other absent member is stated in the
+///   envelope.
+fn missing_parameter_message(violation: &Violation) -> Option<String> {
+    if !matches!(violation.kind, ViolationKind::MissingRequiredMember) {
+        return None;
+    }
+    let argument = argument_name(&violation.path)?;
+    argument
+        .ends_with(ARN_ARGUMENT_SUFFIX)
+        .then(|| parameter_must_be_provided_message(&argument))
+}
+
+/// DMS's sentence for a value outside the event source types it announces, or `None` when
+/// this violation is not one of those.
+///
+/// The member that carries an event source type is refused by the one sentence DMS words for
+/// that catalog, wherever the value was read: this service's handlers read the members the
+/// model types as a plain `String` against the catalog themselves
+/// (`crate::state::EVENT_SOURCE_TYPES`), and the one member the model types as an enum is
+/// refused by the request boundary before any handler runs — so the sentence is stated here
+/// as well, rather than letting one refused source type read as the catalog's sentence and
+/// another as the envelope's clause.
+///
+/// The announced set is WIDER than that enum declares, which is the other reason the clause
+/// cannot state it: the envelope would list the values the schema holds, and DMS announces
+/// the pair.
+fn invalid_event_source_type_message(violation: &Violation) -> Option<String> {
+    if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
+        return None;
+    }
+    (violation.path == EVENT_SOURCE_TYPE_MEMBER)
+        .then(|| crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE.to_string())
 }
 
 #[cfg(test)]
@@ -234,9 +385,230 @@ mod tests {
         stated(&Refusal::Invalid(violations)).map(|refused| refused.message)
     }
 
+    /// The message DMS states for `violations` of `operation`, for a rule that depends on
+    /// which operation was addressed. The seam itself reads the operation out of the scope
+    /// the request is served in, which no unit test opens.
+    fn message_for(operation: &str, violations: Vec<Violation>) -> Option<String> {
+        stated_for(Some(operation), &Refusal::Invalid(violations))
+            .map(|refused| refused.message)
+    }
+
+    /// The code DMS states for `violations` of `operation`.
+    fn code_for(operation: &str, violations: Vec<Violation>) -> Option<String> {
+        stated_for(Some(operation), &Refusal::Invalid(violations)).map(|refused| refused.code)
+    }
+
     /// The code every stated refusal carries.
     fn code(violations: Vec<Violation>) -> Option<String> {
         stated(&Refusal::Invalid(violations)).map(|refused| refused.code)
+    }
+
+    /// A required parameter naming a resource by ARN that the request left out is stated in
+    /// DMS's own missing-parameter sentence, naming the parameter as the MODEL spells it —
+    /// whichever operation was addressed and whichever such parameter it takes — while an
+    /// absent member of any other class keeps the envelope.
+    #[test]
+    fn an_absent_required_arn_parameter_is_stated_per_parameter() {
+        // `(case, operation, path, parameter)`: the required ARN members of four operations
+        // of three different APIs of this service.
+        for (case, operation, path, parameter) in [
+            (
+                "a replication config the report is addressed by",
+                "DescribeReplicationTableStatistics",
+                "replicationConfigArn",
+                "ReplicationConfigArn",
+            ),
+            (
+                "a replication task an assessment is addressed by",
+                "StartReplicationTaskAssessment",
+                "replicationTaskArn",
+                "ReplicationTaskArn",
+            ),
+            (
+                "the same parameter on another operation that takes it",
+                "StopReplicationTask",
+                "replicationTaskArn",
+                "ReplicationTaskArn",
+            ),
+            (
+                "an endpoint a connection test is addressed by",
+                "TestConnection",
+                "endpointArn",
+                "EndpointArn",
+            ),
+        ] {
+            let stated = message_for(
+                operation,
+                vec![violation(path, ViolationKind::MissingRequiredMember, None)],
+            );
+            // The sentence itself, spelled here rather than read off the implementation.
+            let expected =
+                format!("The parameter {parameter} must be provided and must not be blank.");
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?} on {operation}: expected {expected:?}, got {stated:?}"
+            );
+        }
+
+        // An absent member that is not a parameter naming a resource by ARN keeps the
+        // envelope: the sentence is the one DMS states for that class of parameter.
+        for (case, operation, path) in [
+            (
+                "a structure argument",
+                "ModifyConversionConfiguration",
+                "conversionConfiguration",
+            ),
+            ("a rules document", "DescribeMetadataModel", "selectionRules"),
+            (
+                "an identifier rather than an ARN",
+                "ExportMetadataModelAssessment",
+                "migrationProjectIdentifier",
+            ),
+        ] {
+            let stated = message_for(
+                operation,
+                vec![violation(path, ViolationKind::MissingRequiredMember, None)],
+            );
+            let expected = format!(
+                "1 validation error detected: Value null at '{path}' failed to satisfy \
+                 constraint: Member must not be null"
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?} on {operation}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// A value outside the event source types DMS announces is stated in the one sentence
+    /// DMS words for that catalog — the same sentence this service's handlers answer for the
+    /// members the model types as a plain string — rather than in the envelope's clause,
+    /// whichever value missed the set.
+    #[test]
+    fn an_unannounced_event_source_type_is_stated_in_the_event_source_sentence() {
+        // The set the model declares for the one member it types as an enum
+        // (`smithy_query(query="shape",shape="SourceType")` -> ["replication-instance"]),
+        // which is NARROWER than the pair DMS announces.
+        let declared = vec!["replication-instance".to_string()];
+        for (case, value) in [
+            ("a DMS resource type that generates no events", "endpoint"),
+            ("a type of no resource at all", "not-a-source"),
+            ("an announced type in the wrong case", "Replication-Instance"),
+            ("no characters at all", ""),
+        ] {
+            let stated = message_for(
+                "DescribeEvents",
+                vec![violation(
+                    "sourceType",
+                    ViolationKind::EnumValue(declared.clone()),
+                    Some(value),
+                )],
+            );
+            let expected =
+                "Invalid event source type. Valid types are 'replication-instance', \
+                 'replication-task'";
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// A member whose own documentation publishes the values it admits states them in THAT
+    /// order, while a member of another operation targeting an enum declaring the same three
+    /// values — and publishing no list of its own — states them as presented.
+    #[test]
+    fn a_published_value_set_is_stated_in_the_order_the_member_publishes() {
+        // `StartReplicationMigrationTypeValue` as the model declares it
+        // (`smithy_query(query="shape",shape="StartReplicationMigrationTypeValue")`).
+        let start_type = ["reload-target", "resume-processing", "start-replication"];
+        // `StartReplicationTaskTypeValue` as the model declares it, which holds the same
+        // three values in another order.
+        let task_type = ["start-replication", "resume-processing", "reload-target"];
+        let presented = |declared: [&str; 3]| {
+            declared
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect::<Vec<String>>()
+        };
+        for (case, operation, path, declared, expected_set) in [
+            (
+                // "Valid values include start-replication, reload-target, and
+                // resume-processing" (`StartDataMigrationMessage$StartType` doc).
+                "the member whose doc publishes its values",
+                "StartDataMigration",
+                "startType",
+                start_type,
+                "start-replication, reload-target, resume-processing",
+            ),
+            (
+                // No list in the member's doc, so the set is stated as presented.
+                "a sibling member publishing no list",
+                "StartReplicationTask",
+                "startReplicationTaskType",
+                task_type,
+                "start-replication, resume-processing, reload-target",
+            ),
+        ] {
+            let stated = message_for(
+                operation,
+                vec![violation(
+                    path,
+                    ViolationKind::EnumValue(presented(declared)),
+                    Some("resume"),
+                )],
+            );
+            let expected = format!(
+                "1 validation error detected: Value 'resume' at '{path}' failed to satisfy \
+                 constraint: Member must satisfy enum value set: [{expected_set}]"
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?} on {operation}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// A boundary refusal of an operation the data migration API serves carries the
+    /// modelled-validation code, where every other operation's carries the parameter-value
+    /// code — whichever rule was broken.
+    #[test]
+    fn the_data_migration_api_states_its_refusals_under_the_modelled_validation_code() {
+        let broken = || {
+            vec![violation(
+                "dataMigrationIdentifier",
+                ViolationKind::MissingRequiredMember,
+                None,
+            )]
+        };
+        for (case, operation, expected) in [
+            (
+                "the operation the recorded refusal was addressed to",
+                "StartDataMigration",
+                super::super::model_validated::MODEL_VALIDATION_EXCEPTION,
+            ),
+            (
+                "another operation of that API",
+                "StopDataMigration",
+                super::super::model_validated::MODEL_VALIDATION_EXCEPTION,
+            ),
+            (
+                "an operation of another API of this service",
+                "StartReplicationTask",
+                super::super::INVALID_PARAMETER_VALUE_EXCEPTION,
+            ),
+        ] {
+            let answered = code_for(operation, broken());
+            assert_eq!(
+                answered.as_deref(),
+                Some(expected),
+                "case {case:?} on {operation}: expected {expected}, got {answered:?}"
+            );
+        }
     }
 
     /// An argument past the maximum length its shape declares is stated in DMS's own

@@ -22,7 +22,11 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. This service DOES take it, and not to change which
+//!   operation serves a request: every request the generated table can serve is served
+//!   through the shared refusal wrapper, which delegates to that same table entry and
+//!   puts the served operation and the request within reach of the refusal wording
+//!   (see [`endpoint_settings`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -52,6 +56,15 @@ mod enum_value_sets;
 /// How this service states a request its model's own rules refused before any handler ran.
 mod refusals;
 
+/// Which operations hold a request against the MODEL itself, and so which error code their
+/// boundary refusals come back under.
+mod model_validated;
+
+/// How this service states a value an endpoint's engine-settings block does not admit, and
+/// the operation wrapper that puts the served operation and the request within reach of the
+/// refusal wording above.
+mod endpoint_settings;
+
 /// Which timestamp members of this model carry the `date-time` form it declares for them,
 /// which the protocol this file serves supplies.
 pub mod date_time_members;
@@ -79,6 +92,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeAwsJson,
+    /// The wrapper every request the routing table can serve is served through, held here
+    /// because [`Service::override_operation`] hands back a borrow of it.
+    refusals: ::service_common::restated_refusal::RestatedRefusalOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -91,6 +107,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             protocol: ::service_common::date_time_json::DateTimeAwsJson::aws_json_1_1_for_members(
                 date_time_members::DATE_TIME_MEMBERS,
             ),
+            refusals: endpoint_settings::REFUSAL_OPERATION,
         }
     }
 }
@@ -117,12 +134,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every request the generated routing table can serve is served through the refusal
+        // wrapper, which delegates to that same table entry — so the routing stays the
+        // model's and the framework keeps the whole walk — and then states the one sentence
+        // of this service that can only be worded once the response exists (see
+        // [`endpoint_settings`]). It is also what puts the served operation in scope for
+        // [`refusals`], which the framework hands the violations alone. A request the table
+        // cannot serve is declined here, so the router answers it as the unroutable request
+        // it is.
+        ::service_common::restated_refusal::routes(&self.entry, req)
+            .then_some(&self.refusals as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -136,8 +157,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // shape admits: the code is [`INVALID_PARAMETER_VALUE_EXCEPTION`] (HTTP 400, as the
         // framework already answers), which is also the code a handler of this service
         // refuses a rejected parameter value with, so a client branching on the code sees
-        // one code for a refused argument. The words are [`refusals::stated`], over the
-        // workspace's shared wording for AWS's constraint envelope.
+        // one code for a refused argument. The operations that hold a request against the
+        // MODEL itself keep the modelled-validation code instead ([`model_validated`]). The
+        // words are [`refusals::stated`], over the workspace's shared wording for AWS's
+        // constraint envelope.
         //
         // An authentication refusal keeps the framework's own code and wording: this
         // service has no recorded answer for it.

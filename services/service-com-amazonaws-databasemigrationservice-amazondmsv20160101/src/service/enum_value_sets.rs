@@ -17,6 +17,13 @@
 //! targeting one enum — of any operation, at any depth — states that enum's set in the one
 //! order. An enum this service publishes no order for is stated in the order it was
 //! presented in, which is the only order the emulator has a source for.
+//!
+//! One order is a fact about a MEMBER rather than about an enum: a member whose own
+//! documentation publishes the values it admits ("Valid values include …") is refused with
+//! the set listed in THAT order, whichever order the enum behind it declares.
+//! [`PUBLISHED_AT_MEMBER`] carries those rows, keyed by the operation and the member path,
+//! because two enums of this model declare the same values and only one of them is published
+//! that way — so a set-keyed row could not tell them apart.
 
 use ::service_common::validation_message::StatedEnumValueSets;
 
@@ -52,3 +59,45 @@ pub(crate) const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
         &ASSESSMENT_REPORT_TYPE_STATED,
     ),
 ];
+
+/// The valid values `StartDataMigration`'s `StartType` publishes, in the order its own
+/// member documentation lists them: "Specifies the start type for the data migration. Valid
+/// values include `start-replication`, `reload-target`, and `resume-processing`"
+/// (`smithy_query(query="doc",shape="StartDataMigrationMessage",member="StartType")`).
+///
+/// Neither the declaration order of the enum the member targets
+/// (`smithy_query(query="shape",shape="StartReplicationMigrationTypeValue")` ->
+/// `["reload-target", "resume-processing", "start-replication"]`) nor a sort of it.
+const START_DATA_MIGRATION_START_TYPE: [&str; 3] =
+    ["start-replication", "reload-target", "resume-processing"];
+
+/// Every member whose own documentation PUBLISHES the list of values it admits, in the order
+/// it publishes them: the operation the request addressed, the member path the boundary read
+/// the value under, and the published order.
+///
+/// Such a list is the order DMS states the member's value set in when it refuses a value
+/// outside it. The order belongs to the MEMBER and not to the enum it targets, which is why
+/// it cannot be carried in [`STATED_ENUM_VALUE_SETS`]: that table is keyed by the value SET,
+/// and two enums of this model declare the SAME three values while only one of them is
+/// published in an order of its own (`StartReplicationMigrationTypeValue`, published above,
+/// beside `StartReplicationTaskTypeValue`, whose members' docs publish no list and whose set
+/// is therefore stated as presented).
+pub(crate) const PUBLISHED_AT_MEMBER: &[(&str, &str, &[&str])] = &[(
+    "StartDataMigration",
+    "startType",
+    &START_DATA_MIGRATION_START_TYPE,
+)];
+
+/// The order `member` of `operation` publishes its valid values in, or `None` for a member
+/// whose documentation publishes no such list — which is every member this table holds no
+/// row for, and every refusal raised outside a served operation.
+pub(crate) fn published_at_member(
+    operation: Option<&str>,
+    member: &str,
+) -> Option<&'static [&'static str]> {
+    let operation = operation?;
+    PUBLISHED_AT_MEMBER
+        .iter()
+        .find(|(served, path, _)| *served == operation && *path == member)
+        .map(|(_, _, published)| *published)
+}

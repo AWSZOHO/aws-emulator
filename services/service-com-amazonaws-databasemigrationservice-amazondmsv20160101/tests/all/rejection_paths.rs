@@ -27,9 +27,11 @@
 //!    the service's order, not the model's declaration order.
 //! 6. Every OTHER rule of the model the request boundary refuses is a refused argument as
 //!    well: one parameter-value code whichever rule was broken, stated in AWS's
-//!    constraint envelope — except an argument longer than the maximum its shape declares,
-//!    which DMS states per argument, naming the argument as the model spells it, the
-//!    value, its length and the maximum.
+//!    constraint envelope — except the two classes DMS states per argument, an argument
+//!    longer than the maximum its shape declares (naming the argument as the model spells
+//!    it, the value, its length and the maximum) and a required parameter naming a resource
+//!    by its ARN that the request left out (`tests/all/validation_refusal_wording.rs` holds
+//!    the whole of that second rule).
 //! 7. A member documented as the ARN of a resource is READ as an ARN before any record
 //!    is looked for: text that is not written as an ARN of this service is a
 //!    parameter-value fault attributed to the member, while an ARN that IS written as
@@ -1027,9 +1029,10 @@ async fn an_out_of_set_enum_member_is_refused_as_a_parameter_value_dms_does_not_
 // an enum's set — DMS answers the one parameter-value code and never the generic
 // client-input code of another AWS dialect, so a client branching on the code sees one code
 // for "something about an argument is wrong". The words are AWS's constraint envelope for
-// every class but one: an argument longer than the maximum its shape declares is stated per
+// every class but two: an argument longer than the maximum its shape declares is stated per
 // argument, naming the argument as the MODEL spells it, the value, the length that value
-// has and the maximum.
+// has and the maximum, and a required parameter naming a resource by its ARN that the
+// request left out is stated in DMS's own missing-parameter sentence.
 //
 // The rows differ along what the rule generalises over: the class of rule broken (an absent
 // required member, a collection under its element-count bound, a value past a maximum
@@ -1111,14 +1114,16 @@ async fn a_rule_of_the_model_is_refused_as_a_refused_argument() {
         ),
         (
             // An implemented operation, so the code is the same whether a handler was
-            // reached or not.
+            // reached or not. A required parameter naming a resource by its ARN is the one
+            // class DMS states in its own missing-parameter sentence rather than in the
+            // envelope (`tests/all/validation_refusal_wording.rs` holds that rule), so this
+            // row carries that sentence and the rows above — whose absent members are a
+            // structure, a rules document and an enumerated value — carry the envelope.
             "a required ReplicationTaskArn left out beside a well-formed enum member",
             "StartReplicationTask",
             json!({ "StartReplicationTaskType": "start-replication" }),
-            one_violation_envelope(
-                "Value null at 'replicationTaskArn' failed to satisfy constraint: Member \
-                 must not be null",
-            ),
+            "The parameter ReplicationTaskArn must be provided and must not be blank."
+                .to_string(),
         ),
         (
             // A collection under the element count its member declares
