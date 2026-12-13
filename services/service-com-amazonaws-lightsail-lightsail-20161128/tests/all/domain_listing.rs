@@ -39,6 +39,11 @@ use crate::instance_lifecycle::{error_code, Emulator};
 /// is set to.
 const PAGE_SIZE: usize = state::DOMAIN_PAGE_SIZE;
 
+/// How many records a zone is PROVISIONED with, before anything a caller adds:
+/// its four `NS` records and its `SOA`, which `CreateDomain` writes so the zone
+/// can be delegated to at all.
+const PROVISIONED_RECORDS: usize = 5;
+
 /// The recordset entries a zone is given, by the index of the zone in its row:
 /// the entry type and the target in the form that type carries.
 ///
@@ -329,6 +334,9 @@ async fn get_domains_reports_every_stored_zone_in_name_order() {
                     panic!("case {case}: expected a domainEntries array on {name}, got {record:?}")
                 })
                 .iter()
+                // Beyond the delegation every zone is provisioned with (four
+                // `NS` records and one `SOA`), which comes first.
+                .skip(PROVISIONED_RECORDS)
                 .map(|entry| {
                     (
                         entry["type"].as_str().unwrap_or_default().to_string(),
@@ -560,7 +568,7 @@ async fn the_listing_follows_creates_edits_and_deletes() {
         .find(|domain| domain["name"].as_str() == Some(added.as_str()))
         .unwrap_or_else(|| panic!("case after an entry edit: expected {added} to be listed"));
     assert_eq!(
-        listed["domainEntries"][0]["target"].as_str(),
+        listed["domainEntries"][PROVISIONED_RECORDS]["target"].as_str(),
         Some("192.0.2.77"),
         "case after an entry edit: expected the appended entry on the listed zone, got {listed:?}"
     );

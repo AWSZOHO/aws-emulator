@@ -83,7 +83,10 @@ const VALIDATION_RECORD_TYPE: &str = "CNAME";
 
 /// The algorithm the certificate's key pair is generated with, the algorithm it
 /// is signed with, and the authority that issues it.
-const KEY_ALGORITHM: &str = "RSA_2048";
+///
+/// A load balancer's certificate publishes the key algorithm HYPHENATED, which
+/// is the spelling this API's own answers carry.
+const KEY_ALGORITHM: &str = "RSA-2048";
 /// See [`KEY_ALGORITHM`].
 const SIGNATURE_ALGORITHM: &str = "SHA256WITHRSA";
 /// See [`KEY_ALGORITHM`].
@@ -577,14 +580,18 @@ fn assert_validation(
              got {record:?}"
         );
         // This emulator publishes no validation record in any DNS zone, so there
-        // is no value a caller could create and no automatic creation of one to
-        // report.
-        for member in ["value", "dnsRecordCreationState"] {
-            assert!(
-                record[member].is_null(),
-                "case {case}: expected no {member} on a record nothing published, got {record:?}"
-            );
-        }
+        // is no value a caller could create — and the creation state of the DNS
+        // record is reported EMPTY, because nothing has created one.
+        assert!(
+            record["value"].is_null(),
+            "case {case}: expected no value on a record nothing published, got {record:?}"
+        );
+        assert_eq!(
+            record["dnsRecordCreationState"],
+            serde_json::json!({}),
+            "case {case}: expected the empty DNS-record creation state on a record nothing \
+             created, got {record:?}"
+        );
     }
     let Some(renewal_status) = renewal_status else {
         assert!(
@@ -680,7 +687,16 @@ async fn get_load_balancer_tls_certificates_reports_every_stored_certificate() {
                 DOMAIN_PENDING,
                 None,
             );
-            for member in ["issuedAt", "issuer", "notBefore", "notAfter"] {
+            // WHO issues the certificate is settled when it is requested, so the
+            // issuer is reported from the start; only the issuance INSTANTS wait
+            // for the issuance itself.
+            assert_eq!(
+                reported["issuer"].as_str(),
+                Some(ISSUER),
+                "case {case}: expected {ISSUER} as the issuer of a requested certificate, \
+                 got {reported:?}"
+            );
+            for member in ["issuedAt", "notBefore", "notAfter"] {
                 assert!(
                     reported[member].is_null(),
                     "case {case}: expected no {member} before the certificate is issued, \

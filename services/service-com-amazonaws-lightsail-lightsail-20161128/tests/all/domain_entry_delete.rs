@@ -274,16 +274,37 @@ async fn create_entry(emulator: &Emulator, zone: &str, entry: &Value) -> Value {
         .clone()
 }
 
-/// The entries `GetDomain` reports for `zone`.
+/// The entries `GetDomain` reports for `zone` BEYOND the records the zone was
+/// provisioned with.
+///
+/// `CreateDomain` writes the zone's delegation first — its four name server
+/// records and its start of authority — so those come before anything a caller
+/// added, and every case here is about the entries the caller added. They are
+/// checked to be still there and then dropped, so a delete that reached one of
+/// them could not pass unnoticed.
 async fn entries(emulator: &Emulator, zone: &str) -> Vec<Value> {
+    /// How many records a zone is provisioned with: four `NS` and one `SOA`.
+    const PROVISIONED_RECORDS: usize = 5;
+
     let domain = emulator
         .ok("GetDomain", json!({"domainName": zone}))
         .await["domain"]
         .clone();
-    domain["domainEntries"]
+    let all = domain["domainEntries"]
         .as_array()
         .unwrap_or_else(|| panic!("expected a domainEntries array, got {domain:?}"))
-        .clone()
+        .clone();
+    let provisioned: Vec<&str> = all
+        .iter()
+        .take(PROVISIONED_RECORDS)
+        .map(|entry| entry["type"].as_str().unwrap_or("<no type>"))
+        .collect();
+    assert_eq!(
+        provisioned,
+        vec!["NS", "NS", "NS", "NS", "SOA"],
+        "zone {zone}: expected the zone to keep the records it was provisioned with, got {all:?}"
+    );
+    all[PROVISIONED_RECORDS..].to_vec()
 }
 
 /// A zone holding `requested` in order, answering the stored entries and the id
@@ -369,8 +390,8 @@ fn assert_delete_operation(case: &str, answered: &Value, excluded_id: &str) {
     );
     assert_eq!(
         operation["location"]["regionName"].as_str(),
-        Some("us-east-1"),
-        "case {case}: expected the zone's own region, got {operation:?}"
+        Some("global"),
+        "case {case}: expected the zone's own global scope, got {operation:?}"
     );
     let id = operation["id"].as_str().unwrap_or_default();
     assert!(

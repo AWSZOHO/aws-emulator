@@ -200,16 +200,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let id = store.mint_uuid();
+            let arn = crate::state::domain_arn(&id);
+            let support_code = crate::state::support_code(&id);
+            // The zone is created WITH the records that make it a zone: its
+            // four name server records and its start of authority, minted from
+            // the store's own allocator exactly as a later `CreateDomainEntry`
+            // mints the id of the entry it appends.
+            let entries =
+                crate::state::provisioned_domain_entries(&name, || store.mint_uuid());
             store.insert_domain(crate::state::StoredDomain {
                 name: name.clone(),
-                arn: crate::state::domain_arn(&id),
-                support_code: crate::state::support_code(&id),
+                arn,
+                support_code,
                 created_at_ms: now,
                 location: location.clone(),
                 tags: tags.clone(),
-                // A new zone holds no recordsets: `CreateDomainEntry` is what
-                // adds one.
-                entries: Vec::new(),
+                entries,
             });
             // The zone exists as this call returns — a `Domain` carries no status
             // member, so there is nothing for the clock to settle later — which is

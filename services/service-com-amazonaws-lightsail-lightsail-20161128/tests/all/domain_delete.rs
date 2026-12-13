@@ -33,7 +33,19 @@ const TARGET_PREFIX: &str = "Lightsail_20161128";
 /// The region a recordset and its operations report in their location: the
 /// modelled `RegionName` enum has no `global` member, and the modelled
 /// `InvalidInputException` says the domain APIs are available only in us-east-1.
+/// The region a recordset reports in its location: a DNS zone is a GLOBAL
+/// resource, the scope the modelled `Domain$arn` documentation shows too
+/// (`arn:aws:lightsail:global:…`).
+const ZONE_SCOPE: &str = "global";
+
+/// The only Region Lightsail SERVES the domain API from, from the modelled
+/// `InvalidInputException` documentation.
 const DOMAIN_REGION: &str = "us-east-1";
+
+/// How many records a zone is PROVISIONED with: its four name server records
+/// and its start of authority, which `CreateDomain` writes so the zone can be
+/// delegated to at all.
+const PROVISIONED_RECORDS: usize = 5;
 
 /// An Amazon Web Services Region the modelled `RegionName` enum does NOT list,
 /// so a case can sit outside that catalog: a scope naming a Region Lightsail
@@ -312,7 +324,7 @@ async fn deleting_a_zone_removes_it_and_all_of_its_records() {
             .await;
         assert_eq!(
             before["domain"]["domainEntries"].as_array().map(Vec::len),
-            Some(row.entries.len()),
+            Some(PROVISIONED_RECORDS + row.entries.len()),
             "case {case}: expected the zone to hold its records before the delete, got {:?}",
             before["domain"]["domainEntries"]
         );
@@ -338,8 +350,8 @@ async fn deleting_a_zone_removes_it_and_all_of_its_records() {
         );
         assert_eq!(
             operation["location"]["regionName"].as_str(),
-            Some(DOMAIN_REGION),
-            "case {case}: expected the zone's own region on the log entry, got {:?}",
+            Some(ZONE_SCOPE),
+            "case {case}: expected the zone's own global scope on the log entry, got {:?}",
             operation["location"]
         );
         assert_eq!(
@@ -430,7 +442,8 @@ async fn deleting_a_zone_removes_it_and_all_of_its_records() {
 }
 
 /// RULE: the records go with the zone, so a zone re-created under the same name
-/// after a delete starts empty rather than inheriting what the deleted one held.
+/// after a delete holds only the records a new zone is provisioned with rather
+/// than inheriting what the deleted one held.
 #[tokio::test]
 async fn a_zone_recreated_after_a_delete_holds_no_records() {
     for row in ROWS {
@@ -453,8 +466,9 @@ async fn a_zone_recreated_after_a_delete_holds_no_records() {
             .await;
         assert_eq!(
             fresh["domain"]["domainEntries"].as_array().map(Vec::len),
-            Some(0),
-            "case {case}: expected the re-created zone to hold no records, got {:?}",
+            Some(PROVISIONED_RECORDS),
+            "case {case}: expected the re-created zone to hold only the records a new zone is \
+             provisioned with, got {:?}",
             fresh["domain"]["domainEntries"]
         );
         assert_eq!(

@@ -224,16 +224,17 @@ pub fn relational_database_arn(region: &str, id: &str) -> String {
     )
 }
 
-/// The Availability Zone a resource of `resource_name` is created in when the
-/// request names none, out of the zones `zones` its Region publishes.
+/// The Availability Zone a resource is created in when the request names none,
+/// out of the zones `zones` its Region publishes.
 ///
-/// DERIVED from the resource's own name rather than drawn per call, so the zone
-/// a resource was placed in is the same on every later read, and `None` when the
-/// Region publishes no zone at all.
-pub fn default_availability_zone(resource_name: &str, zones: &[String]) -> Option<String> {
-    let digest = Sha256::digest(resource_name.as_bytes());
-    let index = usize::from(digest[0]) % zones.len().max(1);
-    zones.get(index).cloned()
+/// The Region's DEFAULT zone — the FIRST one it publishes — rather than one
+/// drawn per resource: a request that names no zone asks the Region where to
+/// put the resource, and the answer is the same for every resource of that
+/// Region, which is what a caller comparing a database's reported zone with
+/// its Region's own zone list reads. `None` when the Region publishes no zone
+/// at all, and then there is nowhere in it to create the resource.
+pub fn default_availability_zone(zones: &[String]) -> Option<String> {
+    zones.first().cloned()
 }
 
 /// The zone a high-availability resource's standby runs in: the zone after
@@ -388,10 +389,40 @@ pub(super) const MINUTES_PER_WEEK: i64 = 7 * MINUTES_PER_DAY;
 /// be at least 30 minutes."
 pub const MIN_WINDOW_MINUTES: i64 = 30;
 
+/// How often the continuous backup behind a point-in-time restore advances the
+/// latest point a database can be restored to.
+///
+/// FIVE MINUTES: a Lightsail managed database is an Amazon RDS DB instance, and
+/// RDS documents the restorable history of one as reaching "up to the last five
+/// minutes" of database activity ("Restoring a DB instance to a specified
+/// time", Amazon RDS User Guide) — the interval its continuous backup
+/// checkpoints at. A DOCUMENTED duration, not one chosen here.
+pub const RESTORE_POINT_INTERVAL_MILLIS: i64 = 5 * 60 * 1_000;
+
 /// The days a weekly maintenance window may name, from the modelled
 /// `preferredMaintenanceWindow` documentation: "Valid days: Mon, Tue, Wed, Thu,
 /// Fri, Sat, Sun." Index 0 is Monday, the first day that list names.
 pub const MAINTENANCE_WINDOW_DAYS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// The weekly maintenance window `window` as the service STORES and REPORTS it:
+/// the same window with its day names in LOWER CASE.
+///
+/// A day name is a presentation form rather than an identifier — the window is
+/// accepted whichever case the caller spells its days in
+/// ([`parse_weekly_window`], [`day_index`]) — and the service settles on ONE
+/// spelling for the value it keeps, the lower-cased one
+/// (`tue:17:00-tue:17:30`). So the window a caller sets reads back in that
+/// spelling, and a caller comparing the window it asked for with the window
+/// reported sees one normalisation rather than permanent drift. Only the day
+/// names carry letters, so the times pass through untouched.
+///
+/// The ONE owner of that rule: every write of a weekly window goes through it —
+/// a window the create or the update named, and the one the service picks for a
+/// database that named none — so no path stores a second spelling. The DAILY
+/// backup window names no day and is kept exactly as the caller wrote it.
+pub fn normalized_weekly_window(window: &str) -> String {
+    window.to_ascii_lowercase()
+}
 
 /// `hh24:mi` as a minute of the day, or `None` when it is not that form.
 pub(super) fn minute_of_day(time: &str) -> Option<i64> {
@@ -618,12 +649,13 @@ pub fn default_preferred_maintenance_window(
         clear.then(|| {
             let day = MAINTENANCE_WINDOW_DAYS[usize::try_from(day).unwrap_or(0)];
             // A 30-minute window never crosses midnight from this block, so both
-            // ends name the same day.
-            format!(
+            // ends name the same day. Stored in the one spelling this service
+            // keeps a weekly window in ([`normalized_weekly_window`]).
+            normalized_weekly_window(&format!(
                 "{day}:{}-{day}:{}",
                 render_time(start),
                 render_time(start + MIN_WINDOW_MINUTES)
-            )
+            ))
         })
     })
 }
@@ -1441,8 +1473,38 @@ impl StoredRelationalDatabase {
         }
     }
 
+    /// "The latest point in time to which the database can be restored"
+    /// (`RelationalDatabase$latestRestorableTime`) as it stands at `now_ms`, and
+    /// `None` for a database there is no such point for.
+    ///
+    /// What can be restored is the database's CONTINUOUS backup, so a database
+    /// reports a point only once its engine has come up — one still being
+    /// created holds nothing to restore — and only while it RETAINS automated
+    /// backups: `backupRetentionEnabled` off means no history is kept, and then
+    /// there is no point in time to name.
+    ///
+    /// The point itself is the most recent CHECKPOINT that backup has reached,
+    /// counted in [`RESTORE_POINT_INTERVAL_MILLIS`] steps from the instant the
+    /// database's history begins (its creation). A restore names a point the
+    /// backup has actually reached rather than the present instant, which is
+    /// why the value advances a step at a time and never moves backwards —
+    /// reading it changes nothing, it only reports where the clock has taken
+    /// the backup.
+    pub fn latest_restorable_time_ms(&self, now_ms: i64) -> Option<i64> {
+        if self.state == RELATIONAL_DATABASE_STATE_CREATING || !self.backup_retention_enabled {
+            return None;
+        }
+        let elapsed = now_ms.saturating_sub(self.created_at_ms).max(0);
+        let reached = (elapsed / RESTORE_POINT_INTERVAL_MILLIS)
+            .saturating_mul(RESTORE_POINT_INTERVAL_MILLIS);
+        Some(self.created_at_ms.saturating_add(reached))
+    }
+
     /// This record as the modelled `RelationalDatabase`.
     pub fn view(&self) -> crate::ops::types::RelationalDatabase {
+        // Read once, so every member computed from the clock in this projection
+        // describes the SAME instant.
+        let now_ms = now_ms();
         crate::ops::types::RelationalDatabase {
             name: Some(self.name.clone()),
             arn: Some(self.arn.clone()),
@@ -1463,19 +1525,22 @@ impl StoredRelationalDatabase {
             secondary_availability_zone: self.secondary_availability_zone.clone(),
             backup_retention_enabled: Some(self.backup_retention_enabled),
             // What an `UpdateRelationalDatabase` call left for this database's
-            // next maintenance window, while something is waiting; a database
-            // with nothing mid-modification reports nothing rather than an
-            // empty structure.
-            pending_modified_values: self
-                .pending_modification
-                .as_ref()
-                .map(PendingRelationalDatabaseModification::view),
+            // next maintenance window. The structure is REPORTED whether
+            // anything is waiting or not: a database mid-modification carries
+            // one member per value that is waiting, and a database with nothing
+            // waiting carries an EMPTY structure — the member is the set of
+            // values that are about to change, and that set is empty rather
+            // than unknown, which is what an absent member hands a caller that
+            // walks into it.
+            pending_modified_values: Some(
+                self.pending_modification
+                    .as_ref()
+                    .map(PendingRelationalDatabaseModification::view)
+                    .unwrap_or_default(),
+            ),
             engine: Some(self.blueprint.engine.to_string()),
             engine_version: Some(self.blueprint.engine_version.to_string()),
-            // "The latest point in time to which the database can be restored":
-            // no automated backup has been taken yet — the first one is taken in
-            // the database's own backup window — so there is no such point.
-            latest_restorable_time: None,
+            latest_restorable_time: self.latest_restorable_time_ms(now_ms).map(timestamp),
             master_username: Some(self.master_username.clone()),
             parameter_apply_status: Some(self.parameter_apply_status().to_string()),
             preferred_backup_window: Some(self.preferred_backup_window.clone()),

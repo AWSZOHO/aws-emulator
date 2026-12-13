@@ -309,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // standby, which is what `secondaryAvailabilityZone` reports.
         let availability_zone = match input.availability_zone.clone() {
             Some(zone) => zone,
-            None => crate::state::default_availability_zone(&name, &zones).ok_or_else(|| {
+            None => crate::state::default_availability_zone(&zones).ok_or_else(|| {
                 invalid(format!(
                     "the Region '{region}' this request is signed for publishes no Availability \
                      Zone a database can be created in; name an availabilityZone of one of [{}]",
@@ -530,7 +530,9 @@ fn windows(name: &str, input: &CreateRelationalDatabaseInput) -> Result<(String,
                      window may not overlap"
                 ));
             }
-            window
+            // The window the caller named, in the one spelling this service
+            // keeps a weekly window in.
+            crate::state::normalized_weekly_window(&window)
         }
         None => crate::state::default_preferred_maintenance_window(name, backup_span).ok_or_else(
             || {

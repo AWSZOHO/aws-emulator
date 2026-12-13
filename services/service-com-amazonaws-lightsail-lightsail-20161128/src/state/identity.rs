@@ -75,14 +75,29 @@ pub const RESOURCE_TYPE_DOMAIN: &str = "Domain";
 /// where an instance ARN carries a region.
 pub const DOMAIN_ARN_REGION: &str = "global";
 
-/// The region a domain recordset reports in its `ResourceLocation`.
+/// The region whose endpoint SERVES the domain and distribution APIs.
 ///
-/// `ResourceLocation$regionName` targets the modelled `RegionName` enum, which
-/// has no `global` member, and the modelled `InvalidInputException`
-/// documentation says "Domain and distribution APIs are only available in the
-/// N. Virginia (us-east-1) Amazon Web Services Region" — so that is the region a
-/// recordset of this account lives in.
+/// The modelled `InvalidInputException` documentation says "Domain and
+/// distribution APIs are only available in the N. Virginia (us-east-1) Amazon
+/// Web Services Region", so a call to them is served when it was signed for
+/// this region and refused anywhere else ([`DOMAIN_REGION_ONLY_MESSAGE`]).
+///
+/// Which region a zone is SERVED FROM and which region a zone BELONGS TO are
+/// two questions: a DNS zone is a global resource, and
+/// [`DOMAIN_LOCATION_REGION_NAME`] is the answer to the second.
 pub const DOMAIN_REGION_NAME: &str = "us-east-1";
+
+/// The region a domain recordset — and every operation record a change to one
+/// mints — reports in its `ResourceLocation`.
+///
+/// A Lightsail DNS zone is NOT a regional resource: the modelled `Domain$arn`
+/// documentation shows `global` where an instance ARN carries a region
+/// ([`DOMAIN_ARN_REGION`]), and a zone answers queries from every edge rather
+/// than from the one region whose endpoint the zone is managed through. So the
+/// scope a zone reports is that same `global`, whichever region's endpoint the
+/// call that created or deleted it reached — the value a client filtering
+/// domains by region matches on.
+pub const DOMAIN_LOCATION_REGION_NAME: &str = DOMAIN_ARN_REGION;
 
 /// The refusal a domain or distribution call made outside [`DOMAIN_REGION_NAME`]
 /// is answered with, as the modelled `InvalidInputException` documentation

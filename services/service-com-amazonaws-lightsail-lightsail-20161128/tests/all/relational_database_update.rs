@@ -42,7 +42,9 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_lightsail_lightsail_20161128::state::STATE_TRANSITION_MILLIS;
+use service_com_amazonaws_lightsail_lightsail_20161128::state::{
+    normalized_weekly_window, STATE_TRANSITION_MILLIS,
+};
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 
@@ -240,7 +242,7 @@ async fn wait_for_no_pending(case: &str, emulator: &Emulator, name: &str) -> Val
     let deadline = Instant::now() + SETTLE_TIMEOUT;
     loop {
         let read = database(emulator, name).await;
-        if read["pendingModifiedValues"].is_null() {
+        if nothing_pending(&read) {
             return read;
         }
         assert!(
@@ -249,6 +251,17 @@ async fn wait_for_no_pending(case: &str, emulator: &Emulator, name: &str) -> Val
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+/// Whether `database` reports NOTHING waiting for its maintenance window.
+///
+/// `pendingModifiedValues` is reported whether anything is waiting or not — it
+/// is the SET of values about to change — so "nothing is waiting" is an empty
+/// object rather than an absent member.
+fn nothing_pending(database: &Value) -> bool {
+    database["pendingModifiedValues"]
+        .as_object()
+        .is_some_and(serde_json::Map::is_empty)
 }
 
 /// The engine version the published catalog serves the blueprint `blueprint_id`
@@ -390,7 +403,12 @@ async fn an_attribute_that_cannot_be_reported_pending_is_written_straight_away()
         let after = database(&emulator, name).await;
         for (member, expected) in [
             ("preferredBackupWindow", json!(row.backup_window)),
-            ("preferredMaintenanceWindow", json!(row.maintenance_window)),
+            // The weekly window reads back in the one spelling the service keeps
+            // it in: its day names lower-cased.
+            (
+                "preferredMaintenanceWindow",
+                json!(normalized_weekly_window(row.maintenance_window)),
+            ),
             ("publiclyAccessible", json!(flipped)),
             (
                 "caCertificateIdentifier",
@@ -403,9 +421,9 @@ async fn an_attribute_that_cannot_be_reported_pending_is_written_straight_away()
                 row.case, after[member]
             );
         }
-        // Nothing is waiting, so nothing is reported as pending.
+        // Nothing is waiting, so the pending set is reported empty.
         assert!(
-            after["pendingModifiedValues"].is_null(),
+            nothing_pending(&after),
             "case {}: an update that applies everything at once leaves nothing pending, \
              got {after:?}",
             row.case
@@ -622,9 +640,12 @@ async fn a_deferrable_attribute_waits_for_the_maintenance_window_and_the_clock_a
                 );
             }
         }
-        // Applying the modification rewrote nothing else.
+        // Applying the modification rewrote nothing else. Turning automated
+        // backup retention OFF takes the restorable history with it, so the
+        // point the database can be restored to moves with it.
         let moved = [
             "backupRetentionEnabled",
+            "latestRestorableTime",
             "pendingModifiedValues",
             "relationalDatabaseBlueprintId",
             "engineVersion",
@@ -668,7 +689,7 @@ async fn apply_immediately_writes_the_deferrable_attributes_before_the_call_answ
 
         let after = database(&emulator, name).await;
         assert!(
-            after["pendingModifiedValues"].is_null(),
+            nothing_pending(&after),
             "case {}: applying immediately leaves nothing waiting, got {after:?}",
             row.case
         );
@@ -691,6 +712,8 @@ async fn apply_immediately_writes_the_deferrable_attributes_before_the_call_answ
         }
         let moved = [
             "backupRetentionEnabled",
+            // Retention off takes the restorable history with it.
+            "latestRestorableTime",
             "relationalDatabaseBlueprintId",
             "engineVersion",
         ];
@@ -747,7 +770,7 @@ async fn apply_immediately_writes_the_deferrable_attributes_before_the_call_answ
         let flushed = database(&emulator, waiting).await;
         assert_eq!(
             (
-                flushed["pendingModifiedValues"].is_null(),
+                nothing_pending(&flushed),
                 flushed["backupRetentionEnabled"].as_bool()
             ),
             (true, Some(false)),

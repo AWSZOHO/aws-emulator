@@ -44,16 +44,35 @@ pub const GUI_SESSION_STATUS_START_EXPIRED: &str = "startExpired";
 /// rather than being shortened to something a test can wait out.
 pub const GUI_SESSION_ACTIVE_MILLIS: i64 = 60 * 60 * 1_000;
 
-/// The name of the PRIMARY session of the pair this service creates: "The
-/// primary URL initiates a web-based Amazon DCV session to the virtual
-/// computer's application" (the modelled `CreateGUISessionAccessDetails`
-/// documentation), so the primary session is the APPLICATION one.
-pub const GUI_SESSION_NAME_APPLICATION: &str = "application";
+/// The path token the PRIMARY of the pair of URLs this service publishes
+/// carries: "The primary URL initiates a web-based Amazon DCV session to the
+/// virtual computer's application" (the modelled
+/// `CreateGUISessionAccessDetails` documentation), so the primary URL addresses
+/// the APPLICATION session of the pair.
+///
+/// It names which URL of the pair the address is, not the session's own name
+/// ([`gui_session_name`]): both URLs reach one session on one virtual computer,
+/// and the pair is two addresses into it, so each needs an address of its own.
+pub const GUI_SESSION_SLOT_APPLICATION: &str = "application";
 
-/// The name of the secondary session: "The secondary URL initiates a web-based
-/// Amazon DCV session to the virtual computer's operating session" — the
-/// operating system of the virtual computer, from the same documentation.
-pub const GUI_SESSION_NAME_OPERATING_SYSTEM: &str = "operating-system";
+/// The path token the SECONDARY URL of the pair carries: "The secondary URL
+/// initiates a web-based Amazon DCV session to the virtual computer's operating
+/// session" — the operating system of the virtual computer, from the same
+/// documentation. See [`GUI_SESSION_SLOT_APPLICATION`].
+pub const GUI_SESSION_SLOT_OPERATING_SYSTEM: &str = "operating-system";
+
+/// The name both of a virtual computer's GUI sessions carry: the name of the
+/// image the computer runs, as every read of the computer reports it
+/// (`Instance$blueprintName`, through [`blueprint_display_name`]).
+///
+/// DERIVED from the computer's own blueprint, never a role label of this
+/// emulator's: an Amazon DCV session is a session ON that image's desktop, so
+/// the name identifies what the session reaches. Two computers created from
+/// different images therefore report different session names, and a computer's
+/// sessions are named the same thing as the computer's image.
+pub fn gui_session_name(blueprint_id: &str) -> String {
+    blueprint_display_name(blueprint_id)
+}
 
 /// The path space a virtual computer's GUI session URLs are published under,
 /// beneath the endpoint the emulator is reached on.
@@ -74,28 +93,24 @@ pub const GUI_SESSION_NAME_OPERATING_SYSTEM: &str = "operating-system";
 /// models, not a promise of a GUI.
 pub const GUI_SESSION_PATH_PREFIX: &str = "/lightsail-gui-session";
 
-/// The URL of the `session_name` session of the virtual computer
-/// `resource_name`, whose access details carry `token`, as announced to a caller
-/// that reached this emulator at `endpoint` (its `Host`/`:authority`).
+/// The URL of the `slot` URL of the pair this service publishes for the virtual
+/// computer `resource_name`, whose access details carry `token`, as announced to
+/// a caller that reached this emulator at `endpoint` (its `Host`/`:authority`).
 ///
-/// The address names the computer and the session of the pair in its path, and
-/// carries the access token in the [`GUI_SESSION_AUTH_TOKEN_PARAMETER`] query
-/// parameter — the parameter AWS's own session URLs authenticate with, which is
-/// what a client reaching the session hands back. The token is part of the
-/// address because the URL addresses ONE session, not the virtual computer: a URL
-/// created for an earlier session is a different address.
+/// The address names the computer and WHICH of the pair it is
+/// ([`GUI_SESSION_SLOT_APPLICATION`]) in its path, and carries the access token
+/// in the [`GUI_SESSION_AUTH_TOKEN_PARAMETER`] query parameter — the parameter
+/// AWS's own session URLs authenticate with, which is what a client reaching
+/// the session hands back. The token is part of the address because the URL
+/// addresses ONE session, not the virtual computer: a URL created for an
+/// earlier session is a different address.
 ///
 /// `https`, because the emulator serves one TLS listener
 /// (`emulator_server::serve_emulator_until_shutdown`) and no plaintext one, so
 /// that is the scheme its own endpoint answers on.
-pub fn gui_session_url(
-    endpoint: &str,
-    resource_name: &str,
-    token: &str,
-    session_name: &str,
-) -> String {
+pub fn gui_session_url(endpoint: &str, resource_name: &str, token: &str, slot: &str) -> String {
     format!(
-        "https://{endpoint}{GUI_SESSION_PATH_PREFIX}/{resource_name}/{session_name}\
+        "https://{endpoint}{GUI_SESSION_PATH_PREFIX}/{resource_name}/{slot}\
          ?{GUI_SESSION_AUTH_TOKEN_PARAMETER}={token}"
     )
 }
@@ -369,8 +384,13 @@ impl StoredGuiSession {
     }
 
     /// The pair of modelled `Session`s this access carries for the virtual
-    /// computer `resource_name`, as they stand at `now_ms`: the primary
-    /// (application) session first, then the secondary (operating system) one.
+    /// computer `resource_name`, which runs the image `blueprint_id`, as they
+    /// stand at `now_ms`: the primary session first, then the secondary one.
+    ///
+    /// Both carry the same `name` — the computer's own image
+    /// ([`gui_session_name`]), because that is what the session reaches — and
+    /// `isPrimary` is what tells the two apart. Each is addressed by its own URL
+    /// of the pair ([`GUI_SESSION_SLOT_APPLICATION`]).
     ///
     /// The URL of each is the address that session is reached at while it CAN be
     /// reached ([`Self::is_reachable_at`]); otherwise the member is reported
@@ -387,19 +407,21 @@ impl StoredGuiSession {
     pub fn views(
         &self,
         resource_name: &str,
+        blueprint_id: &str,
         endpoint: Option<&str>,
         now_ms: i64,
     ) -> Vec<crate::ops::types::Session> {
+        let name = gui_session_name(blueprint_id);
         [
-            (GUI_SESSION_NAME_APPLICATION, true),
-            (GUI_SESSION_NAME_OPERATING_SYSTEM, false),
+            (GUI_SESSION_SLOT_APPLICATION, true),
+            (GUI_SESSION_SLOT_OPERATING_SYSTEM, false),
         ]
         .into_iter()
-        .map(|(name, is_primary)| crate::ops::types::Session {
-            name: Some(name.to_string()),
+        .map(|(slot, is_primary)| crate::ops::types::Session {
+            name: Some(name.clone()),
             url: endpoint.map(|endpoint| {
                 if self.is_reachable_at(now_ms) {
-                    gui_session_url(endpoint, resource_name, &self.token, name)
+                    gui_session_url(endpoint, resource_name, &self.token, slot)
                 } else {
                     GUI_SESSION_UNREACHABLE_URL.to_string()
                 }

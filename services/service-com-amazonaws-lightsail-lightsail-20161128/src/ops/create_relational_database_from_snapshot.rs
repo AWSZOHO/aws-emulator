@@ -405,7 +405,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // standby, which is what `secondaryAvailabilityZone` reports.
             let availability_zone = match input.availability_zone.clone() {
                 Some(zone) => zone,
-                None => crate::state::default_availability_zone(&name, &zones).ok_or_else(
+                None => crate::state::default_availability_zone(&zones).ok_or_else(
                     || {
                         invalid(format!(
                             "the Region '{region}' this request is signed for publishes no \

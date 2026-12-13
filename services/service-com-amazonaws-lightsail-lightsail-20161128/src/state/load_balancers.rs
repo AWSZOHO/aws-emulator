@@ -374,6 +374,33 @@ pub const LOAD_BALANCER_TLS_CERTIFICATE_SIGNATURE_ALGORITHM: &str = "SHA256WITHR
 /// type of validation record. For example, `CNAME` for domain validation").
 pub const LOAD_BALANCER_TLS_CERTIFICATE_VALIDATION_RECORD_TYPE: &str = "CNAME";
 
+/// The algorithm the key pair of a LOAD BALANCER's SSL/TLS certificate is
+/// generated with, as `LoadBalancerTlsCertificate$keyAlgorithm` reports it.
+///
+/// A 2048-bit RSA key, as the certificate slice of this store reports for the
+/// certificates of the account ([`CERTIFICATE_KEY_ALGORITHM`]) — Lightsail asks
+/// for the certificate and no operation of this service takes a key algorithm,
+/// so there is no other key to ask for. The two members SPELL that one algorithm
+/// differently, which is why this is a constant of its own: the load balancer's
+/// certificate publishes it hyphenated, the form a recorded answer of
+/// `GetLoadBalancerTlsCertificates` carries, where the certificate of the
+/// account publishes the underscored form AWS Certificate Manager's own key
+/// algorithms are named in. A client matching on the string reads one member or
+/// the other, so each reports the spelling its own API publishes.
+pub const LOAD_BALANCER_TLS_CERTIFICATE_KEY_ALGORITHM: &str = "RSA-2048";
+
+/// The creation state of the DNS record that validates one domain of a LOAD
+/// BALANCER's certificate, in that API's own shape.
+///
+/// The same answer the certificates of the account give for their own
+/// validation records ([`dns_record_creation_state`]), for the same reason:
+/// nothing has created a validation record, so the state carries no code and no
+/// message, and the object is reported rather than left out.
+pub fn load_balancer_tls_certificate_dns_record_creation_state()
+-> LoadBalancerTlsCertificateDnsRecordCreationState {
+    LoadBalancerTlsCertificateDnsRecordCreationState::default()
+}
+
 /// The `subject` of a certificate issued for `domain_name`: "the name of the
 /// entity that is associated with the public key contained in the certificate",
 /// which for an SSL/TLS certificate is the X.509 subject distinguished name,
@@ -496,11 +523,10 @@ impl StoredLoadBalancerCertificate {
             // the state that validation is in. `name` is that domain because
             // that is what the member documents it to be: "A fully qualified
             // domain name in the certificate. For example, `example.com`."
-            // `value` is left out and so is `dnsRecordCreationState`: this
-            // emulator owns no DNS zone to publish a validation record in, so
-            // there is no value a caller could create and no creation of one to
-            // report — the same choice the certificate slice of this store
-            // makes ([`StoredCertificate::detail`]).
+            // `value` is left out: this emulator owns no DNS zone to publish a
+            // validation record in, so there is no value a caller could create
+            // — the same choice the certificate slice of this store makes
+            // ([`StoredCertificate::detail`]).
             domain_validation_records: Some(
                 domain_names
                     .iter()
@@ -512,6 +538,9 @@ impl StoredLoadBalancerCertificate {
                             ),
                             domain_name: Some(domain_name.clone()),
                             validation_status: Some(validation_status.to_string()),
+                            dns_record_creation_state: Some(
+                                load_balancer_tls_certificate_dns_record_creation_state(),
+                            ),
                             ..Default::default()
                         },
                     )
@@ -524,16 +553,21 @@ impl StoredLoadBalancerCertificate {
             failure_reason: None,
             revocation_reason: None,
             revoked_at: None,
-            // Nothing was issued while the certificate's domains were still
-            // being validated, so none of the issuance members is reported
-            // until it is: a certificate has no issuer, no validity window and
-            // no issue date before the certificate authority gives it one.
+            // The certificate's own validity window and the instant it was
+            // issued exist only once the certificate authority has issued it,
+            // so a certificate still being validated reports none of them.
             issued_at: issued.then(|| timestamp(self.issued_at_ms)),
-            issuer: issued.then(|| CERTIFICATE_ISSUER_CA.to_string()),
             not_before: issued.then(|| timestamp(self.issued_at_ms)),
             not_after: issued
                 .then(|| timestamp(self.issued_at_ms.saturating_add(CERTIFICATE_VALIDITY_MILLIS))),
-            key_algorithm: Some(CERTIFICATE_KEY_ALGORITHM.to_string()),
+            // WHO issues the certificate and WHICH key it was requested with
+            // are settled when the certificate is requested, not when it is
+            // issued: Lightsail requests every one of them from Amazon's own
+            // certificate authority and takes no key algorithm from the caller.
+            // So both are reported from the instant the request was made, while
+            // the instants above still wait for the issuance itself.
+            issuer: Some(CERTIFICATE_ISSUER_CA.to_string()),
+            key_algorithm: Some(LOAD_BALANCER_TLS_CERTIFICATE_KEY_ALGORITHM.to_string()),
             signature_algorithm: Some(
                 LOAD_BALANCER_TLS_CERTIFICATE_SIGNATURE_ALGORITHM.to_string(),
             ),

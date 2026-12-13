@@ -70,12 +70,21 @@ fn is_daily_window(value: &str) -> bool {
 }
 
 /// Whether `value` is a well-formed weekly window, `ddd:hh24:mi-ddd:hh24:mi`.
+///
+/// The day names are compared without regard to case: a day is a presentation
+/// form rather than an identifier, and the service keeps a weekly window in the
+/// lower-cased spelling.
 fn is_weekly_window(value: &str) -> bool {
     let Some((from, to)) = value.split_once('-') else {
         return false;
     };
     [from, to].iter().all(|part| match part.split_once(':') {
-        Some((day, time)) => WINDOW_DAYS.contains(&day) && is_time_of_day(time),
+        Some((day, time)) => {
+            WINDOW_DAYS
+                .iter()
+                .any(|published| published.eq_ignore_ascii_case(day))
+                && is_time_of_day(time)
+        }
         None => false,
     })
 }

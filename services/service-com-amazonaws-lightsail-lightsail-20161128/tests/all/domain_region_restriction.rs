@@ -35,6 +35,16 @@ use super::instance_lifecycle::{error_code, Emulator};
 /// the same Region rather than keeping a second copy of it.
 pub(crate) const DOMAIN_REGION: &str = "us-east-1";
 
+/// The scope a zone itself reports in its `ResourceLocation`: a DNS zone is a
+/// GLOBAL resource, whichever Region's endpoint served the call that created it
+/// — the same scope the modelled `Domain$arn` documentation shows
+/// (`arn:aws:lightsail:global:…`).
+const ZONE_SCOPE: &str = "global";
+
+/// How many records a zone is provisioned with before anything a caller adds:
+/// its four `NS` records and its `SOA`.
+const PROVISIONED_RECORDS: usize = 5;
+
 /// The refusal the documentation states verbatim, so its text is a requirement
 /// and not an example: `smithy_query(query="doc",shape="InvalidInputException")`
 /// reads "Domain and distribution APIs are only available in the N. Virginia
@@ -358,11 +368,11 @@ async fn the_domain_apis_are_served_in_the_domain_region() {
         );
         assert_eq!(
             domain["location"]["regionName"].as_str(),
-            Some(DOMAIN_REGION),
-            "case {case}: expected the domain Region in the reported location, got {:?}",
+            Some(ZONE_SCOPE),
+            "case {case}: expected the zone's global scope in the reported location, got {:?}",
             domain["location"]
         );
-        let entry = domain["domainEntries"][0].clone();
+        let entry = domain["domainEntries"][PROVISIONED_RECORDS].clone();
         assert_eq!(
             entry["name"].as_str(),
             Some(entry_name.as_str()),
@@ -410,7 +420,7 @@ async fn the_domain_apis_are_served_in_the_domain_region() {
         );
         let domain = read_zone_in(&emulator, region, zone).await;
         assert_eq!(
-            domain["domainEntries"][0]["target"].as_str(),
+            domain["domainEntries"][PROVISIONED_RECORDS]["target"].as_str(),
             Some("192.0.2.31"),
             "case {case}: expected the updated target, got {:?}",
             domain["domainEntries"]
@@ -438,8 +448,9 @@ async fn the_domain_apis_are_served_in_the_domain_region() {
         let domain = read_zone_in(&emulator, region, zone).await;
         assert_eq!(
             domain["domainEntries"].as_array().map(Vec::len),
-            Some(0),
-            "case {case}: expected the deleted entry to be gone, got {:?}",
+            Some(PROVISIONED_RECORDS),
+            "case {case}: expected the deleted entry to be gone, leaving the records the zone \
+             was provisioned with, got {:?}",
             domain["domainEntries"]
         );
 

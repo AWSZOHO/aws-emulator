@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_ms();
 
         crate::state::with_state(&*self.engine, |store| {
-            let (state, due) = {
+            let (state, due, blueprint_id) = {
                 let Some(instance) = store.instance(&name) else {
                     return Err(not_found());
                 };
@@ -225,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 {
                     return Err(invalid(message));
                 }
-                (instance.state, instance.due)
+                (instance.state, instance.due, instance.blueprint_id.clone())
             };
 
             let (status, percentage_complete, sessions) = if state == crate::state::PENDING {
@@ -275,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // with an empty URL, because following an address would reach
                     // nothing. Bringing a session back on the computer is
                     // `StartGUISession`'s business.
-                    Some(session.views(&name, endpoint.as_deref(), now)),
+                    Some(session.views(&name, &blueprint_id, endpoint.as_deref(), now)),
                 )
             };
 

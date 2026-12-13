@@ -28,8 +28,10 @@ pub struct StoredDomain {
     pub created_at_ms: i64,
     pub location: StoredLocation,
     pub tags: Vec<Tag>,
-    /// The recordsets held in this zone, newest last. A zone is created empty:
-    /// `CreateDomainEntry` is what adds an entry to it.
+    /// The recordsets held in this zone, newest last. A zone is created with
+    /// the records that make it a zone at all — its four name servers and its
+    /// start of authority ([`provisioned_domain_entries`]) — and
+    /// `CreateDomainEntry` is what adds any further entry to it.
     pub entries: Vec<DomainEntry>,
 }
 
@@ -45,10 +47,147 @@ impl StoredDomain {
             resource_type: Some(RESOURCE_TYPE_DOMAIN.to_string()),
             tags: Some(self.tags.clone()),
             domain_entries: Some(self.entries.clone()),
-            // Nothing has delegated a Route 53 registered domain to this zone:
-            // that delegation is made in Route 53, which this emulator does not
-            // serve, so there is no state to report.
-            registered_domain_delegation_info: None,
+            registered_domain_delegation_info: Some(registered_domain_delegation_info()),
         }
     }
+}
+
+/// "An object that describes the state of the Route 53 domain delegation to a
+/// Lightsail DNS zone" (`Domain$registeredDomainDelegationInfo`), for a zone no
+/// Route 53 registered domain has been delegated to.
+///
+/// The object is REPORTED, with both of its members present and each of them
+/// empty: the structure describes two pieces of work Lightsail does when a
+/// registered domain is delegated to a zone — writing the zone's name servers
+/// onto the registered domain (`nameServersUpdateState`) and removing the
+/// Route 53 hosted zone that domain used before (`r53HostedZoneDeletionState`)
+/// — and neither has been asked for on a zone created through `CreateDomain`.
+/// So each state carries NO status code and NO message, which is what "nothing
+/// has happened yet" is: a code would name a run of work that never started,
+/// and leaving the objects out would read as "this zone has no delegation
+/// state" to a client that walks into them.
+///
+/// Delegating a Route 53 registered domain is done in Route 53, which this
+/// emulator does not serve, so no call of this service moves either state off
+/// empty.
+pub fn registered_domain_delegation_info() -> RegisteredDomainDelegationInfo {
+    RegisteredDomainDelegationInfo {
+        name_servers_update_state: Some(NameServersUpdateState::default()),
+        r53_hosted_zone_deletion_state: Some(R53HostedZoneDeletionState::default()),
+    }
+}
+
+/// How many name servers a DNS zone is delegated to.
+///
+/// FOUR: a Lightsail DNS zone is a Route 53 hosted zone, and "Amazon Route 53
+/// assigns four name servers to the hosted zone", one in each of the top-level
+/// domains those name servers are published under ([`NAME_SERVER_TLDS`]) — a
+/// delegation spread across four TLDs so the zone stays reachable when one of
+/// them is not.
+pub const ZONE_NAME_SERVER_COUNT: usize = 4;
+
+/// The top-level domains a zone's name servers are published under, in the
+/// order the delegation set lists them.
+///
+/// Route 53's name servers are published in these four TLDs (`com`, `net`,
+/// `org` and `co.uk`) and a zone's delegation takes one server from each, which
+/// is why there are exactly [`ZONE_NAME_SERVER_COUNT`] of them.
+pub const NAME_SERVER_TLDS: [&str; ZONE_NAME_SERVER_COUNT] = ["com", "net", "org", "co.uk"];
+
+/// How many name servers one of those TLDs publishes: the `ns-<n>` half of a
+/// name server's host name runs `1..=2048`, as the published form
+/// `ns-2048.awsdns-64.net` shows.
+const NAME_SERVERS_PER_TLD: u32 = 2_048;
+
+/// How many `awsdns-<nn>` zones one TLD publishes: the second half of a name
+/// server's host name runs `00..=64`, from the same published form.
+const AWSDNS_ZONES_PER_TLD: u32 = 64;
+
+/// The name servers the zone `domain_name` is delegated to, in the order a read
+/// of the zone reports them.
+///
+/// Each is a host name of the published `ns-<n>.awsdns-<nn>.<tld>.` form — the
+/// form the modelled `DomainEntry$target` documentation names as "AWS name
+/// server (`ns-111.awsdns-22.com.`)" — one per [`NAME_SERVER_TLDS`] entry,
+/// fully qualified with the trailing dot a name server record carries.
+///
+/// WHICH servers a zone is delegated to is the service's own assignment, so it
+/// is DERIVED from the zone's own name rather than drawn per call: every later
+/// read of the zone reports the same delegation, and two zones of one account
+/// are delegated independently.
+pub fn zone_name_servers(domain_name: &str) -> Vec<String> {
+    let digest = Sha256::digest(domain_name.to_ascii_lowercase().as_bytes());
+    NAME_SERVER_TLDS
+        .iter()
+        .enumerate()
+        .map(|(index, tld)| {
+            let server = u32::from_be_bytes([
+                0,
+                0,
+                digest[index * 2],
+                digest[index * 2 + 1],
+            ]) % NAME_SERVERS_PER_TLD
+                + 1;
+            let zone = u32::from(digest[index * 2 + 8]) % AWSDNS_ZONES_PER_TLD;
+            format!("ns-{server}.awsdns-{zone:02}.{tld}.")
+        })
+        .collect()
+}
+
+/// The `target` of a zone's start-of-authority record, whose first name server
+/// is `primary_name_server`.
+///
+/// An SOA record's value is the zone's primary name server, the mailbox of the
+/// party responsible for the zone, and then the five numbers a resolver caches
+/// the zone by: the serial number, the refresh, retry and expiry intervals and
+/// the minimum TTL. The mailbox and those five numbers are the ones Route 53
+/// writes into the SOA record of every hosted zone it creates
+/// (`awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400`), so a resolver
+/// reading this zone is told what it is told about a Route 53 zone; the primary
+/// name server is this zone's own first one ([`zone_name_servers`]).
+fn zone_start_of_authority(primary_name_server: &str) -> String {
+    format!("{primary_name_server} awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400")
+}
+
+/// The recordsets a zone is CREATED with: one `NS` entry per name server the
+/// zone is delegated to, then the zone's `SOA` entry.
+///
+/// A DNS zone is not a zone until it says who answers for it: the name server
+/// records are the delegation itself — a zone with none cannot be delegated to
+/// at all, and a client that reads them to point a registrar at the zone finds
+/// nothing — and the start of authority is what a resolver reads the zone's
+/// serial and caching intervals from. Lightsail provisions both when it creates
+/// the zone, so they are entries of the stored record from the instant
+/// `CreateDomain` returns rather than something a caller has to add.
+///
+/// Every entry is at the zone APEX (its `name` is the zone's own name) and
+/// none of them is an alias (`isAlias` is false): an alias record points at
+/// another Amazon Web Services resource, and these point at name servers.
+/// `id` comes from `mint`, the store's own allocator, exactly as the id of an
+/// entry `CreateDomainEntry` appends does — the ids are what
+/// `UpdateDomainEntry` and `DeleteDomainEntry` address an entry by.
+pub fn provisioned_domain_entries(
+    domain_name: &str,
+    mut mint: impl FnMut() -> String,
+) -> Vec<DomainEntry> {
+    let name_servers = zone_name_servers(domain_name);
+    let soa = name_servers
+        .first()
+        .map(|primary| zone_start_of_authority(primary));
+    name_servers
+        .iter()
+        .map(|target| (DOMAIN_ENTRY_TYPE_NS, target.clone()))
+        .chain(soa.map(|target| (DOMAIN_ENTRY_TYPE_SOA, target)))
+        .map(|(entry_type, target)| DomainEntry {
+            id: Some(mint()),
+            name: Some(domain_name.to_string()),
+            target: Some(target),
+            is_alias: Some(false),
+            r#type: Some(entry_type.to_string()),
+            // The modelled `DomainEntry$options` member is marked deprecated
+            // and documented "(Discontinued) The options for the domain
+            // entry", so a provisioned entry carries none either.
+            options: None,
+        })
+        .collect()
 }

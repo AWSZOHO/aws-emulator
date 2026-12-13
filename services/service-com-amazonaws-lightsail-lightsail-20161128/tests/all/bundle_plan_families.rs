@@ -116,8 +116,8 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         disk_size_in_gb: 640,
         transfer_per_month_in_gb: 7_168,
         power: 5_000,
-        price: 284.0,
-        windows_price: 364.0,
+        price: 294.0,
+        windows_price: 374.0,
     },
     MemoryPlan {
         size: "4xlarge",
@@ -127,8 +127,8 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         disk_size_in_gb: 1_280,
         transfer_per_month_in_gb: 8_192,
         power: 6_000,
-        price: 564.0,
-        windows_price: 754.0,
+        price: 584.0,
+        windows_price: 774.0,
     },
     MemoryPlan {
         size: "8xlarge",
@@ -138,8 +138,8 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         disk_size_in_gb: 1_280,
         transfer_per_month_in_gb: 9_216,
         power: 7_000,
-        price: 1_124.0,
-        windows_price: 1_494.0,
+        price: 1_174.0,
+        windows_price: 1_544.0,
     },
     MemoryPlan {
         size: "12xlarge",

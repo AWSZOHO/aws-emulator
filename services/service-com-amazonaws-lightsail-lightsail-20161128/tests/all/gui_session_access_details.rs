@@ -42,8 +42,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::ops::types::STATUS_VALUES;
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{
     elapsed_percentage, now_ms, StoredGuiSession, GUI_SESSION_ACTIVE_MILLIS,
-    GUI_SESSION_AUTH_TOKEN_PARAMETER, GUI_SESSION_NAME_APPLICATION,
-    GUI_SESSION_NAME_OPERATING_SYSTEM, GUI_SESSION_PATH_PREFIX, GUI_SESSION_STATUS_NOT_STARTED,
+    gui_session_name, GUI_SESSION_AUTH_TOKEN_PARAMETER, GUI_SESSION_PATH_PREFIX,
+    GUI_SESSION_SLOT_APPLICATION, GUI_SESSION_SLOT_OPERATING_SYSTEM, GUI_SESSION_STATUS_NOT_STARTED,
     GUI_SESSION_STATUS_SETTING_UP_INSTANCE, GUI_SESSION_STATUS_STARTED,
     GUI_SESSION_STATUS_STARTING, GUI_SESSION_STATUS_START_EXPIRED, STATE_TRANSITION_MILLIS,
 };
@@ -217,14 +217,15 @@ fn assert_no_failure(case: &str, body: &Value) {
 }
 
 /// Assert `body` carries exactly the pair of sessions the rule describes for the
-/// virtual computer `resource_name`, answering the token both URLs address the
-/// session by — `None` when the request named no endpoint (no URL may be
-/// announced at all) or when the session cannot be reached, in which case each
-/// URL is reported EMPTY.
+/// virtual computer `resource_name`, which runs the image `blueprint_id`,
+/// answering the token both URLs address the session by — `None` when the
+/// request named no endpoint (no URL may be announced at all) or when the
+/// session cannot be reached, in which case each URL is reported EMPTY.
 fn assert_session_pair(
     case: &str,
     body: &Value,
     resource_name: &str,
+    blueprint_id: &str,
     host: Option<&str>,
 ) -> Option<String> {
     let entries = body["sessions"]
@@ -235,28 +236,28 @@ fn assert_session_pair(
         2,
         "case {case}: the operation creates two URLs, got {entries:?}"
     );
+    // Both sessions are named after the computer's own image, which is what the
+    // session reaches; `isPrimary` is what tells the pair apart.
+    let expected_name = gui_session_name(blueprint_id);
     let names: Vec<&str> = entries
         .iter()
         .map(|entry| entry["name"].as_str().unwrap_or("<no name>"))
         .collect();
     assert_eq!(
         names,
-        vec![
-            GUI_SESSION_NAME_APPLICATION,
-            GUI_SESSION_NAME_OPERATING_SYSTEM
-        ],
-        "case {case}: expected the application session then the operating-system one, \
-         got {entries:?}"
+        vec![expected_name.as_str(), expected_name.as_str()],
+        "case {case}: expected both sessions named after the computer's image \
+         {expected_name:?}, got {entries:?}"
     );
     assert_eq!(
         entries[0]["isPrimary"].as_bool(),
         Some(true),
-        "case {case}: the application session is the primary one, got {entries:?}"
+        "case {case}: the first session of the pair is the primary one, got {entries:?}"
     );
     assert_eq!(
         entries[1]["isPrimary"].as_bool(),
         Some(false),
-        "case {case}: the operating-system session is not the primary one, got {entries:?}"
+        "case {case}: the second session of the pair is not the primary one, got {entries:?}"
     );
     assert_no_failure(case, body);
 
@@ -281,9 +282,9 @@ fn assert_session_pair(
     }
 
     let mut tokens: BTreeSet<String> = BTreeSet::new();
-    for (entry, session_name) in entries.iter().zip([
-        GUI_SESSION_NAME_APPLICATION,
-        GUI_SESSION_NAME_OPERATING_SYSTEM,
+    for (entry, slot) in entries.iter().zip([
+        GUI_SESSION_SLOT_APPLICATION,
+        GUI_SESSION_SLOT_OPERATING_SYSTEM,
     ]) {
         let url = entry["url"]
             .as_str()
@@ -292,12 +293,12 @@ fn assert_session_pair(
         let rest = url.strip_prefix(&prefix).unwrap_or_else(|| {
             panic!("case {case}: expected a URL under {prefix:?}, got {url:?}")
         });
-        let (reported_name, query) = rest.split_once('?').unwrap_or_else(|| {
+        let (reported_slot, query) = rest.split_once('?').unwrap_or_else(|| {
             panic!("case {case}: expected the access token in the URL's query, got {url:?}")
         });
         assert_eq!(
-            reported_name, session_name,
-            "case {case}: expected the URL to address the {session_name} session, got {url:?}"
+            reported_slot, slot,
+            "case {case}: expected the URL to address the {slot} half of the pair, got {url:?}"
         );
         let token = query
             .strip_prefix(&format!("{GUI_SESSION_AUTH_TOKEN_PARAMETER}="))
@@ -324,9 +325,15 @@ fn assert_session_pair(
 /// Assert `body` carries the pair of sessions with an EMPTY URL each: the pair
 /// exists — this call created it — while the session it would reach cannot be
 /// reached, so no address is announced.
-fn assert_session_pair_is_unreachable(case: &str, body: &Value, resource_name: &str, host: &str) {
+fn assert_session_pair_is_unreachable(
+    case: &str,
+    body: &Value,
+    resource_name: &str,
+    blueprint_id: &str,
+    host: &str,
+) {
     assert_eq!(
-        assert_session_pair(case, body, resource_name, Some(host)),
+        assert_session_pair(case, body, resource_name, blueprint_id, Some(host)),
         None,
         "case {case}: a session that cannot be reached announces no address, got {body:?}"
     );
@@ -382,7 +389,7 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
             "case {case}: nothing is coming up on a computer whose session is not open, \
              got {unopened:?}"
         );
-        assert_session_pair_is_unreachable(case, &unopened, row.name, HOST);
+        assert_session_pair_is_unreachable(case, &unopened, row.name, row.blueprint_id, HOST);
         let before_start = stored_session(&emulator, row.name)
             .unwrap_or_else(|| panic!("case {case}: the call creates the access it answers"))
             .token;
@@ -414,7 +421,7 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
                 "case {case}: a session still coming up is not complete, got {percentage}"
             );
         }
-        let created = assert_session_pair(case, &body, row.name, Some(HOST))
+        let created = assert_session_pair(case, &body, row.name, row.blueprint_id, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {body:?}"));
         assert_eq!(
             created, before_start,
@@ -430,7 +437,8 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
             Some(100),
             "case {case}: a started session is complete, got {started:?}"
         );
-        let after_start = assert_session_pair(case, &started, row.name, Some(HOST))
+        let after_start =
+            assert_session_pair(case, &started, row.name, row.blueprint_id, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {started:?}"));
         assert_eq!(
             after_start, created,
@@ -445,7 +453,7 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
             GUI_SESSION_STATUS_STARTED,
             "case {case}: the live session is still up, got {again:?}"
         );
-        let again_token = assert_session_pair(case, &again, row.name, Some(HOST))
+        let again_token = assert_session_pair(case, &again, row.name, row.blueprint_id, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {again:?}"));
         assert_eq!(
             again_token, created,
@@ -495,7 +503,13 @@ async fn reading_the_access_details_never_opens_the_session() {
                     "case {read_case}: nothing is coming up on a computer whose session is not \
                      open, got {body:?}"
                 );
-                assert_session_pair_is_unreachable(&read_case, &body, &name, HOST);
+                assert_session_pair_is_unreachable(
+                    &read_case,
+                    &body,
+                    &name,
+                    row.blueprint_id,
+                    HOST,
+                );
                 let held = stored_session(&emulator, &name).unwrap_or_else(|| {
                     panic!("case {read_case}: the call creates the access it answers")
                 });
@@ -543,7 +557,7 @@ async fn reading_the_access_details_never_opens_the_session() {
 
             // From the start on, the call reports that same session and its URLs.
             let opened = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
-            let token = assert_session_pair(&case, &opened, &name, Some(HOST))
+            let token = assert_session_pair(&case, &opened, &name, row.blueprint_id, Some(HOST))
                 .unwrap_or_else(|| panic!("case {case}: expected a session token, got {opened:?}"));
             assert_eq!(
                 token, session.token,
@@ -583,7 +597,7 @@ async fn a_request_naming_no_endpoint_announces_no_url() {
         let body = access_details(&emulator, None, Some(row.region), &name).await;
         assert_modelled_status(case, &body);
         assert_eq!(
-            assert_session_pair(case, &body, &name, None),
+            assert_session_pair(case, &body, &name, row.blueprint_id, None),
             None,
             "case {case}: no endpoint was named, so no URL may be announced"
         );
@@ -663,7 +677,7 @@ async fn a_virtual_computer_that_is_not_running_has_no_session() {
         start_session(&emulator, row.region, &name).await;
         let before = wait_until_session_started(&emulator, Some(HOST), Some(row.region), &name)
             .await;
-        let first = assert_session_pair(case, &before, &name, Some(HOST))
+        let first = assert_session_pair(case, &before, &name, row.blueprint_id, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {before:?}"));
 
         emulator
@@ -713,7 +727,7 @@ async fn a_virtual_computer_that_is_not_running_has_no_session() {
             "case {case}, running again: the released session is gone and no read opens one, \
              got {running_again:?}"
         );
-        assert_session_pair_is_unreachable(case, &running_again, &name, HOST);
+        assert_session_pair_is_unreachable(case, &running_again, &name, row.blueprint_id, HOST);
         let fresh = stored_session(&emulator, &name)
             .unwrap_or_else(|| panic!("case {case}: the call creates the access it answers"))
             .token;
@@ -724,7 +738,7 @@ async fn a_virtual_computer_that_is_not_running_has_no_session() {
         );
         start_session(&emulator, row.region, &name).await;
         let after = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
-        let second = assert_session_pair(case, &after, &name, Some(HOST))
+        let second = assert_session_pair(case, &after, &name, row.blueprint_id, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {after:?}"));
         assert_ne!(
             second, first,
@@ -750,7 +764,7 @@ async fn a_stop_and_start_with_no_call_in_between_releases_the_session() {
         start_session(&emulator, row.region, &name).await;
         let before = wait_until_session_started(&emulator, Some(HOST), Some(row.region), &name)
             .await;
-        let first = assert_session_pair(case, &before, &name, Some(HOST))
+        let first = assert_session_pair(case, &before, &name, row.blueprint_id, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {before:?}"));
 
         // Stop, let it settle, start, let it settle — without asking for access
@@ -783,7 +797,7 @@ async fn a_stop_and_start_with_no_call_in_between_releases_the_session() {
         );
         start_session(&emulator, row.region, &name).await;
         let after = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
-        let second = assert_session_pair(case, &after, &name, Some(HOST))
+        let second = assert_session_pair(case, &after, &name, row.blueprint_id, Some(HOST))
             .unwrap_or_else(|| panic!("case {case}: expected a session token, got {after:?}"));
         assert_ne!(
             second, first,

@@ -227,13 +227,24 @@ async fn zone(emulator: &Emulator) {
     emulator.ok("CreateDomain", json!({"domainName": ZONE})).await;
 }
 
-/// The entries `GetDomain` reports for `ZONE`.
+/// How many records a zone is provisioned with: `CreateDomain` writes the
+/// zone's delegation — its four `NS` records and its `SOA` — before anything a
+/// caller adds.
+const PROVISIONED_RECORDS: usize = 5;
+
+/// The entries `GetDomain` reports for `ZONE` BEYOND the records it was
+/// provisioned with, which are what every row here is about.
 async fn entries(emulator: &Emulator) -> Vec<Value> {
     let domain = emulator.ok("GetDomain", json!({"domainName": ZONE})).await["domain"].clone();
-    domain["domainEntries"]
+    let all = domain["domainEntries"]
         .as_array()
         .unwrap_or_else(|| panic!("expected a domainEntries array, got {domain:?}"))
-        .clone()
+        .clone();
+    assert!(
+        all.len() >= PROVISIONED_RECORDS,
+        "expected the zone to keep the records it was provisioned with, got {all:?}"
+    );
+    all[PROVISIONED_RECORDS..].to_vec()
 }
 
 /// RULE: every entry `GetDomain` reports comes from the one `CreateDomainEntry`
@@ -285,8 +296,8 @@ async fn an_entry_reads_back_as_it_was_created() {
         );
         assert_eq!(
             operation["location"]["regionName"].as_str(),
-            Some("us-east-1"),
-            "case {case}: expected the zone's own region, got {operation:?}"
+            Some("global"),
+            "case {case}: expected the zone's own global scope, got {operation:?}"
         );
         let operation_id = operation["id"].as_str().unwrap_or_default().to_string();
         assert!(
@@ -413,12 +424,12 @@ async fn an_entry_lands_only_in_the_zone_it_names() {
         .clone();
     assert_eq!(
         other_entries.len(),
-        1,
-        "case two zones: expected '{other}' to hold only the one entry it was given, got \
-         {other_entries:?}"
+        PROVISIONED_RECORDS + 1,
+        "case two zones: expected '{other}' to hold its provisioned records and the one entry \
+         it was given, got {other_entries:?}"
     );
     assert_eq!(
-        other_entries[0]["name"].as_str(),
+        other_entries[PROVISIONED_RECORDS]["name"].as_str(),
         Some("www.other.example"),
         "case two zones: expected its own entry, got {other_entries:?}"
     );

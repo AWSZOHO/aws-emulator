@@ -462,11 +462,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// request names it — or a refusal naming the member that is wrong and the
 /// constraint it broke.
 ///
-/// A window the request names is kept verbatim, once it parses, and the two MAY
-/// NOT conflict (`preferredBackupWindow`: "Must not conflict with the preferred
-/// maintenance window"). A request that names one window is checked against the
-/// one the database already carries, because that is the pair the database ends
-/// up with.
+/// The daily backup window a request names is kept verbatim and the weekly
+/// maintenance window is normalised to the one spelling this service keeps a
+/// weekly window in ([`crate::state::normalized_weekly_window`]), once each
+/// parses; the two MAY NOT conflict (`preferredBackupWindow`: "Must not
+/// conflict with the preferred maintenance window"). A request that names one
+/// window is checked against the one the database already carries, because that
+/// is the pair the database ends up with.
 fn windows(
     input: &UpdateRelationalDatabaseInput,
     current_backup_window: &str,
@@ -492,7 +494,12 @@ fn windows(
              the weekly maintenance window may not overlap"
         ));
     }
-    Ok((backup_window, maintenance_window))
+    Ok((
+        backup_window,
+        maintenance_window
+            .as_deref()
+            .map(crate::state::normalized_weekly_window),
+    ))
 }
 
 /// No managed relational database of that name is stored: Lightsail's

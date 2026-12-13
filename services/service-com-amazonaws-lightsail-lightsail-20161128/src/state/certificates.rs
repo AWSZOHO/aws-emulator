@@ -55,6 +55,26 @@ pub const CERTIFICATE_KEY_ALGORITHM: &str = "RSA_2048";
 /// names.
 pub const CERTIFICATE_ISSUER_CA: &str = "Amazon";
 
+/// "Describes the creation state of the canonical name (CNAME) records that are
+/// automatically added by Amazon Lightsail to the DNS of a domain to validate
+/// domain ownership" (the modelled `DnsRecordCreationState` documentation), for
+/// a validation record no such DNS record has been created for.
+///
+/// The object is REPORTED, with NO status code and NO message in it: the state
+/// describes a run of automatic record creation, which Lightsail performs only
+/// for a domain whose DNS zone it manages, and this emulator publishes no
+/// validation record in a zone ([`StoredCertificate::detail`]). A code would
+/// name a run that never started, and leaving the object out would read as
+/// "this record has no creation state" to a client that walks into it to drive
+/// validation.
+///
+/// The ONE owner of that answer, so the certificates of the account and the
+/// certificates of a load balancer report the state of their validation records
+/// alike.
+pub fn dns_record_creation_state() -> DnsRecordCreationState {
+    DnsRecordCreationState::default()
+}
+
 /// How long an issued certificate stays valid: `notAfter` is `notBefore` plus
 /// this span.
 ///
@@ -335,6 +355,7 @@ impl StoredCertificate {
                             }
                             .to_string(),
                         ),
+                        dns_record_creation_state: Some(dns_record_creation_state()),
                         ..Default::default()
                     })
                     .collect(),

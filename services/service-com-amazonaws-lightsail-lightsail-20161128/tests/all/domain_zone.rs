@@ -34,10 +34,11 @@ const ACCOUNT: &str = "000000000000";
 /// documentation (`arn:aws:lightsail:global:123456789101:Domain/824cede0-…`).
 const ARN_REGION: &str = "global";
 
-/// The region a recordset reports in its location: the modelled `RegionName`
-/// enum has no `global` member, and the modelled `InvalidInputException` says the
-/// domain APIs are available only in us-east-1.
-const DOMAIN_REGION: &str = "us-east-1";
+/// The region a recordset reports in its location: a DNS zone is a GLOBAL
+/// resource, which is the scope the modelled `Domain$arn` documentation shows
+/// too (`arn:aws:lightsail:global:…`), whichever Region's endpoint the call that
+/// created it reached.
+const DOMAIN_REGION: &str = "global";
 
 /// One emulator with one Lightsail service mounted on one shared engine.
 struct Emulator {
@@ -289,15 +290,49 @@ async fn a_domain_reads_back_as_it_was_created() {
              region, got {:?}",
             domain["location"]
         );
+        // A new zone is provisioned with its delegation: four name server
+        // records and one start of authority, all at the zone apex.
+        let entries = domain["domainEntries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: expected a domainEntries array, got {domain:?}"));
+        let types: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["type"].as_str().unwrap_or("<no type>"))
+            .collect();
         assert_eq!(
-            domain["domainEntries"].as_array().map(Vec::len),
-            Some(0),
-            "case {case}: a new zone holds no recordsets, got {:?}",
-            domain["domainEntries"]
+            types,
+            vec!["NS", "NS", "NS", "NS", "SOA"],
+            "case {case}: expected the zone's four name server records and its start of \
+             authority, got {entries:?}"
         );
-        assert!(
-            domain["registeredDomainDelegationInfo"].is_null(),
-            "case {case}: nothing delegated a Route 53 domain here, got {:?}",
+        for entry in entries {
+            assert_eq!(
+                entry["name"].as_str(),
+                Some(name.as_str()),
+                "case {case}: the provisioned records are at the zone apex, got {entry:?}"
+            );
+            assert_eq!(
+                entry["isAlias"].as_bool(),
+                Some(false),
+                "case {case}: a name server record is no alias, got {entry:?}"
+            );
+            assert!(
+                is_uuid_shaped(entry["id"].as_str().unwrap_or_default()),
+                "case {case}: expected a store-minted entry id, got {entry:?}"
+            );
+            assert!(
+                entry["target"]
+                    .as_str()
+                    .is_some_and(|target| target.starts_with("ns-")),
+                "case {case}: every provisioned record names a name server, got {entry:?}"
+            );
+        }
+        // Nothing delegated a Route 53 registered domain to this zone, so both
+        // halves of the delegation state are reported EMPTY rather than left out.
+        assert_eq!(
+            domain["registeredDomainDelegationInfo"],
+            json!({"nameServersUpdateState": {}, "r53HostedZoneDeletionState": {}}),
+            "case {case}: expected the empty delegation state, got {:?}",
             domain["registeredDomainDelegationInfo"]
         );
 

@@ -29,6 +29,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lightsail_lightsail_20161128::state::normalized_weekly_window;
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 
@@ -642,8 +643,10 @@ async fn a_created_database_is_read_back_exactly() {
         }
         if let Some(want) = row.preferred_maintenance_window {
             assert_eq!(
-                maintenance, want,
-                "case {case}: expected the maintenance window the request named, got {database:?}"
+                maintenance,
+                normalized_weekly_window(want),
+                "case {case}: expected the maintenance window the request named, in the one \
+                 spelling the service keeps it in, got {database:?}"
             );
         }
         let backup_ranges = daily_ranges(backup).unwrap_or_else(|| {
@@ -684,14 +687,24 @@ async fn a_created_database_is_read_back_exactly() {
             json!([]),
             "case {case}: no maintenance action is pending on a new database, got {database:?}"
         );
-        assert!(
-            database["pendingModifiedValues"].is_null(),
-            "case {case}: nothing is pending on a new database, got {database:?}"
+        assert_eq!(
+            database["pendingModifiedValues"],
+            json!({}),
+            "case {case}: nothing is pending on a new database, so the set of values about to \
+             change is reported EMPTY, got {database:?}"
         );
+        // The database retains automated backups, so it has a restorable
+        // history: the point it can be restored to is the latest checkpoint
+        // that history has reached, which is never before the database was
+        // created and never after the present.
+        let restorable = database["latestRestorableTime"].as_f64().unwrap_or_else(|| {
+            panic!("case {case}: expected a latest restorable time, got {database:?}")
+        });
+        let created_at = database["createdAt"].as_f64().unwrap_or_default();
         assert!(
-            database["latestRestorableTime"].is_null(),
-            "case {case}: no backup has been taken yet, so there is no restorable point, got \
-             {database:?}"
+            restorable >= created_at,
+            "case {case}: expected a restorable point at or after the creation time \
+             {created_at}, got {restorable}"
         );
 
         // A read changes nothing a later reader sees.

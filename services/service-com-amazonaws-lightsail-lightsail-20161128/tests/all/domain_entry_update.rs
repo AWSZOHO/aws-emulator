@@ -224,16 +224,29 @@ async fn create_entry(emulator: &Emulator, zone: &str, entry: &Value) -> Value {
         .clone()
 }
 
-/// The entries `GetDomain` reports for `zone`.
+/// The entries `GetDomain` reports for `zone` BEYOND the records it was
+/// provisioned with.
+///
+/// `CreateDomain` writes the zone's delegation — its four `NS` records and its
+/// `SOA` — before anything a caller adds, and every case here is about the
+/// entries the caller added.
 async fn entries(emulator: &Emulator, zone: &str) -> Vec<Value> {
+    /// How many records a zone is provisioned with: four `NS` and one `SOA`.
+    const PROVISIONED_RECORDS: usize = 5;
+
     let domain = emulator
         .ok("GetDomain", json!({"domainName": zone}))
         .await["domain"]
         .clone();
-    domain["domainEntries"]
+    let all = domain["domainEntries"]
         .as_array()
         .unwrap_or_else(|| panic!("expected a domainEntries array, got {domain:?}"))
-        .clone()
+        .clone();
+    assert!(
+        all.len() >= PROVISIONED_RECORDS,
+        "zone {zone}: expected the zone to keep the records it was provisioned with, got {all:?}"
+    );
+    all[PROVISIONED_RECORDS..].to_vec()
 }
 
 /// A zone holding the two decoys with `subject` between them, answering the stored
@@ -290,8 +303,8 @@ fn assert_update_operation(case: &str, answered: &Value, excluded_id: &str) {
     );
     assert_eq!(
         operation["location"]["regionName"].as_str(),
-        Some("us-east-1"),
-        "case {case}: expected the zone's own region, got {operation:?}"
+        Some("global"),
+        "case {case}: expected the zone's own global scope, got {operation:?}"
     );
     let id = operation["id"].as_str().unwrap_or_default();
     assert!(

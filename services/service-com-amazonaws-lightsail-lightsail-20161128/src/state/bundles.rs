@@ -436,18 +436,20 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
 /// this family ([`BundleSpec::is_published_in`]) rather than one priced like a
 /// column that is.
 ///
-/// The monthly prices are this family's own column figures, at the rate its two
-/// recorded rows publish: the family is sold on its memory, and its Linux/Unix
-/// column charges $4.375 per GB of RAM plus the $4 the plan table charges for the
-/// plan's public IPv4 address — the $74 of its 16 GB row and the $144 of its 32 GB
-/// row — which is the rate every size of it carries, where the general-purpose
-/// column's rate instead steps up at its largest plans. The Windows column adds
-/// the licence the plan table charges a plan of that vCPU count, the figure its
-/// general-purpose row of the same vCPU count carries ($30 at 2 vCPUs, $40 at 4,
-/// $80 at 8, $190 at 16, $370 at 32, $560 at 48 and $740 at 64): a Windows Server
-/// licence is charged per core, so it follows the plan's vCPU count rather than its
-/// memory. A figure reported here that a later recording prices differently is a
-/// figure to correct in this table, not in the handler.
+/// The monthly prices are this family's own PUBLISHED column figures, row by
+/// row, not a rate applied to a row's hardware: the plan table prices the
+/// Linux/Unix column of this family at $74 for its 16 GB row, $144 at 32 GB,
+/// $294 at 64 GB, $584 at 128 GB and $1,174 at 256 GB — a step that is neither
+/// a constant per-GB rate nor a doubling, which is why each figure is carried
+/// per entry. The Windows column adds the licence the plan table charges a plan
+/// of that vCPU count, the figure its general-purpose row of the same vCPU count
+/// carries ($30 at 2 vCPUs, $40 at 4, $80 at 8, $190 at 16, $370 at 32, $560 at
+/// 48 and $740 at 64): a Windows Server licence is charged per core, so it
+/// follows the plan's vCPU count rather than its memory. A figure reported here
+/// that a later recording prices differently is a figure to correct in this
+/// table, not in the handler — and the rows above the 256 GB one are the rows no
+/// recording has priced yet, so they carry the figure this table was first
+/// written with.
 ///
 /// Lightsail has retired none of these sizes, so every entry is active.
 pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
@@ -497,9 +499,9 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         disk_size_in_gb: 640,
         transfer_gb_per_month: 7_168,
         power: 5_000,
-        price_usd_per_month: 284.0,
+        price_usd_per_month: 294.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 364.0,
+            price_usd_per_month: 374.0,
             disk_size_in_gb: 640,
             power: 5_000,
             ipv6_only_price_usd_per_month: None,
@@ -518,9 +520,9 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         disk_size_in_gb: 1_280,
         transfer_gb_per_month: 8_192,
         power: 6_000,
-        price_usd_per_month: 564.0,
+        price_usd_per_month: 584.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 754.0,
+            price_usd_per_month: 774.0,
             disk_size_in_gb: 1_280,
             power: 6_000,
             ipv6_only_price_usd_per_month: None,
@@ -537,9 +539,9 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         disk_size_in_gb: 1_280,
         transfer_gb_per_month: 9_216,
         power: 7_000,
-        price_usd_per_month: 1_124.0,
+        price_usd_per_month: 1_174.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 1_494.0,
+            price_usd_per_month: 1_544.0,
             disk_size_in_gb: 1_280,
             power: 7_000,
             ipv6_only_price_usd_per_month: None,

@@ -84,10 +84,13 @@ use crate::ops::types::{
     InstancePortInfo, InstanceState, KeyPair, LightsailDistribution,
     LightsailDistributionSubdomain, LoadBalancer,
     LoadBalancerTlsCertificate, LoadBalancerTlsCertificateDomainValidationOption,
+    LoadBalancerTlsCertificateDnsRecordCreationState,
     LoadBalancerTlsCertificateDomainValidationRecord, LoadBalancerTlsCertificateRenewalSummary,
     LoadBalancerTlsCertificateSummary,
     MonitoredResourceInfo, MonthlyTransfer, Operation, Origin, PartnerInfo, PrivateRegistryAccess,
     Region,
+    RegisteredDomainDelegationInfo, NameServersUpdateState, R53HostedZoneDeletionState,
+    DnsRecordCreationState,
     RelationalDatabaseBundle, RelationalDatabaseParameter,
     ResourceLocation, ResourceReceivingAccess,
     StaticIp, Subdomain, SubdomainAttachableResource, Tag, WafConfig, WafRule, REGION_NAME_VALUES,
@@ -3963,6 +3966,14 @@ pub fn validate_domain_name(domain_name: &str) -> Result<(), String> {
 /// The modelled `DomainEntryType` shape is a plain string, so this list — not a
 /// generated enum — is what an entry's `type` is checked against.
 pub const DOMAIN_ENTRY_TYPES: &[&str] = &["A", "AAAA", "CNAME", "MX", "NS", "SOA", "SRV", "TXT"];
+
+/// The `DomainEntry$type` of a name server record — "name server (NS)" in that
+/// same documentation — which is what a zone's delegation is made of.
+pub const DOMAIN_ENTRY_TYPE_NS: &str = "NS";
+
+/// The `DomainEntry$type` of a start-of-authority record — "start of authority
+/// (SOA)" — the one record that states a zone's serial and caching intervals.
+pub const DOMAIN_ENTRY_TYPE_SOA: &str = "SOA";
 
 /// The types `DOMAIN_ENTRY_TYPES` admits, for a refusal message.
 pub fn domain_entry_types() -> String {

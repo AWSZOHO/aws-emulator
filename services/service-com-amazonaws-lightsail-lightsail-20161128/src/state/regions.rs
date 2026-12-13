@@ -477,12 +477,13 @@ impl StoredLocation {
         }
     }
 
-    /// The location of a domain recordset: [`DOMAIN_REGION_NAME`], which no one
-    /// Availability Zone of holds it ([`AVAILABILITY_ZONE_ALL`]).
+    /// The location of a domain recordset: the global scope a DNS zone has
+    /// ([`DOMAIN_LOCATION_REGION_NAME`]), which no one Availability Zone of
+    /// holds it ([`AVAILABILITY_ZONE_ALL`]).
     pub fn domain() -> Self {
         Self {
             availability_zone: Some(AVAILABILITY_ZONE_ALL.to_string()),
-            region_name: DOMAIN_REGION_NAME.to_string(),
+            region_name: DOMAIN_LOCATION_REGION_NAME.to_string(),
         }
     }
 

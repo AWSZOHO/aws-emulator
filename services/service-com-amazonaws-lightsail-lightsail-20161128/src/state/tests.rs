@@ -831,3 +831,332 @@ fn each_instance_metric_is_published_at_its_documented_granularity() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The zone a create provisions
+// ---------------------------------------------------------------------------
+
+/// RULE: a DNS zone is created WITH its delegation — one `NS` record per name
+/// server the zone is delegated to, one per published top-level domain, and the
+/// `SOA` record that names the zone's primary name server — every one of them at
+/// the zone apex, none of them an alias, each under an id the store minted.
+///
+/// The rows span what the rule generalises over: how many labels the zone name
+/// has, how long it is, which characters it carries and which case it is written
+/// in.
+#[test]
+fn a_created_zone_is_provisioned_with_its_delegation() {
+    for case in [
+        "example.com",
+        "a.io",
+        "sub.domain.example.co.uk",
+        "Mixed-Case-Zone.Example",
+        "a-zone-with-many-hyphen-separated-words-and-digits-0123456789.example",
+    ] {
+        let mut next = 0_u32;
+        let entries = provisioned_domain_entries(case, || {
+            next += 1;
+            format!("minted-{next}")
+        });
+        let types: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry.r#type.as_deref().unwrap_or("<no type>"))
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                DOMAIN_ENTRY_TYPE_NS,
+                DOMAIN_ENTRY_TYPE_NS,
+                DOMAIN_ENTRY_TYPE_NS,
+                DOMAIN_ENTRY_TYPE_NS,
+                DOMAIN_ENTRY_TYPE_SOA,
+            ],
+            "case {case}: expected one NS record per name server and then the SOA, \
+             got {entries:?}"
+        );
+        for (index, entry) in entries.iter().enumerate() {
+            assert_eq!(
+                entry.name.as_deref(),
+                Some(case),
+                "case {case}: expected the provisioned record at the zone apex, got {entry:?}"
+            );
+            assert_eq!(
+                entry.is_alias,
+                Some(false),
+                "case {case}: a delegation record points at a name server, not at another \
+                 resource, got {entry:?}"
+            );
+            assert_eq!(
+                entry.id.as_deref(),
+                Some(format!("minted-{}", index + 1).as_str()),
+                "case {case}: expected the id the store minted, got {entry:?}"
+            );
+        }
+        // Each name server is published in its own top-level domain, in the
+        // order the delegation set lists them, and is fully qualified.
+        let name_servers = zone_name_servers(case);
+        for (server, tld) in name_servers.iter().zip(NAME_SERVER_TLDS) {
+            assert!(
+                server.starts_with("ns-") && server.ends_with(&format!(".{tld}.")),
+                "case {case}: expected a name server of the {tld} zone, got {server:?}"
+            );
+        }
+        let targets: Vec<&str> = entries
+            .iter()
+            .take(ZONE_NAME_SERVER_COUNT)
+            .map(|entry| entry.target.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            targets,
+            name_servers.iter().map(String::as_str).collect::<Vec<_>>(),
+            "case {case}: expected the zone's own name servers as the NS targets"
+        );
+        // The SOA names the zone's primary name server, and then the mailbox
+        // and the five caching numbers every Route 53 zone's SOA carries.
+        let soa = entries
+            .last()
+            .and_then(|entry| entry.target.as_deref())
+            .unwrap_or_default();
+        assert_eq!(
+            soa,
+            format!(
+                "{} awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400",
+                name_servers[0]
+            ),
+            "case {case}: expected the SOA to name the primary name server and the zone's \
+             caching intervals, got {soa:?}"
+        );
+        // The delegation is the zone's own and does not move between reads.
+        assert_eq!(
+            zone_name_servers(case),
+            name_servers,
+            "case {case}: expected the same delegation on a second read"
+        );
+        assert_ne!(
+            zone_name_servers(&format!("other-{case}")),
+            name_servers,
+            "case {case}: expected a different zone to be delegated independently"
+        );
+    }
+}
+
+/// RULE: a Lightsail DNS zone is a GLOBAL resource, so the scope it and every
+/// operation record about it report is `global` rather than the Region whose
+/// endpoint serves the domain API.
+#[test]
+fn a_zone_reports_the_global_scope() {
+    let location = StoredLocation::domain();
+    assert_eq!(
+        location.region_name, DOMAIN_ARN_REGION,
+        "expected the zone's scope to be the one its ARN carries, got {location:?}"
+    );
+    assert_eq!(
+        location.availability_zone.as_deref(),
+        Some(AVAILABILITY_ZONE_ALL),
+        "expected a zone to be reported in every zone of its scope, got {location:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The weekly maintenance window
+// ---------------------------------------------------------------------------
+
+/// RULE: the weekly maintenance window a database carries is stored and reported
+/// with its day names in LOWER CASE, whichever case the caller wrote them in,
+/// and nothing else about the window moves — so a caller comparing the window it
+/// set with the window reported sees one spelling rather than permanent drift.
+///
+/// The rows span the case the caller wrote, the day named, the times, a window
+/// that runs over midnight and one that spans two days.
+#[test]
+fn a_weekly_window_is_kept_with_lower_case_day_names() {
+    for (case, window, want) in [
+        (
+            "the modelled example's capitalised days",
+            "Tue:17:00-Tue:17:30",
+            "tue:17:00-tue:17:30",
+        ),
+        ("days already lower-cased", "sun:03:00-sun:04:00", "sun:03:00-sun:04:00"),
+        ("days in upper case", "THU:22:30-THU:23:30", "thu:22:30-thu:23:30"),
+        (
+            "a window that runs over midnight into the next day",
+            "Sat:23:45-Sun:00:30",
+            "sat:23:45-sun:00:30",
+        ),
+        (
+            "the first half-hour of the week",
+            "Mon:00:00-Mon:00:30",
+            "mon:00:00-mon:00:30",
+        ),
+    ] {
+        let stored = normalized_weekly_window(window);
+        assert_eq!(
+            stored, want,
+            "case {case}: expected the window with its day names lower-cased, got {stored:?}"
+        );
+        // Normalising is idempotent, and the window still parses to the same
+        // span: only the spelling of the days moved.
+        assert_eq!(
+            normalized_weekly_window(&stored),
+            want,
+            "case {case}: expected normalising a stored window to change nothing"
+        );
+        assert_eq!(
+            parse_weekly_window("preferredMaintenanceWindow", &stored),
+            parse_weekly_window("preferredMaintenanceWindow", window),
+            "case {case}: expected the same window span, got {stored:?}"
+        );
+    }
+}
+
+/// RULE: the weekly window the service picks for a database that named none is
+/// kept in that same spelling, and the DAILY backup window — which names no day
+/// — is untouched by the rule.
+#[test]
+fn a_defaulted_weekly_window_is_kept_in_that_spelling() {
+    for name in ["defaulted-db", "another-db", "db-0123456789"] {
+        let backup = default_preferred_backup_window(name, None)
+            .unwrap_or_else(|| panic!("case {name}: expected a defaulted backup window"));
+        assert_eq!(
+            backup,
+            backup.to_ascii_lowercase(),
+            "case {name}: a daily window names no day, so there is nothing to lower-case"
+        );
+        let span = parse_daily_window("preferredBackupWindow", &backup)
+            .unwrap_or_else(|error| panic!("case {name}: {error}"));
+        let maintenance = default_preferred_maintenance_window(name, span)
+            .unwrap_or_else(|| panic!("case {name}: expected a defaulted maintenance window"));
+        assert_eq!(
+            maintenance,
+            normalized_weekly_window(&maintenance),
+            "case {name}: expected the defaulted window in the stored spelling, got \
+             {maintenance:?}"
+        );
+        assert!(
+            parse_weekly_window("preferredMaintenanceWindow", &maintenance).is_ok(),
+            "case {name}: expected a well-formed weekly window, got {maintenance:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Where a resource that named no zone goes
+// ---------------------------------------------------------------------------
+
+/// RULE: a resource created without an `availabilityZone` is placed in its
+/// Region's DEFAULT zone — the first one that Region publishes — so the zone a
+/// read reports is one a caller can find in its Region's own zone list.
+///
+/// The rows span how many zones the Region publishes and which letters they
+/// carry, including a Region whose zones skip a letter and one that publishes
+/// none at all.
+#[test]
+fn a_resource_that_names_no_zone_goes_to_its_regions_default_zone() {
+    for (case, zones, want) in [
+        (
+            "a Region publishing four zones",
+            vec!["us-west-2a", "us-west-2b", "us-west-2c", "us-west-2d"],
+            Some("us-west-2a"),
+        ),
+        (
+            "a Region whose zones skip a letter",
+            vec!["ap-northeast-1a", "ap-northeast-1c", "ap-northeast-1d"],
+            Some("ap-northeast-1a"),
+        ),
+        ("a Region publishing one zone", vec!["eu-west-3a"], Some("eu-west-3a")),
+        ("a Region publishing none", Vec::new(), None),
+    ] {
+        let published: Vec<String> = zones.iter().map(|zone| (*zone).to_string()).collect();
+        assert_eq!(
+            default_availability_zone(&published).as_deref(),
+            want,
+            "case {case}: expected the Region's default zone, got {published:?}"
+        );
+    }
+    // Every Region this service serves publishes its zones in that order, so
+    // the default of each is its own first zone.
+    for region in REGION_SPECS {
+        let zones = region.zone_names();
+        assert_eq!(
+            default_availability_zone(&zones),
+            zones.first().cloned(),
+            "case {}: expected the Region's first published zone",
+            region.name
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The GUI session pair
+// ---------------------------------------------------------------------------
+
+/// RULE: both GUI (Amazon DCV) sessions of a virtual computer are named after
+/// the computer's own image — what the session reaches — and `isPrimary` is what
+/// tells the pair apart, while each is addressed by its own URL of the pair.
+///
+/// The rows span the published Research image, instance images of both
+/// platforms and an image the catalog does not publish at all.
+#[test]
+fn both_gui_sessions_are_named_after_the_computers_image() {
+    const TOKEN: &str = "3f6d9c1e-0000-0000-0000-000000000001";
+    const ENDPOINT: &str = "lightsail.emulator.test";
+    let now_ms = 1_700_000_000_000;
+
+    for blueprint_id in [
+        "lfr_ubuntu_1_0",
+        "amazon_linux_2023",
+        "ubuntu_22_04",
+        "windows_server_2022",
+        "wordpress",
+        "an_image_the_catalog_does_not_publish",
+    ] {
+        let want = blueprint_display_name(blueprint_id);
+        assert_eq!(
+            gui_session_name(blueprint_id),
+            want,
+            "case {blueprint_id}: a session is named after the image it reaches"
+        );
+        let session = StoredGuiSession::starting(TOKEN.to_string(), now_ms - 1);
+        let views = session.views("research-computer", blueprint_id, Some(ENDPOINT), now_ms);
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.name.clone())
+                .collect::<Vec<_>>(),
+            vec![Some(want.clone()), Some(want.clone())],
+            "case {blueprint_id}: both sessions of the pair carry that name, got {views:?}"
+        );
+        assert_eq!(
+            views
+                .iter()
+                .map(|view| view.is_primary)
+                .collect::<Vec<_>>(),
+            vec![Some(true), Some(false)],
+            "case {blueprint_id}: the pair is told apart by isPrimary, got {views:?}"
+        );
+        // Two sessions, two addresses: each URL addresses its own half of the
+        // pair under the endpoint the request reached.
+        let urls: Vec<String> = views
+            .iter()
+            .filter_map(|view| view.url.clone())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                gui_session_url(
+                    ENDPOINT,
+                    "research-computer",
+                    TOKEN,
+                    GUI_SESSION_SLOT_APPLICATION
+                ),
+                gui_session_url(
+                    ENDPOINT,
+                    "research-computer",
+                    TOKEN,
+                    GUI_SESSION_SLOT_OPERATING_SYSTEM
+                ),
+            ],
+            "case {blueprint_id}: expected one address per half of the pair, got {urls:?}"
+        );
+    }
+}

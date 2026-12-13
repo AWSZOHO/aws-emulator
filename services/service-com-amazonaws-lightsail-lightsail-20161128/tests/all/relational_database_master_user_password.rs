@@ -250,7 +250,13 @@ async fn wait_for_no_pending(case: &str, emulator: &Emulator, name: &str) -> Val
     let deadline = Instant::now() + SETTLE_TIMEOUT;
     loop {
         let read = database(emulator, name).await;
-        if read["pendingModifiedValues"].is_null() {
+        // `pendingModifiedValues` is reported whether anything is waiting or
+        // not — it is the SET of values about to change — so "nothing is
+        // waiting" is an empty object rather than an absent member.
+        if read["pendingModifiedValues"]
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
+        {
             return read;
         }
         assert!(
