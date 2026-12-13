@@ -142,6 +142,90 @@ async fn a_refusal_reports_the_request_id_it_states_in_the_header_too() {
     }
 }
 
+/// The modelled `RequestId` pattern,
+/// `^([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$`
+/// (`smithy_query(query="shape",shape="RequestId")`), as an assertion: the id is the
+/// service's own per-call handle, so its SHAPE is what a case can assert.
+fn assert_request_id_shape(request_id: &str, case: &str) {
+    let groups: Vec<&str> = request_id.split('-').collect();
+    assert_eq!(
+        groups.len(),
+        5,
+        "case {case:?}: expected five hyphen-separated groups, got {request_id:?}"
+    );
+    for (group, width) in groups.iter().zip([8usize, 4, 4, 4, 12]) {
+        assert!(
+            group.len() == width && group.chars().all(|digit| digit.is_ascii_hexdigit()),
+            "case {case:?}: expected a {width}-digit hexadecimal group, got {group:?} in \
+             {request_id:?}"
+        );
+    }
+}
+
+/// RULE: every answer of this service reports a request id in the header AWS carries it in,
+/// including the answers whose DOCUMENT has no member to state one — a success, and a
+/// refusal the request layer words for a constraint the request broke. That header is where
+/// an SDK's response metadata reads a call's request id from, so an answer without it leaves
+/// a client with no handle to correlate the call by.
+#[tokio::test]
+async fn an_answer_that_states_no_id_in_its_document_still_reports_one_in_the_header() {
+    let router = service();
+
+    // The rows differ along the kind of answer: a success whose output shape has no
+    // request-id member, a success that reports a page of records, a `@pattern` the request
+    // layer refuses before any handler runs, and a constraint a list's ELEMENTS break.
+    let cases: [(&str, &str, Value, u16); 4] = [
+        (
+            "a listing of an empty account",
+            "DescribeDirectories",
+            json!({}),
+            200,
+        ),
+        (
+            "a limits read",
+            "GetDirectoryLimits",
+            json!({}),
+            200,
+        ),
+        (
+            "a directory id outside its pattern",
+            "DeleteDirectory",
+            json!({ "DirectoryId": "not-a-directory-id" }),
+            400,
+        ),
+        (
+            "an id that is no directory id in a listing's filter",
+            "DescribeDirectories",
+            json!({ "DirectoryIds": ["not-a-directory-id"] }),
+            400,
+        ),
+    ];
+
+    let mut seen: Vec<String> = Vec::new();
+    for (case, operation, body, expected_status) in cases {
+        let response = call_raw(&router, operation, body).await;
+        let status = response.status().as_u16();
+        let header = reported_header(&response);
+        let payload = response.into_body();
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected {operation} to answer {expected_status}, got {status} \
+             with {payload:?}"
+        );
+        let reported = header.unwrap_or_else(|| {
+            panic!("case {case:?}: expected the response to report a request id in the header")
+        });
+        assert_request_id_shape(&reported, case);
+        // The id names ONE call, so no two answers report the same one.
+        assert!(
+            !seen.contains(&reported),
+            "case {case:?}: expected a request id not yet reported, got {reported} after \
+             {seen:?}"
+        );
+        seen.push(reported);
+    }
+}
+
 /// The service shape a call on the Smithy RPC v2 CBOR route names in its path: "every
 /// request is `POST /service/{ServiceName}/operation/{OperationName}`" (that protocol's
 /// specification), and the name is this model's own service shape.

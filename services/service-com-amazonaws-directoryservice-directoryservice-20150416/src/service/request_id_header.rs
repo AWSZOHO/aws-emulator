@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The header a refusal of this service reports its correlation id in.
+//! The header a response of this service reports its correlation id in.
 //!
 //! Every error shape Directory Service models carries a `RequestId` member, and
 //! `crate::state::refusal` is what fills it — so a refusal this service words already
 //! STATES the id of the call it answers, in the body and at the end of `Message`. AWS
 //! reports that same id in the response's own `x-amzn-requestid` header, which is where an
-//! SDK's response metadata reads a failed call's request id from, so a response that
+//! SDK's response metadata reads a call's request id from, so a response that
 //! states an id in its document must carry it in that header too: a client correlating on
 //! the header and one reading the document have to see ONE value.
 //!
-//! The framework's error renderers write the document and no such header
-//! (`vendor/` is read-only), so this module adds it, from the id the document already
-//! states — it mints nothing and rewrites no byte of the body. A response that states no
-//! id (a success, whose envelope has no request-id member) is returned untouched.
+//! AWS answers EVERY request with a request id in that header, whatever the answer — an
+//! SDK's response metadata carries one for a success and for a refusal the request layer
+//! words, neither of which has a document member to state it in. So a response whose
+//! document states no id is given a freshly minted one ([`crate::state::next_request_id`],
+//! the one source every id this service reports comes from) rather than left with no handle
+//! at all: without it a client reading `ResponseMetadata` finds no request id for the call it
+//! has to correlate.
+//!
+//! The framework's renderers write the document and no such header
+//! (`vendor/` is read-only), so this module adds it, from the id the document states where
+//! there is one. It rewrites no byte of the body.
 //!
 //! This service's model declares TWO wire protocols side by side, `awsJson1_1` and
 //! `rpcv2Cbor`
@@ -143,18 +150,18 @@ fn stated_request_id(resp: &RtResponse) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The response with its stated request id in [`REQUEST_ID_HEADER`].
+/// The response with its request id in [`REQUEST_ID_HEADER`]: the id its document states,
+/// or a freshly minted one for a document that states none (a success, or a refusal the
+/// request layer worded), because AWS answers every request with one.
 ///
 /// Status, body and every other header are left exactly as the renderer wrote them, and a
-/// response that already carries the header, or states no id, is returned untouched — so
-/// this is idempotent and cannot affect the success path.
+/// response that already carries the header is returned untouched — so this is idempotent
+/// and changes nothing a client reads out of the document.
 pub fn with_request_id_header(mut resp: RtResponse) -> RtResponse {
     if resp.headers().get(REQUEST_ID_HEADER).is_some() {
         return resp;
     }
-    let Some(request_id) = stated_request_id(&resp) else {
-        return resp;
-    };
+    let request_id = stated_request_id(&resp).unwrap_or_else(crate::state::next_request_id);
     // Dropped rather than fatal if the HTTP layer cannot carry it: the document already
     // states the id, and a header is not worth failing a modelled answer for.
     let _ = resp.headers_mut().try_insert(REQUEST_ID_HEADER, request_id);

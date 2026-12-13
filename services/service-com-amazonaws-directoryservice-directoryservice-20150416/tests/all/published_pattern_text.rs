@@ -272,3 +272,231 @@ async fn a_value_its_published_expression_admits_is_not_refused_by_it() {
         );
     }
 }
+
+/// The marker a requirement clause states a regular expression after.
+const PATTERN_REQUIREMENT: &str = "Member must satisfy regular expression pattern: ";
+
+/// The expression the model declares for `CertificateId`
+/// (`smithy_query(query="shape",shape="CertificateId")`).
+const CERTIFICATE_ID_PATTERN: &str = r"^c-[0-9a-f]{10}$";
+
+/// The expression the model declares for `AssessmentId`
+/// (`smithy_query(query="shape",shape="AssessmentId")`).
+const ASSESSMENT_ID_PATTERN: &str = r"^da-[0-9a-f]{18}$";
+
+/// The expression the model declares for `DirectoryId`
+/// (`smithy_query(query="shape",shape="DirectoryId")`).
+const DIRECTORY_ID_PATTERN: &str = r"^d-[0-9a-f]{10}$";
+
+/// A `CertificateId` the expression above admits, for the row whose broken member is the
+/// directory id beside it.
+const ADMITTED_CERTIFICATE_ID: &str = "c-00112233aa";
+
+/// A `SecretArn` the modelled
+/// `^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:[a-zA-Z0-9/_+=.@-]+-[a-zA-Z0-9]{6}$`
+/// admits, so `CreateHybridAD` is refused for its assessment id and nothing else.
+const ADMITTED_SECRET_ARN: &str =
+    "arn:aws:secretsmanager:us-west-2:123456789012:secret:ds-hybrid-AbCdEf";
+
+/// A `TopicName` and a `LogGroupName` their own expressions admit, for the rows whose broken
+/// member is the directory id beside them.
+const ADMITTED_TOPIC_NAME: &str = "sim2real-behav-topic";
+const ADMITTED_LOG_GROUP_NAME: &str = "/aws/directoryservice/sim2real";
+
+/// One row of the invariance table: the shape whose expression the clause must quote, the
+/// operation a refused value is sent to, the member path the clause names it by, and the
+/// value that is refused.
+struct ShapeInvarianceCase {
+    case: &'static str,
+    shape: &'static str,
+    published: &'static str,
+    operation: &'static str,
+    member: &'static str,
+    value: &'static str,
+    body: fn(&str) -> Value,
+}
+
+/// Every row: three shapes, each reached through several operations, with a differently
+/// malformed value at each one.
+fn shape_invariance_rows() -> Vec<ShapeInvarianceCase> {
+    vec![
+        // `CertificateId`, reached through both operations whose input carries one.
+        ShapeInvarianceCase {
+            case: "a certificate id with the wrong prefix, on the certificate read",
+            shape: "CertificateId",
+            published: CERTIFICATE_ID_PATTERN,
+            operation: "DescribeCertificate",
+            member: "certificateId",
+            value: "cert-00112233aa",
+            body: |value| json!({ "DirectoryId": ABSENT_DIRECTORY_ID, "CertificateId": value }),
+        },
+        ShapeInvarianceCase {
+            case: "a certificate id with non-hex digits, on the deregistration",
+            shape: "CertificateId",
+            published: CERTIFICATE_ID_PATTERN,
+            operation: "DeregisterCertificate",
+            member: "certificateId",
+            value: "c-00112233zz",
+            body: |value| json!({ "DirectoryId": ABSENT_DIRECTORY_ID, "CertificateId": value }),
+        },
+        // `AssessmentId`, reached through the read, the delete and the create that names one.
+        ShapeInvarianceCase {
+            case: "an assessment id too short for its id space, on the assessment read",
+            shape: "AssessmentId",
+            published: ASSESSMENT_ID_PATTERN,
+            operation: "DescribeADAssessment",
+            member: "assessmentId",
+            value: "da-0123456789",
+            body: |value| json!({ "AssessmentId": value }),
+        },
+        ShapeInvarianceCase {
+            case: "an assessment id with the wrong prefix, on the assessment delete",
+            shape: "AssessmentId",
+            published: ASSESSMENT_ID_PATTERN,
+            operation: "DeleteADAssessment",
+            member: "assessmentId",
+            value: "d-0123456789abcdef01",
+            body: |value| json!({ "AssessmentId": value }),
+        },
+        ShapeInvarianceCase {
+            case: "an assessment id with non-hex digits, on the hybrid create",
+            shape: "AssessmentId",
+            published: ASSESSMENT_ID_PATTERN,
+            operation: "CreateHybridAD",
+            member: "assessmentId",
+            value: "da-0123456789abcdefzz",
+            body: |value| json!({ "SecretArn": ADMITTED_SECRET_ARN, "AssessmentId": value }),
+        },
+        // `DirectoryId`, reached through operations that differ in what else they carry: one
+        // member alone, one beside another constrained id, and two beside a constrained name.
+        ShapeInvarianceCase {
+            case: "a directory id of a foreign form, on the LDAPS read",
+            shape: "DirectoryId",
+            published: DIRECTORY_ID_PATTERN,
+            operation: "DescribeLDAPSSettings",
+            member: "directoryId",
+            value: "not-a-directory-id",
+            body: |value| json!({ "DirectoryId": value }),
+        },
+        ShapeInvarianceCase {
+            case: "an upper-case directory id, on the data-access read",
+            shape: "DirectoryId",
+            published: DIRECTORY_ID_PATTERN,
+            operation: "DescribeDirectoryDataAccess",
+            member: "directoryId",
+            value: "D-0123456789",
+            body: |value| json!({ "DirectoryId": value }),
+        },
+        ShapeInvarianceCase {
+            case: "a directory id beside a well-formed certificate id",
+            shape: "DirectoryId",
+            published: DIRECTORY_ID_PATTERN,
+            operation: "DeregisterCertificate",
+            member: "directoryId",
+            value: "d-012345678",
+            body: |value| {
+                json!({ "DirectoryId": value, "CertificateId": ADMITTED_CERTIFICATE_ID })
+            },
+        },
+        ShapeInvarianceCase {
+            case: "a directory id beside a well-formed topic name",
+            shape: "DirectoryId",
+            published: DIRECTORY_ID_PATTERN,
+            operation: "RegisterEventTopic",
+            member: "directoryId",
+            value: "d-0123456789ab",
+            body: |value| json!({ "DirectoryId": value, "TopicName": ADMITTED_TOPIC_NAME }),
+        },
+        ShapeInvarianceCase {
+            case: "a directory id beside a well-formed log group name",
+            shape: "DirectoryId",
+            published: DIRECTORY_ID_PATTERN,
+            operation: "CreateLogSubscription",
+            member: "directoryId",
+            value: "directory",
+            body: |value| {
+                json!({ "DirectoryId": value, "LogGroupName": ADMITTED_LOG_GROUP_NAME })
+            },
+        },
+    ]
+}
+
+/// RULE: the expression a clause quotes belongs to the member's SHAPE, so every operation
+/// that carries a value of that shape is answered with the same one — for an id space of this
+/// model, the model's text with the anchors it wraps the grammar in.
+///
+/// The invariance is what the rows above add to the cases higher up in this file, which assert
+/// the text one operation per shape quotes: each shape here is reached through SEVERAL
+/// operations, the expression is read back out of the wire message rather than from the row's
+/// own literal, and the set collected per shape has to hold exactly one entry. A rendering
+/// that differed between two operations, or that dropped an anchor on one of them, fails here.
+#[tokio::test]
+async fn a_pattern_clause_quotes_its_shapes_expression_whatever_operation_carried_it() {
+    let router = service();
+
+    let mut per_shape: std::collections::BTreeMap<&str, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut reached: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
+        std::collections::BTreeMap::new();
+    for row in shape_invariance_rows() {
+        // The expression the model wraps in a matched pair describes the WHOLE value, which is
+        // what makes quoting it intact the requirement a caller can act on.
+        assert!(
+            row.published.starts_with('^') && row.published.ends_with('$'),
+            "case {:?}: expected the modelled expression to be anchored at both ends, got {:?}",
+            row.case,
+            row.published
+        );
+        let (status, answered) = call(&router, row.operation, (row.body)(row.value)).await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected the value to be refused, got {status} with {answered}",
+            row.case
+        );
+        assert_eq!(
+            answered["__type"],
+            json!("ValidationException"),
+            "case {:?}: expected the boundary's validation envelope, got {answered}",
+            row.case
+        );
+        let message = answered["message"].as_str().unwrap_or_default();
+        assert_eq!(
+            message,
+            format!(
+                "1 validation error detected: Value '{}' at '{}' failed to satisfy constraint: \
+                 {PATTERN_REQUIREMENT}{}",
+                row.value, row.member, row.published
+            ),
+            "case {:?}: expected the published expression in the clause, got {message:?}",
+            row.case
+        );
+        // Read back out of the sentence, so the invariance below is asserted on what the WIRE
+        // carried rather than on the row's own literal.
+        let (_, carried) = message.split_once(PATTERN_REQUIREMENT).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected a pattern clause, got {message:?}",
+                row.case
+            )
+        });
+        per_shape
+            .entry(row.shape)
+            .or_default()
+            .insert(carried.to_string());
+        reached.entry(row.shape).or_default().insert(row.operation);
+    }
+
+    for (shape, quoted) in &per_shape {
+        let operations = reached.get(shape).cloned().unwrap_or_default();
+        assert!(
+            operations.len() > 1,
+            "case {shape:?}: the invariance is only asserted across operations, but only \
+             {operations:?} reached it"
+        );
+        assert_eq!(
+            quoted.len(),
+            1,
+            "case {shape:?}: expected one expression for the shape whatever operation of \
+             {operations:?} carried its value, got {quoted:?}"
+        );
+    }
+}

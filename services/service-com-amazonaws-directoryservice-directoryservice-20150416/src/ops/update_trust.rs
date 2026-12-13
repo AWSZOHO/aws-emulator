@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTrust
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTrust`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTrust::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates the trust relationship a request names — the selective authentication it asks
+//! for — and leaves the relationship's state and every other member as they were, so
+//! `DescribeTrusts` reports the new setting on the relationship it already held.
+//! Implemented here — this is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +142,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTrust` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTrustErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTrust"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.advance_clock(now);
+
+        // A trust id naming no stored relationship is refused with the modelled "specified
+        // entity could not be found" and changes nothing — the same lookup every other
+        // operation that acts on one trust performs.
+        let Some(trust) = store.trusts.get_mut(&input.trust_id) else {
+            return Err(UpdateTrustErrorModeled::EntityDoesNotExistException(
+                crate::state::refusal(crate::state::no_such_trust(&input.trust_id)),
+            )
+            .into());
+        };
+
+        // An update changes the Amazon Web Services side a create established, so it needs a
+        // relationship there is something to change about — and which answer a relationship
+        // that is not one gets depends on whether the account still HOLDS it
+        // (`crate::state::update_refusal`): a deleted relationship is an entity that is not
+        // there, whatever this service still reports while the clock works through the
+        // teardown, while one that is there and failed is refused by naming the state it was
+        // asked for from. Either way the refusal is answered BEFORE anything is written.
+        match crate::state::update_refusal(&trust.trust_state) {
+            Some(crate::state::UpdateRefusal::Gone) => {
+                return Err(UpdateTrustErrorModeled::EntityDoesNotExistException(
+                    crate::state::refusal(crate::state::no_such_trust(&input.trust_id)),
+                )
+                .into());
+            }
+            Some(crate::state::UpdateRefusal::NotInThatState) => {
+                return Err(UpdateTrustErrorModeled::InvalidParameterException(
+                    crate::state::refusal(crate::state::cannot_update_trust(&trust.trust_state)),
+                )
+                .into());
+            }
+            None => {}
+        }
+
+        // `SelectiveAuth` "updates selective authentication for the trust", and it is the one
+        // member of the relationship this operation can change, so the stored value becomes
+        // the one the request asked for. The member is OPTIONAL: a request that named none
+        // asked for no change to it, and the trust keeps the setting it carries rather than
+        // being reset to the modelled enum's not-enabled value.
+        if let Some(selective_auth) = input.selective_auth {
+            trust.selective_auth = selective_auth;
+        }
+
+        // The relationship's `TrustState` is NOT this call's to move: it describes the
+        // establishment and verification of the trust, and Directory Service reports the
+        // relationship in the state it already held once the setting has been updated. So the
+        // state, the reason that explains it and the instant it last changed are all left
+        // exactly as they were — and with them any transition the relationship ALREADY owes,
+        // which therefore still falls due when it would have. What the update does move is
+        // the relationship's own "last updated" instant, which is what that member reports.
+        trust.last_updated = now;
+
+        Ok(UpdateTrustOutput {
+            // "The Amazon Web Services request identifier": the handle of THIS call, minted
+            // from the one source every id this service reports comes from, so an accepted
+            // update carries the same kind of correlation handle a refused one does.
+            request_id: Some(crate::state::next_request_id()),
+            trust_id: Some(trust.trust_id.clone()),
+        })
     }
 }

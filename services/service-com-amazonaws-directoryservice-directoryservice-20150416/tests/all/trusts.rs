@@ -17,7 +17,10 @@
 //! over a table of spellings of one domain; the refusals over tables of directory ids that
 //! name nothing and of directory types a trust is not supported for; the narrowing and
 //! paging `DescribeTrusts` performs over a table of filters; the `Verifying` -> `Verified`
-//! transition `VerifyTrust` starts, from either state a trust can be verified in; and the
+//! transition `VerifyTrust` starts, from either state a trust can be verified in; the
+//! selective authentication `UpdateTrust` changes over the whole modelled `SelectiveAuth`
+//! catalog on both sides of the call, with the `Updating` -> `Updated` transition it owes
+//! and the states it is refused from; and the
 //! teardown `DeleteTrust` starts over a table of what the request says about the
 //! conditional forwarder the trust created; and this emulator's two documented guards
 //! (the per-directory trust count and the conditional-forwarder slot a trust's remote DNS
@@ -1272,6 +1275,534 @@ async fn a_deleted_directory_takes_its_trusts_with_it() {
         json!({ "TrustIds": [doomed_trust] }),
         "EntityDoesNotExistException",
         "the deleted directory's trust",
+    )
+    .await;
+}
+
+/// The `TrustState` a relationship whose establishment did not succeed settles on: the
+/// `Failed` value of the modelled `TrustState` enum
+/// (`smithy_query(query="shape",shape="TrustState")`).
+const TRUST_STATE_FAILED: &str = "Failed";
+
+/// A remote domain no peer can answer for, so a trust pointed at it settles on
+/// [`TRUST_STATE_FAILED`]: `invalid` is one of the top-level domains the IETF reserves as
+/// never installed in the global DNS (RFC 6761).
+const NO_PEER_DOMAIN: &str = "nopeer.invalid";
+
+/// The modelled `RequestId` pattern,
+/// `^([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$`
+/// (`smithy_query(query="shape",shape="RequestId")`), as an assertion: the value is the
+/// service's own per-run handle, so its SHAPE is what a case can assert.
+fn assert_request_id(request_id: &str, case: &str) {
+    let groups: Vec<&str> = request_id.split('-').collect();
+    assert_eq!(
+        groups.len(),
+        5,
+        "case {case:?}: expected five hyphen-separated groups, got {request_id:?}"
+    );
+    for (group, width) in groups.iter().zip([8usize, 4, 4, 4, 12]) {
+        assert!(
+            group.len() == width && group.chars().all(|digit| digit.is_ascii_hexdigit()),
+            "case {case:?}: expected a {width}-digit hexadecimal group, got {group:?} in \
+             {request_id:?}"
+        );
+    }
+}
+
+/// The `TrustState` `DescribeTrusts` reports for the one relationship `trust_id`.
+async fn reported_trust_state(
+    router: &MultiServiceRouter,
+    trust_id: &str,
+    case: &str,
+) -> String {
+    string(
+        &describe_one(router, trust_id, case).await,
+        "TrustState",
+        case,
+    )
+}
+
+/// Wait until `trust_id` reports itself in `state`, polling the reporting operation the way
+/// a client with a waiter does.
+///
+/// The CONDITION is what is waited for rather than a span of time, so a case about a
+/// clock-owed transition does not depend on how fast the host runs.
+async fn settles_on(router: &MultiServiceRouter, trust_id: &str, state: &str, case: &str) {
+    crate::harness::poll_until_reported(
+        case,
+        &format!("{trust_id} to settle on {state}"),
+        crate::harness::POLL_DEADLINE,
+        || reported_trust_state(router, trust_id, case),
+        |reported: &String| reported == state,
+    )
+    .await;
+}
+
+/// Assert `UpdateTrust` with `body` is refused with `code` and a diagnostic opening with
+/// `stated`.
+///
+/// Only the sentence BEFORE the request-id suffix is asserted: the id itself is the handle
+/// of that one call, which no case can know in advance.
+async fn refused_update(
+    router: &MultiServiceRouter,
+    body: Value,
+    code: &str,
+    stated: &str,
+    case: &str,
+) {
+    let (status, parsed) = call(router, "UpdateTrust", body).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected UpdateTrust to answer 400, got {status} with {parsed}"
+    );
+    let wire_type = parsed["__type"].as_str().unwrap_or_default();
+    assert!(
+        wire_type.contains(code),
+        "case {case:?}: expected {code} from UpdateTrust, got {parsed}"
+    );
+    let message = parsed["Message"]
+        .as_str()
+        .or_else(|| parsed["message"].as_str())
+        .unwrap_or_default();
+    assert!(
+        message.starts_with(stated),
+        "case {case:?}: expected a diagnostic opening with {stated:?}, got {message:?}"
+    );
+}
+
+/// One row of the selective-authentication table: what the trust was created with, what the
+/// update asks for, and the setting the relationship reports afterwards.
+struct SelectiveAuthCase {
+    case: &'static str,
+    remote_domain_name: &'static str,
+    /// One value of the modelled `SelectiveAuth` catalog, or `None` for a create that names
+    /// none and takes the documented default.
+    created_with: Option<&'static str>,
+    /// One value of that catalog, or `None` for an update that names none — which asks for
+    /// no change to the setting.
+    asked_for: Option<&'static str>,
+    reported: &'static str,
+}
+
+#[tokio::test]
+async fn updating_a_trust_sets_the_selective_authentication_it_asks_for() {
+    let router = service();
+    let directory_id = managed_microsoft_ad(&router, "corp.example.com", "the update").await;
+
+    // The rule generalises over the whole modelled `SelectiveAuth` catalog on BOTH sides of
+    // the call — the setting the relationship carries and the one the update asks for — plus
+    // the absent member on either side, which asks for no change: one row per pairing.
+    let rows = [
+        SelectiveAuthCase {
+            case: "disabled, enabled by the update",
+            remote_domain_name: "one.example.com",
+            created_with: Some(SELECTIVE_AUTH_CATALOG[1]),
+            asked_for: Some(SELECTIVE_AUTH_CATALOG[0]),
+            reported: SELECTIVE_AUTH_CATALOG[0],
+        },
+        SelectiveAuthCase {
+            case: "enabled, disabled by the update",
+            remote_domain_name: "two.example.com",
+            created_with: Some(SELECTIVE_AUTH_CATALOG[0]),
+            asked_for: Some(SELECTIVE_AUTH_CATALOG[1]),
+            reported: SELECTIVE_AUTH_CATALOG[1],
+        },
+        SelectiveAuthCase {
+            case: "enabled, enabled again",
+            remote_domain_name: "three.example.com",
+            created_with: Some(SELECTIVE_AUTH_CATALOG[0]),
+            asked_for: Some(SELECTIVE_AUTH_CATALOG[0]),
+            reported: SELECTIVE_AUTH_CATALOG[0],
+        },
+        SelectiveAuthCase {
+            case: "disabled, disabled again",
+            remote_domain_name: "four.example.com",
+            created_with: Some(SELECTIVE_AUTH_CATALOG[1]),
+            asked_for: Some(SELECTIVE_AUTH_CATALOG[1]),
+            reported: SELECTIVE_AUTH_CATALOG[1],
+        },
+        SelectiveAuthCase {
+            case: "enabled, the update names no setting",
+            remote_domain_name: "five.example.com",
+            created_with: Some(SELECTIVE_AUTH_CATALOG[0]),
+            asked_for: None,
+            reported: SELECTIVE_AUTH_CATALOG[0],
+        },
+        SelectiveAuthCase {
+            case: "defaulted by the create, enabled by the update",
+            remote_domain_name: "six.example.com",
+            created_with: None,
+            asked_for: Some(SELECTIVE_AUTH_CATALOG[0]),
+            reported: SELECTIVE_AUTH_CATALOG[0],
+        },
+        SelectiveAuthCase {
+            case: "defaulted by the create, the update names no setting",
+            remote_domain_name: "seven.example.com",
+            created_with: None,
+            asked_for: None,
+            reported: DEFAULT_SELECTIVE_AUTH,
+        },
+    ];
+
+    let mut updated: Vec<(&str, String)> = Vec::new();
+    let mut request_ids: BTreeSet<String> = BTreeSet::new();
+    for row in &rows {
+        let case = row.case;
+        let mut create = json!({
+            "DirectoryId": &directory_id,
+            "RemoteDomainName": row.remote_domain_name,
+            "TrustPassword": TRUST_PASSWORD,
+            "TrustDirection": TRUST_DIRECTION_CATALOG[2],
+            "TrustType": TRUST_TYPE_CATALOG[1],
+        });
+        if let Some(selective_auth) = row.created_with {
+            create["SelectiveAuth"] = json!(selective_auth);
+        }
+        let trust_id = create_trust(&router, create, case).await;
+        let before = describe_one(&router, &trust_id, case).await;
+
+        let mut update = json!({ "TrustId": &trust_id });
+        if let Some(selective_auth) = row.asked_for {
+            update["SelectiveAuth"] = json!(selective_auth);
+        }
+        let answer = ok(&router, "UpdateTrust", update, case).await;
+        assert_eq!(
+            answer["TrustId"],
+            json!(&trust_id),
+            "case {case:?}: expected UpdateTrust to report the trust it was called for, got \
+             {answer}"
+        );
+        let request_id = string(&answer, "RequestId", case);
+        assert_request_id(&request_id, case);
+        assert!(
+            request_ids.insert(request_id.clone()),
+            "case {case:?}: expected a request id of this call alone, got {request_id:?} twice"
+        );
+
+        // The setting the update asked for, read back through the reporting operation.
+        let started = describe_one(&router, &trust_id, case).await;
+        assert_eq!(
+            started["SelectiveAuth"],
+            json!(row.reported),
+            "case {case:?}: expected SelectiveAuth {:?}, got {started}",
+            row.reported
+        );
+        // Selective authentication is the one member this call changes: everything else the
+        // relationship reports is what the create persisted — its state included, which
+        // describes the establishment of the trust rather than this setting.
+        for member in [
+            "DirectoryId",
+            "TrustId",
+            "RemoteDomainName",
+            "TrustType",
+            "TrustDirection",
+            "TrustState",
+            "TrustStateReason",
+            "CreatedDateTime",
+            "StateLastUpdatedDateTime",
+        ] {
+            assert_eq!(
+                started[member], before[member],
+                "case {case:?}: expected {member} to be left as the create persisted it \
+                 ({}), got {}",
+                before[member], started[member]
+            );
+        }
+        // ...and the relationship's own "last updated" instant is not before the one the
+        // create left, because this call updated the relationship.
+        let created_at = before["LastUpdatedDateTime"].as_f64().unwrap_or_default();
+        let updated_at = started["LastUpdatedDateTime"].as_f64().unwrap_or_default();
+        assert!(
+            updated_at >= created_at,
+            "case {case:?}: expected LastUpdatedDateTime at or after the create's \
+             ({created_at}), got {updated_at}"
+        );
+        updated.push((case, trust_id));
+    }
+
+    // Nothing the clock owes was invented by the update: a relationship whose create is
+    // still being established settles on `Created` exactly as it would have.
+    for (case, trust_id) in &updated {
+        settles_on(&router, trust_id, TRUST_STATE_CREATED, case).await;
+    }
+
+    // AWS reports a response's own request id in `x-amzn-requestid` too, and this
+    // operation's document states one — so a client correlating on the header and one
+    // reading the document see ONE value.
+    let (case, trust_id) = &updated[0];
+    let response = crate::harness::call_raw(
+        &router,
+        "UpdateTrust",
+        json!({ "TrustId": trust_id, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
+    )
+    .await;
+    let header = response
+        .headers()
+        .get("x-amzn-requestid")
+        .map(|value| value.to_str().expect("a textual header").to_string());
+    let payload = response.into_body();
+    let parsed: Value = serde_json::from_slice(&payload)
+        .unwrap_or_else(|_| panic!("case {case:?}: expected a JSON body, got {payload:?}"));
+    let stated = string(&parsed, "RequestId", case);
+    assert_request_id(&stated, case);
+    assert_eq!(
+        header.as_deref(),
+        Some(stated.as_str()),
+        "case {case:?}: expected the header to carry the id the document states ({stated}), \
+         got {header:?}"
+    );
+}
+
+/// One row of the state table: a relationship brought into one state an update is accepted
+/// from, and the transition that state still owes afterwards.
+struct UpdatableState {
+    case: &'static str,
+    remote_domain_name: &'static str,
+    /// The call that puts the relationship in the state, or `None` for the state the create
+    /// itself leaves it in.
+    started_by: Option<&'static str>,
+    /// Whether the state has to be waited for, which is what tells the transient state of a
+    /// call apart from the settled one.
+    settled: bool,
+    /// The state the clock still owes the relationship, or `None` for a settled one.
+    owed: Option<&'static str>,
+}
+
+#[tokio::test]
+async fn an_update_leaves_the_state_the_relationship_is_in_alone() {
+    let router = service();
+    let directory_id = managed_microsoft_ad(&router, "corp.example.com", "the states").await;
+
+    // One row per state a relationship this service holds can be updated in: the transient
+    // and settled state of a create, and the transient and settled state of a verification.
+    let rows = [
+        UpdatableState {
+            case: "while the create is still being established",
+            remote_domain_name: "one.example.com",
+            started_by: None,
+            settled: false,
+            owed: Some(TRUST_STATE_CREATED),
+        },
+        UpdatableState {
+            case: "once the create has settled",
+            remote_domain_name: "two.example.com",
+            started_by: None,
+            settled: true,
+            owed: None,
+        },
+        UpdatableState {
+            case: "while the verification is still running",
+            remote_domain_name: "three.example.com",
+            started_by: Some("VerifyTrust"),
+            settled: false,
+            owed: Some(TRUST_STATE_VERIFIED),
+        },
+        UpdatableState {
+            case: "once the verification has settled",
+            remote_domain_name: "four.example.com",
+            started_by: Some("VerifyTrust"),
+            settled: true,
+            owed: None,
+        },
+    ];
+
+    for UpdatableState {
+        case,
+        remote_domain_name,
+        started_by,
+        settled,
+        owed,
+    } in rows
+    {
+        let trust_id = create_trust(
+            &router,
+            json!({
+                "DirectoryId": &directory_id,
+                "RemoteDomainName": remote_domain_name,
+                "TrustPassword": TRUST_PASSWORD,
+                "TrustDirection": TRUST_DIRECTION_CATALOG[2],
+            }),
+            case,
+        )
+        .await;
+        if let Some(operation) = started_by {
+            // A verification can only be started from a state the relationship exists in,
+            // which is where the create leaves it.
+            ok(
+                &router,
+                operation,
+                json!({ "TrustId": &trust_id }),
+                case,
+            )
+            .await;
+        }
+        if settled {
+            let awaited = if started_by.is_some() {
+                TRUST_STATE_VERIFIED
+            } else {
+                TRUST_STATE_CREATED
+            };
+            settles_on(&router, &trust_id, awaited, case).await;
+        }
+
+        let before = reported_trust_state(&router, &trust_id, case).await;
+        ok(
+            &router,
+            "UpdateTrust",
+            json!({ "TrustId": &trust_id, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
+            case,
+        )
+        .await;
+        let after = describe_one(&router, &trust_id, case).await;
+        assert_eq!(
+            after["TrustState"],
+            json!(&before),
+            "case {case:?}: expected the update to leave the state {before:?} alone, got \
+             {after}"
+        );
+        assert_eq!(
+            after["SelectiveAuth"],
+            json!(SELECTIVE_AUTH_CATALOG[0]),
+            "case {case:?}: expected the setting the update asked for, got {after}"
+        );
+        // A transition the relationship already owed is still owed: the update neither
+        // cancelled it nor settled it early.
+        if let Some(owed) = owed {
+            settles_on(&router, &trust_id, owed, case).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_needs_a_relationship_there_is_something_to_change() {
+    let router = service();
+    let directory_id = managed_microsoft_ad(&router, "corp.example.com", "the refusals").await;
+
+    // A `TrustId` the modelled `^t-[0-9a-f]{10}$` does not admit is refused by the request
+    // layer BEFORE any lookup, in the protocol-level constraint envelope rather than as a
+    // Directory Service fault about an entity: one row per way a value falls outside it.
+    for (case, trust_id) in [
+        ("another resource's id prefix", "d-0123456789"),
+        ("one digit too many", "t-0123456789a"),
+        ("one digit too few", "t-012345678"),
+        ("upper-case hexadecimal digits", "t-ABCDEF0123"),
+        ("a digit outside hexadecimal", "t-012345678g"),
+        ("the empty id", ""),
+    ] {
+        refused(
+            &router,
+            "UpdateTrust",
+            json!({ "TrustId": trust_id }),
+            "ValidationException",
+            case,
+        )
+        .await;
+    }
+
+    // An id the pattern DOES admit reaches the handler, where a relationship this service
+    // does not hold is the entity that does not exist.
+    for (case, trust_id) in [
+        ("an unminted id", "t-0123456789"),
+        ("another unminted id", "t-abcdef0123"),
+    ] {
+        refused_update(
+            &router,
+            json!({ "TrustId": trust_id, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
+            "EntityDoesNotExistException",
+            &format!("Trust: {trust_id} does not exist"),
+            case,
+        )
+        .await;
+    }
+
+    // A relationship whose establishment failed has no Amazon Web Services side to change,
+    // so the update is refused naming the state it refused from — and the relationship is
+    // left in it.
+    let failed_case = "a relationship that established nothing";
+    let failed = create_trust(
+        &router,
+        json!({
+            "DirectoryId": &directory_id,
+            "RemoteDomainName": NO_PEER_DOMAIN,
+            "TrustPassword": TRUST_PASSWORD,
+            "TrustDirection": TRUST_DIRECTION_CATALOG[2],
+            "SelectiveAuth": SELECTIVE_AUTH_CATALOG[1],
+        }),
+        failed_case,
+    )
+    .await;
+    settles_on(&router, &failed, TRUST_STATE_FAILED, failed_case).await;
+    refused_update(
+        &router,
+        json!({ "TrustId": &failed, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
+        "InvalidParameterException",
+        &format!("Cannot update trust in state: {TRUST_STATE_FAILED}"),
+        failed_case,
+    )
+    .await;
+    let after = describe_one(&router, &failed, failed_case).await;
+    assert_eq!(
+        after["TrustState"],
+        json!(TRUST_STATE_FAILED),
+        "case {failed_case:?}: expected the refused update to change no state, got {after}"
+    );
+    assert_eq!(
+        after["SelectiveAuth"],
+        json!(SELECTIVE_AUTH_CATALOG[1]),
+        "case {failed_case:?}: expected the refused update to change no setting, got {after}"
+    );
+
+    // A relationship the account has DELETED is not one it holds any more, whatever this
+    // service still reports while the clock works through the teardown: the update names an
+    // entity that is not there, exactly as an id this service never minted does. Asserted at
+    // both points of the teardown — the state the delete answers in, and the settled state
+    // the clock moves it to — and the teardown still runs out afterwards.
+    let deleted_case = "a relationship the account has deleted";
+    let deleted = create_trust(
+        &router,
+        json!({
+            "DirectoryId": &directory_id,
+            "RemoteDomainName": "torndown.example.com",
+            "TrustPassword": TRUST_PASSWORD,
+            "TrustDirection": TRUST_DIRECTION_CATALOG[0],
+        }),
+        deleted_case,
+    )
+    .await;
+    ok(
+        &router,
+        "DeleteTrust",
+        json!({ "TrustId": &deleted }),
+        deleted_case,
+    )
+    .await;
+    for state in [TRUST_STATE_DELETING, TRUST_STATE_DELETED] {
+        let case = format!("{deleted_case}, reported in {state}");
+        settles_on(&router, &deleted, state, &case).await;
+        refused_update(
+            &router,
+            json!({ "TrustId": &deleted, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
+            "EntityDoesNotExistException",
+            &format!("Trust: {deleted} does not exist"),
+            &case,
+        )
+        .await;
+    }
+    crate::harness::poll_until_reported(
+        deleted_case,
+        &format!("{deleted} to leave the service"),
+        crate::harness::POLL_DEADLINE,
+        || call(&router, "DescribeTrusts", json!({ "TrustIds": [&deleted] })),
+        |(status, _): &(u16, Value)| *status == 400,
+    )
+    .await;
+    // ...and once the record has left, the same call names the same absent entity.
+    refused_update(
+        &router,
+        json!({ "TrustId": &deleted, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
+        "EntityDoesNotExistException",
+        &format!("Trust: {deleted} does not exist"),
+        deleted_case,
     )
     .await;
 }

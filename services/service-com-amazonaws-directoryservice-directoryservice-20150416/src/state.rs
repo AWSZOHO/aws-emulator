@@ -121,6 +121,10 @@ pub mod event_topics;
 pub mod radius;
 pub mod security_log;
 pub mod subnet_zones;
+/// Which trust relationships an `UpdateTrust` can be asked for, and the wording one asked
+/// for from any other state is refused with. Re-exported below, so the handler reaches it as
+/// `crate::state::<name>`.
+pub mod trust_update;
 
 pub use account_credentials::{credential_defect, PasswordVerifier};
 pub use ca_enrollment_policy::{
@@ -158,6 +162,7 @@ pub use radius::{
     RADIUS_STATUS_COMPLETED, RADIUS_STATUS_CREATING,
 };
 pub use subnet_zones::placement_defect;
+pub use trust_update::{cannot_update_trust, update_refusal, UpdateRefusal, UPDATABLE_TRUST_STATES};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -4185,9 +4190,9 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         // `Verifying` a verify answers in settles on `Verified`, and the `Deleting` a
         // delete answers in settles on `Deleted` — after which the relationship leaves
         // the store one span later, because a trust this service no longer holds is not
-        // one `DescribeTrusts` reports. The transition `UpdateTrust` owes belongs to that
-        // handler, which is still scaffolded, so it lands with it rather than as a branch
-        // nothing can reach.
+        // one `DescribeTrusts` reports. `UpdateTrust` owes no transition of its own: it
+        // changes the selective authentication and leaves the relationship's state alone,
+        // so a transition that state ALREADY owes still falls due here.
         //
         // Read once, before the trusts are walked, so every trust falling due in this pass
         // resolves its remote domain against the same directories — the ones this service
