@@ -11,9 +11,9 @@
 //!
 //! The rules under test:
 //!
-//! * a vended plugin's package is published for each engine release its VENDOR has built
-//!   it for — from the first to the latest — and for no release outside that span, so the
-//!   newest `EngineVersion` a plugin's packages carry is the plugin's own latest release
+//! * a vended plugin's package is published for each engine release the catalog states a
+//!   BUILD of it for — oldest to latest — and for no release outside that set, so the
+//!   newest `EngineVersion` a plugin's packages carry is the plugin's own latest build
 //!   rather than the newest release the service happens to offer;
 //! * the catalog publishes a plugin's packages NEWEST RELEASE FIRST, and a client that
 //!   pages the listing walks that one sequence, published entries before the account's
@@ -103,22 +103,22 @@ async fn a_plugin_is_published_only_for_the_releases_its_vendor_built_it_for() {
 
     for row in PUBLISHED_PACKAGES {
         let span = row.releases();
+        let (Some(first), Some(last)) = (span.first().copied(), span.last().copied()) else {
+            panic!(
+                "case {}: expected the catalog to state a build of the plugin, got {span:?}",
+                row.name
+            );
+        };
         assert_eq!(
-            span.first().copied(),
-            Some(row.first_release),
-            "case {}: expected the span to start at the release the plugin was first built \
-             for, got {span:?}",
-            row.name
-        );
-        assert_eq!(
-            span.last().copied(),
-            Some(row.last_release),
-            "case {}: expected the span to end at the vendor's latest build, got {span:?}",
+            span.len(),
+            row.builds.len(),
+            "case {}: expected one release per build the catalog states, got {span:?}",
             row.name
         );
 
-        // The listing of that plugin: one package per release of the span and none
-        // outside it, so the engine versions published are exactly the vendor's builds.
+        // The listing of that plugin: one package per release the catalog states a build
+        // for and none outside that set, so the engine versions published are exactly the
+        // vendor's builds.
         let case = format!("DescribePackages(PackageName={})", row.name);
         let listed = of_plugin(&emulator, row.name, &case).await;
         let published_releases: Vec<String> = listed
@@ -132,10 +132,10 @@ async fn a_plugin_is_published_only_for_the_releases_its_vendor_built_it_for() {
              {published_releases:?}"
         );
 
-        // Both bounds of the span are published, and the release just outside each bound
-        // is published nothing — the vendor has no build for it, so the service has no
-        // package of it.
-        let outside: Vec<&'static str> = [release_before(row.first_release), release_after(row.last_release)]
+        // Both bounds of the set are published, and the release just outside each bound
+        // is published nothing — the catalog states no build of the plugin for it, so the
+        // service has no package of it.
+        let outside: Vec<&'static str> = [release_before(first), release_after(last)]
             .into_iter()
             .flatten()
             .collect();
@@ -153,7 +153,7 @@ async fn a_plugin_is_published_only_for_the_releases_its_vendor_built_it_for() {
                 row.name
             );
         }
-        for bound in [row.first_release, row.last_release] {
+        for bound in [first, last] {
             assert!(
                 published_releases.iter().any(|published| published == bound),
                 "case {}: expected the bound {bound} of the span published, got \
@@ -180,7 +180,8 @@ async fn the_catalog_publishes_its_packages_newest_release_first() {
         .flat_map(|row| {
             newest_first(row)
                 .into_iter()
-                .map(|release| published_package_id(row.name, release))
+                .filter_map(|release| published_package_id(row.name, release))
+                .map(str::to_owned)
                 .collect::<Vec<String>>()
         })
         .collect();
@@ -332,10 +333,13 @@ async fn every_entry_carries_the_vendor_s_published_content() {
         // Every VERSION of the package reports the same published content, because the
         // history is what a client picks a version to associate by.
         let id = string_member(package, "PackageID", &case);
+        let build = row.build_for(&engine_version).unwrap_or_else(|| {
+            panic!("case {case}: expected the catalog to state a build for {engine_version}")
+        });
         let versions = version_entries(&history(&emulator, &id, "").await, &case);
         assert_eq!(
             versions.len(),
-            usize::try_from(row.revisions).unwrap_or_default(),
+            usize::try_from(build.revisions()).unwrap_or_default(),
             "case {case}: expected one entry per revision the vendor shipped, got {versions:?}"
         );
         for entry in &versions {

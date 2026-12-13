@@ -26,6 +26,12 @@ pub const PACKAGE_STATUS_COPYING: &str = "COPYING";
 /// associated with a domain.
 pub const PACKAGE_STATUS_AVAILABLE: &str = "AVAILABLE";
 
+/// `PackageStatus`'s `DELETED`: the package is gone from the account. The status
+/// the record a `DeletePackage` took out of the store comes to rest in, which is
+/// the only place it is ever reported from — no package the store still holds is
+/// in it, because the removal and the answer are one call.
+pub const PACKAGE_STATUS_DELETED: &str = "DELETED";
+
 /// The label the `ordinal`-th revision of a package's content carries.
 ///
 /// `PackageVersion` is an unconstrained string, and the versions one package
@@ -274,6 +280,28 @@ impl Package {
             last_updated_at: Some(datetime_of(self.last_updated_at)),
             available_package_version: self.available_version(now).map(str::to_string),
             error_details: None,
+        }
+    }
+
+    /// This record as the `PackageDetails` the delete that took it out of the
+    /// store answers with — "PackageDetails" of the package that was deleted.
+    ///
+    /// Served from the REMOVED record, so what the delete reports and what a read
+    /// made just before it reported cannot disagree, and in the terminal
+    /// [`PACKAGE_STATUS_DELETED`] rather than a transient one: the record is out
+    /// of the store by the time the call returns, so nothing would ever move the
+    /// package on from a transient status. `LastUpdatedAt` is the removal's own
+    /// instant, the last thing that happened to the package.
+    ///
+    /// `AvailablePackageVersion` is the version whose content is IN PLACE, the
+    /// one a read made just before the removal reported: the delete answers from
+    /// the record as it stood, so a package whose first copy had not landed has
+    /// none to report and one that had reports the revision it held.
+    pub fn to_deleted_details(&self, now: SystemTime) -> PackageDetails {
+        PackageDetails {
+            package_status: Some(PACKAGE_STATUS_DELETED.to_string()),
+            last_updated_at: Some(datetime_of(now)),
+            ..self.to_details(now)
         }
     }
 }

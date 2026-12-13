@@ -167,7 +167,7 @@ async fn each_service_sharing_the_aws_marketplace_signing_name_serves_its_own_su
     // claims a request, 500 `AmbiguousService` when several do), so any answer only the
     // owning service can produce — a success, a modelled refusal, a 501 — serves.
     #[allow(clippy::type_complexity)]
-    let rows: [(&str, &str, &str, Option<&str>, Option<Value>, u16, &str); 17] = [
+    let rows: [(&str, &str, &str, Option<&str>, Option<Value>, u16, &str); 18] = [
         (
             "catalog: an empty list of change sets",
             "POST",
@@ -317,6 +317,20 @@ async fn each_service_sharing_the_aws_marketplace_signing_name_serves_its_own_su
             Some(json!({})),
             200,
             "",
+        ),
+        (
+            // The same path with a value its own member refuses: `GetListingInput$listingId`
+            // is `@length(min: 1, max: 255)`, so a 256-character id is refused at the
+            // modelled boundary of the service that owns the path — an answer neither of the
+            // router's routing failures can produce, so the row pins ownership through a
+            // refusal as well as through a hit.
+            "discovery: a listingId past its own length",
+            "POST",
+            "/2026-02-05/getListing",
+            None,
+            Some(json!({"listingId": "a".repeat(256)})),
+            400,
+            "ValidationException",
         ),
         (
             "entitlement: entitlements for a product with none",

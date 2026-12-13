@@ -18,14 +18,18 @@
 //! not already have.
 //!
 //! A ZIP plugin package carries ONE plugin built against ONE engine release, so the
-//! catalog publishes a package per (plugin, release) pair — every release the service
-//! offers across the span its VENDOR has shipped builds for
-//! ([`PublishedPackage::releases`], between [`PublishedPackage::first_release`] and
-//! [`PublishedPackage::last_release`]) — and derives its `PackageID` from both
-//! ([`published_package_id`]), since `PackageID` is "the unique identifier of the
-//! package" and so is the service's to mint rather than something a row lists. The
-//! catalog publishes a plugin's packages NEWEST RELEASE FIRST, so the newest build of a
-//! plugin leads the listing a client reads a page of ([`published_catalog`]).
+//! catalog publishes a package per (plugin, release) pair: one row per plugin, holding
+//! one [`PublishedBuild`] per release the service publishes that plugin for
+//! ([`PublishedPackage::releases`]). A build STATES the `PackageID` the catalog
+//! addresses it by ([`published_package_id`]) and the instant each numbered version of
+//! its content was published ([`PublishedBuild::published_at`]), rather than either
+//! being computed from what the package is: both are catalog data a client reads the
+//! same in every account and Region — the id it stores to pin a domain to a managed
+//! plugin, and the instants it sorts and renders a catalogue of software by — so the
+//! catalog publishes exactly the builds it states that data for, and a release a row
+//! states no build for is published no package of that plugin at all. The catalog
+//! publishes a plugin's packages NEWEST RELEASE FIRST, so the newest build of a plugin
+//! leads the listing a client reads a page of ([`published_catalog`]).
 //!
 //! A published package is the SERVICE's resource, not the account's, so the rows below
 //! are read-only reference data held as a table rather than inserted into the store:
@@ -35,10 +39,10 @@
 //! write.
 //!
 //! What a ROW declares — the vendor that publishes the plugin, the licence file it needs,
-//! whether it takes configuration of its own, the span of releases it is built for, its
-//! published description, its entry-point class, its build number and its uncompressed
-//! size, the publication instants and how many revisions of its content the vendor has
-//! shipped — is the VENDOR's published content as this emulator states it: AWS publishes
+//! whether it takes configuration of its own, the builds the service publishes of it with
+//! each one's id and publication instants, its published description, its entry-point
+//! class, its build number and its uncompressed
+//! size — is the VENDOR's published content as this emulator states it: AWS publishes
 //! no machine-readable record of its managed package catalog, and the Smithy model
 //! constrains only the shape of these answers. What the operations guarantee is the shape
 //! and the resolution rules above, so a row may be added or a published value corrected
@@ -69,15 +73,9 @@ pub const REQUIREMENT_LEVEL_OPTIONAL: &str = "OPTIONAL";
 /// `RequirementLevel`'s `REQUIRED`: the package cannot be used without one.
 pub const REQUIREMENT_LEVEL_REQUIRED: &str = "REQUIRED";
 
-/// How long after a plugin's first publication the catalog publishes it for the NEXT
-/// engine release it supports: a plugin is rebuilt for each release it is published
-/// for, so the package of a later release was published later, and no two packages of
-/// one plugin carry the same instants.
-const RELEASE_PUBLICATION_SPACING: Duration = Duration::from_secs(120 * 24 * 60 * 60);
-
-/// How long after one numbered version of a package's content the catalog publishes the
-/// next, so the entries of one history carry ascending, distinct instants.
-const REVISION_PUBLICATION_SPACING: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How many milliseconds one second holds, the scale [`PublishedBuild::published_at`]
+/// states a publication instant on.
+const MILLIS_PER_SECOND: u64 = 1_000;
 
 /// The patch number of the engine release a plugin's version is stated against.
 ///
@@ -92,8 +90,69 @@ const RELEASE_PATCH: &str = "0";
 /// deployment (`PackageConfiguration$RequiresRestartForConfigurationUpdate`).
 const PLUGIN_REQUIRES_RESTART: bool = true;
 
-/// One plugin of the published catalog: what it is, from which engine release the
-/// service publishes it, and when each of its content versions was published.
+/// One BUILD of a published plugin: the engine release it is built for, the id the
+/// catalog addresses that build by, and when each numbered version of its content was
+/// published.
+///
+/// A ZIP plugin package carries one plugin built against one engine release, so a build
+/// is one package of the catalog: it is what a `PackageID` names, what a version history
+/// is read of, and what an association puts on a domain.
+#[derive(Debug, Clone, Copy)]
+pub struct PublishedBuild {
+    /// `PackageDetails$EngineVersion` — the engine release the vendor built this
+    /// package of the plugin for. It is a release [`SUPPORTED_ENGINE_VERSIONS`]
+    /// publishes, which [`catalog_publishes_published_releases`] holds, since a
+    /// package built against a release nothing runs could be associated with no
+    /// domain.
+    pub engine_version: &'static str,
+    /// `PackageDetails$PackageID` — the id the catalog publishes this build under.
+    ///
+    /// STATED rather than computed: an id a client reads here is the one it stores or
+    /// writes into an infrastructure template to pin a domain to this plugin, and the
+    /// same build is addressable by the same id in every account and Region, so the id
+    /// is catalog data this row publishes and not a function of the row's other
+    /// members. It satisfies `PackageID`'s own `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`, in
+    /// the `pkg-` form over [`PACKAGE_ID_DIGEST_DIGITS`] lowercase hexadecimal digits
+    /// that every published id of this API carries; a package the ACCOUNT creates
+    /// belongs to the other population and is minted ([`account_package_id`]).
+    pub package_id: &'static str,
+    /// When each numbered version of this build's content was published — version
+    /// [`FIRST_PACKAGE_VERSION`] first and each later one after it — in MILLISECONDS
+    /// since the epoch, the precision this API reports an instant at.
+    ///
+    /// How many entries it holds is how many revisions of its content the catalog
+    /// offers for this build, so the version history is that many entries long and the
+    /// newest of them is the version an association would put on a domain. Each one is
+    /// `PackageVersionHistory$CreatedAt` of that entry; the first is the package's
+    /// `CreatedAt` and the last its `LastUpdatedAt`. They are published data too, so
+    /// they are stated here rather than spaced out from a seed, and two builds of one
+    /// plugin carry whatever instants the catalog publishes for each.
+    pub published_at: &'static [u64],
+}
+
+impl PublishedBuild {
+    /// How many numbered versions of this build's content the catalog publishes.
+    pub fn revisions(&self) -> u32 {
+        u32::try_from(self.published_at.len()).unwrap_or(u32::MAX)
+    }
+
+    /// When version `revision` of this build's content was published, counting from
+    /// [`FIRST_PACKAGE_VERSION`], and `None` for a version it publishes none of.
+    fn published_at(&self, revision: u32) -> Option<SystemTime> {
+        let index = usize::try_from(revision.checked_sub(FIRST_PACKAGE_VERSION)?).ok()?;
+        let millis = *self.published_at.get(index)?;
+        Some(
+            SystemTime::UNIX_EPOCH
+                + Duration::new(
+                    millis / MILLIS_PER_SECOND,
+                    u32::try_from((millis % MILLIS_PER_SECOND) * 1_000_000).unwrap_or_default(),
+                ),
+        )
+    }
+}
+
+/// One plugin of the published catalog: what it is, which builds of it the service
+/// publishes, and when each of their content versions was published.
 #[derive(Debug, Clone, Copy)]
 pub struct PublishedPackage {
     /// `PackageDetails$PackageName` — the plugin's name in the vendor's distribution,
@@ -121,38 +180,24 @@ pub struct PublishedPackage {
     /// `PackageConfiguration$ConfigurationRequirement` — whether the plugin needs
     /// configuration of its own, as a `RequirementLevel`.
     pub configuration_requirement: &'static str,
-    /// The EARLIEST engine release the vendor built this plugin for, from which the
-    /// service publishes a package of it for every release it offers up to
-    /// [`Self::last_release`] ([`PublishedPackage::releases`]). It is a release
-    /// [`SUPPORTED_ENGINE_VERSIONS`] publishes, which
-    /// [`catalog_publishes_published_releases`] holds.
-    pub first_release: &'static str,
-    /// The LATEST engine release the vendor has built this plugin for, which is the
-    /// newest release the catalog publishes a package of it for.
+    /// The vendor's BUILD number of this plugin for one engine release, which its
+    /// `PluginProperties$Version` states after the release it is built for. A number
+    /// the vendor publishes, not to be read as [`Self::builds`], which are the
+    /// packages the catalog publishes of this plugin.
+    pub build: u32,
+    /// The packages the service publishes OF this plugin: one per engine release its
+    /// vendor has shipped a build for, each stating its own id and publication
+    /// instants.
     ///
     /// A ZIP plugin is built against ONE engine release, so a package of it exists only
-    /// for a release its vendor has shipped a build for: the span a plugin is published
-    /// across is the vendor's, not the service's, and a release the service offers after
-    /// the vendor's latest build is published no package of that plugin at all — which is
-    /// what makes the newest `EngineVersion` the catalog reports for a plugin the plugin's
-    /// OWN latest release rather than the service's. Like [`Self::first_release`] it is a
-    /// release [`SUPPORTED_ENGINE_VERSIONS`] publishes and it is not earlier than the
-    /// first, which [`catalog_publishes_published_releases`] holds.
-    pub last_release: &'static str,
-    /// The vendor's BUILD number of this plugin for one engine release, which its
-    /// `PluginProperties$Version` states after the release it is built for.
-    pub build: u32,
-    /// The instant, in seconds since the epoch, the FIRST numbered version of this
-    /// plugin's content was published for the FIRST release it is published for. Every
-    /// other instant of this plugin's packages is that one plus a whole number of
-    /// [`RELEASE_PUBLICATION_SPACING`] and [`REVISION_PUBLICATION_SPACING`] steps, so
-    /// the stamps a read reports are stable across reads and across processes rather
-    /// than taken from the clock of the read.
-    pub first_published_at: u64,
-    /// How many numbered versions of its content the catalog offers for this plugin:
-    /// its version history is that many entries long, and the newest of them is the
-    /// version an association would put on a domain.
-    pub revisions: u32,
+    /// for a release its vendor has shipped a build for, which is why the span a plugin
+    /// is published across is the vendor's and not the service's: a release the catalog
+    /// states no build for is published no package of this plugin at all, and the newest
+    /// `EngineVersion` the catalog reports for it is the plugin's OWN latest build
+    /// rather than the service's latest release. Stated rather than spread over a span,
+    /// because each build publishes an id and instants of its own that nothing about the
+    /// plugin or the release implies.
+    pub builds: &'static [PublishedBuild],
 }
 
 /// The plugins this service vends, in name order.
@@ -176,76 +221,67 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[PublishedPackage {
     publisher: PACKAGE_PUBLISHER_BABEL_STREET,
     license_filepath: Some("bt_root/rlp/rlp/licenses/rlp-license.xml"),
     configuration_requirement: REQUIREMENT_LEVEL_OPTIONAL,
-    first_release: "OpenSearch_2.11",
-    last_release: "OpenSearch_2.17",
     build: 1,
-    first_published_at: 1_700_000_000,
-    revisions: 2,
+    builds: &[
+        PublishedBuild {
+            engine_version: "OpenSearch_2.15",
+            package_id: "pkg-5b5c525545bcdf69b2f42299a6734c6bb940801f",
+            published_at: &[1_784_891_705_548],
+        },
+        PublishedBuild {
+            engine_version: "OpenSearch_2.17",
+            package_id: "pkg-10b3c5c4ab016794431c100a4963d8d1e07e3673",
+            published_at: &[1_745_506_273_179, 1_753_272_650_518],
+        },
+    ],
 }];
 
-/// The id the package of one plugin and one engine release is addressed by.
+/// The id the catalog publishes the package of one plugin and one engine release under,
+/// and `None` for a pair the catalog publishes no package of.
 ///
-/// `PackageID` is `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`, so what matters is that the id is
-/// opaque, stable and that no two packages share one: it is the leading
-/// [`PACKAGE_ID_DIGEST_DIGITS`] hex digits of a SHA-256 over the plugin's name and the
-/// release it is built for, behind the prefix naming the resource it identifies.
-/// Deriving it from what the package IS — rather than from a counter or a fresh UUID —
-/// is what makes a published package resolvable by the same id in every Region and in
-/// every run, and the width is the one every `pkg-` id this API answers with carries. A
-/// package the ACCOUNT creates belongs to the other population and takes the other form
-/// the pattern admits ([`account_package_id`]).
-pub fn published_package_id(name: &str, engine_version: &str) -> String {
-    use ::sha2::Digest;
-    let digest = ::sha2::Sha256::digest(format!("{name}/{engine_version}").as_bytes());
-    let hex = ::hex::encode(digest);
-    format!("pkg-{token}", token = &hex[..PACKAGE_ID_DIGEST_DIGITS])
+/// Read off the build's own [`PublishedBuild::package_id`] rather than computed, so one
+/// id resolves one build wherever it is read: `PackageID` is "the unique identifier of
+/// the package", and for a package the SERVICE publishes that identity is published
+/// with the build, the same in every account and Region, which is what lets a client
+/// hold the id of a managed plugin and resolve it later. A package the ACCOUNT creates
+/// belongs to the other population and is minted when the create writes its record
+/// ([`account_package_id`]).
+pub fn published_package_id(name: &str, engine_version: &str) -> Option<&'static str> {
+    PUBLISHED_PACKAGES
+        .iter()
+        .find(|published| published.name == name)?
+        .build_for(engine_version)
+        .map(|build| build.package_id)
 }
 
 impl PublishedPackage {
-    /// Whether the vendor has built this plugin for `engine_version`: a release the
-    /// service offers that is neither earlier than [`Self::first_release`] nor later than
-    /// [`Self::last_release`], compared by [`upgrade_rank`] rather than by name so a
-    /// release is in the span for being LATER and not for how it is spelled.
-    fn built_for(&self, engine_version: &str) -> bool {
-        let rank = upgrade_rank(engine_version);
-        rank >= upgrade_rank(self.first_release) && rank <= upgrade_rank(self.last_release)
+    /// The build of this plugin the catalog publishes for `engine_version`, and `None`
+    /// for a release it publishes no build of it for.
+    ///
+    /// Resolved by the release the build STATES rather than by a span, so a release is
+    /// published a package of this plugin exactly when the catalog states a build of it.
+    pub fn build_for(&self, engine_version: &str) -> Option<&'static PublishedBuild> {
+        self.builds
+            .iter()
+            .find(|build| build.engine_version == engine_version)
     }
 
     /// The engine releases the service publishes this plugin for, OLDEST FIRST.
     ///
     /// A ZIP plugin is built against ONE release, so one plugin is as many packages as
-    /// there are releases its VENDOR has built it for: every release the service offers
-    /// ([`SUPPORTED_ENGINE_VERSIONS`], which is written in upgrade order) across the span
-    /// the vendor has shipped builds for ([`Self::built_for`]). Derived rather than listed
-    /// per row, so the catalog cannot publish a package for a release the service does not
-    /// offer, and cannot publish one for a release the vendor has no build for either.
+    /// there are builds of it the catalog states ([`Self::builds`]), ordered by
+    /// [`upgrade_rank`] rather than by how the rows were written, so the order is a
+    /// property of the releases themselves.
     pub fn releases(&self) -> Vec<&'static str> {
-        SUPPORTED_ENGINE_VERSIONS
+        let mut releases: Vec<&'static str> = self
+            .builds
             .iter()
-            .copied()
-            .filter(|release| self.built_for(release))
-            .collect()
+            .map(|build| build.engine_version)
+            .collect();
+        releases.sort_by_key(|release| upgrade_rank(release));
+        releases
     }
 
-    /// The index of `engine_version` among the releases this plugin is published for, and
-    /// `None` for a release it is published for none of — [`Self::releases`]'s own order,
-    /// walked rather than collected, since resolving one release needs no list of them.
-    fn release_index(&self, engine_version: &str) -> Option<u32> {
-        let index = SUPPORTED_ENGINE_VERSIONS
-            .iter()
-            .filter(|release| self.built_for(release))
-            .position(|release| *release == engine_version)?;
-        u32::try_from(index).ok()
-    }
-
-    /// Which numbered version of this plugin's content, for `release_index`, was
-    /// published when: version `revision` counting from [`FIRST_PACKAGE_VERSION`].
-    fn published_at(&self, release_index: u32, revision: u32) -> SystemTime {
-        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(self.first_published_at);
-        first
-            + RELEASE_PUBLICATION_SPACING * release_index
-            + REVISION_PUBLICATION_SPACING * revision.saturating_sub(FIRST_PACKAGE_VERSION)
-    }
     /// The configuration this plugin's packages are published with.
     ///
     /// A plugin that carries a license file of its own cannot be used without it, so
@@ -293,37 +329,43 @@ impl PublishedPackage {
     /// operation answers from, or `None` for a release the catalog does not publish it
     /// for.
     ///
+    /// Every value a read of one reports comes from the build the catalog states for
+    /// that release — its id and the instant each of its content versions was published
+    /// — so two reads of one published package agree and a read of it writes nothing.
+    ///
     /// The content of a published package is held by the service, not in a caller's
     /// bucket, so it names no Amazon S3 source and carries no imported content; it is
     /// published already in place, so no status move is owed it and the status every
     /// read reports is [`PACKAGE_STATUS_AVAILABLE`].
     pub fn record(&self, engine_version: &str) -> Option<Package> {
-        let release_index = self.release_index(engine_version)?;
+        let build = self.build_for(engine_version)?;
         let configuration = self.configuration();
         let plugin_properties = self.plugin_properties(engine_version);
         let versions: Vec<PackageVersionRecord> = (FIRST_PACKAGE_VERSION
-            ..FIRST_PACKAGE_VERSION.saturating_add(self.revisions))
-            .map(|revision| PackageVersionRecord {
-                version: revision,
-                // "A message associated with the package version when it was
-                // uploaded": nothing uploads a package the service publishes, so
-                // there is no message to report for one.
-                commit_message: None,
-                created_at: self.published_at(release_index, revision),
-                configuration: Some(configuration.clone()),
-                plugin_properties: Some(plugin_properties.clone()),
-                // A ZIP plugin package carries a plugin archive, not the dictionary
-                // text an index's analysis chain reads, so there is no content to
-                // mount for one.
-                content: None,
+            ..FIRST_PACKAGE_VERSION.saturating_add(build.revisions()))
+            .filter_map(|revision| {
+                Some(PackageVersionRecord {
+                    version: revision,
+                    // "A message associated with the package version when it was
+                    // uploaded": nothing uploads a package the service publishes, so
+                    // there is no message to report for one.
+                    commit_message: None,
+                    created_at: build.published_at(revision)?,
+                    configuration: Some(configuration.clone()),
+                    plugin_properties: Some(plugin_properties.clone()),
+                    // A ZIP plugin package carries a plugin archive, not the dictionary
+                    // text an index's analysis chain reads, so there is no content to
+                    // mount for one.
+                    content: None,
+                })
             })
             .collect();
-        let created_at = self.published_at(release_index, FIRST_PACKAGE_VERSION);
+        let created_at = build.published_at(FIRST_PACKAGE_VERSION)?;
         let updated_at = versions
             .last()
             .map_or(created_at, |latest| latest.created_at);
         Some(Package {
-            package_id: published_package_id(self.name, engine_version),
+            package_id: build.package_id.to_string(),
             package_name: self.name.to_string(),
             package_type: PACKAGE_TYPE_ZIP_PLUGIN.to_string(),
             description: Some(self.description.to_string()),
@@ -356,7 +398,7 @@ impl PublishedPackage {
 ///
 /// The rows are immutable reference data, so the records they project are the same on
 /// every call: deriving them once is what keeps a package read — which resolves an id
-/// against the whole catalog — from re-deriving every id's digest per request, exactly
+/// against the whole catalog — from re-projecting every row per request, exactly
 /// as the published instance-type order is derived once for the offering catalog.
 ///
 /// In the order the CATALOG publishes its packages: the plugins by name, and each
@@ -364,9 +406,9 @@ impl PublishedPackage {
 /// top for the build to install, so the newest build of a plugin leads its packages and
 /// is what a first page — or a `MaxResults` smaller than the catalog — reports; that is
 /// also the package whose `EngineVersion` is the plugin's own latest release. The order
-/// is a property of what the rows ARE rather than of how they were written or of what
-/// their ids happen to hash to, so it is stable across reads and across processes, which
-/// is what lets a pagination token name a place in it.
+/// is a property of what the rows ARE rather than of how they were written, so it is
+/// stable across reads and across processes, which is what lets a pagination token name
+/// a place in it.
 fn published_catalog() -> &'static [Package] {
     static CATALOG: ::std::sync::OnceLock<Vec<Package>> = ::std::sync::OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -400,20 +442,206 @@ pub fn published_package(package_id: &str) -> Option<Package> {
         .cloned()
 }
 
-/// Whether every release the catalog publishes a plugin for is a release the service
-/// offers at all ([`offers_engine_version`]): a package built against a release nothing
-/// runs could be associated with no domain, and a plugin whose span of releases the
-/// service offers neither end of would be published for nothing at all. Held by this
-/// service's package-catalog suite.
+/// Whether the catalog publishes a well-formed set of builds: every build names a
+/// release the service offers at all ([`offers_engine_version`]) — a package built
+/// against a release nothing runs could be associated with no domain — no plugin states
+/// two builds for one release, each build publishes at least its first content version,
+/// every stated `PackageID` has the form a published id carries
+/// ([`published_id_is_well_formed`]), and no two builds of the catalog share one, since
+/// an id is what a read resolves ONE package by. Held by this service's package-catalog
+/// suite.
 pub fn catalog_publishes_published_releases() -> bool {
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
     PUBLISHED_PACKAGES.iter().all(|published| {
         let releases = published.releases();
-        offers_engine_version(published.first_release)
-            && offers_engine_version(published.last_release)
-            && upgrade_rank(published.first_release) <= upgrade_rank(published.last_release)
-            && !releases.is_empty()
+        !releases.is_empty()
+            && releases.len() == published.builds.len()
             && releases
-                .iter()
-                .all(|engine_version| offers_engine_version(engine_version))
+                .windows(2)
+                .all(|pair| upgrade_rank(pair[0]) < upgrade_rank(pair[1]))
+            && published.builds.iter().all(|build| {
+                offers_engine_version(build.engine_version)
+                    && !build.published_at.is_empty()
+                    && published_id_is_well_formed(build.package_id)
+                    && ids.insert(build.package_id)
+            })
     })
+}
+
+/// Whether `package_id` has the form a published package's id carries: the `pkg-`
+/// prefix `PackageID`'s own pattern admits over [`PACKAGE_ID_DIGEST_DIGITS`] lowercase
+/// hexadecimal digits, the width every `pkg-` id this API answers with carries. A
+/// stated id is data rather than a value this code builds, so the table cannot publish
+/// one a client would read as malformed.
+fn published_id_is_well_formed(package_id: &str) -> bool {
+    package_id
+        .strip_prefix("pkg-")
+        .is_some_and(|digits| {
+            digits.len() == PACKAGE_ID_DIGEST_DIGITS
+                && digits
+                    .chars()
+                    .all(|digit| digit.is_ascii_digit() || ('a'..='f').contains(&digit))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plugin whose builds are written HERE rather than read off the published
+    /// table, so the rule is exercised on rows the catalog does not publish: three
+    /// releases, version counts of one, two and three, and publication instants that
+    /// do NOT increase with the release — which the catalog's data is free to do,
+    /// since when a vendor shipped a build is the vendor's business.
+    const ROWS: PublishedPackage = PublishedPackage {
+        name: "test-only-plugin",
+        description: "A plugin this test states, to drive the rule on builds the catalog \
+                      does not publish.",
+        class_name: "com.example.TestPlugin",
+        uncompressed_size_in_bytes: 1_024,
+        publisher: "Example Vendor Ltd",
+        license_filepath: Some("licenses/example.xml"),
+        configuration_requirement: REQUIREMENT_LEVEL_OPTIONAL,
+        build: 7,
+        builds: &[
+            PublishedBuild {
+                engine_version: "OpenSearch_2.17",
+                package_id: "pkg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                published_at: &[1_600_000_000_001],
+            },
+            PublishedBuild {
+                engine_version: "Elasticsearch_7.10",
+                package_id: "pkg-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                published_at: &[1_700_000_000_002, 1_700_000_000_500],
+            },
+            PublishedBuild {
+                engine_version: "OpenSearch_2.11",
+                package_id: "pkg-cccccccccccccccccccccccccccccccccccccccc",
+                published_at: &[1_500_000_000_999, 1_550_000_000_000, 1_560_000_000_250],
+            },
+        ],
+    };
+
+    /// RULE: a build's record carries the id and the publication instants the row
+    /// STATES for it, whatever the plugin, the release or the number of versions, and
+    /// a release the row states no build for is published no package at all.
+    #[test]
+    fn a_published_record_reports_the_id_and_instants_its_build_states() {
+        for build in ROWS.builds {
+            let case = build.engine_version;
+            let record = ROWS
+                .record(build.engine_version)
+                .unwrap_or_else(|| panic!("case {case}: the row states a build for that release"));
+
+            assert_eq!(
+                record.package_id, build.package_id,
+                "case {case}: expected the id the build states, got {}",
+                record.package_id
+            );
+            assert_eq!(
+                record.versions.len(),
+                build.published_at.len(),
+                "case {case}: expected one version per published instant, got {:?}",
+                record.versions
+            );
+            for (position, (version, millis)) in record
+                .versions
+                .iter()
+                .zip(build.published_at.iter())
+                .enumerate()
+            {
+                let expected = SystemTime::UNIX_EPOCH + Duration::from_millis(*millis);
+                assert_eq!(
+                    version.created_at, expected,
+                    "case {case}: version {position} must carry the instant the row states"
+                );
+                assert_eq!(
+                    version.version,
+                    FIRST_PACKAGE_VERSION + u32::try_from(position).unwrap_or_default(),
+                    "case {case}: the versions are numbered from the first one"
+                );
+            }
+            assert_eq!(
+                record.created_at,
+                SystemTime::UNIX_EPOCH + Duration::from_millis(build.published_at[0]),
+                "case {case}: the package was created when its first version was published"
+            );
+            let newest = build.published_at[build.published_at.len() - 1];
+            assert_eq!(
+                record.updated_at,
+                SystemTime::UNIX_EPOCH + Duration::from_millis(newest),
+                "case {case}: the package last changed when its newest version was published"
+            );
+            assert_eq!(
+                record.available_version,
+                Some(build.revisions()),
+                "case {case}: the newest published version is the available one"
+            );
+        }
+
+        // A release the row states no build for: the service offers it, the plugin's
+        // own span covers it, and the catalog still publishes no package of it.
+        for release in ["OpenSearch_2.13", "OpenSearch_3.7", "Elasticsearch_6.8"] {
+            assert!(
+                ROWS.record(release).is_none(),
+                "case {release}: a release the row states no build for publishes no package"
+            );
+            assert!(
+                !ROWS.releases().contains(&release),
+                "case {release}: it is no release the plugin is published for either"
+            );
+        }
+    }
+
+    /// RULE: a plugin's releases are reported oldest first by upgrade rank, whatever
+    /// order its builds were written in.
+    #[test]
+    fn the_releases_of_a_plugin_are_ordered_by_upgrade_rank() {
+        assert_eq!(
+            ROWS.releases(),
+            vec!["Elasticsearch_7.10", "OpenSearch_2.11", "OpenSearch_2.17"],
+            "expected the stated releases in upgrade order, got {:?}",
+            ROWS.releases()
+        );
+    }
+
+    /// RULE: an id the catalog states has the published form — the rows the table
+    /// publishes are checked by [`catalog_publishes_published_releases`], and the
+    /// check itself refuses every other shape.
+    #[test]
+    fn only_a_published_id_shape_is_well_formed() {
+        // (case, the value, whether the published form admits it)
+        let rows: [(&str, &str, bool); 6] = [
+            (
+                "the published form",
+                "pkg-10b3c5c4ab016794431c100a4963d8d1e07e3673",
+                true,
+            ),
+            ("a digit short", "pkg-10b3c5c4ab016794431c100a4963d8d1e07e367", false),
+            (
+                "a digit too many",
+                "pkg-10b3c5c4ab016794431c100a4963d8d1e07e36733",
+                false,
+            ),
+            (
+                "upper-case digits",
+                "pkg-10B3C5C4AB016794431C100A4963D8D1E07E3673",
+                false,
+            ),
+            (
+                "a digit outside hexadecimal",
+                "pkg-10b3c5c4ab016794431c100a4963d8d1e07e367z",
+                false,
+            ),
+            ("the form an account's own package carries", "F123456789", false),
+        ];
+
+        for (case, value, admitted) in rows {
+            assert_eq!(
+                published_id_is_well_formed(value),
+                admitted,
+                "case {case}: unexpected verdict for {value}"
+            );
+        }
+    }
 }

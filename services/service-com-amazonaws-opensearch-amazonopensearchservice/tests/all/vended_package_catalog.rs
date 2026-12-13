@@ -19,8 +19,8 @@
 //! listing publishes (crossed with the members a `PackageDetails` carries and with the
 //! history read of the same package), every plugin name of the engine's bundled set,
 //! and, for every row of the catalog, every release the service offers — the plugin's
-//! own earliest release, its latest, and the releases outside that span, which are
-//! published nothing.
+//! own earliest build, its latest, and the releases the catalog states no build for,
+//! which are published nothing.
 
 use std::collections::BTreeSet;
 
@@ -280,24 +280,22 @@ async fn the_catalog_publishes_no_plugin_the_engine_already_ships() {
 }
 
 #[tokio::test]
-async fn a_vended_plugin_is_published_for_every_release_from_the_one_it_was_built_for() {
+async fn a_vended_plugin_is_published_for_every_release_its_catalog_states_a_build_for() {
     let emulator = Emulator::new();
 
     for row in PUBLISHED_PACKAGES {
         let releases = row.releases();
-        assert_eq!(
-            releases.first().copied(),
-            Some(row.first_release),
-            "case {}: expected the plugin published from the release it was first built for, \
-             got {releases:?}",
+        assert!(
+            !releases.is_empty(),
+            "case {}: expected the catalog to state a build of the plugin, got {releases:?}",
             row.name
         );
 
         // Every release the service offers, crossed with the one package the catalog
-        // publishes for it: a release inside the span the plugin's vendor has built it
-        // across is published exactly one package, and a release outside that span none
-        // at all. Both bounds of the span are in the set, and so are the releases either
-        // side of it, which are published nothing.
+        // publishes for it: a release the catalog states a build of the plugin for is
+        // published exactly one package, and a release it states none for none at all.
+        // Both ends of the plugin's own set are in the cross, and so is every release
+        // outside it, which is published nothing.
         let mut ids: BTreeSet<String> = BTreeSet::new();
         let mut instants: Vec<(String, f64)> = Vec::new();
         for engine_version in SUPPORTED_ENGINE_VERSIONS {
@@ -314,13 +312,13 @@ async fn a_vended_plugin_is_published_for_every_release_from_the_one_it_was_buil
                 continue;
             };
 
-            // A package per (plugin, release) pair is a resource of its own: its own id,
-            // derived from both, and its own publication instant.
+            // A package per (plugin, release) pair is a resource of its own: the id the
+            // catalog publishes that build under, and its own publication instant.
             let id = string_member(package, "PackageID", &case);
             assert_eq!(
-                id,
+                Some(id.as_str()),
                 published_package_id(row.name, engine_version),
-                "case {case}: expected the id derived from the plugin and its release, got {id}"
+                "case {case}: expected the id the catalog publishes that build under, got {id}"
             );
             assert!(
                 ids.insert(id.clone()),
@@ -335,13 +333,18 @@ async fn a_vended_plugin_is_published_for_every_release_from_the_one_it_was_buil
             "case {}: expected one package per release it is published for, got {ids:?}",
             row.name
         );
-        for pair in instants.windows(2) {
-            assert!(
-                pair[1].1 > pair[0].1,
-                "case {}: expected the package of the later release published later, got \
-                 {pair:?}",
-                row.name
-            );
-        }
+        // Each build carries the publication instant the catalog states for it, so two
+        // builds of one plugin are published at instants of their own — whichever release
+        // was published first, which is the vendor's business and not the release order.
+        let stamps: BTreeSet<String> = instants
+            .iter()
+            .map(|(_, stamp)| stamp.to_string())
+            .collect();
+        assert_eq!(
+            stamps.len(),
+            instants.len(),
+            "case {}: expected every build published at an instant of its own, got {instants:?}",
+            row.name
+        );
     }
 }

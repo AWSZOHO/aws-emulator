@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeletePackage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeletePackage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeletePackage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Takes one package of this account OUT of the store and answers the record it
+//! removed, through the same `PackageDetails` projection the create and the reads
+//! report a package through — so what this call reports and a read made just before
+//! the removal cannot disagree, and no later read reports the package at all.
+//!
+//! A package a domain still holds is not one this call can remove: its content is in
+//! place on that domain, so letting the package go would leave the domain pointing at
+//! content that is gone. Such a call is refused and the package, the domains holding
+//! it and their links are left exactly as they were.
+//!
+//! A package the SERVICE publishes is the service's resource and is held in no
+//! account's store, so an id of the published catalog removes nothing here and is
+//! refused like any other id this account holds no package under.
 //!
 //! ## Shape of an operation
 //!
@@ -78,6 +83,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::package_records_wire::DeletePackageAnswer;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -138,7 +145,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DeletePackage<Eng>
 {
     type Input = DeletePackageInput;
-    type Output = DeletePackageOutput;
+    // Answered through this surface's own package record, which writes `ErrorDetails`
+    // whatever it holds — null for one in no error state.
+    type Output = DeletePackageAnswer;
     type Error = DeletePackageError;
 
     const NAME: &'static str = "DeletePackage";
@@ -151,18 +160,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeletePackage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeletePackageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // THE INPUT CONSTRAINT FIRST, before any id is resolved — see
+        // `crate::state::package_id_refusal`.
+        if let Some(message) = crate::state::package_id_refusal(&input.package_id) {
+            return Err(DeletePackageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        // A package is held by the control plane of the Region its create was
+        // signed for, so that is the scope this id is resolved in.
+        let region = crate::state::request_region(&ctx.parts().headers);
+
+        let mut store = state.lock();
+
+        // A package any domain of the Region still holds is refused, whatever status
+        // that link is in: the package's content is in place on that domain, so
+        // removing the package would leave the domain resolving a file that is gone,
+        // and the caller has to take the package off those domains first. Judged
+        // BEFORE the package is resolved, which the links allow: a link exists only
+        // for a package the account holds, so an id naming no package is held by no
+        // domain and falls through to the refusal below.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeletePackage"))
+        // A package is ONE resource of the service published through two API versions,
+        // so this is the class and the sentence the 2021-01-01 surface records for the
+        // same condition — a package that cannot be let go while it is in use — which
+        // carries no value of the request.
+        if store.package_is_associated(&region, &input.package_id) {
+            return Err(DeletePackageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::PACKAGE_IN_USE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // `PackageID` is the "internal ID of the package that you want to delete": an
+        // id this account holds no package under in this Region addresses nothing this
+        // call can remove, which is also what a REPEAT of a delete gets, the record
+        // being gone by then.
+        //
+        // The delete is COMPLETE when this call returns, which is why the record comes
+        // out of the store here: the account no longer holds the package, so no later
+        // read reports it — neither a listing nor a per-id read — and its name and the
+        // slot it counted against the store's bound are free at once.
+        let Some(removed) = store.remove_package(&region, &input.package_id) else {
+            // The resource named is not there: HTTP 404
+            // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`), not the
+            // `@httpError(409)` the model annotates on the shape.
+            return Err(crate::scaffolded::Scaffolded::not_found(
+                DeletePackageErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(format!("Package not found: {}", input.package_id)),
+                    },
+                ),
+            ));
+        };
+
+        // "PackageDetails" of the package that was deleted, served from the record this
+        // call removed and in the terminal status the removal left it in.
+        Ok(DeletePackageAnswer(DeletePackageOutput {
+            package_details: Some(removed.to_deleted_details(now)),
+        }))
     }
 }

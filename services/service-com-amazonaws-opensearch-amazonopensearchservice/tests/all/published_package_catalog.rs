@@ -41,7 +41,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 };
 
 use super::domain_lifecycle::{
-    create_baseline, error_code, poll_until, string_member, Answer, Emulator, PREFIX,
+    baseline_create, error_code, poll_until, string_member, Answer, Emulator, PREFIX,
 };
 use super::package_associations::{create_package, PACKAGE_TYPES};
 
@@ -186,16 +186,16 @@ async fn the_listing_reports_the_published_plugin_catalog() {
         let case = format!("{name} for {engine_version}");
         let id = string_member(package, "PackageID", &case);
 
-        // The id is the one the catalog derives from what the package IS, so the id a
-        // client reads here is the id every other read resolves.
+        // The id is the one the catalog PUBLISHES for that build, so the id a client
+        // reads here is the id every other read resolves.
         assert!(
             is_package_id(&id),
             "case {case}: expected a pkg- PackageID, got {id}"
         );
         assert_eq!(
-            id,
+            Some(id.as_str()),
             published_package_id(&name, &engine_version),
-            "case {case}: expected the id derived from the plugin and its release, got {id}"
+            "case {case}: expected the id the catalog publishes for that build, got {id}"
         );
         assert!(
             ids.insert(id.clone()),
@@ -302,15 +302,16 @@ async fn the_listing_reports_the_published_plugin_catalog() {
             "case {case}: expected the package's version history, got {:?}",
             read.body
         );
-        // The history is as long as the catalog DECLARES the plugin's content revisions,
+        // The history is as long as the catalog DECLARES the build's content revisions,
         // and the version a domain would be given is the newest of them — read off the
         // published row rather than off the answer, so a projection publishing a revision
         // too few or too many is caught here.
         let declared = PUBLISHED_PACKAGES
             .iter()
             .find(|row| row.name == name)
+            .and_then(|row| row.build_for(&engine_version))
             .unwrap_or_else(|| panic!("case {case}: expected the catalog's row for {name}"))
-            .revisions;
+            .revisions();
         assert_eq!(
             versions.len(),
             usize::try_from(declared).unwrap_or_default(),
@@ -654,18 +655,34 @@ async fn the_account_s_packages_are_reported_beside_the_published_catalog() {
 #[tokio::test]
 async fn a_published_package_can_be_put_on_a_domain_and_read_back() {
     let emulator = Emulator::new();
-    let domain = create_baseline(&emulator, DOMAIN).await;
 
-    // A package of the catalog, picked by what it IS — a plugin published for the
-    // release THIS domain runs — rather than by a name written here.
-    let engine_version = string_member(&domain, "EngineVersion", "the created domain");
+    // A package of the catalog, picked by what it IS — the newest plugin build the
+    // catalog publishes — rather than by a name written here, and a domain created on
+    // the release THAT build is built for, so the plugin put on the domain is one built
+    // for the engine the domain runs.
     let catalog = published_packages();
     let package = catalog
-        .iter()
-        .find(|package| package.engine_version.as_deref() == Some(engine_version.as_str()))
-        .unwrap_or_else(|| {
-            panic!("the catalog publishes a plugin for {engine_version}");
-        });
+        .first()
+        .unwrap_or_else(|| panic!("the catalog publishes a plugin package"));
+    let engine_version = package
+        .engine_version
+        .clone()
+        .unwrap_or_else(|| panic!("a published plugin package names the release it is built for"));
+    let mut create = baseline_create(DOMAIN);
+    create["EngineVersion"] = json!(engine_version);
+    let created = emulator.create(create).await;
+    assert_eq!(
+        created.status, 200,
+        "case CreateDomain({DOMAIN:?} on {engine_version}): expected 200, got {} with {:?}",
+        created.status, created.body
+    );
+    assert_eq!(
+        created.body["DomainStatus"]["EngineVersion"].as_str(),
+        Some(engine_version.as_str()),
+        "case CreateDomain({DOMAIN:?} on {engine_version}): expected the domain on that release, \
+         got {:?}",
+        created.body
+    );
     let case = format!("{} for {engine_version}", package.package_name);
 
     let associated = emulator

@@ -217,6 +217,20 @@ impl SerializableStruct for UpdatePackageAnswer {
     }
 }
 
+/// `DeletePackage`'s answer: the record of the package the call removed.
+pub struct DeletePackageAnswer(pub DeletePackageOutput);
+
+impl SerializableStruct for DeletePackageAnswer {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        let m = member(
+            DELETE_PACKAGE_OUTPUT_SCHEMA,
+            "DeletePackageResponse",
+            "PackageDetails",
+        )?;
+        write_package_details(s, m, &self.0.package_details)
+    }
+}
+
 /// `DescribePackages`'s answer: one page of the packages visible to the account, and
 /// the token the next page is asked for with.
 pub struct DescribePackagesAnswer(pub DescribePackagesOutput);

@@ -1343,6 +1343,16 @@ pub const DOMAIN_PACKAGE_STATUS_ASSOCIATING: &str = "ASSOCIATING";
 /// can reference it.
 pub const DOMAIN_PACKAGE_STATUS_ACTIVE: &str = "ACTIVE";
 
+/// The message `DeletePackage` refuses a package a domain still holds with.
+///
+/// The package's content is in place on every domain holding it, so the package
+/// cannot be let go of while any of those links stands. The sentence is the
+/// service's own fixed text for that condition — it carries no value of the
+/// request, naming neither the package nor the domain — and it is the one the
+/// 2021-01-01 surface of this service records for the same refusal, a package
+/// being ONE resource published through two API versions.
+pub const PACKAGE_IN_USE_MESSAGE: &str = "Operation not allowed. Package is in use.";
+
 /// How many packages one domain may hold associated with it.
 ///
 /// AWS documents a quota of 100 packages per domain. Enforcing it keeps the
@@ -1719,6 +1729,29 @@ impl ComAmazonawsElasticsearchserviceAmazonelasticsearchservice2015State {
     pub fn package_named<'a>(&'a self, region: &'a str, package_name: &str) -> Option<&'a Package> {
         self.packages_in(region)
             .find(|package| package.package_name == package_name)
+    }
+
+    /// Whether any domain of `region` still holds the package `package_id`.
+    ///
+    /// A package whose content is in place on a domain cannot be let go of while
+    /// that link stands, so this is what the delete is judged by. Answered off
+    /// the association records rather than off the package, so an id naming no
+    /// package of the account is held by no domain either.
+    pub fn package_is_associated(&self, region: &str, package_id: &str) -> bool {
+        self.domains_of_package(region, package_id).next().is_some()
+    }
+
+    /// Take the package `region` holds under `package_id` OUT of the store and
+    /// answer the record removed, or `None` for an id that Region holds no
+    /// package under.
+    ///
+    /// The removal is what makes the delete complete when its call returns: no
+    /// later read reports the package, and its name and the slot it counted
+    /// against the store's bound are free at once. A package the SERVICE
+    /// publishes is held in no store ([`published_packages`]), so no id of the
+    /// published catalog removes anything here.
+    pub fn remove_package(&mut self, region: &str, package_id: &str) -> Option<Package> {
+        self.packages.remove(&package_key(region, package_id))
     }
 
     /// The domain the ARN names, if this store holds one.
