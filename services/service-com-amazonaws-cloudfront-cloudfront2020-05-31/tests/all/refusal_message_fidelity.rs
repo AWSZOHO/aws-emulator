@@ -505,12 +505,12 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         },
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
-            // groups and its policy kinds — and a public key is issued its identifier in neither
-            // of those forms, so no public key could ever have answered to it, whatever record
-            // this account holds under it.
+            // groups and its policy kinds — and it claims no namespace of the entity mint, so
+            // nothing in it says which kind could have answered to it: the key store is what
+            // answers for it, whatever record this account holds under it.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             // The prefix is the one this service mints profile ids under

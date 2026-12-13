@@ -11,23 +11,24 @@
 //! UpdatePublicKey,DeletePublicKey")`), so ONE code and ONE status cover two conditions and the
 //! MESSAGE is what tells them apart. An identifier CloudFront issued is written in the form of
 //! the kind it was issued for, so what rules a public key out is that the value is written
-//! exactly as another kind has its identifiers issued — another kind's namespace letter over a
-//! body of the issued width in the letter mint, or the UUID the kinds keyed outside that mint
-//! carry theirs in — the identifier the route reports it
+//! exactly as another kind has an ENTITY identifier issued — another kind's namespace letter over
+//! a body of the issued width in the letter mint — the identifier the route reports it
 //! cannot READ. Every other value is resolved against the STORE, because WHICH identifier was ever
 //! issued is a property of the store and the width this service mints at is one width CloudFront
 //! writes one in rather than the only one, and the key the account holds none under is the key
-//! reported ABSENT. Both sentences are fixed text:
-//! neither echoes the submitted value.
+//! reported ABSENT — the UUID the kinds keyed outside the letter mint carry their identifier in
+//! among them, since it claims no namespace of this mint for a route to read. Both sentences are
+//! fixed text: neither echoes the submitted value.
 //!
 //! The rows span what the rule generalises over — the form the submitted value is written in, and
 //! which kind, if any, really holds a record under it:
 //!
 //! * identifiers this account REALLY HOLDS for other kinds, each minted by its own create and
 //!   read back through its own reader in this test, across the forms this service issues an
-//!   identifier in: a key group's UUID, and a distribution's entity id and a field-level
-//!   encryption profile's namespaced token — each written as its own kind has one issued and so
-//!   unreadable here;
+//!   identifier in: a distribution's entity id and a field-level encryption profile's namespaced
+//!   token — each written as its own kind has an entity identifier issued and so unreadable here
+//!   — and a key group's UUID, which claims no namespace of that mint and is resolved against the
+//!   key store;
 //! * values nobody was ever issued, in every form a caller can write: the public key's own
 //!   namespace letter over bodies narrower and wider than the one this test saw minted, that
 //!   letter at the issued width, a namespace letter no kind of this service issues an identifier
@@ -208,7 +209,7 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a distribution id this account really holds".to_string(),
@@ -243,7 +244,7 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a UUID nobody minted".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a namespace label over an opaque body no record is held under".to_string(),

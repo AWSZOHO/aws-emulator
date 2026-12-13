@@ -71,7 +71,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, config, create_distribution, emulator, is_minted_uuid, Answer, API_VERSION,
+    call, config, create_distribution, emulator, Answer, API_VERSION,
 };
 use crate::field_level_encryption_config_lifecycle::{
     create_config, get_config_document, simple,
@@ -144,14 +144,15 @@ impl Kind {
     /// Whether this kind's routes refuse a value this account really HOLDS a record of ANOTHER
     /// kind under: the value NAMES that record, and an identifier CloudFront issued names exactly
     /// one, so no record of the addressed kind could ever answer to it. The field-level encryption
-    /// records' routes do, and so do the public key's — it is what tells an identifier of a kind
-    /// keyed outside the letter mint (a key group's UUID) from a value nobody was issued — while
-    /// the distribution's read the ALPHABET
-    /// alone, as `distribution_identifier_reads_no_form.rs` pins from their own recorded answers.
+    /// records' routes do, while the distribution's read the ALPHABET
+    /// alone, as `distribution_identifier_reads_no_form.rs` pins from their own recorded answers,
+    /// and the public key's read the VALUE alone
+    /// ([`Self::reads_another_kinds_issued_identifier`]): what the records of a kind they do not
+    /// address hold decides nothing there.
     fn refuses_another_kinds_record(self) -> bool {
         matches!(
             self,
-            Self::FieldLevelEncryptionProfile | Self::FieldLevelEncryptionConfig | Self::PublicKey
+            Self::FieldLevelEncryptionProfile | Self::FieldLevelEncryptionConfig
         )
     }
 
@@ -178,10 +179,11 @@ impl Kind {
     }
 
     /// Whether this kind's routes refuse a value written exactly as ANOTHER kind of this service
-    /// has its identifiers issued — another kind's namespace letter over a body of the issued
-    /// width in the letter mint, or the UUID the kinds keyed outside that mint carry theirs in —
+    /// has an ENTITY identifier issued — another kind's namespace letter over a body of the issued
+    /// width in the letter mint —
     /// and nothing wider: the public key's do, so the width of a body under their OWN letter,
-    /// and the alphabet it is written in, are no part of what they read.
+    /// the alphabet it is written in, and the UUID the kinds keyed outside that mint carry their
+    /// identifier in are no part of what they read.
     fn reads_another_kinds_issued_identifier(self) -> bool {
         matches!(self, Self::PublicKey)
     }
@@ -435,9 +437,9 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
         },
         Row {
             case: "a UUID, the shape the policy kinds' identifiers take".to_string(),
-            // The form the kinds of this service's OTHER mint are issued in, so the value IS an
-            // identifier of one of them however it reads to a route that only weighs the
-            // alphabet.
+            // The form the kinds of this service's OTHER mint are issued in, which claims no
+            // namespace of the letter mint: to a route that weighs the alphabet it is outside it,
+            // and to one that reads the namespace a value claims it claims none.
             id: "00000000-0000-0000-0000-000000000000".to_string(),
             outside_the_alphabet: true,
             claims_another_namespace: false,
@@ -489,8 +491,8 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 ///
 /// How much of a value a route reads is the addressed kind's own recorded contract. The public
 /// key's routes read what the value was ISSUED FOR — whether it is written exactly as another
-/// kind of this service has its identifiers issued, in either of the two forms it issues one in,
-/// and whether this account really holds another
+/// kind of this service has an ENTITY identifier issued, and whether this account really holds
+/// another
 /// kind's record under it — so the width under their own letter and the alphabet the value is
 /// written in are no part of it and every other value reaches their store. The distribution's
 /// routes read the alphabet alone, so every value written in it — another kind's issued identifier
@@ -504,10 +506,9 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
 /// groups and policy kinds are minted with — is written in lower-case hex around separators, so
 /// it is outside the alphabet an entity identifier is written in and under no namespace letter of
-/// the letter mint: the distribution's routes refuse it for the alphabet, the public key's refuse
-/// it as an identifier issued for one of the kinds keyed in that form, and the field-level
-/// encryption records' resolve it against their store unless it NAMES a record another kind of
-/// this account really holds.
+/// the letter mint: the distribution's routes refuse it for the alphabet, while the public key's
+/// and the field-level encryption records' resolve it against their store unless it NAMES a record
+/// another kind of this account really holds and the addressed kind's routes read that.
 fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
     if live.names_another_kinds_record(kind, &row.id) && kind.refuses_another_kinds_record() {
         return UNREADABLE_IDENTIFIER;
@@ -526,11 +527,14 @@ fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
     kind.absent()
 }
 
-/// Whether `id` is written exactly as ANOTHER kind of this service has its identifiers issued:
-/// the identifier alphabet under one of the letter mint's namespace letters other than the
-/// addressed kind's own, over a body of the issued width, or the UUID form the kinds keyed
-/// OUTSIDE that mint carry theirs in — together, the whole of what a public key route reads of
-/// the value itself.
+/// Whether `id` is written exactly as ANOTHER kind of this service has an ENTITY identifier
+/// issued: the identifier alphabet under one of the letter mint's namespace letters other than
+/// the addressed kind's own, over a body of the issued width — the whole of what a public key
+/// route reads of the value itself.
+///
+/// The UUID form the kinds keyed OUTSIDE that mint carry their identifier in is not such a value:
+/// it claims no namespace of the letter mint, so nothing in it says which kind could have answered
+/// to it.
 ///
 /// The letter and the width come from the identifier that kind's own create minted, so neither is
 /// written out here.
@@ -546,7 +550,7 @@ fn another_kinds_issued_identifier(kind: Kind, id: &str, live: &Live) -> bool {
             .next()
             .is_some_and(|opening| NAMESPACE_LETTERS.contains(&opening) && opening != letter)
         && id.len() == minted.len();
-    in_the_letter_mint || is_minted_uuid(id)
+    in_the_letter_mint
 }
 
 /// RULE: a read addressed by an identifier answers the unreadable-identifier sentence for every

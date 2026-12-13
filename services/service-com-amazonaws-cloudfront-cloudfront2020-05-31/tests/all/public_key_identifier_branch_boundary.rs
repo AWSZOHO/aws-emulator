@@ -13,10 +13,11 @@
 //! code and one status carry two sentences and the MESSAGE is the whole of what tells them apart.
 //! An identifier CloudFront issued is written in the form of the kind it was issued for, so the
 //! identifier a route reports it cannot READ is the answer to a value written exactly as ANOTHER
-//! kind of this service has its identifiers issued — another kind's namespace letter over a body
-//! of the issued width, or the UUID the kinds keyed outside that letter mint carry theirs in —
+//! kind of this service has an ENTITY identifier issued — another kind's namespace letter over a
+//! body of the issued width —
 //! and nothing else: every other value is carried through to the store, whatever WIDTH it is
-//! written at and under whatever letter, and the key the account holds none under is the key
+//! written at and under whatever letter, the UUID the kinds keyed outside that letter mint carry
+//! their identifier in included, and the key the account holds none under is the key
 //! reported ABSENT. The width this service mints an identifier at is one width CloudFront writes
 //! one in rather than the only one, and WHICH identifier was ever issued is a property of the
 //! STORE.
@@ -25,9 +26,10 @@
 //! ([`crate::public_key_identifier_form_decides_the_sentence`],
 //! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over values whose
 //! characters never change while the records this account holds of another kind do: the id of a
-//! key group is drawn as a UUID, the form a public key is never issued in, so it is the
-//! identifier the route cannot READ while this account holds that group and once it is deleted,
-//! and so is a value written as another kind of the letter mint issues its identifiers. Nothing
+//! key group is drawn as a UUID, which claims no namespace of the entity mint, so it is resolved
+//! against the key store and earns the ABSENT-key sentence while this account holds that group
+//! and once it is deleted, while a value written as another kind of the letter mint issues its
+//! identifiers is the identifier the route cannot READ in both states. Nothing
 //! about either value changes between the reads, and neither does its sentence: the sentence is
 //! decided by the characters submitted rather than by the records this account happens to hold of
 //! other kinds.
@@ -308,7 +310,7 @@ async fn the_sentence_follows_the_value_and_not_the_records_the_account_holds() 
         .id;
 
     // A key group over that key: its id is a UUID, the form the kinds keyed outside the letter
-    // mint have their identifiers issued in.
+    // mint have their identifiers issued in, which claims no namespace of the entity mint.
     let created_group = create_group(
         &router,
         &Group {
@@ -345,12 +347,12 @@ async fn the_sentence_follows_the_value_and_not_the_records_the_account_holds() 
         (
             "the id of a key group of this account",
             crossed.as_str(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the id of a policy AWS publishes",
             published,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a value written as another kind of this service's mint issues its identifiers",

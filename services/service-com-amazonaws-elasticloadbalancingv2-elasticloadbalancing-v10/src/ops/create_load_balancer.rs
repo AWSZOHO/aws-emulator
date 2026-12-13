@@ -644,17 +644,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             &format!("loadbalancer/{type_code}/{}/{id}", candidate.name),
         );
-        // The value this load balancer PUBLISHES as its `DNSName`: the `host:port` of the
-        // socket this create opened for it ([`crate::state::LoadBalancerEndpoint::authority`]),
-        // because that member is the ONE address a client is handed for the load balancer and
-        // what a client does with it is OPEN A CONNECTION to it — so the only thing it may carry
-        // is an address this emulator answers on. A load balancer this emulator could open no
-        // socket for publishes the NAME Elastic Load Balancing's own form gives a load balancer
-        // of this FAMILY and SCHEME instead ([`crate::state::load_balancer_dns_name`]): there is
-        // no address of this process to hand out, and a value of the modelled shape at least
-        // says WHICH load balancer it belongs to. That NAME resolves to this load balancer's
-        // nodes in every resolver of this emulator either way
-        // ([`crate::state::published_names`]).
+        // The value this load balancer PUBLISHES as its `DNSName`: the NAME Elastic Load
+        // Balancing's own form gives a load balancer of this FAMILY and SCHEME
+        // ([`crate::state::load_balancer_dns_name`]), over the zone this emulator may announce a
+        // name of its own in, carrying the PORT of the socket this create opened for it
+        // ([`crate::state::LoadBalancerEndpoint::publishing`]) — a name, because that is what a
+        // client reads the member as and writes into a `Host` header, an alias target or a
+        // certificate, and a port beside it, because the core assigns the port of every socket
+        // it opens and the value has to be dialable as it stands. That name resolves to this
+        // load balancer's nodes in every resolver of this emulator
+        // ([`crate::state::published_names`]), and the zone it sits in is answered with the
+        // interface the core binds its listeners on. A load balancer this emulator could open no
+        // socket for publishes the name with no port beside it: there is no port of this process
+        // to hand out.
         let published = crate::state::load_balancer_dns_name(
             &candidate.name,
             candidate.scheme.as_deref(),
@@ -665,7 +667,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         candidate.published_host = published.clone();
         candidate.dns_name = match &endpoint {
-            Some(endpoint) => endpoint.authority().to_string(),
+            Some(endpoint) => endpoint.publishing(&published),
             None => published,
         };
         // The address this emulator SERVES it at, which is the address that name resolves to:

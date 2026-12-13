@@ -5,21 +5,21 @@
 //!
 //! The rule under test: **`LoadBalancer$DNSName` is "the public DNS name of the load balancer",
 //! the ONE address a client is handed, and what a client DOES with it is open a connection to
-//! it and send its request there. So the published value is an authority a client OUTSIDE this
-//! process reaches as given: its host is one this machine answers at with no name of this
-//! emulator's own to resolve first — an address literal, or the one name RFC 6761 reserves for
-//! the loopback interface — and its port is the port of the socket this emulator opened for
-//! THAT load balancer, so the connection is accepted and the request is answered out of that
-//! load balancer's own stored configuration and no other's.**
+//! it and send its request there. So its host is the NAME Elastic Load Balancing's own form
+//! gives that load balancer, written over the zone this emulator may announce a name of its own
+//! in — the zone RFC 6761 reserves for the loopback interface the core binds its listeners on,
+//! which a resolver answers with that interface — and its port is the port of the socket this
+//! emulator opened for THAT load balancer, so the connection is accepted and the request is
+//! answered out of that load balancer's own stored configuration and no other's.**
 //!
 //! Why it is pinned here. The sibling suites take only the PORT out of the published value and
 //! dial loopback themselves (`published_address_by_family_and_scheme`,
-//! `alb_desync_mitigation_and_forwarded_for::raw_exchange`), so a published value whose HOST no
-//! client can resolve still passes them. This suite holds the HOST to the rule before it dials:
-//! the authority has to name an interface a client reaches with no name of this emulator's own
-//! to resolve, and the connection is then made on the port that authority names, with the
-//! published value stated as the request's `Host`. A value naming a host only this emulator's
-//! own resolvers answer fails every row.
+//! `alb_desync_mitigation_and_forwarded_for::raw_exchange`), so a published value whose HOST
+//! named nothing of the load balancer still passes them. This suite holds the HOST to the rule
+//! before it dials: it has to be the name this load balancer is given, in the zone a resolver
+//! answers with the interface the core bound — never an address literal, which names no load
+//! balancer at all — and the connection is then made on the port that authority names, with the
+//! published value stated as the request's `Host`.
 //!
 //! The rows span what the rule generalises over: both schemes `LoadBalancerSchemeEnum` names
 //! (which decide which clients may reach a load balancer in a real network and change nothing
@@ -36,19 +36,19 @@
 //!
 //! The wire harness (`emulator`, `action`, `call`, `p`) is `provisioning_loop`'s, the move to
 //! `active` the clock owes a load balancer is placed by `alb_data_plane::settle` rather than
-//! slept for, the reading of an address a client of this emulator can open a connection to is
-//! the tree's own (`service_common::data_plane_addressing::authority_names_a_bound_socket`) and
-//! the rest of the readings of a published address come from `load_balancer_dns_name_form`;
-//! nothing here restates them.
+//! slept for, the reading of a name the loopback interface answers is the tree's own
+//! (`service_common::data_plane_addressing::names_the_loopback_interface`, which
+//! `load_balancer_dns_name_form::is_reachable_authority` applies to a published value) and the
+//! rest of the readings of a published address come from `load_balancer_dns_name_form`; nothing
+//! here restates them.
 
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::alb_data_plane::settle;
-use crate::load_balancer_dns_name_form::{is_reachable_authority, published_port};
+use crate::load_balancer_dns_name_form::{is_reachable_authority, published_host, published_port};
 use crate::provisioning_loop::{action, call, emulator, p};
-use service_common::data_plane_addressing::authority_names_a_bound_socket;
 
 /// How long one exchange waits. Generous on purpose: everything waited for happens in this
 /// process, and the deadline is here so a failure is a failure rather than a hang — nothing in
@@ -166,20 +166,15 @@ async fn deploy(
 }
 
 /// The PORT of `published`, once that authority has been held to being one a client of this
-/// emulator can open a connection to AS IT STANDS: the tree's one reading of that question
-/// ([`authority_names_a_bound_socket`] — a port within the range a TCP port is numbered in, on
-/// the interface this emulator's listeners are BOUND on, which admits a loopback literal, the
-/// reserved `localhost` and the address an operator bound).
-///
-/// A name UNDER the loopback zone is not such a host: only the resolvers INSIDE this emulator
-/// answer it ([`crate::published_load_balancer_names`]) and nothing on the machine a client
-/// outside this process runs on does, so a published value carrying one leads that client
-/// nowhere — which is what this panics on, before anything is dialled.
+/// emulator can open a connection to AS IT STANDS: the crate's one reading of that question
+/// ([`is_reachable_authority`] — a port within the range a TCP port is numbered in, on a host
+/// the loopback interface this emulator's listeners are bound on answers, which admits a
+/// loopback literal, the reserved `localhost` and every name RFC 6761 reserves under it).
 fn dialable_port(case: &str, published: &str) -> u16 {
     assert!(
-        authority_names_a_bound_socket(published),
-        "case {case:?}: expected an authority a client reaches without resolving a name of this \
-         emulator's own, got {published:?}"
+        is_reachable_authority(published),
+        "case {case:?}: expected an authority answered by the interface this emulator binds its \
+         listeners on, got {published:?}"
     );
     published_port(published)
 }
@@ -264,14 +259,15 @@ async fn every_published_value_is_dialled_as_it_stands_and_answers_its_own_load_
             is_reachable_authority(published),
             "case {case:?}: expected an address a client can dial, got {published:?}"
         );
-        // And an authority that needs no resolver of this emulator's own: a client outside this
-        // process resolves nothing of it, so a name only its own resolvers answer leads that
-        // client nowhere ([`authority_names_a_bound_socket`], the tree's one reading of an
-        // address such a client can open a connection to).
-        assert!(
-            authority_names_a_bound_socket(published),
-            "case {case:?}: expected an authority a client reaches without resolving a name of \
-             this emulator's own, got {published:?}"
+        // And an authority whose HOST is the name this load balancer is given, which is what a
+        // client writes into a `Host` header, an alias target or a certificate: an address
+        // literal there would name no load balancer at all.
+        let (host, _port) = crate::load_balancer_dns_name_form::published_host_and_port(published);
+        assert_eq!(
+            host,
+            published_host(&engine, published),
+            "case {case:?}: expected the host of {published:?} to be the name this load balancer \
+             is given"
         );
 
         // The value is STORED, not recomposed: a later read reports what the create answered.

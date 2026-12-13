@@ -590,16 +590,26 @@ async fn the_published_address_is_served_for_a_client_inside_the_emulator() {
     let planes = service_common::dialable_data_planes::DialablePlanes::of(&*engine)
         .expect("the engine must hold the register of planes");
     // What this emulator serves at that address is this service, named by the SigV4 signing
-    // name both Elastic Load Balancing models publish.
+    // name both Elastic Load Balancing models publish. The address is RESOLVED the way a client
+    // of this emulator resolves one it was handed
+    // (`service_common::dialable_data_planes::DialablePlanes::dialable`, the tree's one reading),
+    // since the published value names the load balancer in the zone a resolver answers with the
+    // interface the core bound rather than that interface's own literal.
+    let (published_host, _port) =
+        crate::load_balancer_dns_name_form::published_host_and_port(&published);
+    let port = published_port(&published);
+    let dialed = planes
+        .dialable(published_host, port)
+        .unwrap_or_else(|| panic!("expected the published address {published} to resolve to a \
+             plane of this emulator, got {planes:?}"));
     assert_eq!(
-        planes.served_by(&published).as_deref(),
-        Some("elasticloadbalancing"),
+        dialed.served_by, "elasticloadbalancing",
         "expected the published address {published} to be served by Elastic Load Balancing, \
          got {:?}",
-        planes.served_by(&published)
+        dialed.served_by
     );
-    // The register holds the ONE address this load balancer is reached at — the value it
-    // published, which is the socket's own `host:port` — and this service has no other address
+    // The register holds the ONE address this load balancer is reached at — the socket's own
+    // `host:port`, which the published name resolves to — and this service has no other address
     // open beside it.
     assert_eq!(
         planes.len(),
