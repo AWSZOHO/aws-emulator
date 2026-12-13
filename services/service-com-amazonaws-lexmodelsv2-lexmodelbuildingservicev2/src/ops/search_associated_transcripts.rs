@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchAssociatedTranscripts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchAssociatedTranscripts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchAssociatedTranscripts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Search for associated transcripts that meet the specified criteria", out of
+//! [`crate::state`]: the one filter the request carries names either a recommended INTENT or
+//! a recommended SLOT TYPE of the recommendation the URI names, and the transcripts served
+//! are the utterances that recommendation associated with it — the records
+//! `StartBotRecommendation` read out of the caller's own transcripts.
+//!
+//! The results are ordered as the request asked ("the default is Descending") and paged by
+//! INDEX rather than by token, which is what this operation's `nextIndex` is: the index the
+//! next page opens at, reported only while there are more results to serve.
 //!
 //! ## Shape of an operation
 //!
@@ -181,18 +182,159 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchAssociatedTranscripts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchAssociatedTranscriptsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchAssociatedTranscripts"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SearchAssociatedTranscriptsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // `searchOrder` is a modelled enum; the wire accepts any string, so a value outside
+        // the enum is refused rather than read as one of them. A request naming none is
+        // served in the order the member's own documentation gives as the default.
+        let order = input
+            .search_order
+            .clone()
+            .unwrap_or_else(|| crate::state::DEFAULT_SEARCH_ORDER.to_string());
+        if !crate::state::SORT_ORDERS.contains(&order.as_str()) {
+            return Err(invalid(format!(
+                "searchOrder must be one of [{}]; received {order}",
+                crate::state::SORT_ORDERS.join(", ")
+            )));
+        }
+
+        // `filters` carries the modelled length 1..1, so the one filter is there; which of
+        // the two things it names is its own `name`, a modelled enum, and the id it names is
+        // its single value.
+        let filter = input
+            .filters
+            .first()
+            .ok_or_else(|| invalid("filters must carry one filter object".to_string()))?;
+        if !crate::state::ASSOCIATED_TRANSCRIPT_FILTER_NAMES.contains(&filter.name.as_str()) {
+            return Err(invalid(format!(
+                "filters[0].name must be one of [{}]; received {}",
+                crate::state::ASSOCIATED_TRANSCRIPT_FILTER_NAMES.join(", "),
+                filter.name
+            )));
+        }
+        let Some(filtered_by) = filter.values.first() else {
+            return Err(invalid(
+                "filters[0].values must carry the identifier to search by".to_string(),
+            ));
+        };
+
+        // `maxResults` carries the modelled range 1..1000, and `nextIndex` the range
+        // 0..10000000: a value outside either is refused, not reinterpreted.
+        let page_size = match input.max_results {
+            Some(max_results) => {
+                let requested = usize::try_from(max_results)
+                    .ok()
+                    .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size));
+                let Some(page_size) = requested else {
+                    return Err(invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    )));
+                };
+                page_size
+            }
+            None => crate::state::MAX_LIST_PAGE,
+        };
+        let from = match input.next_index {
+            Some(next_index) => {
+                let requested = usize::try_from(next_index)
+                    .ok()
+                    .filter(|index| *index <= crate::state::MAX_SEARCH_INDEX);
+                let Some(from) = requested else {
+                    return Err(invalid(format!(
+                        "nextIndex must be between 0 and {}; received {next_index}",
+                        crate::state::MAX_SEARCH_INDEX
+                    )));
+                };
+                from
+            }
+            None => 0,
+        };
+
+        let mut store = state.lock();
+        let Some(recommendation) = store.settled_bot_recommendation(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &input.bot_recommendation_id,
+        ) else {
+            return Err(not_found());
+        };
+
+        // The transcripts are the ones the recommendation associated with the intent or the
+        // slot type the filter names, and only once its results are there to serve — exactly
+        // as `DescribeBotRecommendation` reports them. An id the recommendation found nothing
+        // under is reported as the resource it is.
+        if !recommendation.available() {
+            return Err(not_found());
+        }
+        let found = if filter.name == crate::state::ASSOCIATED_TRANSCRIPT_FILTER_INTENT_ID {
+            recommendation.associated_transcripts_of_intent(filtered_by)
+        } else {
+            recommendation.associated_transcripts_of_slot_type(filtered_by)
+        };
+        let Some(found) = found else {
+            return Err(not_found());
+        };
+
+        let mut transcripts: Vec<String> = found.to_vec();
+        if order == crate::state::SEARCH_ORDER_DESCENDING {
+            transcripts.reverse();
+        }
+        let total_results = transcripts.len();
+        let page: Vec<AssociatedTranscript> = transcripts
+            .into_iter()
+            .skip(from)
+            .take(page_size)
+            .map(|transcript| AssociatedTranscript {
+                transcript: Some(transcript),
+            })
+            .collect();
+        // "A index that indicates whether there are more results to return": the index the
+        // next page opens at, reported only while this page did not reach the end of them.
+        let served_through = from.saturating_add(page.len());
+        let next_index = (served_through < total_results)
+            .then(|| i32::try_from(served_through).unwrap_or(i32::MAX));
+
+        Ok(SearchAssociatedTranscriptsOutput {
+            bot_id: Some(input.bot_id),
+            bot_version: Some(input.bot_version),
+            locale_id: Some(input.locale_id),
+            bot_recommendation_id: Some(input.bot_recommendation_id),
+            next_index,
+            associated_transcripts: Some(page),
+            // The modelled member carries the range 1..1000, so a search that matched
+            // nothing reports no total rather than a zero the shape does not admit.
+            total_results: (total_results > 0)
+                .then(|| i32::try_from(total_results).unwrap_or(i32::MAX)),
+        })
     }
+}
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the request
+/// names no bot recommendation this control plane holds, or none of the things that
+/// recommendation found.
+fn not_found() -> SearchAssociatedTranscriptsError {
+    SearchAssociatedTranscriptsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        // The sentence this service states for a resource it does not hold, whatever the
+        // resource and whatever identified it.
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> SearchAssociatedTranscriptsError {
+    SearchAssociatedTranscriptsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

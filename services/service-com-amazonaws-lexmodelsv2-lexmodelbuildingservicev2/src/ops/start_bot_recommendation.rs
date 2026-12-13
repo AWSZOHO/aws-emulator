@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartBotRecommendation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartBotRecommendation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartBotRecommendation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records a bot recommendation over the transcripts the request points at, in
+//! [`crate::state`]: "use this to provide your transcript data, and to start the bot
+//! recommendation process". The locale the recommendation is of is resolved against the
+//! store first, then the one precondition the feature has — a locale a bot author has
+//! already defined intents or slot types in is not one a recommendation can be made for —
+//! and only then is anything read or recorded, so a refusal leaves no job behind.
+//!
+//! What this records is the JOB together with what it found: the objects the
+//! `transcriptSourceSetting` names are listed and read out of the caller's own bucket and
+//! the intents and slot types they hold are read off those records
+//! ([`crate::state::read_transcripts`]), and the two artifacts the results hand out are
+//! assembled from them here. Doing that work with the call that records the job is what
+//! makes the recommendation a snapshot of the instant it was asked for, and it is why the
+//! status the clock then owes ([`crate::state::BOT_RECOMMENDATION_SETTLES_AFTER`]) is the
+//! one that tells a caller the results are there: a source that could not be read reaches
+//! `Failed` carrying the reasons instead.
 //!
 //! ## Shape of an operation
 //!
@@ -184,18 +192,247 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartBotRecommendation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartBotRecommendationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartBotRecommendation"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartBotRecommendationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // "The object representing the Amazon S3 bucket containing the transcript": the
+        // modelled shape carries one optional member per kind of source
+        // (`smithy_query(query="shape",shape="TranscriptSourceSetting")`), and a
+        // recommendation is made from exactly one of them, which the boundary validator
+        // cannot express.
+        let Some(source) = input
+            .transcript_source_setting
+            .s3_bucket_transcript_source
+            .clone()
+        else {
+            return Err(invalid(format!(
+                "transcriptSourceSetting must specify the transcripts to read, one of [{}]",
+                TRANSCRIPT_SOURCE_MEMBERS.join(", ")
+            )));
+        };
+        // `transcriptFormat` is a modelled enum; the wire accepts any string, so a value
+        // outside the enum is refused here rather than read.
+        if !crate::state::TRANSCRIPT_FORMATS.contains(&source.transcript_format.as_str()) {
+            return Err(invalid(format!(
+                "transcriptFormat must be one of [{}]; received {}",
+                crate::state::TRANSCRIPT_FORMATS.join(", "),
+                source.transcript_format
+            )));
+        }
+
+        // The locale the recommendation is of has to be there to be recommended for, and it
+        // has to be one no bot author has defined anything in yet. Both are resolved before
+        // anything is read or recorded; the guard is taken for the resolve alone.
+        {
+            let mut store = state.lock();
+            if store
+                .settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
+                .is_none()
+            {
+                return Err(not_found());
+            }
+            if store.locale_holds_custom_definitions(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+            ) {
+                return Err(invalid(
+                    crate::state::BOT_RECOMMENDATION_NOT_SUPPORTED_MESSAGE.to_string(),
+                ));
+            }
+        }
+
+        // What the recommendation is made from, read off the address its own source names —
+        // with NO state guard held, because it awaits the object store.
+        let region = crate::state::request_region(ctx.parts());
+        let read = crate::state::read_transcripts(ctx, &region, &source).await;
+
+        // What was read is applied by the call that records the job, so the job carries its
+        // outcome from the instant it is recorded: either the locale the transcripts
+        // recommend, or the reasons nothing could be read. The ids its intents and slot types
+        // are minted under are the only part of that which needs the store, and assembling
+        // the two artifacts is synchronous CPU work over the bytes that were read — so the
+        // guard is taken for the MINTING alone and the assembly runs on the blocking pool
+        // with no guard held, the way `crate::ops::create_export` assembles an export's
+        // archive.
+        let (found, failure_reasons) = match read {
+            Ok(transcripts) => {
+                let found = {
+                    let minted = {
+                        let mut store = state.lock();
+                        store.mint_recommended_ids(
+                            transcripts.intents.len() + transcripts.slot_types.len(),
+                        )
+                    };
+                    assembled(&input.locale_id, transcripts, minted).await
+                };
+                match found {
+                    Ok(found) => (found, Vec::new()),
+                    Err(reason) => (crate::state::DiscoveredBotLocale::default(), vec![reason]),
+                }
+            }
+            Err(refused) => (
+                crate::state::DiscoveredBotLocale::default(),
+                vec![refused.reason()],
+            ),
+        };
+
+        let mut store = state.lock();
+        // The precondition is asked AGAIN by the call that records the job, because the guard
+        // was dropped while the transcripts were read: a locale that was deleted, or that had
+        // a custom intent or slot type added, in the meantime is the locale a recommendation
+        // cannot be made for NOW, and nothing is recorded for it.
+        if store
+            .settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
+            .is_none()
+        {
+            return Err(not_found());
+        }
+        if store.locale_holds_custom_definitions(&input.bot_id, &input.bot_version, &input.locale_id)
+        {
+            return Err(invalid(
+                crate::state::BOT_RECOMMENDATION_NOT_SUPPORTED_MESSAGE.to_string(),
+            ));
+        }
+        let now = ::std::time::SystemTime::now();
+        let bot_recommendation_id = store.mint_bot_recommendation_id();
+
+        let recommendation = crate::state::BotRecommendation::started(
+            bot_recommendation_id.clone(),
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            input.transcript_source_setting,
+            input.encryption_setting,
+            found,
+            failure_reasons,
+            now,
+        );
+        // The response is read off the record this call stores, so what it reports is what a
+        // later read reports, and the record stored is always the job this call performed.
+        // The id was minted against the stored recommendations, so nothing is there under it
+        // to replace.
+        let key = crate::state::bot_recommendation_key(
+            &recommendation.bot_id,
+            &recommendation.bot_version,
+            &recommendation.locale_id,
+            &recommendation.bot_recommendation_id,
+        );
+        let stored = store
+            .bot_recommendations
+            .entry(key)
+            .or_insert(recommendation);
+        let answer = StartBotRecommendationOutput {
+            bot_id: Some(stored.bot_id.clone()),
+            bot_version: Some(stored.bot_version.clone()),
+            locale_id: Some(stored.locale_id.clone()),
+            bot_recommendation_status: Some(stored.bot_recommendation_status.clone()),
+            bot_recommendation_id: Some(stored.bot_recommendation_id.clone()),
+            creation_date_time: Some(crate::state::to_date_time(stored.creation_date_time)),
+            transcript_source_setting: Some(stored.transcript_source_setting.clone()),
+            encryption_setting: stored.encryption_setting.clone(),
+        };
+        // The artifacts the stored recommendations hold are what this map's size is in, so
+        // the oldest jobs make room for this one once they no longer fit
+        // ([`crate::state::BOT_RECOMMENDATION_ARTIFACTS_HELD_BYTES`]).
+        store.fit_bot_recommendation_artifacts();
+        Ok(answer)
     }
+}
+
+/// Every member of the modelled `TranscriptSourceSetting`
+/// (`smithy_query(query="shape",shape="TranscriptSourceSetting")`), which is what a refusal
+/// tells a caller it may name one of.
+const TRANSCRIPT_SOURCE_MEMBERS: [&str; 1] = ["s3BucketTranscriptSource"];
+
+/// What the recommendation found, as the record keeps it: the intents and slot types under
+/// the ids `minted` holds for them, and the two artifacts the results hand out.
+///
+/// Rendering and compressing those artifacts is synchronous CPU work over the bytes that were
+/// read, bounded by the caps the read was made under, so it runs on the BLOCKING pool: the
+/// worker serving this request is left free, so a timeout, a cancellation or a graceful
+/// shutdown still lands while an archive is being written. Call it with NO state guard held —
+/// it awaits.
+async fn assembled(
+    locale_id: &str,
+    transcripts: crate::state::DiscoveredTranscripts,
+    minted: Vec<String>,
+) -> Result<crate::state::DiscoveredBotLocale, String> {
+    let locale_id = locale_id.to_string();
+    let assembling = ::tokio::task::spawn_blocking(move || {
+        let mut ids = minted.into_iter();
+        let intents: Vec<crate::state::RecommendedIntent> = transcripts
+            .intents
+            .into_iter()
+            .zip(ids.by_ref())
+            .map(
+                |((intent_name, sample_utterances), intent_id)| crate::state::RecommendedIntent {
+                    intent_id,
+                    intent_name,
+                    sample_utterances,
+                },
+            )
+            .collect();
+        let slot_types: Vec<crate::state::RecommendedSlotType> = transcripts
+            .slot_types
+            .into_iter()
+            .zip(ids.by_ref())
+            .map(|((slot_type_name, sample_utterances), slot_type_id)| {
+                crate::state::RecommendedSlotType {
+                    slot_type_id,
+                    slot_type_name,
+                    sample_utterances,
+                }
+            })
+            .collect();
+        let bot_locale_export =
+            crate::state::recommended_bot_locale_archive(&locale_id, &intents)?;
+        let associated_transcripts =
+            crate::state::associated_transcripts_archive(&transcripts.transcripts)?;
+        Ok::<crate::state::DiscoveredBotLocale, crate::state::ExportArchiveRefused>(
+            crate::state::DiscoveredBotLocale {
+                intents,
+                slot_types,
+                bot_locale_export,
+                associated_transcripts,
+            },
+        )
+    })
+    .await;
+    match assembling {
+        Ok(Ok(found)) => Ok(found),
+        // The artifacts could not be written, or the assembly did not finish at all (the task
+        // was cancelled or panicked): either way the job is recorded as the failure it is
+        // rather than reporting results it does not hold.
+        Ok(Err(_)) | Err(_) => Err(UNASSEMBLED_RESULTS.to_string()),
+    }
+}
+
+/// What a recommendation reports when the transcripts were read and the artifacts they
+/// recommend could not be assembled from them: the job is recorded as the failure it is
+/// rather than reporting results it does not hold.
+const UNASSEMBLED_RESULTS: &str =
+    "Amazon Lex couldn't assemble the results for the transcripts you provided. Try your \
+     request again.";
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the triple
+/// names no bot locale this control plane holds.
+fn not_found() -> StartBotRecommendationError {
+    StartBotRecommendationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        // The sentence this service states for a resource it does not hold, whatever the
+        // resource and whatever identified it.
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> StartBotRecommendationError {
+    StartBotRecommendationErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

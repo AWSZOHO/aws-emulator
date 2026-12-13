@@ -80,6 +80,13 @@
 //! [`Service::can_handle`] also claims a request addressed to that path space, and
 //! [`Service::override_operation`] serves it through [`export_archive::ExportArchiveRoute`].
 //!
+//! ## The bot recommendation artifact plane
+//!
+//! `DescribeBotRecommendation` hands out `botLocaleExportUrl` and
+//! `associatedTranscriptsUrl`, the pre-signed addresses of the two artifacts a finished
+//! recommendation assembled; they are carried by the same pair of seams, through
+//! [`bot_recommendation_artifacts::BotRecommendationArtifactRoute`].
+//!
 //! ## The import upload plane
 //!
 //! `CreateUploadUrl` hands out `uploadUrl`, "a pre-signed S3 write URL" an archive is
@@ -96,6 +103,8 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub(crate) mod bot_recommendation_artifacts;
+pub(crate) mod download_plane;
 pub(crate) mod export_archive;
 
 /// `refusal` with the clauses of each refused member in the order this service states
@@ -160,6 +169,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// announced for it; [`Service::override_operation`] hands it that request (see
     /// [`export_archive`]).
     export_archive: export_archive::ExportArchiveRoute<Eng>,
+    /// Serves the download of a bot recommendation's artifacts at the pre-signed URLs
+    /// `DescribeBotRecommendation` announced for them, under the same contract as
+    /// [`Self::export_archive`] (see [`bot_recommendation_artifacts`]).
+    bot_recommendation_artifacts: bot_recommendation_artifacts::BotRecommendationArtifactRoute<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -172,7 +185,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             media_type: ResponseMediaTypeOperation::announcing_to_a_request_declaring_another(
                 RESPONSE_MEDIA_TYPE,
             ),
-            export_archive: export_archive::ExportArchiveRoute::new(engine),
+            export_archive: export_archive::ExportArchiveRoute::new(Arc::clone(&engine)),
+            bot_recommendation_artifacts:
+                bot_recommendation_artifacts::BotRecommendationArtifactRoute::new(engine),
         }
     }
 }
@@ -207,6 +222,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // its own: the URL `CreateUploadUrl` hands out for it addresses the object
             // store, which claims and serves that write itself.
             || self.export_archive.claims_path(parts)
+            // And a request addressed to the path space a bot recommendation's artifacts are
+            // served from, for the same reason: `DescribeBotRecommendation` hands out two
+            // pre-signed addresses in that space and no modelled operation binds a URI under
+            // it.
+            || self.bot_recommendation_artifacts.claims_path(parts)
     }
 
     fn override_operation(
@@ -219,6 +239,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // names no modelled operation for the routing table below to resolve.
         if self.export_archive.claims(req).is_some() {
             return Some(&self.export_archive as &dyn ErasedOperation);
+        }
+        // The download of a bot recommendation's artifacts, claimed first for the same
+        // reason (see [`bot_recommendation_artifacts`]).
+        if self.bot_recommendation_artifacts.claims(req).is_some() {
+            return Some(&self.bot_recommendation_artifacts as &dyn ErasedOperation);
         }
         // Every request the generated routing table can serve is served through the
         // shared media-type wrapper, which delegates to that same table entry and then

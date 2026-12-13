@@ -24,15 +24,12 @@
 
 use std::sync::Arc;
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
-use aws_smithy_types::body::SdkBody;
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
-/// The method an archive is fetched on, which is the method its address was signed for.
-const DOWNLOAD_METHOD: &str = "GET";
-
-/// The media type the one answer of this route that is not an archive is served as.
-const PLAIN_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
+use super::download_plane::{
+    download_response, is_presigned, DOWNLOAD_METHOD, PLAIN_MEDIA_TYPE,
+};
 
 /// What this route answers an address that names no archive this emulator holds: a
 /// pre-signed download URL is fetched by a plain HTTP client rather than by an AWS SDK, so
@@ -112,9 +109,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ExportArchiveRoute<Eng> {
         let answer = match self.claims(req) {
             Some(export_id) => match self.stored_archive(&export_id) {
                 Some(archive) => {
-                    archive_response(200, crate::state::EXPORT_ARCHIVE_MEDIA_TYPE, archive)
+                    download_response(200, crate::state::EXPORT_ARCHIVE_MEDIA_TYPE, archive)
                 }
-                None => archive_response(
+                None => download_response(
                     404,
                     PLAIN_MEDIA_TYPE,
                     ::bytes::Bytes::from_static(NO_ARCHIVE.as_bytes()),
@@ -133,44 +130,4 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ExportArchiveRoute<Eng> {
         // serves is SigV4 query-signed, and nothing here may weaken that.
         None
     }
-}
-
-/// One download response: the bytes, their media type and their length.
-fn archive_response(status: u16, media_type: &str, body: ::bytes::Bytes) -> RtResponse {
-    let length = body.len();
-    let mut response = RtResponse::new(download_status(status), SdkBody::from(body));
-    response
-        .headers_mut()
-        .insert("content-type", media_type.to_string());
-    response
-        .headers_mut()
-        .insert("content-length", length.to_string());
-    response
-}
-
-/// A status this route answers with. Every call site passes a constant, so the conversion
-/// cannot fail.
-fn download_status(code: u16) -> StatusCode {
-    StatusCode::try_from(code).expect("an export archive download answers constant statuses")
-}
-
-/// Whether `uri` carries the SigV4 query authentication of a pre-signed request: the
-/// credential scope and the signature [`smithy_server_runtime::UrlSigner`] puts on a URL it
-/// signs.
-///
-/// Presence is all this reads, and all it has to: the framework's own request
-/// authentication is what VERIFIES such a request before any route runs — the signature
-/// over the method, the path and the query, and the `X-Amz-Expires` window the signer
-/// wrote, a URL past which is refused. What this test adds is that nothing which is not a
-/// pre-signed request is served from these paths at all, so an archive's only address is a
-/// URL this service signed for it.
-fn is_presigned(uri: &str) -> bool {
-    const PRESIGNED_FIELDS: [&str; 2] = ["X-Amz-Credential", "X-Amz-Signature"];
-    let query = uri.split_once('?').map(|(_, query)| query).unwrap_or("");
-    PRESIGNED_FIELDS.iter().all(|field| {
-        query.split('&').any(|pair| {
-            pair.split_once('=')
-                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(field))
-        })
-    })
 }

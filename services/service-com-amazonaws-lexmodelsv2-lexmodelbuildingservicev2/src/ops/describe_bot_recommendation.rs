@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeBotRecommendation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeBotRecommendation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeBotRecommendation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads one bot recommendation back out of [`crate::state`]: "provides metadata information
+//! about a bot recommendation", scoped by the bot, the bot version and the locale the
+//! recommendation was made for, so a triple naming no such record answers the resource it
+//! does not hold.
+//!
+//! The status is read SETTLED — the transition the clock already owed the job is
+//! materialised first ([`crate::state::BOT_RECOMMENDATION_SETTLES_AFTER`]) — and the RESULTS
+//! are reported only once the job has reached the status in which they are there: the two
+//! pre-signed addresses the artifacts it assembled are served at
+//! ([`crate::state::bot_recommendation_artifact_url`]) and the statistics of what it found.
 //!
 //! ## Shape of an operation
 //!
@@ -180,18 +182,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeBotRecommendation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeBotRecommendationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeBotRecommendation"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeBotRecommendationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+        let Some(recommendation) = store.settled_bot_recommendation(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &input.bot_recommendation_id,
+        ) else {
+            return Err(DescribeBotRecommendationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    // The sentence this service states for a resource it does not hold,
+                    // whatever the resource and whatever identified it.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // "The object representing the URL of the bot definition, the URL of the associated
+        // transcript and a statistical summary of the bot recommendation results" — reported
+        // once the job has reached the status in which those results are there, and not
+        // before: a job still inside the span the clock owes has nothing to hand out yet.
+        let bot_recommendation_results = if recommendation.available() {
+            let urls = [
+                crate::state::BotRecommendationArtifact::BotLocaleExport,
+                crate::state::BotRecommendationArtifact::AssociatedTranscripts,
+            ]
+            .map(|artifact| {
+                crate::state::bot_recommendation_artifact_url(ctx, recommendation, artifact)
+            });
+            let [bot_locale_export_url, associated_transcripts_url] = urls;
+            // A finished recommendation owes the caller addresses it can fetch its results
+            // from, so an address that cannot be signed is a failure of the read rather than
+            // a success reporting none.
+            if bot_locale_export_url.is_none() || associated_transcripts_url.is_none() {
+                return Err(
+                    DescribeBotRecommendationErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: Some(
+                                "the bot recommendation's result addresses could not be signed"
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Some(BotRecommendationResults {
+                bot_locale_export_url,
+                associated_transcripts_url,
+                statistics: Some(recommendation.result_statistics()),
+            })
+        } else {
+            None
+        };
+
+        Ok(DescribeBotRecommendationOutput {
+            bot_id: Some(recommendation.bot_id.clone()),
+            bot_version: Some(recommendation.bot_version.clone()),
+            locale_id: Some(recommendation.locale_id.clone()),
+            bot_recommendation_status: Some(recommendation.bot_recommendation_status.clone()),
+            bot_recommendation_id: Some(recommendation.bot_recommendation_id.clone()),
+            failure_reasons: recommendation.wire_failure_reasons(),
+            creation_date_time: Some(crate::state::to_date_time(
+                recommendation.creation_date_time,
+            )),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                recommendation.last_updated_date_time,
+            )),
+            transcript_source_setting: Some(recommendation.transcript_source_setting.clone()),
+            encryption_setting: recommendation.encryption_setting.clone(),
+            bot_recommendation_results,
+        })
     }
 }

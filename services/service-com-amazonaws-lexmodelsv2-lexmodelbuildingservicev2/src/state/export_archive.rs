@@ -826,7 +826,7 @@ fn insert_text(into: &mut Map<String, Value>, name: &str, value: Option<&String>
 /// character outside the set a file name is written with is replaced: no stored name can
 /// hold a path separator or a parent reference, so no entry of an archive this service
 /// assembles can address anything outside the archive's own tree, whatever a name carried.
-fn path_segment(name: &str) -> String {
+pub(super) fn path_segment(name: &str) -> String {
     let segment: String = name
         .chars()
         .map(|character| {

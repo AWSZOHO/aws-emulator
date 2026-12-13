@@ -67,11 +67,19 @@
 //! The test execution slice is served out of `test_executions`: one record per test set
 //! execution, which is what `ListTestExecutions` reports back — see [`test_executions`].
 //!
+//! The bot recommendation slice is served out of `bot_recommendations`:
+//! `StartBotRecommendation` reads the transcripts its request points at
+//! ([`bot_recommendation_transcripts`]) and records one job per locale it was asked for,
+//! which is what `DescribeBotRecommendation` reports and `ListRecommendedIntents` serves the
+//! intents of — see [`bot_recommendations`].
+//!
 //! The resource policy slice (`CreateResourcePolicy`, `DescribeResourcePolicy`,
 //! `UpdateResourcePolicy`, `DeleteResourcePolicy`) is served out of `resource_policies`,
 //! keyed by the bot or bot alias the `resourceArn` of the request names — see
 //! [`resource_policies`].
 
+mod bot_recommendation_transcripts;
+mod bot_recommendations;
 mod built_locale;
 mod custom_vocabularies;
 mod export_archive;
@@ -85,6 +93,8 @@ mod test_executions;
 mod test_set_records;
 mod test_sets;
 
+pub use bot_recommendation_transcripts::*;
+pub use bot_recommendations::*;
 pub use built_locale::*;
 pub use custom_vocabularies::*;
 pub use export_archive::*;
@@ -1497,6 +1507,13 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// [`BuiltBotLocale`]. One locale has one, so this map is bounded the way
     /// [`Self::bot_locales`] is.
     pub built_bot_locales: HashMap<BotLocaleKey, BuiltBotLocale>,
+    /// Every bot recommendation this emulator holds, keyed by [`bot_recommendation_key`]. A
+    /// recommendation is recorded by the operation that STARTS one against one locale of a
+    /// bot's draft version, so this map is bounded by that writer and no read adds to it;
+    /// the artifacts those jobs carry are capped besides
+    /// ([`BOT_RECOMMENDATION_ARTIFACTS_HELD_BYTES`]). What one holds and how it settles is in
+    /// [`BotRecommendation`].
+    pub bot_recommendations: HashMap<BotRecommendationKey, BotRecommendation>,
     /// The custom vocabulary of each bot locale that holds one, keyed by [`bot_locale_key`].
     /// One locale holds at most one, so this map is bounded the way [`Self::bot_locales`] is
     /// and each vocabulary by [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases: a caller
@@ -2101,6 +2118,10 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .remove(&bot_locale_key(bot_id, bot_version, locale_id));
         // So does what the locale's last build captured: there is no locale left to serve.
         self.remove_built_locale(bot_id, Some(bot_version), Some(locale_id));
+        // And so do the bot recommendations made for it: a recommendation is a job over one
+        // locale, so it cannot outlive the locale it was made for.
+        self.bot_recommendations
+            .retain(|_, recommendation| !recommendation.is_in_locale(bot_id, bot_version, locale_id));
         Some(removed)
     }
 
@@ -2113,6 +2134,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         self.custom_vocabularies
             .retain(|(bot, _, _), _| bot != bot_id);
         self.remove_built_locale(bot_id, None, None);
+        // Neither can a bot recommendation outlive the bot whose locale it was made for.
+        self.bot_recommendations
+            .retain(|(bot, _, _, _), _| bot != bot_id);
         before - self.bot_locales.len()
     }
 

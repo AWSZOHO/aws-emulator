@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBotRecommendations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBotRecommendations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBotRecommendations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves the bot recommendations of one locale, out of [`crate::state`]: the listing is
+//! scoped by the bot, the bot version and the locale the URI names, and every entry is read
+//! off a stored recommendation — its id, the status the clock has brought it to, and when it
+//! was created and last updated. The statuses are read SETTLED, so a listing agrees with
+//! what `DescribeBotRecommendation` says about the same records.
+//!
+//! This operation models no error for a locale the store does not hold
+//! (`smithy_query(query="operation",operation="ListBotRecommendations")` declares
+//! `ResourceNotFoundException`, which is what a locale that is not there is reported as),
+//! and the entries are ordered by the instant each recommendation was created, newest
+//! first, then by id, so one store always yields one order.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +173,114 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBotRecommendations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBotRecommendationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBotRecommendations"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListBotRecommendationsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // `maxResults` carries the modelled range 1..1000. A value outside it is refused,
+        // not reinterpreted, so a caller that asked for an illegal page size never gets a
+        // plausible success. A request that asks for no page size is served the modelled
+        // maximum, which keeps every response bounded.
+        let page_size = match input.max_results {
+            Some(max_results) => {
+                let requested = usize::try_from(max_results)
+                    .ok()
+                    .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size));
+                let Some(page_size) = requested else {
+                    return Err(invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    )));
+                };
+                page_size
+            }
+            None => crate::state::MAX_LIST_PAGE,
+        };
+
+        let mut store = state.lock();
+        // The locale the listing is of has to be there to have recommendations: this
+        // operation models the not-found error, so a triple the store does not hold is
+        // reported as the resource it is rather than as a locale with none.
+        if store
+            .settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
+            .is_none()
+        {
+            return Err(not_found());
+        }
+
+        let mut entries: Vec<(::std::time::SystemTime, BotRecommendationSummary)> = store
+            .settled_bot_recommendations_in_locale(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+            )
+            .into_iter()
+            .map(|recommendation| (recommendation.creation_date_time, recommendation.summary()))
+            .collect();
+        entries.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.bot_recommendation_id.cmp(&right.1.bot_recommendation_id))
+        });
+        let mut page: Vec<BotRecommendationSummary> =
+            entries.into_iter().map(|(_, summary)| summary).collect();
+
+        // The cursor `nextToken` carries is the id of the first entry of the page it opens,
+        // so the remainder is resolved against the same total order the entries are in.
+        if let Some(token) = input.next_token.as_deref() {
+            let Some(cursor) = crate::state::decode_page_token(token) else {
+                return Err(invalid(
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                ));
+            };
+            let resume_at = page
+                .iter()
+                .position(|entry| entry.bot_recommendation_id == cursor)
+                .unwrap_or(page.len());
+            page.drain(..resume_at);
+        }
+
+        // Whatever is left over is handed back as an opaque token, so the page itself is
+        // always within `page_size`.
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder
+                .first()
+                .map(|entry| crate::state::encode_page_token(&entry.bot_recommendation_id))
+        } else {
+            None
+        };
+
+        Ok(ListBotRecommendationsOutput {
+            bot_id: Some(input.bot_id),
+            bot_version: Some(input.bot_version),
+            locale_id: Some(input.locale_id),
+            bot_recommendation_summaries: Some(page),
+            next_token,
+        })
     }
+}
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the triple
+/// names no bot locale this control plane holds.
+fn not_found() -> ListBotRecommendationsError {
+    ListBotRecommendationsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        // The sentence this service states for a resource it does not hold, whatever the
+        // resource and whatever identified it.
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListBotRecommendationsError {
+    ListBotRecommendationsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

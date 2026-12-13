@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRecommendedIntents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRecommendedIntents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRecommendedIntents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves the intents one bot recommendation found, out of [`crate::state`]: the listing is
+//! scoped by the bot, the bot version, the locale and the recommendation the URI names, so a
+//! recommendation this store never issued answers the resource it does not hold.
+//!
+//! The entries are the records the recommendation holds — each intent the transcripts named,
+//! with the count of the distinct utterances they recorded for it — most-recorded first, and
+//! paged by the one key that names an entry among them. They are served only once the
+//! recommendation has reached the status in which its results are there, exactly as
+//! `DescribeBotRecommendation` reports them: a job still inside the span the clock owes lists
+//! nothing yet.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +179,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRecommendedIntents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRecommendedIntentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRecommendedIntents"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListRecommendedIntentsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // `maxResults` carries the modelled range 1..1000. A value outside it is refused,
+        // not reinterpreted, so a caller that asked for an illegal page size never gets a
+        // plausible success. A request that asks for no page size is served the modelled
+        // maximum, which keeps every response bounded — the same way the other listings of
+        // this service do.
+        let page_size = match input.max_results {
+            Some(max_results) => {
+                let requested = usize::try_from(max_results)
+                    .ok()
+                    .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size));
+                let Some(page_size) = requested else {
+                    return Err(invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    )));
+                };
+                page_size
+            }
+            None => crate::state::MAX_LIST_PAGE,
+        };
+
+        let mut store = state.lock();
+        let Some(recommendation) = store.settled_bot_recommendation(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &input.bot_recommendation_id,
+        ) else {
+            return Err(not_found());
+        };
+
+        // The entries are the recommendation's own records, in the order it holds them, and
+        // only once its results are there to serve (see the module header).
+        let mut page: Vec<RecommendedIntentSummary> = if recommendation.available() {
+            recommendation
+                .intents
+                .iter()
+                .map(crate::state::RecommendedIntent::summary)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // The cursor `nextToken` carries is the key of the first entry of the page it opens,
+        // so the remainder is resolved against the same total order the entries are in.
+        if let Some(token) = input.next_token.as_deref() {
+            let Some(cursor) = crate::state::decode_page_token(token) else {
+                return Err(invalid(
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                ));
+            };
+            let resume_at = page
+                .iter()
+                .position(|entry| entry_key(entry) == cursor)
+                .unwrap_or(page.len());
+            page.drain(..resume_at);
+        }
+
+        // Whatever is left over is handed back as an opaque token, so the page itself is
+        // always within `page_size`.
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder
+                .first()
+                .map(|entry| crate::state::encode_page_token(&entry_key(entry)))
+        } else {
+            None
+        };
+
+        Ok(ListRecommendedIntentsOutput {
+            bot_id: Some(input.bot_id),
+            bot_version: Some(input.bot_version),
+            locale_id: Some(input.locale_id),
+            bot_recommendation_id: Some(input.bot_recommendation_id),
+            summary_list: Some(page),
+            next_token,
+        })
     }
+}
+
+/// What names one entry among the intents of one recommendation: the id it was minted under,
+/// which is unique across every recommended intent this store holds
+/// ([`crate::state::ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::mint_recommended_intent_id`]).
+/// Every summary this handler builds carries one.
+fn entry_key(entry: &RecommendedIntentSummary) -> String {
+    entry.intent_id.clone().unwrap_or_default()
+}
+
+/// Refuse the request with the modelled `ResourceNotFoundException` (HTTP 404): the request
+/// names no bot recommendation this control plane holds.
+fn not_found() -> ListRecommendedIntentsError {
+    ListRecommendedIntentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        // The sentence this service states for a resource it does not hold, whatever the
+        // resource and whatever identified it.
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListRecommendedIntentsError {
+    ListRecommendedIntentsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }
