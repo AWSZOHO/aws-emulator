@@ -461,8 +461,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::tags_after_applying(&[], &requested_tags)
             > crate::state::MAX_TAGS_PER_RESOURCE
         {
-            return Err(CreateWebACLErrorModeled::WAFLimitsExceededException(
-                crate::state::limits_exceeded_exception(),
+            return Err(CreateWebACLErrorModeled::WAFTagOperationException(
+                crate::state::tag_count_exceeded_exception(),
             )
             .into());
         }
@@ -645,7 +645,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region: region.clone(),
                 web_acl,
                 lock_token,
-                tags: input.tags.unwrap_or_default(),
+                tags: crate::state::created_tags(&requested_tags),
             },
         );
         crate::state::audit(

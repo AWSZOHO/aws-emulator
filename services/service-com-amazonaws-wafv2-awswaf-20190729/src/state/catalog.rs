@@ -1078,6 +1078,18 @@ pub(super) const fn count_matching(name: &'static str, label: &'static str) -> P
     }
 }
 
+/// [`block_adding`] for a rule that COUNTS what it matches rather than blocking
+/// it: the vendor's rule list states a count action for it, and the label a
+/// matching request carries is published all the same.
+pub(super) const fn count_adding(name: &'static str, label: &'static str) -> PublishedManagedRule {
+    PublishedManagedRule {
+        name,
+        action: PublishedRuleAction::Count,
+        published_label: Some(label),
+        matched_label: None,
+    }
+}
+
 /// [`count_matching`] for a rule that BLOCKS what it matches.
 pub(super) const fn block_matching(name: &'static str, label: &'static str) -> PublishedManagedRule {
     PublishedManagedRule {
@@ -1252,10 +1264,16 @@ pub(super) const WORDPRESS_RULES: &[PublishedManagedRule] = &[
 /// The rules of `AWSManagedRulesAmazonIpReputationList`, whose published label for
 /// each rule is the list that rule judges against — the same text as the rule's own
 /// name, which is what the guide publishes for this group.
+///
+/// The action is the one the guide's rule list states PER RULE and not one the group
+/// takes as a whole: this group's address-reputation and reconnaissance rules block
+/// what they match, while its DDoS-address rule only counts it, so a caller reading
+/// the describe learns which of them it has to override and which already acts as a
+/// count-only rule.
 pub(super) const IP_REPUTATION_RULES: &[PublishedManagedRule] = &[
     block_adding("AWSManagedIPReputationList", "AWSManagedIPReputationList"),
     block_adding("AWSManagedReconnaissanceList", "AWSManagedReconnaissanceList"),
-    block_adding("AWSManagedIPDDoSList", "AWSManagedIPDDoSList"),
+    count_adding("AWSManagedIPDDoSList", "AWSManagedIPDDoSList"),
 ];
 
 /// The rules of `AWSManagedRulesAnonymousIpList`. See [`IP_REPUTATION_RULES`] on the

@@ -413,11 +413,12 @@ async fn a_resource_holds_at_most_the_documented_number_of_tags() {
         "the resource must carry the tags that filled the quota, got {listed:?}"
     );
 
-    // One past the bound.
+    // One past the bound: a TAGGING refusal, because what was exceeded is the
+    // number of tags one resource may carry.
     waf.refused(
         "TagResource",
         json!({ "ResourceARN": &arn, "Tags": tags("one-too-many", "v") }),
-        "WAFLimitsExceededException",
+        "WAFTagOperationException",
         "one tag past the quota",
     )
     .await;

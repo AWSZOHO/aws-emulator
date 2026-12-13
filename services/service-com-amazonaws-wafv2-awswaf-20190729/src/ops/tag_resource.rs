@@ -212,13 +212,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can specify one or more tags to add to each Amazon Web Services
         // resource, up to 50 tags for a resource" (this operation's own doc): a
         // request that would take the resource past that quota is refused and stores
-        // nothing, so one resource's tag collection cannot grow without limit.
+        // nothing, so one resource's tag collection cannot grow without limit. The
+        // refusal is the TAGGING one — what was exceeded is the number of tags a
+        // resource may carry, which the caller corrects by changing the tag set it
+        // sent, not an entity quota of the account.
         if crate::state::tags_after_applying(stored, &input.tags)
             > crate::state::MAX_TAGS_PER_RESOURCE
         {
-            crate::state::audit("TagResource", &scope, "", &id, "WAFLimitsExceededException");
-            return Err(TagResourceErrorModeled::WAFLimitsExceededException(
-                crate::state::limits_exceeded_exception(),
+            crate::state::audit("TagResource", &scope, "", &id, "WAFTagOperationException");
+            return Err(TagResourceErrorModeled::WAFTagOperationException(
+                crate::state::tag_count_exceeded_exception(),
             )
             .into());
         }

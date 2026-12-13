@@ -640,10 +640,7 @@ pub fn page_start(
     };
     match ordered.iter().position(|id| id == marker) {
         Some(position) => Ok(position + 1),
-        None => Err(invalid_parameter_exception_without_field(
-            marker,
-            FORMAT_NOT_VALID_REASON,
-        )),
+        None => Err(unissued_marker_exception(marker)),
     }
 }
 

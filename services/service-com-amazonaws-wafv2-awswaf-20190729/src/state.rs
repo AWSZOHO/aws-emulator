@@ -467,6 +467,38 @@ pub fn reserved_tag_key_exception() -> WAFTagOperationException {
     }
 }
 
+/// The sentence a tagging refusal carries when the tags a request applies would
+/// take a resource past [`MAX_TAGS_PER_RESOURCE`]: the wire wording WAF answers
+/// with, as the recorded wafv2 responses word it.
+///
+/// Two sentences, because two components speak: WAF states the class the failure
+/// belongs to (the shape's own documented sentence,
+/// `smithy_query(query="shape",shape="WAFTagOperationException")`) and then quotes
+/// what the tagging subsystem it delegates to answered, the two separated by a
+/// newline. Like [`RESERVED_TAG_KEY_MESSAGE`] it names WHICH tagging rule the
+/// request broke and carries no value from the request: the bound is a property of a
+/// resource rather than of the call.
+pub const TAG_COUNT_EXCEEDED_MESSAGE: &str = "An error occurred during the tagging \
+     operation. Retry your request.\nError message returned by the tagging \
+     operation: The request exceeds the maximum allowed number of tags allowed per \
+     resource.";
+
+/// `WAFTagOperationException` as WAF returns it for a request that would take a
+/// resource past [`MAX_TAGS_PER_RESOURCE`]: nothing but
+/// [`TAG_COUNT_EXCEEDED_MESSAGE`].
+///
+/// This is a TAGGING failure and not [`limits_exceeded_exception`]: what the request
+/// exceeded is the number of tags one resource may carry, which a caller corrects by
+/// changing the tag set it sent, while the quota exception is the entity-count
+/// failure of an account ("the maximum number of WebACL objects that you can create
+/// for an Amazon Web Services account") that no tag set can correct. Both are client
+/// errors at HTTP 400, so the type and its sentence are all that tell them apart.
+pub fn tag_count_exceeded_exception() -> WAFTagOperationException {
+    WAFTagOperationException {
+        message: Some(TAG_COUNT_EXCEEDED_MESSAGE.to_string()),
+    }
+}
+
 /// Apply the tags of a tagging request to the tags a resource already carries.
 ///
 /// A tag is a key:value PAIR identified by its key ("you can use a tag key to
@@ -510,6 +542,20 @@ pub fn tags_after_applying(stored: &[Tag], requested: &[Tag]) -> usize {
         .collect::<::std::collections::BTreeSet<&str>>()
         .len();
     stored.len() + added
+}
+
+/// The tag collection a CREATE stores for the tags its request supplied:
+/// `requested` applied to a resource that carries none ([`apply_tags`]).
+///
+/// A tag is a key:value PAIR identified by its key, so a key a request names twice
+/// is ONE tag carrying the value it was given last — the same reading
+/// [`tags_after_applying`] counts by, so a create stores exactly as many tags as the
+/// count it was judged against and no resource is created past
+/// [`MAX_TAGS_PER_RESOURCE`].
+pub fn created_tags(requested: &[Tag]) -> Vec<Tag> {
+    let mut stored = Vec::new();
+    apply_tags(&mut stored, requested);
+    stored
 }
 
 /// The most tags one resource carries.
@@ -712,6 +758,19 @@ pub fn listing_cursor(sequence: u64) -> String {
 /// a listing enumerates a scope's keys in the order they were created.
 pub fn api_key_cursor(sequence: u64) -> String {
     listing_cursor(sequence)
+}
+
+/// The listing position `marker` names, or `None` when it is not a cursor this
+/// service RENDERS at all: anything but [`CURSOR_WIDTH`] decimal digits.
+///
+/// The reader of [`listing_cursor`], so the form a continuation token is handed out
+/// in is the form one is read back in, and a value of any other form names no
+/// position in any listing.
+pub fn listing_cursor_sequence(marker: &str) -> Option<u64> {
+    if marker.len() != CURSOR_WIDTH || !marker.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    marker.parse().ok()
 }
 
 /// The `Version` a key WAF minted carries.
@@ -1509,6 +1568,20 @@ impl ComAmazonawsWafv2Awswaf20190729State {
             .values()
             .filter(|entry| entry.scope == scope)
             .count()
+    }
+
+    /// `true` when `marker` is a continuation token this service has ISSUED for an
+    /// API key listing: a cursor of the form it renders them in
+    /// ([`listing_cursor_sequence`]) naming a creation sequence it has already
+    /// minted a key at ([`Self::api_keys_minted`]).
+    ///
+    /// The sequence is NOT required to still name a stored key: the counter is never
+    /// rewound ([`Self::remove_api_key`]), so a marker handed out for a key that has
+    /// since been deleted still resumes the listing after the position it names,
+    /// which is what a client paging across a delete holds.
+    pub fn issued_api_key_marker(&self, marker: &str) -> bool {
+        listing_cursor_sequence(marker)
+            .is_some_and(|sequence| (1..=self.api_keys_minted).contains(&sequence))
     }
 
     /// Every API key stored under `scope`, in the order they were created.
@@ -4111,6 +4184,22 @@ pub const FORMAT_NOT_VALID_REASON: &str = "The parameter contains formatting \
 /// key naming nothing stored, which is [`nonexistent_item_exception`].
 pub fn invalid_key_format_exception(api_key: &str) -> WAFInvalidParameterException {
     invalid_parameter_exception_without_field(api_key, FORMAT_NOT_VALID_REASON)
+}
+
+/// [`invalid_parameter_exception`] for a `NextMarker` that is not a continuation
+/// token this service issued: the rejected marker as `Parameter`,
+/// [`FORMAT_NOT_VALID_REASON`] as `Reason` and NO `Field` —
+/// `ParameterExceptionField` declares no value naming a pagination marker
+/// (`smithy_query(query="shape",shape="ParameterExceptionField")`), so WAF leaves the
+/// member out, which its message renders as `field: null`.
+///
+/// A marker is handed out BY a listing and means nothing else: "provide the marker
+/// from the prior call in your next request" (`NextMarker`'s own doc). A value the
+/// service never handed out therefore names no position to resume from — it is a
+/// parameter the caller corrects, not a request for the first page — so a listing
+/// refuses it rather than serving a page the caller did not ask for.
+pub fn unissued_marker_exception(marker: &str) -> WAFInvalidParameterException {
+    invalid_parameter_exception_without_field(marker, FORMAT_NOT_VALID_REASON)
 }
 
 /// [`invalid_parameter_exception`] for a parameter `ParameterExceptionField`

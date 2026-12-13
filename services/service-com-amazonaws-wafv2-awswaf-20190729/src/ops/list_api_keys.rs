@@ -13,7 +13,10 @@
 //! paginator's loop. The marker is this service's own opaque cursor
 //! ([`crate::state::api_key_cursor`]): `ListAPIKeysResponse$NextMarker` is
 //! `length 1..256` while an `APIKey` is up to 2048 characters, so the key value itself
-//! cannot be a marker.
+//! cannot be a marker. A request resumes only from a marker this service ISSUED
+//! ([`crate::state::ComAmazonawsWafv2Awswaf20190729State::issued_api_key_marker`]);
+//! any other value names no position in the listing and earns the modelled
+//! `WAFInvalidParameterException`.
 //!
 //! Beside the summaries the answer carries the account's CAPTCHA
 //! `ApplicationIntegrationURL` ([`crate::state::application_integration_url`]),
@@ -207,8 +210,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut entries = state.api_keys_in_scope(&input.scope);
 
         // `NextMarker` is the cursor of the last summary of the previous page, so
-        // this page starts at the first key created after it.
+        // this page starts at the first key created after it. A marker is handed out
+        // BY a listing — "provide the marker from the prior call in your next
+        // request" — so one this service never issued names no position at all and
+        // is refused as the parameter it is, rather than silently answering the first
+        // page to a client whose paging loop would then restart.
         if let Some(marker) = input.next_marker.as_deref() {
+            if !state.issued_api_key_marker(marker) {
+                return Err(ListAPIKeysErrorModeled::WAFInvalidParameterException(
+                    crate::state::unissued_marker_exception(marker),
+                )
+                .into());
+            }
             entries.retain(|entry| entry.cursor.as_str() > marker);
         }
 

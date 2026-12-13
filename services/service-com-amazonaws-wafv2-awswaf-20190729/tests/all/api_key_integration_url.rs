@@ -174,14 +174,21 @@ async fn every_page_of_a_listing_reports_the_integration_url() {
         }
     }
 
-    // A marker past every key names a position nothing follows: an empty page, which
-    // still reports where the integration lives.
-    let case = "a marker past the end";
-    let past = list(&waf, scope, None, Some(&"9".repeat(20))).await;
+    // The marker of the whole listing's last summary names a position nothing
+    // follows: the empty page that ends a paginator's loop, which still reports where
+    // the integration lives. (A marker this service never issued is no position at
+    // all and is refused, which `crate::api_key_listing_marker` spans.)
+    let case = "the marker that ends the walk";
+    let whole = list(&waf, scope, None, None).await;
+    let last = whole["NextMarker"]
+        .as_str()
+        .expect("a non-empty listing carries a marker")
+        .to_string();
+    let past = list(&waf, scope, None, Some(&last)).await;
     assert_eq!(
         past["APIKeySummaries"].as_array().map(Vec::len),
         Some(0),
-        "case {case:?}: a marker past the end must answer an empty page, got {past}"
+        "case {case:?}: the marker of the last summary must answer an empty page, got {past}"
     );
     assert_eq!(
         integration_url(&past, case),

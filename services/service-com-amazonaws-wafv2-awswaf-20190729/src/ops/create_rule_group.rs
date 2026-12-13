@@ -347,8 +347,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::tags_after_applying(&[], &requested_tags)
             > crate::state::MAX_TAGS_PER_RESOURCE
         {
-            return Err(CreateRuleGroupErrorModeled::WAFLimitsExceededException(
-                crate::state::limits_exceeded_exception(),
+            return Err(CreateRuleGroupErrorModeled::WAFTagOperationException(
+                crate::state::tag_count_exceeded_exception(),
             )
             .into());
         }
@@ -539,7 +539,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 scope: input.scope.clone(),
                 rule_group,
                 lock_token,
-                tags: input.tags.unwrap_or_default(),
+                tags: crate::state::created_tags(&requested_tags),
                 // A rule group is created unshared: a permission policy is attached
                 // by `PutPermissionPolicy`, never by the create call, which models no
                 // policy member at all.
