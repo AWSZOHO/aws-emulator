@@ -11,6 +11,10 @@
 //! is written when a report is read, so two reads of one report agree and a caller polling
 //! a report sees exactly what any other caller does.
 //!
+//! A report is recorded only once its DESTINATION resolves where the owning service holds
+//! it ([`destination_bucket_is_absent`]): a create pointed at a bucket the region does not
+//! hold is refused rather than answered with a report id nothing could ever deliver under.
+//!
 //! A report belongs to the account it was created under, so a report id is resolved
 //! together with the calling account and an id minted for another account names no report
 //! of this one.
@@ -49,6 +53,34 @@ pub const MAX_SBOM_EXPORTS: usize = 1_000;
 /// is the same for every id that is not stored.
 pub const SBOM_EXPORT_NOT_FOUND_MESSAGE: &str =
     "No sbom record was found with that ID in this account";
+
+/// How this service states that the `s3Destination` an export was asked for names no
+/// Amazon S3 bucket of the region the request was made in. The sentence states the class
+/// of failure and nothing about the request — neither the rejected name nor the region —
+/// so it is the same for every destination that does not resolve.
+pub const DESTINATION_BUCKET_NOT_FOUND_MESSAGE: &str =
+    "Bucket not found, provide a bucket that exists in current region";
+
+/// Whether Amazon S3 ANSWERED that the region holds no bucket under the one `destination`
+/// names, which is the precondition every report this service exports into a bucket has to
+/// meet before it is recorded: a report written into a bucket that is not there could never
+/// deliver an object, so the create is refused rather than answered with a report id a
+/// caller then polls forever.
+///
+/// The question is put to the service that OWNS the bucket, over this emulator's own
+/// in-process transport ([`::service_common::s3_client::bucket_is_absent`], an S3
+/// `HeadBucket`), and `false` — establish nothing — is the answer for anything that is not
+/// the object store saying it holds no such bucket, an emulator assembled with no object
+/// store to ask among them.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn destination_bucket_is_absent(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    destination: &Destination,
+) -> bool {
+    ::service_common::s3_client::bucket_is_absent(ctx, region, &destination.bucket_name).await
+}
 
 /// What this service states when it holds as many SBOM export reports as it keeps records
 /// for.

@@ -3511,3 +3511,70 @@ async fn an_id_no_sbom_export_is_held_under_is_refused_as_not_found() {
         );
     }
 }
+
+/// A usable KMS key ARN, the form the required `Destination$kmsKeyArn` carries.
+const KMS_KEY_ARN: &str =
+    "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+/// The destination an export is created for is resolved against the service that OWNS the
+/// bucket, so a refusal is grounded in what that service ANSWERED: with no object store
+/// mounted beside Inspector there is nothing to ask, nothing is established, and every
+/// create is admitted rather than refused on an assumption — whatever the destination names.
+///
+/// The other half of the rule — a destination the object store answers it does not hold is
+/// refused 404 `ResourceNotFoundException` — needs that store mounted beside this service,
+/// and is pinned over a table of destinations by
+/// `core/router/tests/all/inspector2_sbom_export_destination_bucket.rs`.
+#[tokio::test]
+async fn an_sbom_export_destination_is_admitted_when_no_object_store_answers() {
+    let router = router();
+    // The rows differ along the bucket name's length (S3 documents bucket names of 3..=63
+    // characters) and form — hyphens, dots, digits — and along which optional members of the
+    // destination the request carries. No store here holds any of these names.
+    let destinations = [
+        json!({ "bucketName": "sbo", "kmsKeyArn": KMS_KEY_ARN }),
+        json!({
+            "bucketName": "inspector-sbom-destination-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "kmsKeyArn": KMS_KEY_ARN,
+            "keyPrefix": "exports/nightly",
+            "expectedBucketOwner": ACCOUNT,
+        }),
+        json!({
+            "bucketName": "inspector.sbom.7.dots",
+            "kmsKeyArn": KMS_KEY_ARN,
+            "keyPrefix": "p",
+        }),
+    ];
+
+    for destination in destinations {
+        let (status, error_type, body) = post_in(
+            &router,
+            "us-east-1",
+            SBOM_CREATE_URI,
+            &json!({ "reportFormat": "CYCLONEDX_1_4", "s3Destination": destination }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {destination}: with no object store to ask the create must be admitted, got \
+             {status} / {body} ({error_type:?})"
+        );
+        let report_id = body["reportId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {destination}: expected a reportId, got {body}"))
+            .to_string();
+
+        // Round trip: the admitted create recorded the destination it was sent.
+        let (read_status, _, read) = get_sbom_export(&router, &report_id).await;
+        assert_eq!(
+            read_status, 200,
+            "case {destination}: GetSbomExport({report_id:?}) must report the record, got \
+             {read_status} / {read}"
+        );
+        assert_eq!(
+            read["s3Destination"], destination,
+            "case {destination}: the read must report the destination the create recorded, got \
+             {read}"
+        );
+    }
+}

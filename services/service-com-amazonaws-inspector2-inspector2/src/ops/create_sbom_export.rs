@@ -151,7 +151,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateSbomExportErrorModeled::InternalServerException(InternalServerException {
                 message: "Amazon Inspector SBOM export state is unavailable".to_string(),
@@ -162,7 +161,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `reportFormat` is one of the modelled `SbomReportFormat` tokens and
         // `s3Destination` carries both of its required members here whatever the request
         // sent: the boundary walk refused anything outside the model before this handler
-        // ran, so the only decision left is whether the store can take another record.
+        // ran. What the model cannot state is that the destination has to EXIST — so the
+        // bucket it names is resolved against the service that owns it, in the region this
+        // request was signed for, before any record is minted. Asked with no state guard
+        // held, because it awaits.
+        let region = crate::state::request_region(ctx.parts());
+        if crate::state::destination_bucket_is_absent(ctx, &region, &input.s3_destination).await {
+            return Err(CreateSbomExportErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::DESTINATION_BUCKET_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         let report_id = guard
