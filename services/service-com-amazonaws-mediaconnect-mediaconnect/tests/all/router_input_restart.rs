@@ -15,7 +15,7 @@
 //! case here drives the same request path a MediaConnect client reaches: routing,
 //! restJson1 deserialization, constraint validation, handler, serialization.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
@@ -31,6 +31,73 @@ use crate::flow_lifecycle::{Emulator, REGION};
 /// `tests/all/router_input_start.rs`).
 pub(crate) fn past_transition_span() -> Duration {
     mc::TRANSITION_SPAN * 2
+}
+
+/// Make every state change and removal this store OWES due, without waiting for it.
+///
+/// A record holds the instant its change falls due at, and the next request materialises
+/// every change that instant has passed ([`mc::ComAmazonawsMediaconnectMediaconnectState::settle_due_transitions`]).
+/// Rewriting those instants into the past is therefore the same observable situation as
+/// having waited the span out, and it is the one the endpoint suites already use
+/// (`tests/all/endpoints/source_endpoints.rs`) — with the outcome decided by the STORE
+/// rather than by how fast the host runs, so a case cannot pass on one machine and fail on
+/// a loaded one.
+///
+/// `pub(crate)` because the router suites all read a settled state this way.
+pub(crate) fn make_owed_transitions_due(emulator: &Emulator) {
+    let state = emulator
+        .engine
+        .state::<mc::ComAmazonawsMediaconnectMediaconnectState>();
+    let mut store = state.lock();
+    // Far enough back that every owed change is due at the next request, whatever instant
+    // that request carries.
+    let past = SystemTime::now() - past_transition_span() * 2;
+    for input in store.router_inputs.values_mut() {
+        if let Some(pending) = input.pending.as_mut() {
+            pending.due_at = past;
+        }
+        if input.removal_due_at.is_some() {
+            input.removal_due_at = Some(past);
+        }
+    }
+    for output in store.router_outputs.values_mut() {
+        if let Some(pending) = output.pending.as_mut() {
+            pending.due_at = past;
+        }
+        if output.removal_due_at.is_some() {
+            output.removal_due_at = Some(past);
+        }
+    }
+    for interface in store.router_network_interfaces.values_mut() {
+        if let Some(pending) = interface.pending.as_mut() {
+            pending.due_at = past;
+        }
+        if interface.removal_due_at.is_some() {
+            interface.removal_due_at = Some(past);
+        }
+    }
+    for endpoint in store.source_endpoints.values_mut() {
+        if let Some(pending) = endpoint.pending_registration.as_mut() {
+            pending.due_at = past;
+        }
+        if let Some(pending) = endpoint.pending_connection.as_mut() {
+            pending.due_at = past;
+        }
+        if endpoint.removal_due_at.is_some() {
+            endpoint.removal_due_at = Some(past);
+        }
+    }
+    for endpoint in store.destination_endpoints.values_mut() {
+        if let Some(pending) = endpoint.pending_registration.as_mut() {
+            pending.due_at = past;
+        }
+        if let Some(pending) = endpoint.pending_connection.as_mut() {
+            pending.due_at = past;
+        }
+        if endpoint.removal_due_at.is_some() {
+            endpoint.removal_due_at = Some(past);
+        }
+    }
 }
 
 /// Send one CreateRouterInput request.
@@ -104,22 +171,21 @@ async fn create_router_output(
 
 /// One union member, keyed BOTH by its Smithy member name and by its `@jsonName`.
 ///
-/// AWS keys a union member on the wire by its `@jsonName` (`standard`); this emulator's
-/// union codec matches by the Smithy MEMBER NAME (`Standard`), because the generated union
-/// schema carries no `@jsonName` — the wire defect already filed as cause 1 of
-/// `issues/things-that-do-not-work/20261022T132818Z-mediaconnect-router-interface-union-payload-rejected-no-flow.md`,
-/// which lives in the framework's union codec and not in any handler. A body that carries
-/// both keys sets EXACTLY ONE member under either codec, because the key the codec does not
-/// match is skipped as an unknown member (restJson1's forward-compatible rule) — so the
-/// rows below assert the handler's own rule without depending on which key wins.
+/// A union member occupies its `@jsonName` on the restJson1 wire (`standard` for `Standard`),
+/// which is the key this emulator's union schemas carry and the only one that selects a
+/// member (`crate::ops::types::wire_unions` in the service crate pins that, as does
+/// `tests/all/union_wire_member_names.rs`). A body that ALSO carries the Smithy member name
+/// still sets exactly one member, because the second key matches no member and is skipped as
+/// an unknown one (restJson1's forward-compatible rule) — so the rows below assert the
+/// HANDLER's own rule without restating which key the codec reads.
 ///
 /// `pub(crate)` because `router_network_interfaces` builds its union payloads the same way.
 pub(crate) fn union(member_name: &str, json_name: &str, value: Value) -> Value {
     json!({ member_name: value.clone(), json_name: value })
 }
 
-/// The value of union member `member_name` / `json_name` in `payload`, whichever key the
-/// response carries (see [`union`]).
+/// The value of union member `member_name` / `json_name` in `payload`, whichever key it
+/// carries — a response carries the `@jsonName` (see [`union`]).
 pub(crate) fn union_member<'a>(payload: &'a Value, member_name: &str, json_name: &str) -> &'a Value {
     payload
         .get(member_name)

@@ -115,9 +115,9 @@ async fn create_input(
     let mut body = create_body(
         name,
         json!({
-            "Standard": {
+            "standard": {
                 "networkInterfaceArn": interface_arn,
-                "protocolConfiguration": { "Rtp": { "port": 5000 } },
+                "protocolConfiguration": { "rtp": { "port": 5000 } },
             }
         }),
     );
@@ -151,7 +151,7 @@ async fn create_output(
         "name": name,
         "configuration": standard(
             interface_arn,
-            json!({ "Rtp": { "destinationAddress": "203.0.113.40", "destinationPort": 5004 } }),
+            json!({ "rtp": { "destinationAddress": "203.0.113.40", "destinationPort": 5004 } }),
         ),
         "maximumBitrate": 20_000_000_i64,
         "routingScope": routing_scope,

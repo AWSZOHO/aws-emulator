@@ -585,6 +585,23 @@ pub fn positive_value_detail(member: &str, value: &str) -> String {
     format!("'{member}' must be bigger than 0 (value: {value})")
 }
 
+/// The detail a value outside a modelled `@range` is refused with, inside the validation
+/// envelope ([`validation_failed_message`]): `<Member> must be between <min> and <max>.`
+///
+/// Every part of the sentence is FIXED for this error class: the member as the MODEL names
+/// it, and the two bounds the model declares for it — the documented rule itself ("The valid
+/// range is <min> to <max>"), not anything the request carried. A member whose value is
+/// outside that range is refused with it wherever in a request the member sits, so one rule
+/// cannot be worded two ways; the members this service judges HERE rather than at the request
+/// boundary carry `skip_validation` where they are declared, because the boundary walk can
+/// only state the ONE bound a value broke.
+///
+/// TOTAL for every `member`, `min` and `max`, for the same reason as
+/// [`validation_failed_message`]: one `format!` of a borrowed `&str` and two integers.
+pub fn range_detail(member: &str, min: i64, max: i64) -> String {
+    format!("{member} must be between {min} and {max}.")
+}
+
 /// MediaConnect's `BadRequestException` message for a well-formed request the addressed
 /// resource's STATE refuses: [`BAD_REQUEST_PREFIX`] then `detail`.
 ///

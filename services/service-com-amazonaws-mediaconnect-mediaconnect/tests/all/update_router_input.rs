@@ -102,7 +102,7 @@ async fn delete_router_input(emulator: &Emulator, arn: &str) -> (u16, Option<Str
 
 /// The `sourceTransitDecryption` of a source whose key MediaConnect manages itself.
 fn automatic_decryption() -> Value {
-    json!({ "encryptionKeyType": "AUTOMATIC", "encryptionKeyConfiguration": { "Automatic": {} } })
+    json!({ "encryptionKeyType": "AUTOMATIC", "encryptionKeyConfiguration": { "automatic": {} } })
 }
 
 /// The `sourceTransitDecryption` of a source whose key the caller holds in Secrets Manager —
@@ -111,14 +111,14 @@ fn secrets_manager_decryption() -> Value {
     json!({
         "encryptionKeyType": "SECRETS_MANAGER",
         "encryptionKeyConfiguration": {
-            "SecretsManager": { "secretArn": SECRET_ARN, "roleArn": ROLE_ARN },
+            "secretsManager": { "secretArn": SECRET_ARN, "roleArn": ROLE_ARN },
         },
     })
 }
 
 /// A STANDARD configuration ingesting on `interface_arn` with `protocol_configuration`.
 fn standard(interface_arn: &str, protocol_configuration: Value) -> Value {
-    json!({ "Standard": {
+    json!({ "standard": {
         "networkInterfaceArn": interface_arn,
         "protocolConfiguration": protocol_configuration,
     }})
@@ -130,7 +130,7 @@ fn standard(interface_arn: &str, protocol_configuration: Value) -> Value {
 /// request named it.
 fn stored_standard(interface_arn: &str, protocol_configuration: Value, protocol: &str) -> Value {
     let mut configuration = standard(interface_arn, protocol_configuration);
-    configuration["Standard"]["protocol"] = json!(protocol);
+    configuration["standard"]["protocol"] = json!(protocol);
     configuration
 }
 
@@ -138,13 +138,13 @@ fn stored_standard(interface_arn: &str, protocol_configuration: Value, protocol:
 /// configurations for the failover input sources. Both must use the same protocol type"
 /// (`smithy_query(query="shape",shape="FailoverRouterInputConfiguration")`).
 fn failover(interface_arn: &str, first_port: i64, second_port: i64) -> Value {
-    json!({ "Failover": {
+    json!({ "failover": {
         "networkInterfaceArn": interface_arn,
         "sourcePriorityMode": "PRIMARY_SECONDARY",
         "primarySourceIndex": 0,
         "protocolConfigurations": [
-            { "Rtp": { "port": first_port } },
-            { "Rtp": { "port": second_port } },
+            { "rtp": { "port": first_port } },
+            { "rtp": { "port": second_port } },
         ],
     }})
 }
@@ -166,7 +166,7 @@ fn mediaconnect_flow(
     if let Some(flow_output_arn) = flow_output_arn {
         payload["flowOutputArn"] = json!(flow_output_arn);
     }
-    json!({ "MediaConnectFlow": payload })
+    json!({ "mediaConnectFlow": payload })
 }
 
 /// A MEDIALIVE CHANNEL configuration carrying `decryption`, naming the channel output only
@@ -182,7 +182,7 @@ fn medialive_channel(connected_output: Option<&str>, decryption: Value) -> Value
         payload["mediaLivePipelineId"] = json!("PIPELINE_0");
         payload["mediaLiveChannelOutputName"] = json!(output_name);
     }
-    json!({ "MediaLiveChannel": payload })
+    json!({ "mediaLiveChannel": payload })
 }
 
 /// The resources of THIS service a router input configuration may name, minted over the wire
@@ -235,7 +235,7 @@ fn standard_create(targets: &Targets, name: &str) -> Value {
         name,
         standard(
             &targets.interface_arn,
-            json!({ "Rtp": { "port": 5000, "forwardErrorCorrection": "ENABLED" } }),
+            json!({ "rtp": { "port": 5000, "forwardErrorCorrection": "ENABLED" } }),
         ),
     )
 }
@@ -287,7 +287,7 @@ struct UpdateCase {
 /// FLOW input repointed at another flow's output, and a MEDIALIVE CHANNEL input disconnected
 /// from the channel output it was connected to.
 fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
-    let srt_listener = json!({ "SrtListener": { "port": 9000, "minimumLatencyMilliseconds": 120 } });
+    let srt_listener = json!({ "srtListener": { "port": 9000, "minimumLatencyMilliseconds": 120 } });
     let other_standard = standard(&targets.other_interface_arn, srt_listener.clone());
     let other_standard_stored =
         stored_standard(&targets.other_interface_arn, srt_listener, "SRT_LISTENER");
@@ -298,8 +298,8 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
         automatic_decryption(),
     );
     let disconnected_channel = medialive_channel(None, automatic_decryption());
-    let preferred_maintenance = json!({ "PreferredDayTime": { "day": "TUESDAY", "time": "22:00" } });
-    let analysed = json!({ "ContentLevel": {
+    let preferred_maintenance = json!({ "preferredDayTime": { "day": "TUESDAY", "time": "22:00" } });
+    let analysed = json!({ "contentLevel": {
         "blackFrames": { "state": "ENABLED", "thresholdSeconds": 10 },
         "silentAudio": { "state": "ENABLED", "thresholdSeconds": 60 },
     }});
@@ -405,14 +405,14 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
             update: json!({
                 "name": "ri-update-everything-renamed",
                 "configuration": standard(&targets.other_interface_arn,
-                    json!({ "Rist": { "port": 4000, "recoveryLatencyMilliseconds": 200 } })),
+                    json!({ "rist": { "port": 4000, "recoveryLatencyMilliseconds": 200 } })),
                 "maximumBitrate": 20_000_000i64,
                 "routingScope": "GLOBAL",
                 "tier": "INPUT_20",
                 "transitEncryption": secrets_manager_decryption(),
-                "maintenanceConfiguration": { "PreferredDayTime": { "day": "SUNDAY",
+                "maintenanceConfiguration": { "preferredDayTime": { "day": "SUNDAY",
                     "time": "03:00" } },
-                "contentQualityAnalysisConfiguration": { "ContentLevel": {
+                "contentQualityAnalysisConfiguration": { "contentLevel": {
                     "frozenFrames": { "state": "DISABLED", "thresholdSeconds": 30 } } },
             }),
             changed: vec![
@@ -421,7 +421,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                     "configuration",
                     stored_standard(
                         &targets.other_interface_arn,
-                        json!({ "Rist": { "port": 4000, "recoveryLatencyMilliseconds": 200 } }),
+                        json!({ "rist": { "port": 4000, "recoveryLatencyMilliseconds": 200 } }),
                         "RIST",
                     ),
                 ),
@@ -431,7 +431,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                 ("transitEncryption", secrets_manager_decryption()),
                 (
                     "maintenanceConfiguration",
-                    json!({ "PreferredDayTime": { "day": "SUNDAY", "time": "03:00" } }),
+                    json!({ "preferredDayTime": { "day": "SUNDAY", "time": "03:00" } }),
                 ),
                 (
                     "maintenanceType",
@@ -439,7 +439,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                 ),
                 (
                     "contentQualityAnalysisConfiguration",
-                    json!({ "ContentLevel": {
+                    json!({ "contentLevel": {
                         "frozenFrames": { "state": "DISABLED", "thresholdSeconds": 30 } } }),
                 ),
             ],
@@ -756,7 +756,7 @@ async fn refusals_name_the_modelled_error_and_store_nothing() {
             case: "replacing a MEDIACONNECT_FLOW configuration with a STANDARD one",
             input: Some(1),
             body: json!({ "configuration": standard(&targets.interface_arn,
-                json!({ "Rtp": { "port": 5000 } }))}),
+                json!({ "rtp": { "port": 5000 } }))}),
             status: 400,
             code: "BadRequestException",
             envelope: Some(mc::BAD_REQUEST_PREFIX),
@@ -773,7 +773,7 @@ async fn refusals_name_the_modelled_error_and_store_nothing() {
             case: "a Configuration ingesting on an interface the account does not hold",
             input: Some(0),
             body: json!({ "configuration": standard(unheld_interface,
-                json!({ "Rtp": { "port": 5000 } }))}),
+                json!({ "rtp": { "port": 5000 } }))}),
             status: 400,
             code: "BadRequestException",
             envelope: Some(mc::VALIDATION_FAILED_PREFIX),
@@ -817,7 +817,7 @@ async fn refusals_name_the_modelled_error_and_store_nothing() {
         RefusalCase {
             case: "a maintenance preference whose Time names no time of day",
             input: Some(0),
-            body: json!({ "maintenanceConfiguration": { "PreferredDayTime": {
+            body: json!({ "maintenanceConfiguration": { "preferredDayTime": {
                 "day": "MONDAY", "time": "midnight" } }}),
             status: 400,
             code: "BadRequestException",

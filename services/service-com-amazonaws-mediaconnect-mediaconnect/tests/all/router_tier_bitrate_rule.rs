@@ -175,7 +175,7 @@ async fn both_sides(emulator: &Emulator, prefix: &str) -> [Side; 2] {
             collection: "/v1/routerOutput",
             base_create: json!({
                 "name": "placeholder",
-                "configuration": standard(&interface_arn, json!({"Rtp": {
+                "configuration": standard(&interface_arn, json!({"rtp": {
                     "destinationAddress": "198.51.100.80", "destinationPort": 5004}})),
                 "maximumBitrate": 20_000_000i64,
                 "routingScope": "REGIONAL",

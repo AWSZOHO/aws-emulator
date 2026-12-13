@@ -48,6 +48,9 @@ aws-sdk-eventbridge = { version = "1", default-features = false, features = [
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: `automod::dir!` declares one
+# module per `tests/all/<suite>.rs`, so a new suite is a new file and nothing lists it.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # The OWNER of the subnets and security groups a VPC placement names, mounted beside this

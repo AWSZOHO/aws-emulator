@@ -237,6 +237,30 @@ pub fn destination_endpoint_router_input_arn(
 pub trait StandardEndpointProtocolVariant {
     /// The protocol value this protocol configuration configures.
     fn protocol(&self) -> &'static str;
+
+    /// The detail this protocol configuration is refused with when one of its numeric
+    /// members carries a value outside the `@range` the model declares for it, or `None`
+    /// when every one of them is in range.
+    ///
+    /// The bounds are the model's own, member by member, and the sentence is the one this
+    /// service words such a refusal in ([`range_detail`]). These members are judged HERE
+    /// rather than by the request boundary's constraint walk — they carry `skip_validation`
+    /// where they are declared — because that walk can only state the ONE bound the value
+    /// broke, while MediaConnect states the whole range a caller has to put the value
+    /// inside.
+    fn range_rejection(&self) -> Option<String>;
+}
+
+/// The detail `member` is refused with when `value` is outside the inclusive modelled range
+/// `min..=max`, or `None` when it is inside it.
+///
+/// Every `min`/`max` pair passed below is the `@range` trait of one numeric member of the
+/// eight STANDARD endpoint protocol configuration shapes, read off the model with
+/// `smithy_query(query="shape",shape="RtpStandardSourceEndpointConfiguration,RistStandardSourceEndpointConfiguration,SrtListenerStandardSourceEndpointConfiguration,SrtCallerStandardSourceEndpointConfiguration,RtpStandardDestinationEndpointConfiguration,RistStandardDestinationEndpointConfiguration,SrtListenerStandardDestinationEndpointConfiguration,SrtCallerStandardDestinationEndpointConfiguration",model_path="services/service-com-amazonaws-mediaconnect-mediaconnect/smithy-model/com-amazonaws-mediaconnect-mediaconnect.json")`.
+/// Each of those members documents the same pair ("The valid range is <min> to <max>"), so
+/// the bound this refuses by and the bound the API documents cannot disagree.
+fn out_of_range(member: &str, value: i64, min: i64, max: i64) -> Option<String> {
+    (!(min..=max).contains(&value)).then(|| range_detail(member, min, max))
 }
 
 impl StandardEndpointProtocolVariant for StandardSourceEndpointProtocolConfiguration {
@@ -248,6 +272,56 @@ impl StandardEndpointProtocolVariant for StandardSourceEndpointProtocolConfigura
             Self::SrtListener(_) => ENDPOINT_PROTOCOL_SRT_LISTENER,
         }
     }
+
+    fn range_rejection(&self) -> Option<String> {
+        match self {
+            Self::Rtp(rtp) => {
+                out_of_range("DestinationIngestPort", rtp.destination_ingest_port.into(), 3000, 30000)
+            }
+            Self::Rist(rist) => out_of_range(
+                "DestinationIngestPort",
+                rist.destination_ingest_port.into(),
+                3000,
+                30000,
+            )
+            .or_else(|| {
+                out_of_range(
+                    "RecoveryLatencyMilliseconds",
+                    rist.recovery_latency_milliseconds,
+                    10,
+                    10000,
+                )
+            }),
+            Self::SrtCaller(srt_caller) => out_of_range(
+                "DestinationIngestPort",
+                srt_caller.destination_ingest_port.into(),
+                3000,
+                30000,
+            )
+            .or_else(|| {
+                out_of_range(
+                    "MinimumLatencyMilliseconds",
+                    srt_caller.minimum_latency_milliseconds,
+                    10,
+                    10000,
+                )
+            }),
+            Self::SrtListener(srt_listener) => out_of_range(
+                "SourceListenerPort",
+                srt_listener.source_listener_port.into(),
+                1024,
+                65535,
+            )
+            .or_else(|| {
+                out_of_range(
+                    "MinimumLatencyMilliseconds",
+                    srt_listener.minimum_latency_milliseconds,
+                    10,
+                    10000,
+                )
+            }),
+        }
+    }
 }
 
 impl StandardEndpointProtocolVariant for StandardDestinationEndpointProtocolConfiguration {
@@ -257,6 +331,51 @@ impl StandardEndpointProtocolVariant for StandardDestinationEndpointProtocolConf
             Self::Rist(_) => ENDPOINT_PROTOCOL_RIST,
             Self::SrtCaller(_) => ENDPOINT_PROTOCOL_SRT_CALLER,
             Self::SrtListener(_) => ENDPOINT_PROTOCOL_SRT_LISTENER,
+        }
+    }
+
+    fn range_rejection(&self) -> Option<String> {
+        match self {
+            Self::Rtp(rtp) => out_of_range(
+                "DestinationIngestPort",
+                rtp.destination_ingest_port.into(),
+                1024,
+                65531,
+            ),
+            Self::Rist(rist) => out_of_range(
+                "DestinationIngestPort",
+                rist.destination_ingest_port.into(),
+                1024,
+                65531,
+            ),
+            Self::SrtCaller(srt_caller) => out_of_range(
+                "SourceListenerPort",
+                srt_caller.source_listener_port.into(),
+                3000,
+                30000,
+            )
+            .or_else(|| {
+                out_of_range(
+                    "MinimumLatencyMilliseconds",
+                    srt_caller.minimum_latency_milliseconds,
+                    10,
+                    10000,
+                )
+            }),
+            Self::SrtListener(srt_listener) => out_of_range(
+                "DestinationIngestPort",
+                srt_listener.destination_ingest_port.into(),
+                0,
+                65531,
+            )
+            .or_else(|| {
+                out_of_range(
+                    "MinimumLatencyMilliseconds",
+                    srt_listener.minimum_latency_milliseconds,
+                    10,
+                    10000,
+                )
+            }),
         }
     }
 }
@@ -308,10 +427,12 @@ fn declared_value_rejection(member: &str, declared: Option<&str>, configured: &s
 /// A STANDARD endpoint's `Protocol` and `SourceNetworkingType` are implied by the variants of
 /// its required `ProtocolConfiguration` and `SourceNetworkingConfiguration`, so the stored
 /// configuration reports what those configure and a request naming something else is refused
-/// ([`declared_value_rejection`]). A ROUTER OUTPUT configuration carries neither member, so
-/// it is stored as it arrived. Every operation that stores a source endpoint configuration
-/// (RegisterSourceEndpoint, UpdateSourceEndpoint) normalises it HERE, so no second spelling
-/// can drift from this one.
+/// ([`declared_value_rejection`]). The protocol configuration's numeric members are judged
+/// against the `@range` the model declares for each of them first
+/// ([`StandardEndpointProtocolVariant::range_rejection`]). A ROUTER OUTPUT configuration
+/// carries neither member, so it is stored as it arrived. Every operation that stores a source
+/// endpoint configuration (RegisterSourceEndpoint, UpdateSourceEndpoint) normalises it HERE,
+/// so no second spelling can drift from this one.
 pub fn normalized_source_endpoint_configuration(
     configuration: SourceEndpointConfiguration,
 ) -> Result<SourceEndpointConfiguration, String> {
@@ -319,6 +440,9 @@ pub fn normalized_source_endpoint_configuration(
         SourceEndpointConfiguration::Standard(standard) => {
             let protocol = standard.protocol_configuration.protocol();
             let networking = source_endpoint_networking_type(&standard.source_networking_configuration);
+            if let Some(rejection) = standard.protocol_configuration.range_rejection() {
+                return Err(rejection);
+            }
             if let Some(rejection) =
                 declared_value_rejection("Protocol", standard.protocol.as_deref(), protocol)
             {
@@ -354,6 +478,9 @@ pub fn normalized_destination_endpoint_configuration(
             let protocol = standard.protocol_configuration.protocol();
             let networking =
                 destination_endpoint_networking_type(&standard.destination_networking_configuration);
+            if let Some(rejection) = standard.protocol_configuration.range_rejection() {
+                return Err(rejection);
+            }
             if let Some(rejection) =
                 declared_value_rejection("Protocol", standard.protocol.as_deref(), protocol)
             {

@@ -94,7 +94,7 @@ impl Targets {
 fn standard_create(targets: &Targets, name: &str) -> Value {
     json!({
         "name": name,
-        "configuration": standard(&targets.interface_arn, json!({"Rtp": {
+        "configuration": standard(&targets.interface_arn, json!({"rtp": {
             "destinationAddress": "198.51.100.10",
             "destinationPort": 5004, "forwardErrorCorrection": "ENABLED"}})),
         "maximumBitrate": 100_000_000i64,
@@ -107,11 +107,11 @@ fn standard_create(targets: &Targets, name: &str) -> Value {
 fn mediaconnect_flow_create(targets: &Targets, name: &str) -> Value {
     json!({
         "name": name,
-        "configuration": {"MediaConnectFlow": {
+        "configuration": {"mediaConnectFlow": {
             "flowArn": targets.flow_arn,
             "flowSourceArn": targets.flow_source_arn,
             "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-                "encryptionKeyConfiguration": {"Automatic": {}}},
+                "encryptionKeyConfiguration": {"automatic": {}}},
         }},
         "maximumBitrate": 50_000_000i64,
         "routingScope": "GLOBAL",
@@ -165,17 +165,17 @@ struct UpdateCase {
 /// sends to an address and one that waits for a caller, so the derived `StreamDetails`
 /// moves both ways — and a MEDIACONNECT_FLOW output repointed at another flow.
 fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
-    let rist = json!({"Rist": {"destinationAddress": "198.51.100.21", "destinationPort": 2030}});
-    let srt_listener = json!({"SrtListener": {"port": 3000, "minimumLatencyMilliseconds": 10}});
-    let srt_caller = json!({"SrtCaller": {"destinationAddress": "198.51.100.22",
+    let rist = json!({"rist": {"destinationAddress": "198.51.100.21", "destinationPort": 2030}});
+    let srt_listener = json!({"srtListener": {"port": 3000, "minimumLatencyMilliseconds": 10}});
+    let srt_caller = json!({"srtCaller": {"destinationAddress": "198.51.100.22",
         "destinationPort": 9000, "minimumLatencyMilliseconds": 120, "streamId": "primary"}});
-    let rtmp_push = json!({"RtmpPush": {"destinationAddress": "198.51.100.23",
+    let rtmp_push = json!({"rtmpPush": {"destinationAddress": "198.51.100.23",
         "destinationPort": 1935, "applicationName": "live", "streamName": "primary"}});
-    let other_flow = json!({"MediaConnectFlow": {
+    let other_flow = json!({"mediaConnectFlow": {
         "flowArn": targets.other_flow_arn,
         "flowSourceArn": targets.other_flow_source_arn,
         "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-            "encryptionKeyConfiguration": {"Automatic": {}}},
+            "encryptionKeyConfiguration": {"automatic": {}}},
     }});
     let interface_arn = targets.interface_arn.as_str();
 
@@ -216,12 +216,12 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
         UpdateCase {
             case: "MaintenanceConfiguration alone, onto the other union member",
             create: standard_create(targets, "ro-update-maintenance"),
-            update: json!({"maintenanceConfiguration": {"PreferredDayTime": {"day": "TUESDAY",
+            update: json!({"maintenanceConfiguration": {"preferredDayTime": {"day": "TUESDAY",
                 "time": "22:00"}}}),
             changed: vec![
                 (
                     "maintenanceConfiguration",
-                    json!({"PreferredDayTime": {"day": "TUESDAY", "time": "22:00"}}),
+                    json!({"preferredDayTime": {"day": "TUESDAY", "time": "22:00"}}),
                 ),
                 (
                     "maintenanceType",
@@ -249,7 +249,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                 ),
                 (
                     "streamDetails",
-                    json!({"Standard": {"destinationIpAddress": "198.51.100.21"}}),
+                    json!({"standard": {"destinationIpAddress": "198.51.100.21"}}),
                 ),
             ],
         },
@@ -262,7 +262,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                     "configuration",
                     standard_with_protocol(interface_arn, srt_listener, "SRT_LISTENER"),
                 ),
-                ("streamDetails", json!({"Standard": {}})),
+                ("streamDetails", json!({"standard": {}})),
             ],
         },
         UpdateCase {
@@ -277,7 +277,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                 ),
                 (
                     "streamDetails",
-                    json!({"Standard": {"destinationIpAddress": "198.51.100.22"}}),
+                    json!({"standard": {"destinationIpAddress": "198.51.100.22"}}),
                 ),
             ],
         },
@@ -292,7 +292,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                 ),
                 (
                     "streamDetails",
-                    json!({"Standard": {"destinationIpAddress": "198.51.100.23"}}),
+                    json!({"standard": {"destinationIpAddress": "198.51.100.23"}}),
                 ),
             ],
         },
@@ -309,13 +309,13 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
             create: standard_create(targets, "ro-update-everything"),
             update: json!({
                 "name": "ro-update-everything-renamed",
-                "configuration": standard(interface_arn, json!({"Rtp": {
+                "configuration": standard(interface_arn, json!({"rtp": {
                     "destinationAddress": "198.51.100.24",
                     "destinationPort": 5006}})),
                 "maximumBitrate": 20_000_000i64,
                 "routingScope": "GLOBAL",
                 "tier": "OUTPUT_20",
-                "maintenanceConfiguration": {"PreferredDayTime": {"day": "SUNDAY",
+                "maintenanceConfiguration": {"preferredDayTime": {"day": "SUNDAY",
                     "time": "03:00"}},
                 "fabricConfiguration": {"recoveryLatencyMode": "LOW_LATENCY"},
             }),
@@ -325,21 +325,21 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                     "configuration",
                     standard_with_protocol(
                         interface_arn,
-                        json!({"Rtp": {"destinationAddress": "198.51.100.24",
+                        json!({"rtp": {"destinationAddress": "198.51.100.24",
                             "destinationPort": 5006}}),
                         "RTP",
                     ),
                 ),
                 (
                     "streamDetails",
-                    json!({"Standard": {"destinationIpAddress": "198.51.100.24"}}),
+                    json!({"standard": {"destinationIpAddress": "198.51.100.24"}}),
                 ),
                 ("maximumBitrate", json!(20_000_000i64)),
                 ("routingScope", json!("GLOBAL")),
                 ("tier", json!("OUTPUT_20")),
                 (
                     "maintenanceConfiguration",
-                    json!({"PreferredDayTime": {"day": "SUNDAY", "time": "03:00"}}),
+                    json!({"preferredDayTime": {"day": "SUNDAY", "time": "03:00"}}),
                 ),
                 (
                     "maintenanceType",
@@ -624,11 +624,11 @@ async fn refusals_name_the_modelled_error_and_store_nothing() {
         RefusalCase {
             case: "replacing a STANDARD configuration with a MEDIACONNECT_FLOW one",
             output: Some(0),
-            body: json!({"configuration": {"MediaConnectFlow": {
+            body: json!({"configuration": {"mediaConnectFlow": {
                 "flowArn": targets.other_flow_arn,
                 "flowSourceArn": targets.other_flow_source_arn,
                 "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-                    "encryptionKeyConfiguration": {"Automatic": {}}},
+                    "encryptionKeyConfiguration": {"automatic": {}}},
             }}}),
             status: 400,
             code: "BadRequestException",
@@ -637,7 +637,7 @@ async fn refusals_name_the_modelled_error_and_store_nothing() {
         RefusalCase {
             case: "replacing a MEDIACONNECT_FLOW configuration with a STANDARD one",
             output: Some(1),
-            body: json!({"configuration": standard(&targets.interface_arn, json!({"Rtp": {
+            body: json!({"configuration": standard(&targets.interface_arn, json!({"rtp": {
                 "destinationAddress": "198.51.100.31", "destinationPort": 5004}}))}),
             status: 400,
             code: "BadRequestException",
@@ -648,7 +648,7 @@ async fn refusals_name_the_modelled_error_and_store_nothing() {
             output: Some(0),
             body: json!({"configuration": standard_with_protocol(
                 &targets.interface_arn,
-                json!({"Rtp": {"destinationAddress": "198.51.100.32", "destinationPort": 5004}}),
+                json!({"rtp": {"destinationAddress": "198.51.100.32", "destinationPort": 5004}}),
                 "RIST",
             )}),
             status: 400,
@@ -940,13 +940,13 @@ const OTHER_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/router-output-role-
 /// `EncryptionKeyConfiguration` union carries `Automatic` or `SecretsManager`; the
 /// `MediaLiveTransitEncryption` shape models the same two).
 fn automatic_encryption() -> Value {
-    json!({"encryptionKeyType": "AUTOMATIC", "encryptionKeyConfiguration": {"Automatic": {}}})
+    json!({"encryptionKeyType": "AUTOMATIC", "encryptionKeyConfiguration": {"automatic": {}}})
 }
 
 /// A SECRETS_MANAGER transit encryption, reading the key `secret_arn` with `role_arn`.
 fn secrets_manager_encryption(secret_arn: &str, role_arn: &str) -> Value {
     json!({"encryptionKeyType": "SECRETS_MANAGER", "encryptionKeyConfiguration": {
-        "SecretsManager": {"secretArn": secret_arn, "roleArn": role_arn}}})
+        "secretsManager": {"secretArn": secret_arn, "roleArn": role_arn}}})
 }
 
 /// A `MediaConnectFlow` router output configuration carrying `encryption`: CONNECTED to the
@@ -960,7 +960,7 @@ fn mediaconnect_flow(flow: Option<(&str, &str)>, encryption: Value) -> Value {
         configuration["flowArn"] = json!(flow_arn);
         configuration["flowSourceArn"] = json!(flow_source_arn);
     }
-    json!({"MediaConnectFlow": configuration})
+    json!({"mediaConnectFlow": configuration})
 }
 
 /// A `MediaLiveInput` router output configuration carrying `encryption`: CONNECTED to the
@@ -973,7 +973,7 @@ fn medialive_input(pipeline_id: Option<&str>, encryption: Value) -> Value {
         configuration["mediaLiveInputArn"] = json!(MEDIALIVE_INPUT_ARN);
         configuration["mediaLivePipelineId"] = json!(pipeline_id);
     }
-    json!({"MediaLiveInput": configuration})
+    json!({"mediaLiveInput": configuration})
 }
 
 /// A create carrying `configuration`, at a tier with room for the bitrate it asks for.

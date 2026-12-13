@@ -416,7 +416,7 @@ async fn a_replayed_client_token_answers_the_sibling_router_resources_as_of_the_
     let output_body = json!({
         "name": "ro-replayed",
         "configuration": standard(&output_interface, json!({
-            "Rtp": { "destinationAddress": "198.51.100.20", "destinationPort": 5020 }
+            "rtp": { "destinationAddress": "198.51.100.20", "destinationPort": 5020 }
         })),
         "maximumBitrate": 20_000_000i64,
         "routingScope": "REGIONAL",
@@ -439,7 +439,7 @@ async fn a_replayed_client_token_answers_the_sibling_router_resources_as_of_the_
         .unwrap_or_default()
         .to_string();
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, replay) = create_router_output(&emulator, output_body.clone()).await;
     assert_eq!(
         (
@@ -463,7 +463,7 @@ async fn a_replayed_client_token_answers_the_sibling_router_resources_as_of_the_
         status, 200,
         "case \"router output delete accepted\": got {deleted}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, replay) = create_router_output(&emulator, output_body).await;
     assert_eq!(
         (status, code.as_deref()),
@@ -501,7 +501,7 @@ async fn a_replayed_client_token_answers_the_sibling_router_resources_as_of_the_
         .unwrap_or_default()
         .to_string();
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (status, code, replay) = create_network_interface(&emulator, interface_body).await;
     assert_eq!(
         (

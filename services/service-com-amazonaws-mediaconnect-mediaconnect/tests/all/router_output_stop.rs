@@ -159,7 +159,7 @@ fn configuration_rows(targets: &ConfigurationTargets) -> Vec<ConfigurationRow> {
             body: json!({
                 "name": "rtp-output",
                 "configuration": standard_with_protocol(&targets.interface_arn, json!({
-                    "Rtp": {
+                    "rtp": {
                         "destinationAddress": "203.0.113.10",
                         "destinationPort": 5004,
                         "forwardErrorCorrection": "ENABLED",
@@ -175,7 +175,7 @@ fn configuration_rows(targets: &ConfigurationTargets) -> Vec<ConfigurationRow> {
             body: json!({
                 "name": "srt-listener-output",
                 "configuration": standard_with_protocol(&targets.interface_arn, json!({
-                    "SrtListener": {
+                    "srtListener": {
                         "port": 3100,
                         "minimumLatencyMilliseconds": 120,
                     }
@@ -192,12 +192,12 @@ fn configuration_rows(targets: &ConfigurationTargets) -> Vec<ConfigurationRow> {
             body: json!({
                 "name": "flow-output",
                 "configuration": json!({
-                    "MediaConnectFlow": {
+                    "mediaConnectFlow": {
                         "flowArn": targets.flow_arn,
                         "destinationTransitEncryption": {
                             "encryptionKeyType": "SECRETS_MANAGER",
                             "encryptionKeyConfiguration": {
-                                "SecretsManager": {
+                                "secretsManager": {
                                     "secretArn": SECRET_ARN,
                                     "roleArn": ROLE_ARN,
                                 }
@@ -217,19 +217,19 @@ fn configuration_rows(targets: &ConfigurationTargets) -> Vec<ConfigurationRow> {
             body: json!({
                 "name": "medialive-output",
                 "configuration": json!({
-                    "MediaLiveInput": {
+                    "mediaLiveInput": {
                         "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
                         "mediaLivePipelineId": "PIPELINE_1",
                         "destinationTransitEncryption": {
                             "encryptionKeyType": "AUTOMATIC",
-                            "encryptionKeyConfiguration": { "Automatic": {} },
+                            "encryptionKeyConfiguration": { "automatic": {} },
                         },
                     }
                 }),
                 "maximumBitrate": 250_i64,
                 "routingScope": "REGIONAL",
                 "tier": "OUTPUT_250",
-                "maintenanceConfiguration": { "Default": {} },
+                "maintenanceConfiguration": { "default": {} },
             }),
         },
     ];

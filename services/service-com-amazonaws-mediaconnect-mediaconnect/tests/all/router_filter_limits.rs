@@ -26,8 +26,9 @@ use service_com_amazonaws_mediaconnect_mediaconnect::state as mc;
 use crate::flow_lifecycle::Emulator;
 
 /// One router listing: the path it is reached at, the member of its filter union this suite
-/// builds filters from (named as the model declares it, which is the key the sibling listing
-/// suites of this crate send too), and the resource phrase its refusal names.
+/// builds filters from (spelled the way the model's `@jsonName` keys it on the wire, which is
+/// the key the sibling listing suites of this crate send too), and the resource phrase its
+/// refusal names.
 struct Listing {
     path: &'static str,
     /// A filter member that takes free-form strings, so a row's value count is what decides
@@ -42,20 +43,20 @@ struct Listing {
 const LISTINGS: &[Listing] = &[
     Listing {
         path: "/v1/routerInputs",
-        member: "RegionNames",
-        other_member: "NameContains",
+        member: "regionNames",
+        other_member: "nameContains",
         listing: "router inputs",
     },
     Listing {
         path: "/v1/routerOutputs",
-        member: "NameContains",
-        other_member: "RegionNames",
+        member: "nameContains",
+        other_member: "regionNames",
         listing: "router outputs",
     },
     Listing {
         path: "/v1/routerNetworkInterfaces",
-        member: "RegionNames",
-        other_member: "NameContains",
+        member: "regionNames",
+        other_member: "nameContains",
         listing: "router network interfaces",
     },
 ];

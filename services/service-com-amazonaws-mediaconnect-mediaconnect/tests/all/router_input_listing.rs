@@ -325,12 +325,12 @@ async fn fixtures(emulator: &Emulator) -> Fixtures {
     // service's resource rather than from an interface of this account, so the cross-Region
     // row needs nothing minted in that Region.
     let medialive = json!({
-        "MediaLiveChannel": {
+        "mediaLiveChannel": {
             "mediaLiveChannelArn": "arn:aws:medialive:eu-west-1:000000000000:channel:7654321",
             "mediaLivePipelineId": "PIPELINE_1",
             "sourceTransitDecryption": {
                 "encryptionKeyType": "AUTOMATIC",
-                "encryptionKeyConfiguration": { "Automatic": {} },
+                "encryptionKeyConfiguration": { "automatic": {} },
             },
         }
     });
@@ -413,7 +413,7 @@ async fn minted_output(emulator: &Emulator, name: &str, port: i64) -> String {
         "name": name,
         "configuration": standard_with_protocol(
             &minted_network_interface(emulator, &format!("rni-{name}")).await,
-            json!({ "Rtp": { "destinationAddress": "198.51.100.20", "destinationPort": port } }),
+            json!({ "rtp": { "destinationAddress": "198.51.100.20", "destinationPort": port } }),
             "RTP",
         ),
         "maximumBitrate": 20_000_000_i64,
@@ -619,7 +619,7 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
     let interface_two = fixtures.interface_two.clone();
     let inputs = &fixtures.inputs;
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     // One listing materialises the state changes the clock has already made due — its only
     // write — so the snapshot every filtered listing below is compared against is taken
     // after it.
@@ -651,14 +651,14 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                 case: "RegionNames naming the cross-Region input's Region",
                 expected: &["cross-region"],
             },
-            json!([{ "RegionNames": [OTHER_REGION] }]),
+            json!([{ "regionNames": [OTHER_REGION] }]),
         ),
         (
             FilterRow {
                 case: "RegionNames naming both Regions",
                 expected: EVERY_CASE,
             },
-            json!([{ "RegionNames": [REGION, OTHER_REGION] }]),
+            json!([{ "regionNames": [REGION, OTHER_REGION] }]),
         ),
         (
             FilterRow {
@@ -670,14 +670,14 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                     "merge",
                 ],
             },
-            json!([{ "NetworkInterfaceArns": [&interface_one] }]),
+            json!([{ "networkInterfaceArns": [&interface_one] }]),
         ),
         (
             FilterRow {
                 case: "NetworkInterfaceArns naming the second interface",
                 expected: &["standard/second-interface"],
             },
-            json!([{ "NetworkInterfaceArns": [&interface_two] }]),
+            json!([{ "networkInterfaceArns": [&interface_two] }]),
         ),
         (
             FilterRow {
@@ -690,14 +690,14 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                     "standard/second-interface",
                 ],
             },
-            json!([{ "NetworkInterfaceArns": [&interface_one, &interface_two] }]),
+            json!([{ "networkInterfaceArns": [&interface_one, &interface_two] }]),
         ),
         (
             FilterRow {
                 case: "RoutingScopes naming GLOBAL",
                 expected: &["standard/second-interface"],
             },
-            json!([{ "RoutingScopes": ["GLOBAL"] }]),
+            json!([{ "routingScopes": ["GLOBAL"] }]),
         ),
         (
             FilterRow {
@@ -712,21 +712,21 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                     "cross-region",
                 ],
             },
-            json!([{ "RoutingScopes": ["REGIONAL"] }]),
+            json!([{ "routingScopes": ["REGIONAL"] }]),
         ),
         (
             FilterRow {
                 case: "InputTypes naming one type",
                 expected: &["merge"],
             },
-            json!([{ "InputTypes": [mc::ROUTER_INPUT_TYPE_MERGE] }]),
+            json!([{ "inputTypes": [mc::ROUTER_INPUT_TYPE_MERGE] }]),
         ),
         (
             FilterRow {
                 case: "InputTypes naming two types",
                 expected: &["failover", "mediaconnect-flow"],
             },
-            json!([{ "InputTypes": [
+            json!([{ "inputTypes": [
                 mc::ROUTER_INPUT_TYPE_FAILOVER,
                 mc::ROUTER_INPUT_TYPE_MEDIACONNECT_FLOW,
             ] }]),
@@ -736,21 +736,21 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                 case: "NameContains a fragment one name carries",
                 expected: &["standard/srt-listener"],
             },
-            json!([{ "NameContains": ["srt-listener"] }]),
+            json!([{ "nameContains": ["srt-listener"] }]),
         ),
         (
             FilterRow {
                 case: "NameContains a fragment every name carries",
                 expected: EVERY_CASE,
             },
-            json!([{ "NameContains": ["ri-listing-"] }]),
+            json!([{ "nameContains": ["ri-listing-"] }]),
         ),
         (
             FilterRow {
                 case: "NameContains two fragments",
                 expected: &["merge", "cross-region"],
             },
-            json!([{ "NameContains": ["merge", "cross-region"] }]),
+            json!([{ "nameContains": ["merge", "cross-region"] }]),
         ),
         (
             FilterRow {
@@ -758,8 +758,8 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                 expected: &["standard/second-interface"],
             },
             json!([
-                { "RoutingScopes": ["GLOBAL"] },
-                { "InputTypes": [mc::ROUTER_INPUT_TYPE_STANDARD] },
+                { "routingScopes": ["GLOBAL"] },
+                { "inputTypes": [mc::ROUTER_INPUT_TYPE_STANDARD] },
             ]),
         ),
         (
@@ -768,8 +768,8 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                 expected: &[],
             },
             json!([
-                { "RoutingScopes": ["GLOBAL"] },
-                { "InputTypes": [mc::ROUTER_INPUT_TYPE_MERGE] },
+                { "routingScopes": ["GLOBAL"] },
+                { "inputTypes": [mc::ROUTER_INPUT_TYPE_MERGE] },
             ]),
         ),
         (
@@ -777,14 +777,14 @@ async fn filters_report_only_the_router_inputs_that_satisfy_them() {
                 case: "a Region no stored input is in",
                 expected: &[],
             },
-            json!([{ "RegionNames": ["ap-south-1"] }]),
+            json!([{ "regionNames": ["ap-south-1"] }]),
         ),
         (
             FilterRow {
                 case: "a member naming no value at all",
                 expected: &[],
             },
-            json!([{ "RegionNames": [] }]),
+            json!([{ "regionNames": [] }]),
         ),
     ];
 
@@ -849,7 +849,7 @@ async fn pages_partition_every_router_input_exactly_once() {
     // The page size spans the modelled range: its lower bound, sizes between, and its upper
     // bound — each walked with no filter and under one, because filtering and paging compose.
     // The filter keeps every seeded input, so the two walks must agree.
-    let filter = json!([{ "NameContains": ["seeded-ri-listing-"] }]);
+    let filter = json!([{ "nameContains": ["seeded-ri-listing-"] }]);
     for page_size in [1_usize, 7, 100] {
         for filters in [None, Some(filter.clone())] {
             let case = format!("page size {page_size}, filters {filters:?}");
@@ -909,7 +909,7 @@ async fn an_account_that_holds_no_router_input_is_listed_empty() {
     let emulator = Emulator::new();
     for (case, filters) in [
         ("no filter", None),
-        ("a filter", Some(json!([{ "RoutingScopes": ["REGIONAL"] }]))),
+        ("a filter", Some(json!([{ "routingScopes": ["REGIONAL"] }]))),
     ] {
         let body = page(&emulator, case, "", filters).await;
         assert_eq!(
@@ -1100,7 +1100,7 @@ async fn refusals_name_the_modelled_error() {
     };
     let filters_of = |count: usize, values: usize| -> Value {
         (0..count)
-            .map(|_| json!({ "RegionNames": region_values(values) }))
+            .map(|_| json!({ "regionNames": region_values(values) }))
             .collect()
     };
     for (case, filters, expected_status) in [

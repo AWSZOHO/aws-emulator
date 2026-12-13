@@ -450,10 +450,10 @@ async fn a_create_resolves_every_reference_its_configuration_names() {
                 || configuration.get("Failover").is_some()
                 || configuration.get("Merge").is_some())
             .then_some(targets.interface_arn.as_str()),
-            configuration["MediaConnectFlow"]
+            configuration["mediaConnectFlow"]
                 .get("flowArn")
                 .and_then(Value::as_str),
-            configuration["MediaConnectFlow"]
+            configuration["mediaConnectFlow"]
                 .get("flowOutputArn")
                 .and_then(Value::as_str),
         ]

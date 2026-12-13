@@ -84,10 +84,10 @@ fn create_body(interface_arn: &str, name: &str, destination_port: u16) -> Value 
     json!({
         "name": name,
         "configuration": {
-            "Standard": {
+            "standard": {
                 "networkInterfaceArn": interface_arn,
                 "protocolConfiguration": {
-                    "Rtp": {
+                    "rtp": {
                         "destinationAddress": "198.51.100.90",
                         "destinationPort": destination_port,
                     }

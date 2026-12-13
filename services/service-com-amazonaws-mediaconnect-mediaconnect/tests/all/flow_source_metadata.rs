@@ -1021,7 +1021,6 @@ async fn rtmp_info_reports_the_names_the_rtmp_source_holds() {
         "whitelistCidr": "10.0.0.0/16",
         "rtmpPushSettings": {
             "namingConfiguration": {
-                "Manual": { "applicationName": "live", "streamName": "feed-one" },
                 "manual": { "applicationName": "live", "streamName": "feed-one" },
             },
         },
@@ -1031,7 +1030,7 @@ async fn rtmp_info_reports_the_names_the_rtmp_source_holds() {
         "protocol": "rtmp-push",
         "whitelistCidr": "10.0.0.0/16",
         "rtmpPushSettings": {
-            "namingConfiguration": { "Automatic": {}, "automatic": {} },
+            "namingConfiguration": { "automatic": {} },
         },
     });
     let rows: Vec<Row> = vec![
@@ -1131,10 +1130,9 @@ async fn rtmp_info_reports_the_names_the_rtmp_source_holds() {
             .to_string();
         let naming = match expected_names {
             Some((application, stream)) => json!({
-                "Manual": { "applicationName": application, "streamName": stream },
                 "manual": { "applicationName": application, "streamName": stream },
             }),
-            None => json!({ "Automatic": {}, "automatic": {} }),
+            None => json!({ "automatic": {} }),
         };
         let (update_status, update_code, updated) = update_flow_source(
             &emulator,

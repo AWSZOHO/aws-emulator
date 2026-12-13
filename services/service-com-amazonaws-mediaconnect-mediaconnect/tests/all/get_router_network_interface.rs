@@ -251,7 +251,7 @@ async fn associate_input(emulator: &Emulator, name: &str, interface_arn: &str, p
 async fn associate_output(emulator: &Emulator, name: &str, interface_arn: &str, port: i64) {
     let body = json!({
         "name": name,
-        "configuration": standard(interface_arn, json!({"Rtp": {
+        "configuration": standard(interface_arn, json!({"rtp": {
             "destinationAddress": "198.51.100.30",
             "destinationPort": port,
         }})),

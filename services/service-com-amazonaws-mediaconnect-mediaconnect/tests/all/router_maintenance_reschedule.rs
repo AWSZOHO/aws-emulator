@@ -448,7 +448,7 @@ async fn a_replaced_preference_reschedules_a_router_outputs_maintenance_window()
         let body = json!({
             "name": name,
             "configuration": standard(&interface_arn, json!({
-                "Rtp": { "destinationAddress": "203.0.113.30", "destinationPort": 5004 },
+                "rtp": { "destinationAddress": "203.0.113.30", "destinationPort": 5004 },
             })),
             "maximumBitrate": 20_000_000_i64,
             "routingScope": "REGIONAL",

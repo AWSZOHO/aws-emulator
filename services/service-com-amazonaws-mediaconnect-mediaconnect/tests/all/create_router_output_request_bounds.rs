@@ -42,7 +42,7 @@ use crate::router_outputs::{
 fn create_body(name: &str, interface_arn: &str) -> Value {
     json!({
         "name": name,
-        "configuration": standard(interface_arn, json!({"Rtp": {
+        "configuration": standard(interface_arn, json!({"rtp": {
             "destinationAddress": "198.51.100.90", "destinationPort": 5004}})),
         "maximumBitrate": 20_000_000i64,
         "routingScope": "REGIONAL",
@@ -214,7 +214,7 @@ async fn a_maintenance_preference_must_name_a_time_of_day() {
     let mut accepted_count = 0usize;
     for (case, day, time, accepted) in rows {
         let mut body = create_body(&format!("ro-window-{accepted_count}"), &interface_arn);
-        body["maintenanceConfiguration"] = json!({"PreferredDayTime": {"day": day, "time": time}});
+        body["maintenanceConfiguration"] = json!({"preferredDayTime": {"day": day, "time": time}});
         let (status, code, answered) = create_router_output(&emulator, body).await;
         if accepted {
             accepted_count += 1;
@@ -228,7 +228,7 @@ async fn a_maintenance_preference_must_name_a_time_of_day() {
                 .unwrap_or_default()
                 .to_string();
             let stored = read_back(&emulator, case, &arn).await;
-            let preference = &stored["maintenanceConfiguration"]["PreferredDayTime"];
+            let preference = &stored["maintenanceConfiguration"]["preferredDayTime"];
             assert_eq!(
                 (
                     stored["maintenanceType"].as_str(),

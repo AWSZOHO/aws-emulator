@@ -131,7 +131,7 @@ fn create_bodies(targets: &ConfigurationTargets) -> Vec<Value> {
     let bodies = vec![
         json!({
             "configuration": standard_with_protocol(&targets.interface_arn, json!({
-                "Rtp": {
+                "rtp": {
                     "destinationAddress": "203.0.113.20",
                     "destinationPort": 5004,
                     "forwardErrorCorrection": "ENABLED",
@@ -143,7 +143,7 @@ fn create_bodies(targets: &ConfigurationTargets) -> Vec<Value> {
         }),
         json!({
             "configuration": standard_with_protocol(&targets.interface_arn, json!({
-                "SrtListener": { "port": 3200, "minimumLatencyMilliseconds": 120 }
+                "srtListener": { "port": 3200, "minimumLatencyMilliseconds": 120 }
             }), "SRT_LISTENER"),
             "maximumBitrate": 100_000_000_i64,
             "routingScope": "GLOBAL",
@@ -153,13 +153,13 @@ fn create_bodies(targets: &ConfigurationTargets) -> Vec<Value> {
         }),
         json!({
             "configuration": {
-                "MediaConnectFlow": {
+                "mediaConnectFlow": {
                     "flowArn": targets.flow_arn,
                     "flowSourceArn": targets.flow_source_arn,
                     "destinationTransitEncryption": {
                         "encryptionKeyType": "SECRETS_MANAGER",
                         "encryptionKeyConfiguration": {
-                            "SecretsManager": { "secretArn": SECRET_ARN, "roleArn": ROLE_ARN }
+                            "secretsManager": { "secretArn": SECRET_ARN, "roleArn": ROLE_ARN }
                         },
                     },
                 }
@@ -172,12 +172,12 @@ fn create_bodies(targets: &ConfigurationTargets) -> Vec<Value> {
         }),
         json!({
             "configuration": {
-                "MediaLiveInput": {
+                "mediaLiveInput": {
                     "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
                     "mediaLivePipelineId": "PIPELINE_1",
                     "destinationTransitEncryption": {
                         "encryptionKeyType": "AUTOMATIC",
-                        "encryptionKeyConfiguration": { "Automatic": {} },
+                        "encryptionKeyConfiguration": { "automatic": {} },
                     },
                 }
             },

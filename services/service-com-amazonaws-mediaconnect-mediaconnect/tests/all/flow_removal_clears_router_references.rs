@@ -165,7 +165,7 @@ fn interface_configuration(holder: Holder, interface_arn: &str) -> Value {
         Holder::Input => standard_input_configuration(interface_arn),
         Holder::Output => standard_output_configuration(
             interface_arn,
-            json!({ "Rtp": { "destinationAddress": "198.51.100.10", "destinationPort": 5004 } }),
+            json!({ "rtp": { "destinationAddress": "198.51.100.10", "destinationPort": 5004 } }),
         ),
     }
 }

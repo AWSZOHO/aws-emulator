@@ -233,7 +233,7 @@ async fn mint_fixtures(emulator: &Emulator) -> Fixtures {
         input_configuration,
         output_configuration: standard(
             &targets.interface_arn,
-            json!({"Rtp": {"destinationAddress": "198.51.100.10", "destinationPort": 5004}}),
+            json!({"rtp": {"destinationAddress": "198.51.100.10", "destinationPort": 5004}}),
         ),
     }
 }

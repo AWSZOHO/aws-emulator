@@ -906,7 +906,7 @@ async fn a_router_input_connected_to_the_output_is_disconnected_when_the_source_
             "case {case:?}: the router input must still be readable, got {status} {code:?}: \
              {read}"
         );
-        let configuration = &read["routerInput"]["configuration"]["MediaConnectFlow"];
+        let configuration = &read["routerInput"]["configuration"]["mediaConnectFlow"];
         assert_eq!(
             (
                 configuration["flowOutputArn"].as_str(),

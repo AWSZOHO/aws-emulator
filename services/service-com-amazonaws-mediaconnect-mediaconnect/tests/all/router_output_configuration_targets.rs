@@ -85,7 +85,7 @@ pub(crate) fn mediaconnect_flow(
 ) -> Value {
     let mut payload = json!({
         "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-            "encryptionKeyConfiguration": {"Automatic": {}}},
+            "encryptionKeyConfiguration": {"automatic": {}}},
     });
     if let Some(flow_arn) = flow_arn {
         payload["flowArn"] = json!(flow_arn);
@@ -93,16 +93,16 @@ pub(crate) fn mediaconnect_flow(
     if let Some(flow_source_arn) = flow_source_arn {
         payload["flowSourceArn"] = json!(flow_source_arn);
     }
-    json!({"MediaConnectFlow": payload})
+    json!({"mediaConnectFlow": payload})
 }
 
 /// A `MediaLiveInput` configuration — the variant whose target belongs to another service.
 fn medialive_input() -> Value {
-    json!({"MediaLiveInput": {
+    json!({"mediaLiveInput": {
         "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
         "mediaLivePipelineId": "PIPELINE_1",
         "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-            "encryptionKeyConfiguration": {"Automatic": {}}},
+            "encryptionKeyConfiguration": {"automatic": {}}},
     }})
 }
 
@@ -155,7 +155,7 @@ pub(crate) fn unheld_interface_arns() -> Vec<(&'static str, String)> {
 /// Every row of the class, built against the targets `targets` holds and the second flow
 /// `other` holds, so a case can name a source that belongs to ANOTHER flow.
 fn target_cases(targets: &ConfigurationTargets, other: &ConfigurationTargets) -> Vec<TargetCase> {
-    let protocol = json!({"Rtp": {"destinationAddress": "198.51.100.10",
+    let protocol = json!({"rtp": {"destinationAddress": "198.51.100.10",
         "destinationPort": 5004}});
     let unheld_flow = "arn:aws:mediaconnect:us-east-1:000000000000:flow:1-0000000f:absent";
     let unheld_source =
@@ -354,9 +354,9 @@ async fn a_create_resolves_every_target_its_configuration_names() {
         // the protocol its protocol configuration implies, and the other variants are stored
         // as they arrived.
         let stored = stored_configuration(&emulator, &case, &arn).await;
-        let expected = if configuration.get("Standard").is_some() {
+        let expected = if configuration.get("standard").is_some() {
             let mut expected = configuration.clone();
-            expected["Standard"]["protocol"] = json!("RTP");
+            expected["standard"]["protocol"] = json!("RTP");
             expected
         } else {
             configuration.clone()
@@ -382,7 +382,7 @@ async fn an_update_resolves_every_target_its_replacement_configuration_names() {
         "ro-upd-standard",
         standard(
             &targets.interface_arn,
-            json!({"Rtp": {"destinationAddress": "198.51.100.11", "destinationPort": 5006}}),
+            json!({"rtp": {"destinationAddress": "198.51.100.11", "destinationPort": 5006}}),
         ),
     )
     .await;
@@ -402,7 +402,7 @@ async fn an_update_resolves_every_target_its_replacement_configuration_names() {
     {
         // The MEDIALIVE INPUT row is a third kind of configuration, which no output here is,
         // and an update may not change the kind — so it is driven by the create suite alone.
-        let arn = if configuration.get("Standard").is_some() {
+        let arn = if configuration.get("standard").is_some() {
             standard_arn.as_str()
         } else if configuration.get("MediaConnectFlow").is_some() {
             flow_output_arn.as_str()
@@ -443,9 +443,9 @@ async fn an_update_resolves_every_target_its_replacement_configuration_names() {
              {status} {code:?}: {answered}"
         );
         let stored = stored_configuration(&emulator, &case, arn).await;
-        let expected = if configuration.get("Standard").is_some() {
+        let expected = if configuration.get("standard").is_some() {
             let mut expected = configuration.clone();
-            expected["Standard"]["protocol"] = json!("RTP");
+            expected["standard"]["protocol"] = json!("RTP");
             expected
         } else {
             configuration.clone()
@@ -483,7 +483,7 @@ async fn a_target_the_account_no_longer_holds_is_refused() {
     let emulator = Emulator::new();
     let interface_arn = minted_network_interface(&emulator, "rni-ro-gone").await;
     let (flow_arn, flow_source_arn) = minted_flow_source(&emulator, "flow-ro-gone").await;
-    let protocol = json!({"Rtp": {"destinationAddress": "198.51.100.12",
+    let protocol = json!({"rtp": {"destinationAddress": "198.51.100.12",
         "destinationPort": 5008}});
 
     // While the account holds them, both configurations are accepted.
@@ -516,7 +516,7 @@ async fn a_target_the_account_no_longer_holds_is_refused() {
         "the delete of {standard_output_name:?} expected 200, got {status} {code:?}: \
          {deleted_output}"
     );
-    tokio::time::sleep(mc::TRANSITION_SPAN * 2).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
 
     // The interface leaves the store one transition span after its delete is accepted.
     let (status, code, deleted) = emulator
@@ -531,7 +531,7 @@ async fn a_target_the_account_no_longer_holds_is_refused() {
         (200, None),
         "DeleteRouterNetworkInterface expected 200, got {status} {code:?}: {deleted}"
     );
-    tokio::time::sleep(mc::TRANSITION_SPAN * 2).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
 
     let (status, code, flow_deleted) = emulator
         .send("DELETE", &format!("/v1/flows/{flow_arn}"), None)

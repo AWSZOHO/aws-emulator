@@ -308,7 +308,7 @@ async fn associate(emulator: &Emulator, arn: &str, prefix: &str, inputs: usize, 
             json!({
                 "name": format!("ro-{prefix}-{index}"),
                 "configuration": standard(arn, json!({
-                    "Rtp": {
+                    "rtp": {
                         "destinationAddress": "203.0.113.50",
                         "destinationPort": 5004 + index,
                     }
@@ -502,7 +502,7 @@ async fn filters_report_only_the_interfaces_that_satisfy_them() {
     let emulator = Emulator::new();
     let fixtures = fixtures(&emulator).await;
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     // One listing materialises the state changes the clock has already made due — its only
     // write — so the snapshot every filtered listing below is compared against is taken after
     // it.
@@ -522,35 +522,35 @@ async fn filters_report_only_the_interfaces_that_satisfy_them() {
                 case: "RegionNames naming the cross-Region interfaces' Region",
                 expected: &["public/there", "vpc/there"],
             },
-            json!([{ "RegionNames": [OTHER_REGION] }]),
+            json!([{ "regionNames": [OTHER_REGION] }]),
         ),
         (
             FilterRow {
                 case: "RegionNames naming both Regions",
                 expected: &["public/here", "public/there", "vpc/here", "vpc/there"],
             },
-            json!([{ "RegionNames": [REGION, OTHER_REGION] }]),
+            json!([{ "regionNames": [REGION, OTHER_REGION] }]),
         ),
         (
             FilterRow {
                 case: "NetworkInterfaceTypes naming PUBLIC",
                 expected: &["public/here", "public/there"],
             },
-            json!([{ "NetworkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_PUBLIC] }]),
+            json!([{ "networkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_PUBLIC] }]),
         ),
         (
             FilterRow {
                 case: "NetworkInterfaceTypes naming VPC",
                 expected: &["vpc/here", "vpc/there"],
             },
-            json!([{ "NetworkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_VPC] }]),
+            json!([{ "networkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_VPC] }]),
         ),
         (
             FilterRow {
                 case: "NetworkInterfaceTypes naming both types",
                 expected: &["public/here", "public/there", "vpc/here", "vpc/there"],
             },
-            json!([{ "NetworkInterfaceTypes": [
+            json!([{ "networkInterfaceTypes": [
                 mc::ROUTER_NETWORK_INTERFACE_TYPE_PUBLIC,
                 mc::ROUTER_NETWORK_INTERFACE_TYPE_VPC,
             ] }]),
@@ -560,28 +560,28 @@ async fn filters_report_only_the_interfaces_that_satisfy_them() {
                 case: "NameContains a fragment one name carries",
                 expected: &["vpc/here"],
             },
-            json!([{ "NameContains": ["rni_listing"] }]),
+            json!([{ "nameContains": ["rni_listing"] }]),
         ),
         (
             FilterRow {
                 case: "NameContains a fragment three names carry",
                 expected: &["public/here", "public/there", "vpc/here"],
             },
-            json!([{ "NameContains": ["rni"] }]),
+            json!([{ "nameContains": ["rni"] }]),
         ),
         (
             FilterRow {
                 case: "NameContains two fragments",
                 expected: &["vpc/here", "vpc/there"],
             },
-            json!([{ "NameContains": ["rni_listing", "RNI0"] }]),
+            json!([{ "nameContains": ["rni_listing", "RNI0"] }]),
         ),
         (
             FilterRow {
                 case: "NameContains is case sensitive",
                 expected: &[],
             },
-            json!([{ "NameContains": ["rni0listing"] }]),
+            json!([{ "nameContains": ["rni0listing"] }]),
         ),
         (
             FilterRow {
@@ -589,8 +589,8 @@ async fn filters_report_only_the_interfaces_that_satisfy_them() {
                 expected: &["vpc/there"],
             },
             json!([
-                { "RegionNames": [OTHER_REGION] },
-                { "NetworkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_VPC] },
+                { "regionNames": [OTHER_REGION] },
+                { "networkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_VPC] },
             ]),
         ),
         (
@@ -599,9 +599,9 @@ async fn filters_report_only_the_interfaces_that_satisfy_them() {
                 expected: &["public/here"],
             },
             json!([
-                { "RegionNames": [REGION] },
-                { "NetworkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_PUBLIC] },
-                { "NameContains": ["public"] },
+                { "regionNames": [REGION] },
+                { "networkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_PUBLIC] },
+                { "nameContains": ["public"] },
             ]),
         ),
         (
@@ -609,14 +609,14 @@ async fn filters_report_only_the_interfaces_that_satisfy_them() {
                 case: "a Region no stored interface is in",
                 expected: &[],
             },
-            json!([{ "RegionNames": ["ap-south-1"] }]),
+            json!([{ "regionNames": ["ap-south-1"] }]),
         ),
         (
             FilterRow {
                 case: "a member naming no value at all",
                 expected: &[],
             },
-            json!([{ "NetworkInterfaceTypes": [] }]),
+            json!([{ "networkInterfaceTypes": [] }]),
         ),
     ];
 
@@ -722,7 +722,7 @@ async fn pages_partition_every_interface_exactly_once() {
     // The page size spans the modelled range: its lower bound, sizes between, and its upper
     // bound — each walked with no filter and under one, because filtering and paging compose.
     // The filter keeps every seeded interface, so the two walks must agree.
-    let filter = json!([{ "NameContains": ["seeded-router-network-interface-"] }]);
+    let filter = json!([{ "nameContains": ["seeded-router-network-interface-"] }]);
     for page_size in [1_usize, 7, 100] {
         for filters in [None, Some(filter.clone())] {
             let case = format!("page size {page_size}, filters {filters:?}");
@@ -784,7 +784,7 @@ async fn an_account_that_holds_no_interface_is_listed_empty() {
         ("no filter", None),
         (
             "a filter",
-            Some(json!([{ "NetworkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_PUBLIC] }])),
+            Some(json!([{ "networkInterfaceTypes": [mc::ROUTER_NETWORK_INTERFACE_TYPE_PUBLIC] }])),
         ),
     ] {
         let body = page(&emulator, case, "", filters).await;
@@ -944,7 +944,7 @@ async fn refusals_name_the_modelled_error() {
     };
     let filters_of = |count: usize, values: usize| -> Value {
         (0..count)
-            .map(|_| json!({ "RegionNames": region_values(values) }))
+            .map(|_| json!({ "regionNames": region_values(values) }))
             .collect()
     };
     for (case, filters, expected_status) in [

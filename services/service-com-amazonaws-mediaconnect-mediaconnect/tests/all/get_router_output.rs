@@ -238,7 +238,7 @@ fn rows(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> Vec<Row> 
             case: "standard RTP",
             body: json!({
                 "name": "get-ro-rtp",
-                "configuration": standard(interface_arn, json!({"Rtp": {
+                "configuration": standard(interface_arn, json!({"rtp": {
                     "destinationAddress": "198.51.100.20",
                     "destinationPort": 5004,
                     "forwardErrorCorrection": "ENABLED",
@@ -258,7 +258,7 @@ fn rows(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> Vec<Row> 
             case: "standard SRT listener, one tag",
             body: json!({
                 "name": "get-ro-srt-listener",
-                "configuration": standard(interface_arn, json!({"SrtListener": {
+                "configuration": standard(interface_arn, json!({"srtListener": {
                     "port": 3100,
                     "minimumLatencyMilliseconds": 120,
                 }})),
@@ -278,7 +278,7 @@ fn rows(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> Vec<Row> 
             case: "standard SRT caller, two tags and a maintenance preference",
             body: json!({
                 "name": "get-ro-srt-caller",
-                "configuration": standard(interface_arn, json!({"SrtCaller": {
+                "configuration": standard(interface_arn, json!({"srtCaller": {
                     "destinationAddress": "198.51.100.21",
                     "destinationPort": 9000,
                     "minimumLatencyMilliseconds": 150,
@@ -289,7 +289,7 @@ fn rows(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> Vec<Row> 
                 "tier": TIERS[2],
                 "availabilityZone": "us-east-1c",
                 "tags": {"stage": "two", "team": "video"},
-                "maintenanceConfiguration": {"PreferredDayTime": {"day": "FRIDAY",
+                "maintenanceConfiguration": {"preferredDayTime": {"day": "FRIDAY",
                     "time": "02:00"}},
             }),
             output_type: mc::ROUTER_OUTPUT_TYPE_STANDARD,
@@ -303,11 +303,11 @@ fn rows(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> Vec<Row> 
             case: "MediaConnect flow destination",
             body: json!({
                 "name": "get-ro-mediaconnect-flow",
-                "configuration": {"MediaConnectFlow": {
+                "configuration": {"mediaConnectFlow": {
                     "flowArn": flow_arn,
                     "flowSourceArn": flow_source_arn,
                     "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-                        "encryptionKeyConfiguration": {"Automatic": {}}},
+                        "encryptionKeyConfiguration": {"automatic": {}}},
                 }},
                 "maximumBitrate": tier_bitrate(TIERS[3]),
                 "routingScope": "REGIONAL",
@@ -324,11 +324,11 @@ fn rows(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> Vec<Row> 
             case: "MediaLive input destination, one tag",
             body: json!({
                 "name": "get-ro-medialive-input",
-                "configuration": {"MediaLiveInput": {
+                "configuration": {"mediaLiveInput": {
                     "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
                     "mediaLivePipelineId": "PIPELINE_0",
                     "destinationTransitEncryption": {"encryptionKeyType": "SECRETS_MANAGER",
-                        "encryptionKeyConfiguration": {"SecretsManager": {
+                        "encryptionKeyConfiguration": {"secretsManager": {
                             "secretArn": SECRET_ARN, "roleArn": ROLE_ARN}}},
                 }},
                 "maximumBitrate": tier_bitrate(TIERS[4]),

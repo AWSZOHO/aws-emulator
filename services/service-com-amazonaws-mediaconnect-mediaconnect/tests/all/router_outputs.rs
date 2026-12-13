@@ -20,7 +20,7 @@
 //! case drives the same request path a MediaConnect client reaches: routing, restJson1
 //! deserialization, constraint validation, handler, serialization.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -301,12 +301,12 @@ struct CreateCase {
 /// A STANDARD configuration body for one protocol configuration, with no `Protocol`
 /// member: the service derives the protocol from the configuration.
 ///
-/// A union's members are keyed on the wire by their MODELLED member name (`Standard`,
-/// `Rtp`, …): the framework's union schemas carry no `@jsonName`, so that is the key this
-/// emulator reads and writes for every service.
+/// A union's members are keyed on the wire by their `@jsonName` (`standard`, `rtp`, …) —
+/// the lowerCamel key an AWS SDK sends and this emulator's union schemas carry
+/// (`crate::ops::types::wire_unions` in the service crate).
 pub(crate) fn standard(interface_arn: &str, protocol_configuration: Value) -> Value {
     json!({
-        "Standard": {
+        "standard": {
             "networkInterfaceArn": interface_arn,
             "protocolConfiguration": protocol_configuration,
         }
@@ -322,7 +322,7 @@ pub(crate) fn standard_with_protocol(
     protocol: &str,
 ) -> Value {
     json!({
-        "Standard": {
+        "standard": {
             "networkInterfaceArn": interface_arn,
             "protocolConfiguration": protocol_configuration,
             "protocol": protocol,
@@ -342,16 +342,16 @@ pub(crate) fn standard_with_protocol(
 /// account does not hold is refused (see
 /// `tests/all/router_output_configuration_targets.rs`).
 fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> Vec<CreateCase> {
-    let rtp = json!({"Rtp": {"destinationAddress": "198.51.100.10", "destinationPort": 5004,
+    let rtp = json!({"rtp": {"destinationAddress": "198.51.100.10", "destinationPort": 5004,
         "forwardErrorCorrection": "ENABLED"}});
-    let rist = json!({"Rist": {"destinationAddress": "198.51.100.11", "destinationPort": 2030}});
-    let srt_caller = json!({"SrtCaller": {"destinationAddress": "198.51.100.12",
+    let rist = json!({"rist": {"destinationAddress": "198.51.100.11", "destinationPort": 2030}});
+    let srt_caller = json!({"srtCaller": {"destinationAddress": "198.51.100.12",
         "destinationPort": 9000, "minimumLatencyMilliseconds": 120, "streamId": "primary"}});
-    let srt_listener = json!({"SrtListener": {"port": 3000, "minimumLatencyMilliseconds": 10}});
-    let rtmp_push = json!({"RtmpPush": {"destinationAddress": "198.51.100.13",
+    let srt_listener = json!({"srtListener": {"port": 3000, "minimumLatencyMilliseconds": 10}});
+    let rtmp_push = json!({"rtmpPush": {"destinationAddress": "198.51.100.13",
         "destinationPort": 1935, "applicationName": "live", "streamName": "primary",
         "tlsEncryption": {"encryptionType": "PUBLIC",
-            "encryptionConfiguration": {"Public": {}}}}});
+            "encryptionConfiguration": {"public": {}}}}});
 
     vec![
         CreateCase {
@@ -365,10 +365,10 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
             }),
             output_type: mc::ROUTER_OUTPUT_TYPE_STANDARD,
             configuration: standard_with_protocol(interface_arn, rtp, "RTP"),
-            stream_details: json!({"Standard": {"destinationIpAddress": "198.51.100.10"}}),
+            stream_details: json!({"standard": {"destinationIpAddress": "198.51.100.10"}}),
             availability_zone: "us-east-1a",
             maintenance_type: mc::MAINTENANCE_TYPE_DEFAULT,
-            maintenance_configuration: json!({"Default": {}}),
+            maintenance_configuration: json!({"default": {}}),
             recovery_latency_mode: mc::FABRIC_LATENCY_MODE_BALANCED,
             tags: json!({}),
         },
@@ -384,10 +384,10 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
             }),
             output_type: mc::ROUTER_OUTPUT_TYPE_STANDARD,
             configuration: standard_with_protocol(interface_arn, rist, "RIST"),
-            stream_details: json!({"Standard": {"destinationIpAddress": "198.51.100.11"}}),
+            stream_details: json!({"standard": {"destinationIpAddress": "198.51.100.11"}}),
             availability_zone: "us-east-1a",
             maintenance_type: mc::MAINTENANCE_TYPE_DEFAULT,
-            maintenance_configuration: json!({"Default": {}}),
+            maintenance_configuration: json!({"default": {}}),
             recovery_latency_mode: mc::FABRIC_LATENCY_MODE_BALANCED,
             tags: json!({}),
         },
@@ -401,16 +401,16 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
                 "tier": "OUTPUT_100",
                 "availabilityZone": "us-east-1c",
                 "tags": {"env": "test", "team": "media"},
-                "maintenanceConfiguration": {"PreferredDayTime": {"day": "TUESDAY",
+                "maintenanceConfiguration": {"preferredDayTime": {"day": "TUESDAY",
                     "time": "22:00"}},
                 "fabricConfiguration": {"recoveryLatencyMode": "LOW_LATENCY"},
             }),
             output_type: mc::ROUTER_OUTPUT_TYPE_STANDARD,
             configuration: standard_with_protocol(interface_arn, srt_caller, "SRT_CALLER"),
-            stream_details: json!({"Standard": {"destinationIpAddress": "198.51.100.12"}}),
+            stream_details: json!({"standard": {"destinationIpAddress": "198.51.100.12"}}),
             availability_zone: "us-east-1c",
             maintenance_type: mc::MAINTENANCE_TYPE_PREFERRED_DAY_TIME,
-            maintenance_configuration: json!({"PreferredDayTime": {"day": "TUESDAY",
+            maintenance_configuration: json!({"preferredDayTime": {"day": "TUESDAY",
                 "time": "22:00"}}),
             recovery_latency_mode: "LOW_LATENCY",
             tags: json!({"env": "test", "team": "media"}),
@@ -428,10 +428,10 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
             configuration: standard_with_protocol(interface_arn, srt_listener, "SRT_LISTENER"),
             // A listener waits for a caller instead of sending to an address, so the
             // stream details carry no destination address at all.
-            stream_details: json!({"Standard": {}}),
+            stream_details: json!({"standard": {}}),
             availability_zone: "us-east-1a",
             maintenance_type: mc::MAINTENANCE_TYPE_DEFAULT,
-            maintenance_configuration: json!({"Default": {}}),
+            maintenance_configuration: json!({"default": {}}),
             recovery_latency_mode: mc::FABRIC_LATENCY_MODE_BALANCED,
             tags: json!({}),
         },
@@ -450,10 +450,10 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
             }),
             output_type: mc::ROUTER_OUTPUT_TYPE_STANDARD,
             configuration: standard_with_protocol(interface_arn, rtmp_push, "RTMP_PUSH"),
-            stream_details: json!({"Standard": {"destinationIpAddress": "198.51.100.13"}}),
+            stream_details: json!({"standard": {"destinationIpAddress": "198.51.100.13"}}),
             availability_zone: "us-east-1a",
             maintenance_type: mc::MAINTENANCE_TYPE_DEFAULT,
-            maintenance_configuration: json!({"Default": {}}),
+            maintenance_configuration: json!({"default": {}}),
             recovery_latency_mode: mc::FABRIC_LATENCY_MODE_BALANCED,
             tags: json!({}),
         },
@@ -461,28 +461,28 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
             case: "MediaConnect flow destination",
             body: json!({
                 "name": "ro-mediaconnect-flow",
-                "configuration": {"MediaConnectFlow": {
+                "configuration": {"mediaConnectFlow": {
                     "flowArn": flow_arn,
                     "flowSourceArn": flow_source_arn,
                     "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-                        "encryptionKeyConfiguration": {"Automatic": {}}},
+                        "encryptionKeyConfiguration": {"automatic": {}}},
                 }},
                 "maximumBitrate": 250_000_000i64,
                 "routingScope": "REGIONAL",
                 "tier": "OUTPUT_250",
-                "maintenanceConfiguration": {"Default": {}},
+                "maintenanceConfiguration": {"default": {}},
             }),
             output_type: mc::ROUTER_OUTPUT_TYPE_MEDIACONNECT_FLOW,
-            configuration: json!({"MediaConnectFlow": {
+            configuration: json!({"mediaConnectFlow": {
                 "flowArn": flow_arn,
                 "flowSourceArn": flow_source_arn,
                 "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-                    "encryptionKeyConfiguration": {"Automatic": {}}},
+                    "encryptionKeyConfiguration": {"automatic": {}}},
             }}),
-            stream_details: json!({"MediaConnectFlow": {}}),
+            stream_details: json!({"mediaConnectFlow": {}}),
             availability_zone: "us-east-1a",
             maintenance_type: mc::MAINTENANCE_TYPE_DEFAULT,
-            maintenance_configuration: json!({"Default": {}}),
+            maintenance_configuration: json!({"default": {}}),
             recovery_latency_mode: mc::FABRIC_LATENCY_MODE_BALANCED,
             tags: json!({}),
         },
@@ -490,11 +490,11 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
             case: "MediaLive input destination",
             body: json!({
                 "name": "ro-medialive-input",
-                "configuration": {"MediaLiveInput": {
+                "configuration": {"mediaLiveInput": {
                     "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
                     "mediaLivePipelineId": "PIPELINE_1",
                     "destinationTransitEncryption": {"encryptionKeyType": "SECRETS_MANAGER",
-                        "encryptionKeyConfiguration": {"SecretsManager": {
+                        "encryptionKeyConfiguration": {"secretsManager": {
                             "secretArn": SECRET_ARN, "roleArn": ROLE_ARN}}},
                 }},
                 "maximumBitrate": 50_000_000i64,
@@ -502,17 +502,17 @@ fn create_cases(interface_arn: &str, flow_arn: &str, flow_source_arn: &str) -> V
                 "tier": "OUTPUT_50",
             }),
             output_type: mc::ROUTER_OUTPUT_TYPE_MEDIALIVE_INPUT,
-            configuration: json!({"MediaLiveInput": {
+            configuration: json!({"mediaLiveInput": {
                 "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
                 "mediaLivePipelineId": "PIPELINE_1",
                 "destinationTransitEncryption": {"encryptionKeyType": "SECRETS_MANAGER",
-                    "encryptionKeyConfiguration": {"SecretsManager": {
+                    "encryptionKeyConfiguration": {"secretsManager": {
                         "secretArn": SECRET_ARN, "roleArn": ROLE_ARN}}},
             }}),
-            stream_details: json!({"MediaLiveInput": {}}),
+            stream_details: json!({"mediaLiveInput": {}}),
             availability_zone: "us-east-1a",
             maintenance_type: mc::MAINTENANCE_TYPE_DEFAULT,
-            maintenance_configuration: json!({"Default": {}}),
+            maintenance_configuration: json!({"default": {}}),
             recovery_latency_mode: mc::FABRIC_LATENCY_MODE_BALANCED,
             tags: json!({}),
         },
@@ -687,7 +687,7 @@ async fn batch_get_reports_each_requested_arn_once_and_errors_for_the_rest() {
             &emulator,
             json!({
                 "name": format!("ro-batch-{index}"),
-                "configuration": standard(&interface_arn, json!({"Rtp": {
+                "configuration": standard(&interface_arn, json!({"rtp": {
                     "destinationAddress": format!("198.51.100.{}", 20 + index),
                     "destinationPort": 5004,
                 }})),
@@ -813,7 +813,7 @@ async fn batch_get_reports_each_requested_arn_once_and_errors_for_the_rest() {
     // A read changes nothing a later caller sees: the same request answers the same body,
     // and the store still holds exactly the three outputs the creates made.
     let every_arn: Vec<&str> = arns.iter().map(String::as_str).collect();
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (_, _, first) = batch_get_router_outputs(&emulator, &every_arn).await;
     let (_, _, second) = batch_get_router_outputs(&emulator, &every_arn).await;
     assert_eq!(
@@ -849,7 +849,7 @@ async fn the_clock_settles_a_new_router_output_into_standby() {
         &emulator,
         json!({
             "name": "ro-lifecycle",
-            "configuration": standard(&interface_arn, json!({"Rist": {
+            "configuration": standard(&interface_arn, json!({"rist": {
                 "destinationAddress": "198.51.100.30", "destinationPort": 2030}})),
             "maximumBitrate": 20_000_000i64,
             "routingScope": "REGIONAL",
@@ -871,8 +871,8 @@ async fn the_clock_settles_a_new_router_output_into_standby() {
         "an output read straight after the create is still CREATING, got {read}"
     );
 
-    // Wait out the transition the clock owes, and the settled state is reported.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // Make the transition the clock owes due, and the settled state is reported.
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let (_, _, read) = batch_get_router_outputs(&emulator, &[&arn]).await;
     assert_eq!(
         read["routerOutputs"][0]["state"].as_str(),
@@ -895,7 +895,7 @@ async fn a_replayed_client_token_mints_no_second_router_output() {
     let body = |name: &str, token: &str| {
         json!({
             "name": name,
-            "configuration": standard(&interface_arn, json!({"Rtp": {
+            "configuration": standard(&interface_arn, json!({"rtp": {
                 "destinationAddress": "198.51.100.40", "destinationPort": 5004}})),
             "maximumBitrate": 20_000_000i64,
             "routingScope": "REGIONAL",
@@ -982,7 +982,7 @@ async fn the_tier_bounds_the_maximum_bitrate() {
         let body = |bitrate: i64| {
             json!({
                 "name": format!("ro-{}", tier.to_ascii_lowercase()),
-                "configuration": standard(&interface_arn, json!({"Rtp": {
+                "configuration": standard(&interface_arn, json!({"rtp": {
                     "destinationAddress": "198.51.100.50", "destinationPort": 5004}})),
                 "maximumBitrate": bitrate,
                 "routingScope": "REGIONAL",
@@ -1037,7 +1037,7 @@ async fn refusals_name_the_modelled_error() {
     let interface_arn = minted_network_interface(&emulator, "rni-ro-refusals").await;
     let configuration = standard(
         &interface_arn,
-        json!({"Rtp": {"destinationAddress": "198.51.100.60", "destinationPort": 5004}}),
+        json!({"rtp": {"destinationAddress": "198.51.100.60", "destinationPort": 5004}}),
     );
     let valid = json!({
         "name": "ro-refusals",
@@ -1103,7 +1103,7 @@ async fn refusals_name_the_modelled_error() {
                 "name": "ro-protocol-mismatch",
                 "configuration": standard_with_protocol(
                     &interface_arn,
-                    json!({"Rtp": {"destinationAddress": "198.51.100.61",
+                    json!({"rtp": {"destinationAddress": "198.51.100.61",
                         "destinationPort": 5004}}),
                     "RIST",
                 ),
@@ -1196,7 +1196,7 @@ async fn create_refuses_past_the_store_ceiling() {
     let body = |name: &str| {
         json!({
             "name": name,
-            "configuration": standard(&interface_arn, json!({"Rtp": {
+            "configuration": standard(&interface_arn, json!({"rtp": {
                 "destinationAddress": "198.51.100.70", "destinationPort": 5004}})),
             "maximumBitrate": 20_000_000i64,
             "routingScope": "REGIONAL",
@@ -1312,22 +1312,3 @@ pub(crate) fn seed_router_outputs(emulator: &Emulator, count: usize) {
     }
 }
 
-// The endpoint suites, each in its own file under `tests/all/endpoints/`.
-//
-// They are declared HERE, from the suite that owns the shared router fixtures they build on
-// (`minted_network_interface`, the STANDARD configuration payloads, the seeded store), rather
-// than as suites of their own: a suite file directly under `tests/all/` has to be declared in
-// `tests/all.rs`, and that is the one file of this crate a fix may not touch. A directory
-// under `tests/all/` with no `mod.rs` is declared by its parent module instead, which is what
-// these `#[path]` items do — the module path, the test names and the `use crate::<sibling>`
-// imports are the same either way.
-//
-// TODO: once this crate is migrated to the automod layout (`tests/all/main.rs` holding
-// `automod::dir!("tests/all");`, which needs `tests/all.rs` DELETED), move these three files
-// up to `tests/all/<name>.rs`, where automod declares them, and drop this block.
-#[path = "endpoints/source_endpoints.rs"]
-mod source_endpoints;
-#[path = "endpoints/destination_endpoints.rs"]
-mod destination_endpoints;
-#[path = "endpoints/endpoint_connections.rs"]
-mod endpoint_connections;

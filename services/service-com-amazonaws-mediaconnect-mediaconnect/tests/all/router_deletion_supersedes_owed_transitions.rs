@@ -167,7 +167,7 @@ async fn mint(emulator: &Emulator, kind: Router, name: &str) -> String {
                 "name": name,
                 "configuration": standard(
                     &interface_arn,
-                    json!({"Rtp": {"destinationAddress": "198.51.100.10",
+                    json!({"rtp": {"destinationAddress": "198.51.100.10",
                         "destinationPort": 5004}}),
                 ),
                 "maximumBitrate": 20_000_000i64,

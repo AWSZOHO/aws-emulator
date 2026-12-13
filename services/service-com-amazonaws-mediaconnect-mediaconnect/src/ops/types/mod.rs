@@ -111,6 +111,10 @@ pub mod update_router_input_types;
 pub mod update_router_network_interface_types;
 pub mod update_router_output_types;
 pub mod update_source_endpoint_types;
+/// The wire layer of every `union` shape this service models: the member schemas carrying
+/// the `@jsonName` the JSON codec keys a union member by, each union's `SCHEMA`, and its
+/// serialize/deserialize pair. The enums themselves stay in the modules above.
+pub mod wire_unions;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_bridge_outputs_types::*;

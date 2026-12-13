@@ -253,7 +253,7 @@ async fn fixtures(emulator: &Emulator) -> Vec<Fixture> {
         json!({
             "name": "ro-listing-standard-rtp",
             "configuration": standard_with_protocol(&targets.interface_arn, json!({
-                "Rtp": { "destinationAddress": "203.0.113.30", "destinationPort": 5004 }
+                "rtp": { "destinationAddress": "203.0.113.30", "destinationPort": 5004 }
             }), "RTP"),
             "maximumBitrate": 20_000_000_i64,
             "routingScope": "REGIONAL",
@@ -267,7 +267,7 @@ async fn fixtures(emulator: &Emulator) -> Vec<Fixture> {
         json!({
             "name": "ro-listing-standard-srt",
             "configuration": standard_with_protocol(&other_interface, json!({
-                "SrtListener": { "port": 3200, "minimumLatencyMilliseconds": 120 }
+                "srtListener": { "port": 3200, "minimumLatencyMilliseconds": 120 }
             }), "SRT_LISTENER"),
             "maximumBitrate": 100_000_000_i64,
             "routingScope": "GLOBAL",
@@ -283,13 +283,13 @@ async fn fixtures(emulator: &Emulator) -> Vec<Fixture> {
         json!({
             "name": "ro-listing-flow",
             "configuration": {
-                "MediaConnectFlow": {
+                "mediaConnectFlow": {
                     "flowArn": targets.flow_arn,
                     "flowSourceArn": targets.flow_source_arn,
                     "destinationTransitEncryption": {
                         "encryptionKeyType": "SECRETS_MANAGER",
                         "encryptionKeyConfiguration": {
-                            "SecretsManager": { "secretArn": SECRET_ARN, "roleArn": ROLE_ARN }
+                            "secretsManager": { "secretArn": SECRET_ARN, "roleArn": ROLE_ARN }
                         },
                     },
                 }
@@ -308,12 +308,12 @@ async fn fixtures(emulator: &Emulator) -> Vec<Fixture> {
         json!({
             "name": "ro-listing-medialive",
             "configuration": {
-                "MediaLiveInput": {
+                "mediaLiveInput": {
                     "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
                     "mediaLivePipelineId": "PIPELINE_1",
                     "destinationTransitEncryption": {
                         "encryptionKeyType": "AUTOMATIC",
-                        "encryptionKeyConfiguration": { "Automatic": {} },
+                        "encryptionKeyConfiguration": { "automatic": {} },
                     },
                 }
             },
@@ -634,7 +634,7 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
         "arn:aws:mediaconnect:us-east-1:000000000000:routerInput:ffffffffffff".to_string();
     record_route_and_messages(&emulator, &fixtures[2].arn, &input_arn, 0);
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     // One listing materialises the state changes the clock has already made due — its only
     // write — so the snapshot every filtered listing below is compared against is taken
     // after it.
@@ -659,7 +659,7 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
                 case: "RegionNames naming the cross-Region output's Region",
                 expected: &["mediaconnect-flow"],
             },
-            json!([{ "RegionNames": [OTHER_REGION] }]),
+            json!([{ "regionNames": [OTHER_REGION] }]),
         ),
         (
             FilterRow {
@@ -671,49 +671,49 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
                     "medialive-input",
                 ],
             },
-            json!([{ "RegionNames": [REGION, OTHER_REGION] }]),
+            json!([{ "regionNames": [REGION, OTHER_REGION] }]),
         ),
         (
             FilterRow {
                 case: "NetworkInterfaceArns naming one interface",
                 expected: &["standard/rtp"],
             },
-            json!([{ "NetworkInterfaceArns": [&interface_arn] }]),
+            json!([{ "networkInterfaceArns": [&interface_arn] }]),
         ),
         (
             FilterRow {
                 case: "NetworkInterfaceArns naming both interfaces",
                 expected: &["standard/rtp", "standard/srt-listener"],
             },
-            json!([{ "NetworkInterfaceArns": [&interface_arn, &other_interface_arn] }]),
+            json!([{ "networkInterfaceArns": [&interface_arn, &other_interface_arn] }]),
         ),
         (
             FilterRow {
                 case: "RoutingScopes naming GLOBAL",
                 expected: &["standard/srt-listener", "mediaconnect-flow"],
             },
-            json!([{ "RoutingScopes": ["GLOBAL"] }]),
+            json!([{ "routingScopes": ["GLOBAL"] }]),
         ),
         (
             FilterRow {
                 case: "RoutingScopes naming REGIONAL",
                 expected: &["standard/rtp", "medialive-input"],
             },
-            json!([{ "RoutingScopes": ["REGIONAL"] }]),
+            json!([{ "routingScopes": ["REGIONAL"] }]),
         ),
         (
             FilterRow {
                 case: "OutputTypes naming one type",
                 expected: &["medialive-input"],
             },
-            json!([{ "OutputTypes": [mc::ROUTER_OUTPUT_TYPE_MEDIALIVE_INPUT] }]),
+            json!([{ "outputTypes": [mc::ROUTER_OUTPUT_TYPE_MEDIALIVE_INPUT] }]),
         ),
         (
             FilterRow {
                 case: "OutputTypes naming two types",
                 expected: &["standard/rtp", "standard/srt-listener", "mediaconnect-flow"],
             },
-            json!([{ "OutputTypes": [
+            json!([{ "outputTypes": [
                 mc::ROUTER_OUTPUT_TYPE_STANDARD,
                 mc::ROUTER_OUTPUT_TYPE_MEDIACONNECT_FLOW,
             ] }]),
@@ -723,21 +723,21 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
                 case: "RoutedInputArns naming the routed input",
                 expected: &["mediaconnect-flow"],
             },
-            json!([{ "RoutedInputArns": [&input_arn] }]),
+            json!([{ "routedInputArns": [&input_arn] }]),
         ),
         (
             FilterRow {
                 case: "RoutedInputArns naming an input nothing is routed from",
                 expected: &[],
             },
-            json!([{ "RoutedInputArns": [&unrouted_input_arn] }]),
+            json!([{ "routedInputArns": [&unrouted_input_arn] }]),
         ),
         (
             FilterRow {
                 case: "NameContains a fragment one name carries",
                 expected: &["standard/srt-listener"],
             },
-            json!([{ "NameContains": ["standard-srt"] }]),
+            json!([{ "nameContains": ["standard-srt"] }]),
         ),
         (
             FilterRow {
@@ -749,14 +749,14 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
                     "medialive-input",
                 ],
             },
-            json!([{ "NameContains": ["ro-listing-"] }]),
+            json!([{ "nameContains": ["ro-listing-"] }]),
         ),
         (
             FilterRow {
                 case: "NameContains two fragments",
                 expected: &["standard/rtp", "medialive-input"],
             },
-            json!([{ "NameContains": ["standard-rtp", "medialive"] }]),
+            json!([{ "nameContains": ["standard-rtp", "medialive"] }]),
         ),
         (
             FilterRow {
@@ -764,8 +764,8 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
                 expected: &["standard/srt-listener"],
             },
             json!([
-                { "RoutingScopes": ["GLOBAL"] },
-                { "OutputTypes": [mc::ROUTER_OUTPUT_TYPE_STANDARD] },
+                { "routingScopes": ["GLOBAL"] },
+                { "outputTypes": [mc::ROUTER_OUTPUT_TYPE_STANDARD] },
             ]),
         ),
         (
@@ -774,8 +774,8 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
                 expected: &[],
             },
             json!([
-                { "RoutingScopes": ["REGIONAL"] },
-                { "OutputTypes": [mc::ROUTER_OUTPUT_TYPE_MEDIACONNECT_FLOW] },
+                { "routingScopes": ["REGIONAL"] },
+                { "outputTypes": [mc::ROUTER_OUTPUT_TYPE_MEDIACONNECT_FLOW] },
             ]),
         ),
         (
@@ -783,14 +783,14 @@ async fn filters_report_only_the_router_outputs_that_satisfy_them() {
                 case: "a Region no stored output is in",
                 expected: &[],
             },
-            json!([{ "RegionNames": ["ap-south-1"] }]),
+            json!([{ "regionNames": ["ap-south-1"] }]),
         ),
         (
             FilterRow {
                 case: "a member naming no value at all",
                 expected: &[],
             },
-            json!([{ "RegionNames": [] }]),
+            json!([{ "regionNames": [] }]),
         ),
     ];
 
@@ -850,7 +850,7 @@ async fn pages_partition_every_router_output_exactly_once() {
     // The page size spans the modelled range: its lower bound, sizes between, and its upper
     // bound — each walked with no filter and under one, because filtering and paging
     // compose. The filter keeps every seeded output, so the two walks must agree.
-    let filter = json!([{ "NameContains": ["seeded-router-output-"] }]);
+    let filter = json!([{ "nameContains": ["seeded-router-output-"] }]);
     for page_size in [1_usize, 7, 100] {
         for filters in [None, Some(filter.clone())] {
             let case = format!("page size {page_size}, filters {filters:?}");
@@ -910,7 +910,7 @@ async fn an_account_that_holds_no_router_output_is_listed_empty() {
     let emulator = Emulator::new();
     for (case, filters) in [
         ("no filter", None),
-        ("a filter", Some(json!([{ "RoutingScopes": ["REGIONAL"] }]))),
+        ("a filter", Some(json!([{ "routingScopes": ["REGIONAL"] }]))),
     ] {
         let body = page(&emulator, case, "", filters).await;
         assert_eq!(
@@ -940,7 +940,7 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         json!({
             "name": "ro-listing-clock",
             "configuration": standard_with_protocol(&targets.interface_arn, json!({
-                "Rtp": { "destinationAddress": "203.0.113.40", "destinationPort": 5006 }
+                "rtp": { "destinationAddress": "203.0.113.40", "destinationPort": 5006 }
             }), "RTP"),
             "maximumBitrate": 20_000_000_i64,
             "routingScope": "REGIONAL",
@@ -964,7 +964,7 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         "nothing has scheduled a window for an output that was never started, got {body}"
     );
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let body = page(&emulator, "past the transition span", "", None).await;
     assert_eq!(
         listed(&body)
@@ -984,7 +984,7 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         (202, None),
         "StartRouterOutput accepts the start, got {status} {code:?}: {started}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let body = page(&emulator, "a started output", "", None).await;
     let summary = listed(&body)
         .into_iter()
@@ -1016,7 +1016,7 @@ async fn the_listed_state_is_the_one_the_clock_has_made_due() {
         (200, None),
         "DeleteRouterOutput accepts the delete, got {status} {code:?}: {deleting}"
     );
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     let body = page(&emulator, "a completed delete", "", None).await;
     assert_eq!(
         listed(&body),
@@ -1104,7 +1104,7 @@ async fn refusals_name_the_modelled_error() {
     };
     let filters_of = |count: usize, values: usize| -> Value {
         (0..count)
-            .map(|_| json!({ "RegionNames": region_values(values) }))
+            .map(|_| json!({ "regionNames": region_values(values) }))
             .collect()
     };
     for (case, filters, expected_status) in [

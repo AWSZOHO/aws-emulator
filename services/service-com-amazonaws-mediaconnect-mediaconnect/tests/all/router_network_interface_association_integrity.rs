@@ -101,7 +101,7 @@ fn output_body(name: &str, configuration: Value) -> Value {
 fn output_standard(interface_arn: &str, port: i64) -> Value {
     standard(
         interface_arn,
-        json!({"Rtp": {"destinationAddress": "198.51.100.10", "destinationPort": port}}),
+        json!({"rtp": {"destinationAddress": "198.51.100.10", "destinationPort": port}}),
     )
 }
 
@@ -472,11 +472,11 @@ async fn a_record_that_does_not_name_the_interface_does_not_block_its_delete() {
         &emulator,
         "output into MediaLive",
         "ro-assoc-medialive",
-        json!({"MediaLiveInput": {
+        json!({"mediaLiveInput": {
             "mediaLiveInputArn": MEDIALIVE_INPUT_ARN,
             "mediaLivePipelineId": "PIPELINE_1",
             "destinationTransitEncryption": {"encryptionKeyType": "AUTOMATIC",
-                "encryptionKeyConfiguration": {"Automatic": {}}},
+                "encryptionKeyConfiguration": {"automatic": {}}},
         }}),
     )
     .await;
@@ -505,7 +505,7 @@ async fn a_record_that_does_not_name_the_interface_does_not_block_its_delete() {
         "the interface those records name is still refused, got {status} {code:?}: {refused}"
     );
 
-    tokio::time::sleep(past_transition_span()).await;
+    crate::router_input_restart::make_owed_transitions_due(&emulator);
     assert_eq!(
         reported_interface(&emulator, &subject).await,
         None,
