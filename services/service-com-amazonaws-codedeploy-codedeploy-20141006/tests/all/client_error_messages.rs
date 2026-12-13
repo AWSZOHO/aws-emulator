@@ -174,11 +174,9 @@ async fn an_unknown_application_is_named_after_the_delimiter() {
                 "ListApplicationRevisions",
                 json!({"applicationName": ghost}),
             ),
-            (
-                // One unknown name fails the whole batch, named by this sentence.
-                "BatchGetApplications",
-                json!({"applicationNames": [ghost]}),
-            ),
+            // `BatchGetApplications` is NOT in this table: a batch reader with no
+            // per-name error channel omits a name nothing is stored under and
+            // still succeeds, which `tests/all/batch_get_applications.rs` pins.
             (
                 "UpdateDeploymentGroup",
                 json!({
@@ -672,6 +670,22 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
             "Revision is missing",
         ),
         (
+            // The BATCH reader's `revisions` list is the same error shape about
+            // a different thing — a list that names no revision at all — so it
+            // states the minimum the list has to carry, whether the member is
+            // absent or empty.
+            "BatchGetApplicationRevisions",
+            json!({"applicationName": "required-members"}),
+            "RevisionRequiredException",
+            "At least one revision is required",
+        ),
+        (
+            "BatchGetApplicationRevisions",
+            json!({"applicationName": "required-members", "revisions": []}),
+            "RevisionRequiredException",
+            "At least one revision is required",
+        ),
+        (
             "StopDeployment",
             json!({}),
             "DeploymentIdRequiredException",
@@ -796,31 +810,27 @@ async fn a_member_the_request_did_not_give_is_answered_with_its_own_sentence() {
 /// RULE: a value that IS present but is not one the service accepts is a fact
 /// about the VALUE, so its `Invalid…Exception` keeps the clause built from the
 /// request — naming the member and the constraint it failed — rather than a
-/// fixed sentence.
+/// fixed sentence, unless the error owns a sentence for the very constraint that
+/// failed (see [`an_unacceptable_application_name_states_what_it_failed`]).
 #[tokio::test]
 async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
     let emulator = Emulator::new();
     seeded_group(&emulator, "invalid-values", "Server").await;
 
     let long_name = "n".repeat(101);
-    // Rows span the refusal kinds a present value can fail: the pattern, the
-    // length maximum, and an enum's value set.
+    // Rows span the refusal kinds a present value can fail that no error shape
+    // owns a sentence for: the pattern and the length maximum of a member whose
+    // error states no sentence of its own, and an enum's value set.
     let cases: Vec<(&str, Value, &str, &str)> = vec![
-        (
-            "GetApplication",
-            json!({"applicationName": "has spaces"}),
-            "InvalidApplicationNameException",
-            "applicationName",
-        ),
-        (
-            "CreateApplication",
-            json!({"applicationName": long_name}),
-            "InvalidApplicationNameException",
-            "applicationName",
-        ),
         (
             "GetDeploymentGroup",
             json!({"applicationName": "invalid-values", "deploymentGroupName": "has spaces"}),
+            "InvalidDeploymentGroupNameException",
+            "deploymentGroupName",
+        ),
+        (
+            "GetDeploymentGroup",
+            json!({"applicationName": "invalid-values", "deploymentGroupName": long_name}),
             "InvalidDeploymentGroupNameException",
             "deploymentGroupName",
         ),
@@ -841,4 +851,128 @@ async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
              got {actual:?}"
         );
     }
+}
+
+/// The modelled maximum length of an `ApplicationName`
+/// (`smithy_query(query="operation",operation="GetApplication")`: len 1..100).
+///
+/// Deliberately a second copy of the model's figure: the sentence below states
+/// the published limit, so reading it out of the implementation would make this
+/// suite agree with whatever the service happens to say.
+const MAX_APPLICATION_NAME_LENGTH: usize = 100;
+
+/// The sentence `InvalidApplicationNameException` carries for a name outside the
+/// character set `ApplicationName`'s modelled pattern admits
+/// (`^[A-Za-z0-9+=,.@_-]*$`,
+/// `smithy_query(query="operation",operation="GetApplication")`).
+const APPLICATION_NAME_INVALID_CHARACTERS: &str = "Application name contains invalid characters.";
+
+/// RULE: an application name the service will not accept is refused with
+/// `InvalidApplicationNameException` stating the CONSTRAINT it failed in that
+/// error's own words — the character set, or the maximum length with the
+/// modelled figure — interpolating neither the name nor the constraint
+/// expression, whichever operation and whichever member carried the name.
+///
+/// Rows differ along the constraint that failed and, within the character set,
+/// along WHICH character outside the set the name carries and where it sits in
+/// the name; and along the operation (a read, a create, a listing, a batch of
+/// names, a rename) and the member the name travels under (`applicationName`, an
+/// entry of `applicationNames`, `newApplicationName`). A name AT the published
+/// maximum is accepted, so the limit is tested on both sides.
+#[tokio::test]
+async fn an_unacceptable_application_name_states_what_it_failed() {
+    let emulator = Emulator::new();
+    emulator
+        .ok(
+            "CreateApplication",
+            json!({"applicationName": "character-set", "computePlatform": "Server"}),
+        )
+        .await;
+
+    let too_long = "n".repeat(MAX_APPLICATION_NAME_LENGTH + 1);
+    let at_the_maximum = "n".repeat(MAX_APPLICATION_NAME_LENGTH);
+    let length_sentence =
+        format!("Application names have a maximum length of {MAX_APPLICATION_NAME_LENGTH}");
+    // (the name, the sentence the refusal states): a space between words, a
+    // trailing punctuation mark, a leading one, a non-ASCII letter, and one
+    // character past the published length.
+    let rejected: Vec<(&str, &str)> = vec![
+        ("has spaces", APPLICATION_NAME_INVALID_CHARACTERS),
+        ("trailing!", APPLICATION_NAME_INVALID_CHARACTERS),
+        ("*leading", APPLICATION_NAME_INVALID_CHARACTERS),
+        ("caf\u{e9}", APPLICATION_NAME_INVALID_CHARACTERS),
+        (too_long.as_str(), length_sentence.as_str()),
+    ];
+
+    for (name, expected) in rejected {
+        let requests: Vec<(&str, Value)> = vec![
+            ("GetApplication", json!({"applicationName": name})),
+            (
+                "CreateApplication",
+                json!({"applicationName": name, "computePlatform": "Server"}),
+            ),
+            (
+                // An entry of a batch's name list: the member path is deeper,
+                // the sentence the same.
+                "BatchGetApplications",
+                json!({"applicationNames": ["character-set", name]}),
+            ),
+            (
+                "BatchGetApplicationRevisions",
+                json!({
+                    "applicationName": name,
+                    "revisions": [s3_revision("bucket", "bundle.zip")],
+                }),
+            ),
+            (
+                "ListApplicationRevisions",
+                json!({"applicationName": name}),
+            ),
+            (
+                // The rename TARGET, which is the same kind of name under
+                // another member.
+                "UpdateApplication",
+                json!({"applicationName": "character-set", "newApplicationName": name}),
+            ),
+        ];
+
+        for (operation, request) in requests {
+            let case = format!("{operation} with {name:?}");
+            let Some(actual) = refused_message_unless_scaffolded(
+                &emulator,
+                operation,
+                request,
+                "InvalidApplicationNameException",
+                &case,
+            )
+            .await
+            else {
+                continue;
+            };
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    // The published maximum is accepted: the sentence above is about names PAST
+    // the limit, not at it.
+    emulator
+        .ok(
+            "CreateApplication",
+            json!({"applicationName": at_the_maximum, "computePlatform": "Server"}),
+        )
+        .await;
+
+    // Those refusals wrote nothing: the application is still there under its own
+    // name.
+    let still_there = emulator
+        .ok("GetApplication", json!({"applicationName": "character-set"}))
+        .await;
+    assert_eq!(
+        still_there["application"]["applicationName"].as_str(),
+        Some("character-set"),
+        "case after-refusals: expected the application to be untouched, got {still_there:?}"
+    );
 }

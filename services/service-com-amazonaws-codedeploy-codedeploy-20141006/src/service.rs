@@ -98,7 +98,9 @@ fn invalid_auto_scaling_process(value: &str) -> String {
 /// validator's "Value '' at '<member>' failed to satisfy constraint …" clause.
 /// An `Invalid…Exception` IS about the value, so it keeps the clause the
 /// framework built from the request: that clause names the member and the
-/// constraint it failed, which is what the caller has to fix.
+/// constraint it failed, which is what the caller has to fix — except where the
+/// error states a sentence of its own for the particular constraint that failed,
+/// which is what [`invalid_sentence`] answers.
 ///
 /// Every error here is a shape this service's model declares for the operations
 /// carrying that member — see the crate root's `OPERATIONS.md`, which lists each
@@ -259,7 +261,10 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
     ),
     (
         "revisions",
-        Some(("RevisionRequiredException", crate::state::REVISION_MISSING)),
+        Some((
+            "RevisionRequiredException",
+            crate::state::AT_LEAST_ONE_REVISION_MISSING,
+        )),
         Some(("InvalidRevisionException", None)),
     ),
     // Value-set members: a refusal can only ever be "not one of the values".
@@ -333,6 +338,37 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
     // boundary at all and there is nothing here to word.
 ];
 
+/// Every member of this service that carries an APPLICATION NAME: the three
+/// listed in [`REFUSAL_CODES`], all refused with
+/// `InvalidApplicationNameException`. The sentences
+/// [`invalid_sentence`] states for them are about the KIND of name, not about
+/// the member, so none of them depends on which operation was called.
+const APPLICATION_NAME_MEMBERS: &[&str] =
+    &["applicationName", "applicationNames", "newApplicationName"];
+
+/// The sentence a member's `Invalid…Exception` owns for the particular
+/// constraint the value failed, or `None` to keep the clause the framework built
+/// from the request.
+///
+/// A constraint failure is a different FACT per constraint: a value outside a
+/// name's character set and one past its maximum length are two refusals, and
+/// CodeDeploy answers each with its own sentence — about the character set, and
+/// about the limit — rather than echoing the value and the constraint
+/// expression. A constraint no sentence is written for here keeps that clause,
+/// which names the member and what it failed.
+fn invalid_sentence(member: &str, kind: &ViolationKind) -> Option<String> {
+    let application_name = APPLICATION_NAME_MEMBERS.contains(&member);
+    match kind {
+        ViolationKind::Pattern(_) if application_name => {
+            Some(crate::state::APPLICATION_NAME_INVALID_CHARACTERS.to_string())
+        }
+        ViolationKind::MaxLength(max) if application_name => {
+            Some(crate::state::application_name_too_long_message(*max))
+        }
+        _ => None,
+    }
+}
+
 /// What this service answers for ONE refused member: the code a client branches
 /// on, and the sentence to state it with.
 struct RefusalAnswer {
@@ -373,6 +409,14 @@ fn refusal_answer(violation: &Violation) -> Option<RefusalAnswer> {
         });
     }
     let (code, sentence) = (*for_invalid)?;
+    // The error's own sentence for the constraint this value failed, where it
+    // has one.
+    if let Some(owned) = invalid_sentence(member, &violation.kind) {
+        return Some(RefusalAnswer {
+            code,
+            sentence: Some(owned),
+        });
+    }
     Some(RefusalAnswer {
         code,
         // A sentence built from the value is only available where the request

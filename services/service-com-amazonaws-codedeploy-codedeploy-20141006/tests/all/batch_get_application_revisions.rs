@@ -2,12 +2,14 @@
 
 //! `BatchGetApplicationRevisions`, driven over the wire.
 //!
-//! RULE under test: `BatchGetApplicationRevisions` answers one `RevisionInfo` per
-//! `RevisionLocation` the request carries, in the order the request named them,
-//! each holding exactly what `GetApplicationRevision` answers for that one
-//! revision of that application; it refuses a batch naming nothing with
-//! `RevisionRequiredException`, one past the shared request-size quota its
-//! `BatchLimitExceededException` states (100)
+//! RULE under test: `BatchGetApplicationRevisions` answers one `RevisionInfo`
+//! per `RevisionLocation` the request carries THAT THE APPLICATION'S REGISTRY
+//! HOLDS, in the order the request named them, each holding exactly what
+//! `GetApplicationRevision` answers for that one revision of that application;
+//! a revision the registry does not hold is omitted and reported in the
+//! batch-level `errorMessage` with the retrieved and requested counts. It
+//! refuses a batch naming nothing with `RevisionRequiredException`, one past the
+//! shared request-size quota its `BatchLimitExceededException` states (100)
 //! with that code, a revision that names no location with
 //! `InvalidRevisionException` and an application that is not stored with
 //! `ApplicationDoesNotExistException`.
@@ -199,57 +201,110 @@ async fn every_batch_entry_equals_the_single_read_of_that_revision() {
     }
 }
 
-/// RULE: a revision the application's registry does not hold is still reported,
-/// at the position the request named it, carrying the location the request gave
-/// and an empty `GenericRevisionInfo` — this operation models no "revision does
-/// not exist" refusal, so one unknown revision does not hide the known ones
-/// beside it.
+/// RULE: a revision the application's registry does not hold is OMITTED from
+/// `revisions` and reported in the batch-level `errorMessage`, whose text names
+/// how many of the requested revisions could be retrieved and how many were
+/// asked about — the call still succeeds, so one unknown revision neither hides
+/// the known ones beside it nor is reported as registered.
+///
+/// Rows differ along the FORM of the unregistered revision, how many of the
+/// requested revisions are unknown, where they sit in the request, whether one
+/// repeats, and whether any revision resolves at all.
 #[tokio::test]
-async fn an_unregistered_revision_is_reported_with_no_revision_info() {
+async fn an_unregistered_revision_is_omitted_and_reported_in_the_error_message() {
     let emulator = Emulator::new();
     let name = application(&emulator, "batch-partial").await;
     let known = s3_revision("artifacts", "known.zip");
-    register(&emulator, &name, &known, "the known one").await;
+    let also_known = s3_revision("artifacts", "also-known.zip");
+    for (revision, description) in [(&known, "the known one"), (&also_known, "the other one")] {
+        register(&emulator, &name, revision, description).await;
+    }
 
-    // Rows differ along the FORM of the unregistered revision, so the answer does
-    // not depend on which kind of location is missing.
+    // The unregistered revisions the rows draw on: one per form the model's
+    // `RevisionLocation` carries a location for, so no row depends on which kind
+    // of location is missing.
     let unknown_forms = revision_forms();
 
     for (form, unknown) in &unknown_forms {
-        let case = format!("unregistered {form}");
-        let body = emulator
-            .ok(
-                "BatchGetApplicationRevisions",
-                json!({"applicationName": name, "revisions": [known, unknown]}),
-            )
-            .await;
-        let answered = revisions(&body, &case);
-        assert_eq!(
-            answered.len(),
-            2,
-            "case {case:?}: expected both requested revisions back, got {answered:?}"
-        );
-        assert!(
-            answered[0]["genericRevisionInfo"]["registerTime"]
-                .as_f64()
-                .unwrap_or_default()
-                > 0.0,
-            "case {case:?}: expected the registered revision to keep its registerTime, got {:?}",
-            answered[0]
-        );
-        assert_eq!(
-            answered[1]["revisionLocation"], *unknown,
-            "case {case:?}: expected the requested location back verbatim, got {:?}",
-            answered[1]
-        );
-        let info = &answered[1]["genericRevisionInfo"];
-        assert!(
-            info["registerTime"].is_null()
-                && info["firstUsedTime"].is_null()
-                && info["lastUsedTime"].is_null()
-                && info["description"].is_null(),
-            "case {case:?}: expected no revision info for an unregistered revision, got {info:?}"
-        );
+        // (case, the request's revisions, the revisions expected back)
+        let cases: Vec<(String, Vec<Value>, Vec<Value>)> = vec![
+            (
+                format!("unregistered {form} alone"),
+                vec![unknown.clone()],
+                vec![],
+            ),
+            (
+                format!("unregistered {form} twice"),
+                vec![unknown.clone(), unknown.clone()],
+                vec![],
+            ),
+            (
+                format!("unregistered {form} after a registered revision"),
+                vec![known.clone(), unknown.clone()],
+                vec![known.clone()],
+            ),
+            (
+                format!("unregistered {form} before a registered revision"),
+                vec![unknown.clone(), known.clone()],
+                vec![known.clone()],
+            ),
+            (
+                format!("unregistered {form} between two registered revisions"),
+                vec![known.clone(), unknown.clone(), also_known.clone()],
+                vec![known.clone(), also_known.clone()],
+            ),
+            (
+                format!("a registered revision repeated around unregistered {form}s"),
+                vec![
+                    unknown.clone(),
+                    also_known.clone(),
+                    unknown.clone(),
+                    also_known.clone(),
+                ],
+                vec![also_known.clone(), also_known.clone()],
+            ),
+        ];
+
+        for (case, requested, expected) in &cases {
+            let body = emulator
+                .ok(
+                    "BatchGetApplicationRevisions",
+                    json!({"applicationName": name, "revisions": requested}),
+                )
+                .await;
+            let answered = revisions(&body, case);
+            let locations: Vec<Value> = answered
+                .iter()
+                .map(|entry| entry["revisionLocation"].clone())
+                .collect();
+            assert_eq!(
+                &locations, expected,
+                "case {case:?}: expected only the registered revisions, in request order, got \
+                 {answered:?}"
+            );
+            for entry in &answered {
+                assert!(
+                    entry["genericRevisionInfo"]["registerTime"]
+                        .as_f64()
+                        .unwrap_or_default()
+                        > 0.0,
+                    "case {case:?}: expected every answered revision to carry its registerTime, \
+                     got {entry:?}"
+                );
+            }
+            // The partial-failure text: the counts the call retrieved and the
+            // request asked about, built from this row rather than copied.
+            let expected_message = format!(
+                "Only {} out of {} application revision(s) can be retrieved.",
+                expected.len(),
+                requested.len()
+            );
+            assert_eq!(
+                body["errorMessage"].as_str(),
+                Some(expected_message.as_str()),
+                "case {case:?}: expected errorMessage {expected_message:?}, got {body:?}"
+            );
+        }
 
         // The read registered nothing: the revision is still unknown, and a
         // single read of it is still refused.
@@ -261,12 +316,12 @@ async fn an_unregistered_revision_is_reported_with_no_revision_info() {
             .await;
         assert_eq!(
             status, 400,
-            "case {case:?}: expected the batch read to register nothing, got {status} {single:?}"
+            "case {form:?}: expected the batch read to register nothing, got {status} {single:?}"
         );
         assert_eq!(
             error_code(&single),
             "RevisionDoesNotExistException",
-            "case {case:?}: expected RevisionDoesNotExistException, got {single:?}"
+            "case {form:?}: expected RevisionDoesNotExistException, got {single:?}"
         );
     }
 }
@@ -282,20 +337,23 @@ async fn a_batch_follows_the_registry_as_it_changes() {
     let deployed = s3_revision("artifacts", "deployed.zip");
     let later = s3_revision("artifacts", "later.zip");
 
-    // Before anything is registered: both revisions are reported, neither with a
-    // record.
+    // Before anything is registered: neither revision is reported at all, and
+    // the batch says so with the retrieved/requested counts.
     let body = emulator
         .ok(
             "BatchGetApplicationRevisions",
             json!({"applicationName": name, "revisions": [deployed, later]}),
         )
         .await;
-    for (position, entry) in revisions(&body, "before").iter().enumerate() {
-        assert!(
-            entry["genericRevisionInfo"]["registerTime"].is_null(),
-            "case before: expected position {position} to carry no registerTime, got {entry:?}"
-        );
-    }
+    assert!(
+        revisions(&body, "before").is_empty(),
+        "case before: expected no revision to be reported, got {body:?}"
+    );
+    assert_eq!(
+        body["errorMessage"].as_str(),
+        Some("Only 0 out of 2 application revision(s) can be retrieved."),
+        "case before: expected the partial-failure counts, got {body:?}"
+    );
 
     // A deployment is how CodeDeploy learns a revision nobody registered, and it
     // is what makes that revision a deployment group's target revision.
@@ -323,6 +381,16 @@ async fn a_batch_follows_the_registry_as_it_changes() {
         )
         .await;
     let answered = revisions(&body, "after");
+    assert_eq!(
+        answered.len(),
+        2,
+        "case after: expected both revisions to be known now, got {body:?}"
+    );
+    assert_eq!(
+        body["errorMessage"].as_str(),
+        Some(""),
+        "case after: expected no partial failure once both are known, got {body:?}"
+    );
     let used = &answered[0]["genericRevisionInfo"];
     assert!(
         used["firstUsedTime"].as_f64().unwrap_or_default() > 0.0

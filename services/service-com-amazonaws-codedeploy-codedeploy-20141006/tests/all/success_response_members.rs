@@ -72,13 +72,15 @@ fn assert_no_hooks_left(body: &Value, case: &str) {
     );
 }
 
-/// RULE: a `BatchGetApplicationRevisions` that was answered reports the
-/// batch-level `errorMessage` as the empty string.
+/// RULE: a `BatchGetApplicationRevisions` every revision of which was
+/// retrieved reports the batch-level `errorMessage` as the empty string.
 ///
 /// Rows differ along the SHAPE and SIZE of the batch — one revision, several, a
-/// repeated one, one the application never registered, a mix, and a batch right
-/// at the request-size quota — which is what the rule generalises over: a batch
-/// that was answered carries the no-error text whatever it asked for.
+/// repeated one, and a batch right at the request-size quota — which is what the
+/// rule generalises over: a batch nothing of which failed carries the no-error
+/// text whatever it asked for. A batch some of whose revisions the application
+/// does not hold reports that partial failure in the same member instead, which
+/// `tests/all/batch_get_application_revisions.rs` pins.
 #[tokio::test]
 async fn an_answered_revision_batch_reports_the_no_error_message() {
     let emulator = Emulator::new();
@@ -97,12 +99,20 @@ async fn an_answered_revision_batch_reports_the_no_error_message() {
             )
             .await;
     }
-    let unregistered = s3_revision("artifacts", "app/never-registered.zip");
     // The largest batch this service answers, from the quota its
-    // `BatchLimitExceededException` states (`codedeploy::state::MAX_BATCH_SIZE`).
+    // `BatchLimitExceededException` states (`codedeploy::state::MAX_BATCH_SIZE`),
+    // every entry of which is registered so nothing in it fails.
     let at_the_quota: Vec<Value> = (0..codedeploy::state::MAX_BATCH_SIZE)
         .map(|index| s3_revision("artifacts", &format!("app/bulk-{index:02}.zip")))
         .collect();
+    for revision in &at_the_quota {
+        emulator
+            .ok(
+                "RegisterApplicationRevision",
+                json!({"applicationName": application, "revision": revision}),
+            )
+            .await;
+    }
 
     let cases: &[(&str, Vec<Value>)] = &[
         ("one registered revision", vec![registered.clone()]),
@@ -113,11 +123,6 @@ async fn an_answered_revision_batch_reports_the_no_error_message() {
         (
             "the same revision twice",
             vec![registered.clone(), registered.clone()],
-        ),
-        ("a revision never registered", vec![unregistered.clone()]),
-        (
-            "a registered and an unregistered revision",
-            vec![registered.clone(), unregistered.clone()],
         ),
         ("a batch at the request-size quota", at_the_quota),
     ];

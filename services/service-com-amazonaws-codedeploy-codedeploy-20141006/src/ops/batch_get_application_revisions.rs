@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetApplicationRevisions
-//! Answers one `RevisionInfo` per revision the request names, read from the
-//! application's revision registry — the same record `GetApplicationRevision`
-//! answers for one revision at a time.
+//! Answers one `RevisionInfo` per revision the request names that the
+//! application's revision registry holds — the same record
+//! `GetApplicationRevision` answers for one revision at a time — and reports a
+//! revision the registry does not hold as a partial failure in `errorMessage`.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -119,6 +120,18 @@ impl From<BatchGetApplicationRevisionsErrorModeled> for BatchGetApplicationRevis
     }
 }
 
+/// The batch-level text that reports a batch some of whose revisions the
+/// application's registry does not hold, as AWS words this error class: the
+/// fixed sentence with the number of revisions the call could retrieve and the
+/// number the request asked about.
+///
+/// `requested` is the LENGTH of the request's own list, so a caller that named
+/// one revision twice asked about two; `retrieved` is how many of those
+/// positions the registry answered.
+fn unretrieved_revisions_message(retrieved: usize, requested: usize) -> String {
+    format!("Only {retrieved} out of {requested} application revision(s) can be retrieved.")
+}
+
 /// The `BatchGetApplicationRevisions` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -178,12 +191,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         // A batch has to name at least one revision: an empty list identifies
-        // nothing to look up, which is the same refusal as an absent `revisions`.
+        // nothing to look up, which is the same refusal as an absent `revisions`
+        // — and the sentence states the minimum the LIST has to carry, as the
+        // batch-level refusal of a list it is.
         if requested.is_empty() {
             return Err(
                 BatchGetApplicationRevisionsErrorModeled::RevisionRequiredException(
                     RevisionRequiredException {
-                        message: Some(crate::state::REVISION_MISSING.to_string()),
+                        message: Some(crate::state::AT_LEAST_ONE_REVISION_MISSING.to_string()),
                     },
                 )
                 .into(),
@@ -226,30 +241,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // every entry's projection, so a batch of 25 revisions costs what a
             // single read does.
             let targets = crate::state::target_revision_keys(state, application);
-            // One entry per REQUESTED revision, in the order the request named
-            // them, so a caller can line the answer up with its input — a
-            // repeated revision is answered at each position it appears at. A
-            // revision the registry does not hold is reported with its location
-            // and an empty `GenericRevisionInfo`: this operation models no
-            // "revision does not exist" error, so an unregistered revision does
-            // not refuse the batch.
-            Ok(requested
+            // One entry per requested revision the registry HOLDS, in the order
+            // the request named them, so a caller can line the answer up with
+            // its input — a repeated registered revision is answered at each
+            // position it appears at. A revision the registry does not hold is
+            // absent from the answer: this operation models no "revision does
+            // not exist" error, so an unregistered revision neither refuses the
+            // batch nor is reported as a revision of the application; it is
+            // reported in-band below, as the partial failure it is.
+            Ok(keys
                 .iter()
-                .zip(&keys)
-                .map(|(asked, key)| RevisionInfo {
-                    // The revision as the application holds it when it holds one
-                    // — `GetApplicationRevision` answers the registered record,
-                    // not the request's spelling of it — and the caller's own
-                    // location for one that is not registered.
-                    revision_location: Some(
-                        application
-                            .revisions
-                            .get(key)
-                            .map_or_else(|| asked.clone(), |stored| stored.revision.clone()),
-                    ),
-                    generic_revision_info: Some(crate::state::generic_revision_info(
-                        application, &targets, key,
-                    )),
+                .filter_map(|key| {
+                    application.revisions.get(key).map(|stored| RevisionInfo {
+                        // The revision as the application HOLDS it:
+                        // `GetApplicationRevision` answers the registered
+                        // record, not the request's spelling of it.
+                        revision_location: Some(stored.revision.clone()),
+                        generic_revision_info: Some(crate::state::generic_revision_info(
+                            application, &targets, key,
+                        )),
+                    })
                 })
                 .collect::<Vec<_>>())
         })
@@ -261,13 +272,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(BatchGetApplicationRevisionsOutput {
             application_name: Some(name),
             // `errorMessage` reports "errors that might have occurred during the
-            // API call": this batch either answers every revision it was asked
-            // about or is refused outright with the modelled error for why, so
-            // there is never a partial failure left to describe here. The member
-            // is still ANSWERED — as the empty string, the no-error text — so a
-            // caller reads one member instead of distinguishing absent from
-            // no-error.
-            error_message: Some(String::new()),
+            // API call": a batch is answered HTTP 200 even when some of the
+            // revisions it asked about are not registered with the application,
+            // so this member is the ONLY signal of such a partial failure and
+            // carries the counts of what was retrieved and what was asked for. A
+            // batch every revision of which resolved reports no error — the
+            // member is still ANSWERED, as the empty string, so a caller reads
+            // one member instead of distinguishing absent from no-error.
+            error_message: Some(if revisions.len() == requested.len() {
+                String::new()
+            } else {
+                unretrieved_revisions_message(revisions.len(), requested.len())
+            }),
             revisions: Some(revisions),
         })
     }

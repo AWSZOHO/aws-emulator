@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetApplications
-//! Answers the stored `ApplicationInfo` of each application the request names, in
-//! the order it named them.
+//! Answers the stored `ApplicationInfo` of each application the request names
+//! that exists, in the order it named them, omitting a name nothing is stored
+//! under.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -162,32 +163,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // One `ApplicationInfo` per requested name, read from the store in the order
-        // the request named them, so a caller can line the answer up with its input.
-        // A name that is not stored fails the whole batch: `applicationsInfo` carries
-        // no per-name error channel, so a short list would silently drop the refusal.
-        let found = crate::state::with_state(&*self.engine, |state| {
+        // One `ApplicationInfo` per requested name the store HOLDS, read in the
+        // order the request named them, so a caller can line the answer up with
+        // its input and a repeated stored name is answered at each position it
+        // appears at. A name the store holds no application under is OMITTED:
+        // the batch reports the membership it found, so reconciling a mixed set
+        // of names takes one call rather than one call per name.
+        let applications_info = crate::state::with_state(&*self.engine, |state| {
             names
                 .iter()
-                .map(|name| {
-                    state
-                        .applications
-                        .get(name)
-                        .map(crate::state::application_info)
-                        .ok_or_else(|| name.clone())
-                })
-                .collect::<Result<Vec<_>, String>>()
+                .filter_map(|name| state.applications.get(name))
+                .map(crate::state::application_info)
+                .collect::<Vec<_>>()
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
-        })?;
-
-        let applications_info = found.map_err(|missing| {
-            BatchGetApplicationsErrorModeled::ApplicationDoesNotExistException(
-                ApplicationDoesNotExistException {
-                    message: Some(crate::state::application_not_found(&missing)),
-                },
-            )
         })?;
 
         Ok(BatchGetApplicationsOutput {

@@ -718,6 +718,30 @@ pub fn deployment_group_already_exists(deployment_group_name: &str) -> String {
 /// refusal.
 pub const APPLICATION_NAME_MISSING: &str = "Application name is missing";
 
+/// `InvalidApplicationNameException` (HTTP 400): the fixed sentence for an
+/// application name carrying a character outside the set `ApplicationName`'s
+/// modelled pattern admits (`^[A-Za-z0-9+=,.@_-]*$`).
+///
+/// CodeDeploy judges the CHARACTER SET itself, so the refusal is this one
+/// sentence about the name rather than an echo of the value and the pattern it
+/// failed; every member carrying an application name answers it from here, so
+/// the sentence is the same whichever operation was called. A name that is only
+/// too long failed a different constraint and keeps the clause naming that
+/// constraint.
+pub const APPLICATION_NAME_INVALID_CHARACTERS: &str =
+    "Application name contains invalid characters.";
+
+/// `InvalidApplicationNameException` (HTTP 400): the sentence for an
+/// application name longer than `ApplicationName`'s modelled maximum, which is
+/// the figure the sentence states — taken from the constraint the value failed
+/// rather than written out, so model and message cannot disagree.
+///
+/// CodeDeploy states the LIMIT application names have rather than echoing the
+/// name back, so the sentence is the same whichever member carried it.
+pub fn application_name_too_long_message(max: i64) -> String {
+    format!("Application names have a maximum length of {max}")
+}
+
 /// `DeploymentGroupNameRequiredException` (HTTP 400). See
 /// [`APPLICATION_NAME_MISSING`]: one fixed sentence per required-member error,
 /// naming the member in prose and interpolating nothing. CodeDeploy capitalises
@@ -753,6 +777,13 @@ pub const RESOURCE_ARN_MISSING: &str = "Resource ARN is missing";
 
 /// `RevisionRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
 pub const REVISION_MISSING: &str = "Revision is missing";
+
+/// `RevisionRequiredException` (HTTP 400) for the batch reader's `revisions`
+/// LIST, which is a different fact from a single absent revision: a list that
+/// names no revision at all — absent or empty — identifies nothing to look up,
+/// and CodeDeploy states the minimum the list has to carry rather than naming a
+/// missing member.
+pub const AT_LEAST_ONE_REVISION_MISSING: &str = "At least one revision is required";
 
 /// `InvalidArnException` (HTTP 400): this error class's fixed prefix followed by
 /// the ARN the caller sent, which is the one thing they have to change, quoted

@@ -3,12 +3,12 @@
 //! `BatchGetApplications`, driven over the wire.
 //!
 //! RULE under test: `BatchGetApplications` answers one stored `ApplicationInfo`
-//! per application name the request carries, in the order the request named them
-//! and identical to what `GetApplication` answers for that name; it refuses a
-//! batch that names nothing with `ApplicationNameRequiredException`, one past the
-//! documented maximum of 100 names with `BatchLimitExceededException`, and one
-//! naming an application that is not stored with
-//! `ApplicationDoesNotExistException`.
+//! per application name the request carries that EXISTS, in the order the
+//! request named them and identical to what `GetApplication` answers for that
+//! name, OMITTING a name no application is stored under rather than failing the
+//! batch; it refuses a batch that names nothing with
+//! `ApplicationNameRequiredException` and one past the documented maximum of 100
+//! names with `BatchLimitExceededException`.
 //!
 //! The harness (`Emulator`, `error_code`) is the lifecycle suite's, so every case
 //! here goes through the same front door a client uses.
@@ -33,6 +33,19 @@ fn applications_info(body: &Value, case: &str) -> Vec<Value> {
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: expected an applicationsInfo list, got {body:?}"))
         .clone()
+}
+
+/// The `applicationName` of every entry of a successful answer, in answer order.
+fn answered_names(body: &Value, case: &str) -> Vec<String> {
+    applications_info(body, case)
+        .iter()
+        .map(|info| {
+            info["applicationName"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
 }
 
 /// Create `name` with `platform`, answering the `applicationId` that was minted.
@@ -145,27 +158,24 @@ async fn a_batch_answers_the_stored_record_of_every_name_it_asks_for() {
     }
 }
 
-/// RULE: the batch reports what is stored NOW — an application created after an
-/// earlier batch is answered by a later one, and one deleted since is refused.
+/// RULE: the batch reports what is stored NOW — a name nothing is stored under
+/// is simply left out, an application created after an earlier batch is
+/// answered by a later one, and one deleted since drops out of the answer again.
 #[tokio::test]
 async fn a_batch_follows_the_store_as_it_changes() {
     let emulator = Emulator::new();
     create(&emulator, "present", "Server").await;
 
-    let (status, body) = emulator
-        .call(
+    let body = emulator
+        .ok(
             "BatchGetApplications",
             json!({"applicationNames": ["present", "later"]}),
         )
         .await;
     assert_eq!(
-        status, 400,
-        "case before-create: expected HTTP 400 for an unstored name, got {status} {body:?}"
-    );
-    assert_eq!(
-        error_code(&body),
-        "ApplicationDoesNotExistException",
-        "case before-create: expected ApplicationDoesNotExistException, got {body:?}"
+        answered_names(&body, "before-create"),
+        vec!["present"],
+        "case before-create: expected only the stored name, got {body:?}"
     );
 
     create(&emulator, "later", "Lambda").await;
@@ -176,12 +186,8 @@ async fn a_batch_follows_the_store_as_it_changes() {
         )
         .await;
     let answered = applications_info(&body, "after-create");
-    let names: Vec<&str> = answered
-        .iter()
-        .map(|info| info["applicationName"].as_str().unwrap_or_default())
-        .collect();
     assert_eq!(
-        names,
+        answered_names(&body, "after-create"),
         vec!["present", "later"],
         "case after-create: expected both names in request order, got {answered:?}"
     );
@@ -189,20 +195,16 @@ async fn a_batch_follows_the_store_as_it_changes() {
     emulator
         .ok("DeleteApplication", json!({"applicationName": "later"}))
         .await;
-    let (status, body) = emulator
-        .call(
+    let body = emulator
+        .ok(
             "BatchGetApplications",
             json!({"applicationNames": ["present", "later"]}),
         )
         .await;
     assert_eq!(
-        status, 400,
-        "case after-delete: expected HTTP 400 for a deleted name, got {status} {body:?}"
-    );
-    assert_eq!(
-        error_code(&body),
-        "ApplicationDoesNotExistException",
-        "case after-delete: expected ApplicationDoesNotExistException, got {body:?}"
+        answered_names(&body, "after-delete"),
+        vec!["present"],
+        "case after-delete: expected the deleted name to drop out, got {body:?}"
     );
 
     // Reading the batch changed nothing: the application still there reads back.
@@ -272,8 +274,10 @@ async fn the_documented_batch_maximum_is_enforced() {
 
 /// RULE: every way a batch can be unacceptable is answered with CodeDeploy's own
 /// code for it — the name-required code for a batch that names nothing or
-/// carries an empty name, the invalid-name code for a name outside the modelled
-/// form, and the does-not-exist code for one that is simply not stored.
+/// carries an empty name, and the invalid-name code for a name outside the
+/// modelled form. A name that is merely not stored is NOT unacceptable: it is
+/// omitted from the answer, which
+/// [`an_unknown_name_is_omitted_rather_than_failing_the_batch`] covers.
 #[tokio::test]
 async fn an_unacceptable_batch_is_answered_with_codedeploys_code_for_it() {
     let emulator = Emulator::new();
@@ -311,16 +315,6 @@ async fn an_unacceptable_batch_is_answered_with_codedeploys_code_for_it() {
             json!({"applicationNames": [too_long.clone()]}),
             "InvalidApplicationNameException",
         ),
-        (
-            "unstored name",
-            json!({"applicationNames": ["not-stored"]}),
-            "ApplicationDoesNotExistException",
-        ),
-        (
-            "unstored name beside a stored one",
-            json!({"applicationNames": ["stored", "not-stored"]}),
-            "ApplicationDoesNotExistException",
-        ),
     ];
 
     for (case, request, expected) in cases {
@@ -337,4 +331,84 @@ async fn an_unacceptable_batch_is_answered_with_codedeploys_code_for_it() {
             "case {case:?}: expected {expected}, got {body:?}"
         );
     }
+}
+
+/// RULE: a name no application is stored under is OMITTED from
+/// `applicationsInfo` and the batch still succeeds, so the answer reports the
+/// membership the store holds rather than refusing the whole call.
+///
+/// Rows differ along how many of the requested names are unknown, WHERE they sit
+/// in the request, whether an unknown name repeats, and whether any name
+/// resolves at all — which is what the rule generalises over.
+#[tokio::test]
+async fn an_unknown_name_is_omitted_rather_than_failing_the_batch() {
+    let emulator = Emulator::new();
+    for name in ["kept-one", "kept-two"] {
+        create(&emulator, name, "Server").await;
+    }
+
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("one unknown name alone", &["ghost"], &[]),
+        ("every name unknown", &["ghost", "phantom"], &[]),
+        (
+            "the same unknown name twice",
+            &["ghost", "ghost"],
+            &[],
+        ),
+        (
+            "an unknown name after a stored one",
+            &["kept-one", "ghost"],
+            &["kept-one"],
+        ),
+        (
+            "an unknown name before a stored one",
+            &["ghost", "kept-one"],
+            &["kept-one"],
+        ),
+        (
+            "an unknown name between two stored ones",
+            &["kept-one", "ghost", "kept-two"],
+            &["kept-one", "kept-two"],
+        ),
+        (
+            "a stored name repeated around unknown ones",
+            &["ghost", "kept-two", "phantom", "kept-two"],
+            &["kept-two", "kept-two"],
+        ),
+    ];
+
+    for (case, requested, expected) in cases {
+        let body = emulator
+            .ok(
+                "BatchGetApplications",
+                json!({"applicationNames": requested}),
+            )
+            .await;
+        assert_eq!(
+            answered_names(&body, case),
+            *expected,
+            "case {case:?}: expected {expected:?} in request order, got {body:?}"
+        );
+        // The miss is reported by ABSENCE, not by an error document: the answer
+        // carries the list member and nothing else.
+        assert!(
+            body["message"].is_null() && body["errorMessage"].is_null(),
+            "case {case:?}: expected no error member on a 200, got {body:?}"
+        );
+    }
+
+    // The batch registered nothing: an unknown name it was asked about is still
+    // unknown to the single reader.
+    let (status, body) = emulator
+        .call("GetApplication", json!({"applicationName": "ghost"}))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case after-batch: expected the batch to store nothing, got {status} {body:?}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "ApplicationDoesNotExistException",
+        "case after-batch: expected ApplicationDoesNotExistException, got {body:?}"
+    );
 }
