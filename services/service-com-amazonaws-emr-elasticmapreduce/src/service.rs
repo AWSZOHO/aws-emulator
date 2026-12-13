@@ -104,6 +104,7 @@ use crate::ops::types::InvalidRequestException;
 pub mod editors_plane;
 pub mod enum_value_sets;
 pub mod request_layer;
+pub mod reserved_pagination;
 pub mod stated_request_id;
 
 /// The wire error code of `com.amazonaws.emr#InvalidRequestException`, this
@@ -439,6 +440,17 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
+            // A pagination member this service documents as RESERVED decides nothing about
+            // the answer, so a value of it the modelled bound on its target would refuse is
+            // dropped before the walk reads the request: the read answers the complete
+            // catalog rather than refusing the call ([`reserved_pagination`]). Every other
+            // request, and every page size that really pages an answer, travels on exactly
+            // as it arrived.
+            let without_reserved_page_size = {
+                let protocol = svc.definition().protocol();
+                reserved_pagination::without_a_reserved_page_size(protocol, req)
+            };
+            let req = without_reserved_page_size.as_ref().unwrap_or(req);
             // `override_operation` returns this type only for a request the routing table
             // can serve, so the lookup below resolves; a request that cannot be routed
             // keeps the framework's routing-error answer either way.

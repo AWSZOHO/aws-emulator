@@ -128,11 +128,12 @@ const OS_GENERATION_ROWS: &[(&str, &str)] = &[
 /// `emr-5.30.0`.
 const NO_OS_RELEASE_ROWS: &[&str] = &["emr-4.2.0", "emr-4.9.6", "emr-5.0.0", "emr-5.29.0"];
 
-/// `MaxResultsNumber`'s published range is 1..100 (`smithy_query(query="operation",
-/// operation="DescribeReleaseLabel")`), so both bounds are accepted and the value one
-/// past each is refused.
-const MAX_RESULTS_ACCEPTED: &[i64] = &[1, 2, 99, 100];
-const MAX_RESULTS_REFUSED: &[i64] = &[0, 101];
+/// `MaxResults` on this operation is "Reserved for future use. Currently set to null."
+/// (`smithy_query(query="doc", shape="DescribeReleaseLabelInput", member="MaxResults")`),
+/// so it decides nothing: every value is accepted and the answer is the complete catalog.
+/// The rows span both bounds of the `@range` its target declares (1..100), values one past
+/// each, values far outside it and a negative one.
+const MAX_RESULTS_ACCEPTED: &[i64] = &[1, 2, 99, 100, 0, -1, 101, 1_000, 2_147_483_647];
 
 static NULL: Value = Value::Null;
 
@@ -415,9 +416,10 @@ async fn a_label_naming_no_offered_release_is_refused() {
     );
 }
 
-/// `MaxResults` and `NextToken` are reserved for future use on this operation: a value
-/// inside the published range is accepted and changes nothing about the answer, and one
-/// outside it is refused by the modelled constraint.
+/// `MaxResults` and `NextToken` are reserved for future use on this operation: whatever
+/// value either carries, the answer is the same complete catalog — the member neither
+/// trims it nor fails the call, so a value outside the band the model declares on
+/// `MaxResultsNumber` is served exactly like one inside it.
 #[tokio::test]
 async fn reserved_pagination_members_do_not_change_the_answer() {
     let emr = Emr::new();
@@ -431,20 +433,6 @@ async fn reserved_pagination_members_do_not_change_the_answer() {
         assert_eq!(
             payload, baseline,
             "case MaxResults={max_results}: the member is reserved, so the answer must not change"
-        );
-    }
-
-    for max_results in MAX_RESULTS_REFUSED {
-        let (status, payload) = emr
-            .call(
-                "DescribeReleaseLabel",
-                json!({ "ReleaseLabel": label, "MaxResults": max_results }),
-            )
-            .await;
-        assert_eq!(
-            status, 400,
-            "case MaxResults={max_results}: outside the published range 1..100, got {status} \
-             with {payload}"
         );
     }
 

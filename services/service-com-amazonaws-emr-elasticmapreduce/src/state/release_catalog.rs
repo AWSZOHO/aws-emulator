@@ -211,6 +211,15 @@ impl CatalogApplication {
 /// "Application versions" tables, release series by release series.
 pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
     CatalogApplication {
+        name: "AmazonCloudWatchAgent",
+        // The CloudWatch agent is published as an application of the catalog from the first
+        // release of the 7.x series onward, at the version that series' "Application
+        // versions" table carries for it; the releases before it bundle no such
+        // application, which is what an empty row span below the first line means.
+        versions: &[((7, 0), "1.300031.1")],
+        removed_from: None,
+    },
+    CatalogApplication {
         name: "Flink",
         versions: &[
             // Amazon EMR offers Flink from 5.1.0 onward.
@@ -474,7 +483,11 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((6, 6), "0.267"),
             ((6, 9), "0.276"),
             ((6, 15), "0.283"),
-            ((7, 0), "0.284"),
+            // A new MAJOR series does not by itself bump an application: the first release
+            // of the 7.x series carries the version the line before it published, and the
+            // next version arrives on the next line, exactly as every row above spans from
+            // the line that published it.
+            ((7, 1), "0.284"),
         ],
         removed_from: None,
     },
@@ -596,7 +609,9 @@ pub const APPLICATION_CATALOG: &[CatalogApplication] = &[
             ((5, 30), "3.4.14"),
             ((6, 0), "3.4.14"),
             ((6, 6), "3.5.10"),
-            ((7, 0), "3.9.1"),
+            // As for every other application, the first release of the 7.x series carries
+            // what the line before it published (see `Presto` above).
+            ((7, 1), "3.9.1"),
         ],
         removed_from: None,
     },
@@ -652,6 +667,8 @@ pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
     "2.0.20260120.1",
     "2.0.20251208.0",
     "2.0.20251121.0",
+    "2.0.20251027.1",
+    "2.0.20250929.2",
     "2.0.20241217.0",
     "2.0.20241113.0",
     "2.0.20241031.0",
@@ -723,6 +740,8 @@ pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
 /// the generation's release notes — in any order, since the answer's order is derived
 /// ([`os_releases_for`]).
 pub(super) const AMAZON_LINUX_2023_OS_RELEASES: &[&str] = &[
+    // The generation's current release, the one served at the head of the list.
+    "2023.12.20261117.0",
     "2023.6.20241121.0",
     "2023.6.20241010.0",
     "2023.5.20240916.0",

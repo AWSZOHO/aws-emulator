@@ -189,7 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             available_os_releases: Some(record.available_os_releases),
             // "The pagination token. Reserved for future use. Currently set to null."
             // (`DescribeReleaseLabelOutput$NextToken` doc.) `MaxResults` carries the
-            // same note on the input, so neither trims nor pages this answer.
+            // same note on the input, so neither trims nor pages this answer — and
+            // neither fails the call for a value outside the band the model happens to
+            // declare on `MaxResultsNumber`, which the request layer drops ahead of the
+            // walk for exactly that reason
+            // (`crate::service::reserved_pagination`).
             next_token: None,
         })
     }

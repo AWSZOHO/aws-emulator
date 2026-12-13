@@ -26,6 +26,7 @@ use crate::job_flow_lifecycle::{at, Emr};
 /// transform of a lower-cased name produces this list: the spelling has to be stored per
 /// application.
 const PUBLISHED_APPLICATION_NAMES: &[&str] = &[
+    "AmazonCloudWatchAgent",
     "Flink",
     "Ganglia",
     "HBase",
