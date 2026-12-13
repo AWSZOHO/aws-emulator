@@ -2005,8 +2005,14 @@ pub(super) const DETECTIVE_GRAPH_ID_DIGITS: usize = 32;
 /// Amazon AppIntegrations' ARN namespace, which is the namespace a data integration's ARN
 /// carries (that model's own `awsService.arnNamespace`, which is also its `sigv4Name`), and the
 /// resource path such an ARN carries before the id that service minted.
+///
+/// The same namespace carries that service's APPLICATION and EVENT INTEGRATION, each under the
+/// resource path its own ARN names: an application's carries the `UUID` that service minted,
+/// where an event integration's carries the integration's own NAME.
 pub(super) const APPINTEGRATIONS_ARN_NAMESPACE: &str = "app-integrations";
 pub(super) const APPINTEGRATIONS_DATA_INTEGRATION_PATH: &str = "data-integration";
+pub(super) const APPINTEGRATIONS_APPLICATION_PATH: &str = "application";
+pub(super) const APPINTEGRATIONS_EVENT_INTEGRATION_PATH: &str = "event-integration";
 
 /// The prefix a Systems Manager patch-baseline id carries and how many characters follow it:
 /// the ids that service mints read `pb-` and 17 hexadecimal characters, which is the shortest

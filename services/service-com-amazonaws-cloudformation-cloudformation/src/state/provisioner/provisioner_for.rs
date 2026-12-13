@@ -415,6 +415,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         APPFLOW_CONNECTOR_PROFILE => Some(Provisioner::AppFlowConnectorProfile),
         APPFLOW_FLOW => Some(Provisioner::AppFlowFlow),
         APPINTEGRATIONS_DATA_INTEGRATION => Some(Provisioner::AppIntegrationsDataIntegration),
+        // Each of the other two AppIntegrations resources names which of them it is, so the one
+        // set of arms serves both types; the catalogue still lists every provisioned type here.
+        APPINTEGRATIONS_APPLICATION | APPINTEGRATIONS_EVENT_INTEGRATION => {
+            appintegrations_resources::Resource::of(resource_type)
+                .map(Provisioner::AppIntegrationsResource)
+        }
         RBIN_RULE => Some(Provisioner::RbinRule),
         // Each Kinesis Video Streams resource names which of the two it is, so the one set of
         // arms serves both types; the catalogue still lists every provisioned type here.

@@ -1193,6 +1193,18 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdateApplication` re-configures the application the stack created, by the `Arn`
+            // Amazon AppIntegrations minted for it, taking everything about one but its
+            // NAMESPACE, and `UpdateEventIntegration` re-describes the event integration the
+            // stack created, by its own name — so a changed declaration of one of those members
+            // is applied to the resource rather than replacing it. (Either type's tags travel
+            // separately, through [`Self::retag`].) BOXED, for the reason the heavy arms above
+            // are.
+            Self::AppIntegrationsResource(kind) => Box::pin(update_appintegrations_resource(
+                ctx, region, kind, resource, declared,
+            ))
+            .await
+            .map(Some),
             // `UpdateRule` reconfigures the retention rule the stack created, by the
             // identifier Recycle Bin minted for it, taking the description, the retention
             // period and either resource selection — so a changed declaration of one of those
@@ -1747,6 +1759,15 @@ impl Provisioner {
                 retag_appintegrations_data_integration(ctx, region, resource, declared, propagated)
                     .await
             }
+            // An application's and an event integration's tags are the same service's own
+            // `TagResource` and `UntagResource`, for the same reason the data integration's are:
+            // each create's `Tags` map applies to the resource that call creates, and neither
+            // update carries tags at all. BOXED, for the reason the heavy arms of this file's
+            // other matches are.
+            Self::AppIntegrationsResource(kind) => Box::pin(retag_appintegrations_resource(
+                ctx, region, kind, resource, declared, propagated,
+            ))
+            .await,
             // A flow's tags are Amazon AppFlow's own `TagResource` and `UntagResource`:
             // `CreateFlow`'s `tags` map applies to the flow that call creates, and `UpdateFlow`
             // carries no tags at all, so this is where the set a flow is to end up carrying is

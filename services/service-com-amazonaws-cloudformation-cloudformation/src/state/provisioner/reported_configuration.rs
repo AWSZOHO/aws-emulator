@@ -1393,6 +1393,16 @@ impl Provisioner {
             Self::AppIntegrationsDataIntegration => {
                 describe_appintegrations_data_integration(ctx, region, physical_resource_id).await
             }
+            // The same service's own read of the application, by the ARN it minted for it, and of
+            // the event integration, by the name it was created under — each this resource's
+            // physical id. Boxed for the reason the other heavy arms of this match are.
+            Self::AppIntegrationsResource(kind) => Box::pin(describe_appintegrations_resource(
+                ctx,
+                region,
+                kind,
+                physical_resource_id,
+            ))
+            .await,
             // Recycle Bin's own read of the rule, by the identifier it minted for it.
             Self::RbinRule => describe_rbin_rule(ctx, region, physical_resource_id).await,
             // Amazon Kinesis Video Streams' own read of the stream or the channel, by the name

@@ -1380,6 +1380,17 @@ impl Provisioner {
             Self::AppIntegrationsDataIntegration => {
                 delete_appintegrations_data_integration(ctx, region, physical_resource_id).await
             }
+            // The application's delete addresses it by the ARN that service minted, which is this
+            // resource's physical id, and the event integration's by the NAME it was created
+            // under, which is its own. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::AppIntegrationsResource(kind) => Box::pin(delete_appintegrations_resource(
+                ctx,
+                region,
+                kind,
+                physical_resource_id,
+            ))
+            .await,
             // The delete addresses the rule by the identifier inside the ARN Recycle Bin
             // minted for it, which is this resource's physical id.
             Self::RbinRule => delete_rbin_rule(ctx, region, physical_resource_id).await,

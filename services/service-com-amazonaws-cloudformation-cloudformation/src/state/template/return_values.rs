@@ -67,6 +67,11 @@ pub(super) use crate::state::provisioner::appflow_flows;
 // ([`crate::state::provisioner::appintegrations_data_integrations`]), for the same reason.
 pub(super) use crate::state::provisioner::appintegrations_data_integrations;
 
+// The same service's APPLICATION and EVENT INTEGRATION: both types' own NAMES and the
+// attributes each publishes live beside the arms that provision them
+// ([`crate::state::provisioner::appintegrations_resources`]), for the same reason.
+pub(super) use crate::state::provisioner::appintegrations_resources;
+
 // The two IAM Access Analyzer types: their own NAMES, the ARN forms they publish and the
 // attributes each of them publishes live beside the arms that provision them
 // ([`crate::state::provisioner::access_analyzer`]), so this catalogue and the provisioner
@@ -932,6 +937,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // that read both off that service's own answer.
         appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
             appintegrations_data_integrations::DATA_INTEGRATION_ATTRIBUTE_NAMES
+        }
+        // The same service's APPLICATION publishes the ARN it minted for the application and the
+        // id inside that ARN, and its EVENT INTEGRATION the ARN it minted for the integration —
+        // each catalogue living beside the arms that read them off that service's own answers.
+        appintegrations_resources::APPINTEGRATIONS_APPLICATION => {
+            appintegrations_resources::APPLICATION_ATTRIBUTE_NAMES
+        }
+        appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION => {
+            appintegrations_resources::EVENT_INTEGRATION_ATTRIBUTE_NAMES
         }
         AMPLIFYUIBUILDER_COMPONENT | AMPLIFYUIBUILDER_THEME => AMPLIFYUIBUILDER_TIMED_ATTRIBUTES,
         AMPLIFYUIBUILDER_FORM => AMPLIFYUIBUILDER_ATTRIBUTES,
@@ -2180,6 +2194,15 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // in force is the one that service answered.
         || resource_type
             == appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION
+        // An AMAZON APPINTEGRATIONS application is one more: `CreateApplication` takes the
+        // application's NAME and NAMESPACE and no identifier at all, and answers the `Arn` that
+        // service minted around the `Id` it assigned (a `UUID`) — that ARN being the type's
+        // primary identifier, which its `Ref` returns, and the `Arn` every later call on the
+        // application takes. No name CloudFormation decides carries such a `UUID`, so the
+        // identity in force is the one that service answered. (An EVENT INTEGRATION is NOT one
+        // of them: every call of that service on one takes the integration's own `Name`, which
+        // is what its `Ref` returns.)
+        || resource_type == appintegrations_resources::APPINTEGRATIONS_APPLICATION
         // The three Amplify UI Builder entities are three more: each create takes the app and
         // the environment as its URI labels and the entity's NAME in its payload, takes no
         // identifier at all, and answers the `Uuid` that service assigned — the `id` of the

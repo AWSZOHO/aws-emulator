@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    ApplicationAssociationSummary, ApplicationConfig, ApplicationSourceConfig, AuthConfig,
-    ContactHandling, DataIntegrationAssociationSummary, DataIntegrationSummary, EventFilter,
-    EventIntegration, EventIntegrationAssociation, ExecutionConfiguration, ExternalUrlConfig,
-    FileConfiguration, IframeConfig, Publication, ScheduleConfiguration, Subscription,
+    ApplicationAssociationSummary, ApplicationConfig, ApplicationSourceConfig, ApplicationSummary,
+    AuthConfig, ContactHandling, DataIntegrationAssociationSummary, DataIntegrationSummary,
+    EventFilter, EventIntegration, EventIntegrationAssociation, ExecutionConfiguration,
+    ExternalUrlConfig, FileConfiguration, IframeConfig, Publication, ScheduleConfiguration,
+    Subscription,
 };
 
 /// The region an emulated request is treated as having been made in when its
@@ -478,6 +479,23 @@ impl ApplicationRecord {
     /// This record's tags as the modelled `TagMap` (see [`modeled_tags`]).
     pub fn modeled_tags(&self) -> HashMap<String, String> {
         modeled_tags(&self.tags)
+    }
+
+    /// This record as a `ListApplications` summary — every member of that shape read off the
+    /// stored application, so a listing cannot report a value a read of the same application
+    /// does not.
+    pub fn to_application_summary(&self) -> ApplicationSummary {
+        ApplicationSummary {
+            arn: Some(self.arn.clone()),
+            id: Some(self.id.clone()),
+            name: Some(self.name.clone()),
+            namespace: Some(self.namespace.clone()),
+            created_time: Some(::aws_smithy_types::DateTime::from(self.created_time)),
+            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_time)),
+            last_modified_region: Some(self.last_modified_region.clone()),
+            is_service: self.is_service,
+            application_type: Some(self.application_type.clone()),
+        }
     }
 }
 

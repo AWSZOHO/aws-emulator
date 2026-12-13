@@ -29,33 +29,39 @@ use super::*;
 /// which is also its `awsService.arnNamespace`). It speaks `restJson1`, so its calls ride on
 /// [`call_rest_json_named`], each on the URI its own operation's `@http` binding declares,
 /// naming the operation so a refusal is reported the way that service's own SDK raises it.
-const APPINTEGRATIONS_SIGNING_NAME: &str = "app-integrations";
+///
+/// Every arm of this owning service signs with it ([`super::appintegrations_resources`] holds
+/// the application's and the event integration's), which is why it is visible beyond this
+/// module.
+pub(super) const APPINTEGRATIONS_SIGNING_NAME: &str = "app-integrations";
 
 /// The `AWS::<Namespace>::<Resource>` type of an Amazon AppIntegrations DATA INTEGRATION, as
 /// the "AWS resource and property types reference" publishes it.
 pub(crate) const APPINTEGRATIONS_DATA_INTEGRATION: &str = "AWS::AppIntegrations::DataIntegration";
 
-/// The operations this module calls, as that service's own model names them.
+/// The operations this module calls, as that service's own model names them. The three tagging
+/// calls are every AppIntegrations arm's ([`super::appintegrations_resources`]), which is why
+/// they are visible beyond this module.
 const CREATE_DATA_INTEGRATION: &str = "CreateDataIntegration";
 const UPDATE_DATA_INTEGRATION: &str = "UpdateDataIntegration";
 const GET_DATA_INTEGRATION: &str = "GetDataIntegration";
 const DELETE_DATA_INTEGRATION: &str = "DeleteDataIntegration";
-const TAG_RESOURCE: &str = "TagResource";
-const UNTAG_RESOURCE: &str = "UntagResource";
-const LIST_TAGS_FOR_RESOURCE: &str = "ListTagsForResource";
+pub(super) const TAG_RESOURCE: &str = "TagResource";
+pub(super) const UNTAG_RESOURCE: &str = "UntagResource";
+pub(super) const LIST_TAGS_FOR_RESOURCE: &str = "ListTagsForResource";
 
 /// The collection a data integration is created in and addressed under
 /// (`POST /dataIntegrations`, with the `Identifier` `@httpLabel` of the read, the update and
 /// the delete beneath it), and the collection the three tagging calls address a resource's tags
 /// at (`/tags/{resourceArn}`).
 const DATA_INTEGRATIONS_URI: &str = "/dataIntegrations";
-const TAGS_URI: &str = "/tags";
+pub(super) const TAGS_URI: &str = "/tags";
 
 /// The error code that service answers for a data integration it does not hold
 /// (`ResourceNotFoundException`, the modelled 404 of the read, the update, the delete and the
 /// tagging calls). Judged on the CODE and never on a message, which carries the request's own
 /// identifier.
-const APPINTEGRATIONS_NOT_FOUND: &str = "ResourceNotFoundException";
+pub(super) const APPINTEGRATIONS_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The members the create answers the identity it minted in: the `Id` it assigned and the `Arn`
 /// it built around that id.
@@ -67,12 +73,12 @@ const ID_MEMBER: &str = "Id";
 /// the generic tagging calls spell the same shape with — that service's own
 /// `TagResource$tags` / `ListTagsForResourceResponse$tags` are lower-cased where the create's
 /// `Tags` is not.
-const CREATE_TAGS_MEMBER: &str = "Tags";
-const TAGS_MEMBER: &str = "tags";
+pub(super) const CREATE_TAGS_MEMBER: &str = "Tags";
+pub(super) const TAGS_MEMBER: &str = "tags";
 
 /// The query parameter `UntagResource` takes the keys to drop in (`tagKeys`, an `@httpQuery`
 /// list, so one parameter per key).
-const TAG_KEYS_QUERY: &str = "tagKeys";
+pub(super) const TAG_KEYS_QUERY: &str = "tagKeys";
 
 /// The properties of the type that are members of `CreateDataIntegration`'s request BODY, each
 /// under the member of the same name: `restJson1` carries a member under its own name unless
@@ -298,15 +304,8 @@ pub(super) async fn update_appintegrations_data_integration(
 }
 
 /// Bring the tags of the data integration a resource record names to the ones this deployment
-/// gives it, through that service's own `TagResource` and `UntagResource`.
-///
-/// `CreateDataIntegration`'s `Tags` map applies to the integration that call creates and to no
-/// integration that already exists, and `UpdateDataIntegration` carries no tags at all, so this
-/// is where the set an integration is to end up carrying is reconciled: a key outside it is one
-/// this deployment no longer gives the resource and is removed, and one in it with another value
-/// is re-valued. Where the two already agree nothing is called, which is what makes this safe to
-/// ask on every deployment; an integration that service no longer holds has no tags to
-/// reconcile.
+/// gives it, through that service's own `TagResource` and `UntagResource`
+/// ([`reconcile_appintegrations_tags`] states the rule every AppIntegrations arm shares).
 ///
 /// Those calls address the resource by its ARN, which is not this resource's physical id (that
 /// is the `Id` the integration's `Ref` returns), so the ARN is read back off the integration
@@ -326,57 +325,7 @@ pub(super) async fn retag_appintegrations_data_integration(
     else {
         return Ok(());
     };
-    let answered = match call_rest_json_named(
-        ctx,
-        APPINTEGRATIONS_SIGNING_NAME,
-        region,
-        LIST_TAGS_FOR_RESOURCE,
-        "GET",
-        &tags_uri(&arn),
-        None,
-    )
-    .await
-    {
-        Ok(answered) => answered,
-        Err(refusal) if refusal.code == APPINTEGRATIONS_NOT_FOUND => return Ok(()),
-        Err(refusal) => return Err(refusal),
-    };
-    // That service answers a resource's tags as the MAP its own `TagMap` is, which is one of the
-    // two spellings a declaration's `Tags` property is written in, so one reader serves both
-    // sides.
-    let held = reported_tag_map(&answered, TAGS_MEMBER);
-    let desired = tags_of(declared, propagated);
-    let (added, removed) = tag_delta(&held, &desired);
-    if !added.is_empty() {
-        let request = Value::Object(
-            [(TAGS_MEMBER.to_string(), Value::Object(tags_as_map(&added)))]
-                .into_iter()
-                .collect(),
-        );
-        call_rest_json_named(
-            ctx,
-            APPINTEGRATIONS_SIGNING_NAME,
-            region,
-            TAG_RESOURCE,
-            "POST",
-            &tags_uri(&arn),
-            Some(&request),
-        )
-        .await?;
-    }
-    if !removed.is_empty() {
-        call_rest_json_named(
-            ctx,
-            APPINTEGRATIONS_SIGNING_NAME,
-            region,
-            UNTAG_RESOURCE,
-            "DELETE",
-            &untag_uri(&arn, &removed),
-            None,
-        )
-        .await?;
-    }
-    Ok(())
+    reconcile_appintegrations_tags(ctx, region, &arn, declared, propagated).await
 }
 
 /// Delete the data integration a stack created, addressed by the identity it was created under —
@@ -453,20 +402,20 @@ fn data_integration_uri(identifier: &str) -> String {
 }
 
 /// The URI the tagging calls address a resource at (`/tags/{resourceArn}`), with the ARN escaped
-/// the same way.
-fn tags_uri(arn: &str) -> String {
+/// the same way. Every AppIntegrations arm's, for the reason the tagging constants are.
+pub(super) fn appintegrations_tags_uri(arn: &str) -> String {
     format!("{TAGS_URI}/{}", percent_encoded(arn))
 }
 
 /// That URI with the keys `UntagResource` is to drop as its `tagKeys` `@httpQuery` list — one
 /// parameter per key, which is how a list bound to a query string travels.
-fn untag_uri(arn: &str, keys: &[String]) -> String {
+pub(super) fn appintegrations_untag_uri(arn: &str, keys: &[String]) -> String {
     let parameters = keys
         .iter()
         .map(|key| format!("{TAG_KEYS_QUERY}={}", percent_encoded(key)))
         .collect::<Vec<_>>()
         .join("&");
-    format!("{}?{parameters}", tags_uri(arn))
+    format!("{}?{parameters}", appintegrations_tags_uri(arn))
 }
 
 #[cfg(test)]

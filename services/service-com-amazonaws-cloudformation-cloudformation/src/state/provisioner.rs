@@ -2250,6 +2250,17 @@ pub(super) enum Provisioner {
     /// one of the two forms every later call's `Identifier` takes, so that ARN is the
     /// resource's physical id ([`appintegrations_data_integrations`]).
     AppIntegrationsDataIntegration,
+    /// `AWS::AppIntegrations::Application` and `AWS::AppIntegrations::EventIntegration`: the
+    /// application Amazon AppIntegrations' own `CreateApplication` makes out of the name, the
+    /// namespace and the source configuration a declaration states, and the event integration its
+    /// `CreateEventIntegration` makes out of the EventBridge bus and the event filter one states.
+    /// That service MINTS an application's `Arn` — the create takes no identifier at all — and
+    /// that ARN is the type's primary identifier and the `Arn` every later call takes, while an
+    /// event integration is addressed by its own NAME, which is the physical id the naming rules
+    /// already compute for that type. Which of the two a resource is travels with the variant
+    /// ([`appintegrations_resources::Resource`]), the two being the same shape of resource in that
+    /// service's own API.
+    AppIntegrationsResource(appintegrations_resources::Resource),
     /// `AWS::AppFlow::ConnectorProfile`: the instance of a connector Amazon AppFlow's own
     /// `CreateConnectorProfile` makes under the name the template states,
     /// `UpdateConnectorProfile` re-configures and `DeleteConnectorProfile` removes. That name IS
@@ -2698,6 +2709,14 @@ use appflow_flows::*;
 /// beside the arms that provision it.
 pub(in crate::state) mod appintegrations_data_integrations;
 use appintegrations_data_integrations::*;
+/// The Amazon AppIntegrations APPLICATION and EVENT INTEGRATION arms: the application an
+/// `AWS::AppIntegrations::Application` declares and the event integration an
+/// `AWS::AppIntegrations::EventIntegration` declares, each created in the service that owns it so
+/// a client's own `GetApplication` and `GetEventIntegration` resolve the identities the stack
+/// publishes. Visible to the rest of this service's state because both types' own NAMES and the
+/// attributes each publishes live here, beside the arms that provision them.
+pub(in crate::state) mod appintegrations_resources;
+use appintegrations_resources::*;
 /// The AWS Glue TABLE OPTIMIZER arms: the optimizer an `AWS::Glue::TableOptimizer` declares
 /// on one of the Data Catalog tables [`platform_services`] creates, which that service keys
 /// by the catalog, the database, the table and the optimizer's own type together.

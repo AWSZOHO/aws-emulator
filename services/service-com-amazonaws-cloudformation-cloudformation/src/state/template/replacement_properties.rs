@@ -1000,6 +1000,23 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
                 "SourceURI",
             ]
         }
+        // An Amazon AppIntegrations APPLICATION keeps the NAMESPACE it was created in:
+        // `Namespace` is a member of `CreateApplication` and of no member of
+        // `UpdateApplication` (which takes the name, the description, the source configuration,
+        // the iframe configuration, the permissions and the two scalars), so a declaration
+        // restating it asks for a DIFFERENT application, which CloudFormation replaces.
+        crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_APPLICATION => {
+            &["Namespace"]
+        }
+        // The same service's EVENT INTEGRATION keeps the bus its events arrive on and the filter
+        // that selects them: `EventBridgeBus` and `EventFilter` are members of
+        // `CreateEventIntegration` and of no member of `UpdateEventIntegration` (which takes a
+        // new `Description` and nothing else), so a declaration restating one asks for a
+        // different integration. (Its NAME is create-only through [`name_is_create_only`]: no
+        // call of that service renames an integration.)
+        crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION => {
+            &["EventBridgeBus", "EventFilter"]
+        }
         // A Cloud Map SERVICE lives in the namespace its `NamespaceId` names, is of the kind
         // its `Type` states and has the custom health check its create configured: each is a
         // member of `CreateService` and of no member of `ServiceChange` (`UpdateService` takes

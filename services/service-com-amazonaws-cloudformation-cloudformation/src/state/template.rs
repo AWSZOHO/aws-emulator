@@ -3090,6 +3090,13 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // integration being identified by that minted id rather than by what it is called,
             // so renaming one is a modification of it, not a recreation.
             | crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION
+            // The same service's APPLICATION is in that same position: `UpdateApplication` takes
+            // the `Arn` that service minted together with a new `Name`, the application being
+            // identified by that ARN rather than by what it is called, so renaming one is a
+            // modification of it, not a recreation. (Its EVENT INTEGRATION is NOT one of them:
+            // every call of that service on one takes the integration's own name, so a
+            // declaration stating another name asks for a different integration.)
+            | crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_APPLICATION
             // An IoT SiteWise ASSET MODEL is in that same position: `UpdateAssetModel` takes
             // the `assetModelId` that service minted together with a new required
             // `assetModelName`, the model being identified by that id rather than by what it is
@@ -3481,8 +3488,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE,
     crate::state::provisioner::appflow_flows::APPFLOW_FLOW,
     // The Amazon AppIntegrations data integration, publishing the ARN that service builds
-    // around the id it mints for the integration and that id itself.
+    // around the id it mints for the integration and that id itself, and the APPLICATION,
+    // publishing the ARN it builds around the id it mints for the application and that id. (The
+    // EVENT INTEGRATION has no entry: its `Ref` is the integration's own NAME, which the naming
+    // rules compute, and the one ARN it publishes is built around that name.)
     crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION,
+    crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_APPLICATION,
     "AWS::DynamoDB::Table",
     EC2_DHCP_OPTIONS,
     // The VPC FLOW LOG, publishing the `fl-…` id Amazon EC2 minted for it.

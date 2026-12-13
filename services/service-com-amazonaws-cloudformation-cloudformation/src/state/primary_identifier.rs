@@ -433,6 +433,14 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
             crate::state::provisioner::appintegrations_data_integrations::DATA_INTEGRATION_ID_ATTRIBUTE
         }
+        // The same service's APPLICATION, identified by the ARN it minted for it ("Ref returns
+        // the Application ARN") — the `Arn` every later call on the application takes. Its own
+        // `Name` is only what the application is called, and that call can rename it. (An EVENT
+        // INTEGRATION falls through: every call of that service on one takes the integration's
+        // own name, which is what its `Ref` returns.)
+        crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_APPLICATION => {
+            crate::state::provisioner::appintegrations_resources::APPLICATION_ARN_ATTRIBUTE
+        }
         // A Direct Connect gateway and a resiliency group are each identified by the
         // identifier AWS Direct Connect minted for them — the `directConnectGatewayId` and the
         // `resiliencyGroupId` every call of that service on the resource takes — which is the

@@ -791,6 +791,15 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
             rules(255, Characters::AsGenerated)
         }
+        // Amazon AppIntegrations `CreateEventIntegration.Name`: `Name`,
+        // `@length(min: 1, max: 255)` with pattern `^[a-zA-Z0-9\/\._\-]+$` (that service's own
+        // Smithy model), the same bound and set as the data integration's name above — so a
+        // generated name is already inside it but may be longer. (An APPLICATION's name needs no
+        // fitting: the application is addressed by the ARN that service minted, so the name a
+        // declaration states is carried as it stands.)
+        crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION => {
+            rules(255, Characters::AsGenerated)
+        }
         _ => None,
     }
 }

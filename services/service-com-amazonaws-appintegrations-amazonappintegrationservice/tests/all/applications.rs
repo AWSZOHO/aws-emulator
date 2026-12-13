@@ -14,7 +14,7 @@
 //! length, list sizes, tag count, application type, timeout bound, identifier form,
 //! signing region), and the single recorded create from the issue is only one row.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
@@ -696,4 +696,279 @@ async fn get_of_an_identifier_no_application_carries_is_not_found() {
         .body
         .as_object()
         .expect("the reported application is a JSON object");
+}
+
+/// `GET /applications` with the query string `query` (assembled by the caller, `?` and all).
+async fn list(emulator: &Emulator, query: &str) -> Reply {
+    emulator
+        .send("GET", &format!("/applications{query}"), REGION, None)
+        .await
+}
+
+/// Create the application `(name, ApplicationType)` and answer its `(Arn, Id)`.
+async fn created_application(
+    emulator: &Emulator,
+    name: &str,
+    application_type: &str,
+) -> (String, String) {
+    let reply = create(
+        emulator,
+        REGION,
+        json!({
+            "Name": name,
+            "Namespace": format!("{name}-namespace"),
+            "ApplicationSourceConfig": {
+                "ExternalUrlConfig": { "AccessUrl": format!("https://example.com/{name}") }
+            },
+            "ApplicationType": application_type,
+        }),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "case {name:?}: expected HTTP 200 from CreateApplication, got {} with {}",
+        reply.status, reply.body
+    );
+    (
+        reply
+            .string("Arn")
+            .unwrap_or_else(|| panic!("case {name:?}: the create reports the ARN it minted")),
+        reply
+            .string("Id")
+            .unwrap_or_else(|| panic!("case {name:?}: the create reports the id it minted")),
+    )
+}
+
+/// One row of [`a_listing_reports_the_applications_the_store_holds`]: which applications the row
+/// stores, the page size it asks for and the type it filters on.
+struct ListingRow {
+    label: &'static str,
+    /// The `(Name, ApplicationType)` of each application the row creates, in order.
+    stored: Vec<(&'static str, &'static str)>,
+    /// The `maxResults` the row asks for, where it asks for one.
+    page_size: Option<usize>,
+    /// The `applicationType` the row filters on, where it filters.
+    filter: Option<&'static str>,
+}
+
+/// The listing table. Its rows differ along what the rule generalises over: how many
+/// applications are stored, the page size asked for (unset, smaller than the count, larger than
+/// it) and which of the published `ApplicationType` values is filtered on — including one no
+/// stored application carries.
+fn listing_rows() -> Vec<ListingRow> {
+    vec![
+        ListingRow {
+            label: "no application stored at all",
+            stored: Vec::new(),
+            page_size: None,
+            filter: None,
+        },
+        ListingRow {
+            label: "three applications, no page size and no filter",
+            stored: vec![
+                ("alpha", "STANDARD"),
+                ("bravo", "MCP_SERVER"),
+                ("charlie", "SERVICE"),
+            ],
+            page_size: None,
+            filter: None,
+        },
+        ListingRow {
+            label: "a page size smaller than the count, so the token is followed",
+            stored: vec![
+                ("delta", "STANDARD"),
+                ("echo", "STANDARD"),
+                ("foxtrot", "STANDARD"),
+                ("golf", "STANDARD"),
+                ("hotel", "STANDARD"),
+            ],
+            page_size: Some(2),
+            filter: None,
+        },
+        ListingRow {
+            label: "a page size larger than the count",
+            stored: vec![("india", "SERVICE"), ("juliett", "SERVICE")],
+            page_size: Some(50),
+            filter: None,
+        },
+        ListingRow {
+            label: "a filter on the type two of the four applications carry",
+            stored: vec![
+                ("kilo", "MCP_SERVER"),
+                ("lima", "STANDARD"),
+                ("mike", "MCP_SERVER"),
+                ("november", "SERVICE"),
+            ],
+            page_size: None,
+            filter: Some("MCP_SERVER"),
+        },
+        ListingRow {
+            label: "a filter on a type no stored application carries",
+            stored: vec![("oscar", "STANDARD"), ("papa", "STANDARD")],
+            page_size: None,
+            filter: Some("A2A_SERVER"),
+        },
+        ListingRow {
+            label: "a filter and a page size smaller than the matching count",
+            stored: vec![
+                ("quebec", "SERVICE"),
+                ("romeo", "MCP_SERVER"),
+                ("sierra", "SERVICE"),
+                ("tango", "SERVICE"),
+            ],
+            page_size: Some(1),
+            filter: Some("SERVICE"),
+        },
+    ]
+}
+
+/// RULE: a listing reports every application this service holds that the request's
+/// `applicationType` filter admits and nothing else, each summary read off that application's
+/// own record — so a listing and a read of the same application cannot disagree — paginated
+/// over the identity the service minted, with a `NextToken` returned only while a further page
+/// exists.
+#[tokio::test]
+async fn a_listing_reports_the_applications_the_store_holds() {
+    for row in listing_rows() {
+        let label = row.label;
+        // One emulator per row, so a row's listing cannot see another row's applications.
+        let emulator = Emulator::new();
+        let mut created = Vec::new();
+        for (name, application_type) in &row.stored {
+            let (arn, id) = created_application(&emulator, name, application_type).await;
+            created.push((*name, *application_type, arn, id));
+        }
+        let expected: BTreeMap<String, &str> = created
+            .iter()
+            .filter(|(_, application_type, _, _)| {
+                row.filter.is_none_or(|wanted| *application_type == wanted)
+            })
+            .map(|(name, _, arn, _)| (arn.clone(), *name))
+            .collect();
+
+        // Follow the listing's own tokens to the end, which is how a client reads a paginated
+        // collection whole.
+        let mut reported: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let mut parameters = Vec::new();
+            if let Some(size) = row.page_size {
+                parameters.push(format!("maxResults={size}"));
+            }
+            if let Some(filter) = row.filter {
+                parameters.push(format!("applicationType={filter}"));
+            }
+            if let Some(token) = token.as_deref() {
+                parameters.push(format!("nextToken={token}"));
+            }
+            let query = if parameters.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", parameters.join("&"))
+            };
+            let reply = list(&emulator, &query).await;
+            assert_eq!(
+                reply.status, 200,
+                "case {label:?}: expected HTTP 200 from ListApplications, got {} with {}",
+                reply.status, reply.body
+            );
+            let page = reply
+                .field("Applications")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(size) = row.page_size {
+                assert!(
+                    page.len() <= size,
+                    "case {label:?}: expected at most the {size} summaries asked for, got {}",
+                    page.len()
+                );
+            }
+            for summary in &page {
+                // Every member of a summary is the one the record holds, which the create's own
+                // answer and the application's name and namespace pin.
+                let arn = summary
+                    .get("Arn")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let name = expected.get(&arn).copied().unwrap_or_else(|| {
+                    panic!("case {label:?}: the listing reported {arn:?}, which no row created")
+                });
+                let id = arn.rsplit('/').next().unwrap_or_default();
+                for (member, value) in [
+                    ("Id", id.to_string()),
+                    ("Name", name.to_string()),
+                    ("Namespace", format!("{name}-namespace")),
+                    ("LastModifiedRegion", REGION.to_string()),
+                ] {
+                    assert_eq!(
+                        summary.get(member).and_then(Value::as_str),
+                        Some(value.as_str()),
+                        "case {label:?}: expected the summary of {name:?} to report {member} as \
+                         {value:?}, got {summary}"
+                    );
+                }
+                reported.push(arn);
+            }
+            pages += 1;
+            assert!(
+                pages <= row.stored.len() + 1,
+                "case {label:?}: expected the tokens to run out after at most {} pages, still \
+                 reporting {reported:?}",
+                row.stored.len() + 1
+            );
+            match reply.string("NextToken") {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+
+        assert_eq!(
+            reported.iter().cloned().collect::<BTreeSet<_>>(),
+            expected.keys().cloned().collect::<BTreeSet<_>>(),
+            "case {label:?}: expected the listing to report exactly the applications the store \
+             holds that the filter admits, got {reported:?}"
+        );
+        assert_eq!(
+            reported.len(),
+            expected.len(),
+            "case {label:?}: expected every application reported once, got {reported:?}"
+        );
+
+        // ...and every listed application still READS BACK under the identity it was listed
+        // under, so the listing names resources that really exist.
+        for arn in expected.keys() {
+            let read = get(&emulator, REGION, arn).await;
+            assert_eq!(
+                read.status, 200,
+                "case {label:?}: expected the listed ARN {arn:?} to resolve, got {} with {}",
+                read.status, read.body
+            );
+        }
+    }
+}
+
+/// A `NextToken` this service did not mint names no position, so it is REFUSED rather than read
+/// as "from the beginning", which would silently report the first page again.
+#[tokio::test]
+async fn a_listing_token_this_service_did_not_mint_is_refused() {
+    let emulator = Emulator::new();
+    created_application(&emulator, "uniform", "STANDARD").await;
+    for (label, token) in [
+        ("text that is not hexadecimal at all", "not-a-token"),
+        ("hexadecimal of an odd width", "abc"),
+        ("hexadecimal of bytes that are no utf-8", "ff"),
+    ] {
+        let reply = list(&emulator, &format!("?nextToken={token}")).await;
+        assert_eq!(
+            (reply.status, reply.error_type.as_str()),
+            (400, "InvalidRequestException"),
+            "case {label:?}: expected the token to be refused, got {} / {:?} with {}",
+            reply.status,
+            reply.error_type,
+            reply.body
+        );
+    }
 }

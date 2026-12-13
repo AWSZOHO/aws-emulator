@@ -435,6 +435,22 @@ pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
             "Value",
         ],
     },
+    // `AWS::AppIntegrations::Application` and `AWS::AppIntegrations::EventIntegration`:
+    // `CreateApplication` declares `Name`, `Namespace` and `ApplicationSourceConfig` required —
+    // an application is what it is called, the namespace it is reached under and where its
+    // front end is loaded from — and `CreateEventIntegration` declares `Name`, `EventBridgeBus`
+    // and `EventFilter` required, there being no integration without the bus its events arrive
+    // on and the source they come from. Neither NAME is CloudFormation's to generate: each is
+    // the handle its own type publishes as required, so a declaration stating none describes no
+    // resource that could be created.
+    RequiredProperties {
+        resource_type: crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_APPLICATION,
+        required: &["ApplicationSourceConfig", "Name", "Namespace"],
+    },
+    RequiredProperties {
+        resource_type: crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION,
+        required: &["EventBridgeBus", "EventFilter", "Name"],
+    },
     // `AWS::SNS::Subscription`: `Subscribe` declares `TopicArn` and `Protocol` required —
     // there is no subscription without the topic it is on and the protocol it is delivered
     // over.

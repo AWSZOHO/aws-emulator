@@ -83,6 +83,9 @@ use super::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVE
 use super::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT;
 use super::provisioner::appflow_flows::APPFLOW_FLOW;
 use super::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION;
+use super::provisioner::appintegrations_resources::{
+    APPINTEGRATIONS_APPLICATION, APPINTEGRATIONS_EVENT_INTEGRATION,
+};
 use super::provisioner::arc_zonal_shift::{
     ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
     ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
@@ -373,12 +376,17 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // `CreateFlow` POST /create-flow.
     APPFLOW_CONNECTOR_PROFILE, // CreateConnectorProfile
     APPFLOW_FLOW,              // CreateFlow
-    // Amazon AppIntegrations. The DATA INTEGRATION is the record of a source an application
-    // pulls data from, and it is created in the owning service (`super::provisioner`):
-    // `CreateDataIntegration` POST /dataIntegrations. The namespace's other published types
+    // Amazon AppIntegrations. The APPLICATION is the third-party application a Connect agent
+    // workspace loads, the DATA INTEGRATION is the record of a source an application pulls data
+    // from, and the EVENT INTEGRATION is the record of a partner event source an EventBridge bus
+    // receives events on; each is created in the owning service (`super::provisioner`):
+    // `CreateApplication` POST /applications, `CreateDataIntegration` POST /dataIntegrations and
+    // `CreateEventIntegration` POST /eventIntegrations. The namespace's other published types
     // have no entry yet — a catalogued type with no provisioner deploys as declared-only,
     // which would report a stack resource nothing created.
+    APPINTEGRATIONS_APPLICATION,      // CreateApplication
     APPINTEGRATIONS_DATA_INTEGRATION, // CreateDataIntegration
+    APPINTEGRATIONS_EVENT_INTEGRATION, // CreateEventIntegration
     // Amazon AppStream 2.0. The four types this emulator creates in that service itself
     // (`super::provisioner::appstream_resources`): the streaming FLEET its `CreateFleet`
     // makes, the STACK users connect through its `CreateStack` makes, the ASSOCIATION between

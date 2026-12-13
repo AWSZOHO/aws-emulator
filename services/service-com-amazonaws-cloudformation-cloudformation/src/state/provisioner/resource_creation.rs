@@ -1736,6 +1736,16 @@ impl Provisioner {
             Self::AppIntegrationsDataIntegration => {
                 create_appintegrations_data_integration(ctx, region, resource, propagated).await
             }
+            // Both other `AWS::AppIntegrations::*` types publish `Tags`, and both creates take a
+            // `TagMap` of their own, so an application and an event integration a stack creates
+            // each carry the tags CloudFormation gives them beside the ones their declaration
+            // asks for. BOXED, for the reason the other heavy arms of this match are: the call's
+            // future is the owning service's whole handler, and holding one of those inline in
+            // this match's state machine is what takes a deployment past the thread's stack.
+            Self::AppIntegrationsResource(kind) => Box::pin(create_appintegrations_resource(
+                ctx, region, kind, resource, propagated,
+            ))
+            .await,
             // `AWS::Rbin::Rule` publishes `Tags`, and `CreateRule` takes a `TagList` of its
             // own, so a retention rule a stack creates carries the tags CloudFormation gives
             // it beside the ones the declaration asks for.

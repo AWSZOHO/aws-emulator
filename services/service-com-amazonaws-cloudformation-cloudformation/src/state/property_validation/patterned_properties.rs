@@ -392,6 +392,56 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
     // declaration held to the alternation of the published values would be refused here for a
     // value that service creates a control for — which is the reading every value this stage
     // cannot decide gets: left to the owning service, which judges it on the create itself.
+    //
+    // Amazon AppIntegrations publishes the form of every scalar an
+    // `AWS::AppIntegrations::EventIntegration` and an `AWS::AppIntegrations::Application`
+    // declares on the member of `CreateEventIntegration`/`CreateApplication` the property is
+    // passed to (`smithy_query(query="operation",
+    // operation="CreateEventIntegration,CreateApplication")` of the
+    // `com-amazonaws-appintegrations-amazonappintegrationservice` model), and each type's
+    // property reference restates it as its `Pattern` — so a value outside one is a value that
+    // service would refuse and the validation refuses it first.
+    //
+    // The event integration's `EventFilter.Source` is `EventFilter$Source`, "the source of the
+    // events", whose form the type's schema states NARROWER than that member's own
+    // (`^(aws\.(partner\/.*|cases|cases\-test))|Pipe\s.[a-zA-Z0-9\/\._\-]+$|app\-integrations\
+    // .webhooks\/[a-zA-Z0-9\-_.\/]+$`): a partner event source or Amazon Connect Cases, which is
+    // the text a refusal quotes and so what a declaration is held to and told about. The row
+    // names the CHAIN down to the judged member, which is the path the refusal reports it at.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION,
+        property: &["EventFilter", "Source"],
+        pattern: r"^aws\.(partner\/.*|cases)$",
+    },
+    // ...and its `Name` and `EventBridgeBus` are that call's `Name`, "the name of the event
+    // integration", and its `EventBridgeBus`, "the EventBridge bus", both over the alphabet
+    // those members publish (`@pattern("^[a-zA-Z0-9\/\._\-]+$")`, the `@length(1..255)` bound
+    // being a constraint class this stage does not judge), which the type's schema states
+    // verbatim.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION,
+        property: &["Name"],
+        pattern: r"^[a-zA-Z0-9/\._\-]+$",
+    },
+    PatternedProperty {
+        resource_type: crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_EVENT_INTEGRATION,
+        property: &["EventBridgeBus"],
+        pattern: r"^[a-zA-Z0-9/\._\-]+$",
+    },
+    // The application's `Name` is `CreateApplication$Name`, "the name of the application", over
+    // the alphabet that member publishes — the integration's alphabet and the SPACE
+    // (`@pattern("^[a-zA-Z0-9\/\._ \-]+$")`) — and its `Namespace` that call's `Namespace`, "the
+    // namespace of the application", over the alphabet without it.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_APPLICATION,
+        property: &["Name"],
+        pattern: r"^[a-zA-Z0-9/\._ \-]+$",
+    },
+    PatternedProperty {
+        resource_type: crate::state::provisioner::appintegrations_resources::APPINTEGRATIONS_APPLICATION,
+        property: &["Namespace"],
+        pattern: r"^[a-zA-Z0-9/\._\-]+$",
+    },
 ];
 
 /// Every failure a resource's values earn against the patterns its type's schema states
