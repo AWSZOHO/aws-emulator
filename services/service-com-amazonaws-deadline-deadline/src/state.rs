@@ -90,6 +90,10 @@ pub use metered_products::*;
 mod queue_role;
 pub use queue_role::*;
 
+/// The license endpoints this account holds, and the moves the clock owes each one.
+mod license_endpoints;
+pub use license_endpoints::*;
+
 /// `QueueStatus` value a freshly created queue carries.
 ///
 /// From `smithy_query(query="shape", shape="QueueStatus")`: `IDLE`, `SCHEDULING`,
@@ -1534,6 +1538,18 @@ pub struct ComAmazonawsDeadlineDeadlineState {
     idempotency: HashMap<String, RememberedCreate>,
     /// Bumped once per minted id so two ids minted in the same nanosecond still differ.
     id_sequence: u64,
+    /// Every license endpoint this emulator holds, keyed by `licenseEndpointId`. A license
+    /// endpoint's paths carry no parent id (`/2023-10-12/license-endpoints/
+    /// {licenseEndpointId}`), so it belongs to the account rather than to a farm and is
+    /// stored beside the farms. See [`license_endpoints`].
+    pub license_endpoints: HashMap<String, LicenseEndpoint>,
+    /// The license endpoints this emulator has REMOVED, oldest first, so a delete naming one
+    /// is answered as the retry of a served delete it is rather than as an endpoint this
+    /// account never held. Reach it only through
+    /// [`remember_removed_license_endpoint`](Self::remember_removed_license_endpoint) /
+    /// [`license_endpoint_was_removed`](Self::license_endpoint_was_removed), which are what
+    /// keep it BOUNDED.
+    removed_license_endpoints: ::std::collections::VecDeque<String>,
     /// How many bytes of job templates the stored jobs hold, kept in step with every
     /// job inserted and every job deleted, so the byte budget is released with its jobs.
     stored_template_bytes: usize,

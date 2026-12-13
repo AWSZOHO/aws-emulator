@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetLicenseEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetLicenseEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetLicenseEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +147,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetLicenseEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetLicenseEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetLicenseEndpoint"))
+        // The Region this request was signed for, which is the Region the VPC endpoint's own
+        // DNS name is answered in (`crate::state::request_region`, the reading every
+        // Region-stamped answer of this service makes). Read before the store's guard is
+        // taken, because it is a question about the request rather than about the store.
+        let region = crate::state::request_region(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetLicenseEndpointErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // The endpoint with everything the clock owes it already materialised: the move to
+        // `READY` the create started, and the removal a delete started. Both were owed at
+        // this instant whether or not anybody called, so applying them on a read is
+        // reporting rather than mutating — and an endpoint whose removal is due is gone, so
+        // this read answers the 404 a read after the removal answers.
+        let Some(endpoint) = store.settled_license_endpoint(&input.license_endpoint_id) else {
+            return Err(GetLicenseEndpointErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_LICENSE_ENDPOINT,
+                    &input.license_endpoint_id,
+                ),
+            )
+            .into());
+        };
+
+        Ok(GetLicenseEndpointOutput {
+            license_endpoint_id: endpoint.license_endpoint_id.clone(),
+            status: endpoint.status.clone(),
+            status_message: endpoint.status_message(),
+            vpc_id: Some(endpoint.vpc_id.clone()),
+            // The name the VPC endpoint this license endpoint is served through publishes,
+            // composed from the endpoint's own id and the Region
+            // (`crate::state::LicenseEndpoint::dns_name`), so every read of one endpoint
+            // reports one name.
+            dns_name: Some(endpoint.dns_name(&region)),
+            subnet_ids: Some(endpoint.subnet_ids.clone()),
+            security_group_ids: Some(endpoint.security_group_ids.clone()),
+        })
     }
 }

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLicenseEndpoints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLicenseEndpoints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLicenseEndpoints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +145,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLicenseEndpoints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLicenseEndpointsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLicenseEndpoints"))
+        // A read: the page it reports is read out of the store, and the request carries
+        // nothing else this answer needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListLicenseEndpointsErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // Oldest first, with the id breaking a tie, so paging over the list is stable; each
+        // endpoint carries what the clock already owed it, and one whose removal was due is
+        // not in the list at all.
+        let endpoints = store.settled_license_endpoints();
+        let ids: Vec<String> = endpoints
+            .iter()
+            .map(|endpoint| endpoint.license_endpoint_id.clone())
+            .collect();
+
+        let (page, next_token) =
+            crate::state::page_keys(&ids, input.next_token.as_deref(), input.max_results).map_err(
+                |message| {
+                    ListLicenseEndpointsError::from(
+                        ListLicenseEndpointsErrorModeled::ValidationException(
+                            crate::state::field_validation_failed("nextToken", &message),
+                        ),
+                    )
+                },
+            )?;
+
+        let license_endpoints = page
+            .iter()
+            .filter_map(|license_endpoint_id| {
+                endpoints
+                    .iter()
+                    .find(|endpoint| &endpoint.license_endpoint_id == license_endpoint_id)
+            })
+            .map(crate::state::LicenseEndpoint::summary)
+            .collect();
+
+        Ok(ListLicenseEndpointsOutput {
+            license_endpoints,
+            next_token,
+        })
     }
 }

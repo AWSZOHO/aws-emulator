@@ -45,8 +45,11 @@ pub const ARN_NAMESPACE: &str = "deadline";
 pub const RESOURCE_TYPE_MONITOR: &str = "monitor";
 
 /// The resource type an ARN of a license endpoint names, spelled the way the API path
-/// spells it (`/2023-10-12/license-endpoints`). Taggable and not stored yet, exactly as
-/// [`RESOURCE_TYPE_MONITOR`].
+/// spells it (`/2023-10-12/license-endpoints`).
+///
+/// A license endpoint is taggable — `CreateLicenseEndpoint` takes `tags` — and this emulator
+/// stores the endpoints that create makes, so an ARN naming one reaches the stored record
+/// and its tags ([`TaggedResource::LicenseEndpoint`]).
 pub const RESOURCE_TYPE_LICENSE_ENDPOINT: &str = "license-endpoint";
 
 /// The member a refused `resourceArn` arrived on, as the boundary validator names a member
@@ -81,10 +84,10 @@ pub const MAX_TAG_VALUE_LENGTH: usize = 256;
 /// A stored resource a tagging call reaches, as a `resourceArn` resolved to it.
 ///
 /// The variants are the resources this emulator stores that the model gives a `tags`
-/// member — `CreateFarm`, `CreateQueue`, `CreateFleet`, `CreateJob`, `CreateWorker` and
-/// `CreateBudget` each take one — each holding the ids its own path names, so the tags are
-/// read and written on the one stored record rather than on a copy taken while the ARN was
-/// resolved.
+/// member — `CreateFarm`, `CreateQueue`, `CreateFleet`, `CreateJob`, `CreateWorker`,
+/// `CreateBudget` and `CreateLicenseEndpoint` each take one — each holding the ids its own
+/// path names, so the tags are read and written on the one stored record rather than on a
+/// copy taken while the ARN was resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaggedResource {
     /// A farm, by its `farmId`.
@@ -107,6 +110,8 @@ pub enum TaggedResource {
     },
     /// A budget of a farm, by both ids its path names.
     Budget { farm_id: String, budget_id: String },
+    /// A license endpoint, by the one id its path names: it hangs off no farm.
+    LicenseEndpoint { license_endpoint_id: String },
 }
 
 /// Why a `resourceArn` reaches no stored resource, as the refusal the operation naming it
@@ -237,6 +242,11 @@ fn addressed_resource(resource: &str) -> Option<TaggedResource> {
         [(kind, farm_id)] if *kind == RESOURCE_TYPE_FARM => TaggedResource::Farm {
             farm_id: (*farm_id).to_string(),
         },
+        [(kind, license_endpoint_id)] if *kind == RESOURCE_TYPE_LICENSE_ENDPOINT => {
+            TaggedResource::LicenseEndpoint {
+                license_endpoint_id: (*license_endpoint_id).to_string(),
+            }
+        }
         [(farm, farm_id), (kind, queue_id)]
             if *farm == RESOURCE_TYPE_FARM && *kind == RESOURCE_TYPE_QUEUE =>
         {
@@ -291,15 +301,14 @@ fn addressed_resource(resource: &str) -> Option<TaggedResource> {
 /// Whether the resource field names a taggable resource type this emulator stores nothing
 /// of yet, which is a resource that is MISSING rather than a value that addresses nothing.
 ///
-/// `CreateMonitor` and `CreateLicenseEndpoint` both take `tags`, so both resources are
-/// addressable by a tagging call; neither create is implemented, so this store holds no
-/// record either one could name. The type and id are reported the way every other missing
-/// resource of this service is.
+/// `CreateMonitor` takes `tags`, so a monitor is addressable by a tagging call; that create
+/// is not implemented, so this store holds no record one could name. The type and id are
+/// reported the way every other missing resource of this service is.
 fn unstored_taggable_resource(resource: &str) -> Option<(&str, &str)> {
     let [(kind, id)] = type_id_pairs(resource)?[..] else {
         return None;
     };
-    (kind == RESOURCE_TYPE_MONITOR || kind == RESOURCE_TYPE_LICENSE_ENDPOINT).then_some((kind, id))
+    (kind == RESOURCE_TYPE_MONITOR).then_some((kind, id))
 }
 
 impl ComAmazonawsDeadlineDeadlineState {
@@ -355,6 +364,14 @@ impl ComAmazonawsDeadlineDeadlineState {
         };
         match resource {
             TaggedResource::Farm { farm_id } => farm_missing(farm_id),
+            TaggedResource::LicenseEndpoint {
+                license_endpoint_id,
+            } => self.license_endpoint(license_endpoint_id).is_none().then(|| {
+                (
+                    RESOURCE_TYPE_LICENSE_ENDPOINT,
+                    license_endpoint_id.clone(),
+                )
+            }),
             TaggedResource::Queue { farm_id, queue_id } => farm_missing(farm_id).or_else(|| {
                 self.queue(farm_id, queue_id)
                     .is_none()
@@ -417,6 +434,11 @@ impl ComAmazonawsDeadlineDeadlineState {
     pub fn tags_of(&self, resource: &TaggedResource) -> Option<&HashMap<String, String>> {
         match resource {
             TaggedResource::Farm { farm_id } => self.farm(farm_id).map(|farm| &farm.tags),
+            TaggedResource::LicenseEndpoint {
+                license_endpoint_id,
+            } => self
+                .license_endpoint(license_endpoint_id)
+                .map(|endpoint| &endpoint.tags),
             TaggedResource::Queue { farm_id, queue_id } => {
                 self.queue(farm_id, queue_id).map(|queue| &queue.tags)
             }
@@ -448,6 +470,12 @@ impl ComAmazonawsDeadlineDeadlineState {
             TaggedResource::Farm { farm_id } => {
                 self.farms.get_mut(farm_id).map(|farm| &mut farm.tags)
             }
+            TaggedResource::LicenseEndpoint {
+                license_endpoint_id,
+            } => self
+                .license_endpoints
+                .get_mut(license_endpoint_id)
+                .map(|endpoint| &mut endpoint.tags),
             TaggedResource::Queue { farm_id, queue_id } => self
                 .queue_mut(farm_id, queue_id)
                 .map(|queue| &mut queue.tags),

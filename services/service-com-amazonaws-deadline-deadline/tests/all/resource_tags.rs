@@ -43,7 +43,10 @@ const ARN_NAMESPACE: &str = "deadline";
 ///
 /// The account is the emulator's own rather than a literal, so the ARN a caller builds is
 /// the ARN the emulator's resources carry.
-fn deadline_arn(resource: &str) -> String {
+///
+/// `pub(crate)` with the calls below, because the suite that proves a resource of ANOTHER
+/// slice is reachable by this plane (`license_endpoint`) addresses it the same way.
+pub(crate) fn deadline_arn(resource: &str) -> String {
     format!(
         "arn:aws:{ARN_NAMESPACE}:{REGION}:{}:{resource}",
         engine::emulator_account_id()

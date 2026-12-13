@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateLicenseEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateLicenseEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateLicenseEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +151,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateLicenseEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateLicenseEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateLicenseEndpoint"))
+        // Nothing about a license endpoint is Region-stamped and the model gives it no
+        // audit members, so the request itself tells this create nothing beyond its own
+        // body: every member it stores comes from `input`.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateLicenseEndpointErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
+        // with the resource the first call made, not make a second one. A license endpoint
+        // hangs off nothing, so the token is scoped to this operation alone — the same
+        // scoping `CreateFarm`, the other parentless create of this API, uses.
+        let token = input
+            .client_token
+            .as_deref()
+            .map(|token| crate::state::idempotency_key(Self::NAME, "", token));
+        if let Some(key) = token.as_deref() {
+            if let Some(license_endpoint_id) = store.remembered_resource(key) {
+                if store.license_endpoints.contains_key(license_endpoint_id) {
+                    return Ok(CreateLicenseEndpointOutput {
+                        license_endpoint_id: license_endpoint_id.to_string(),
+                    });
+                }
+            }
+        }
+
+        // Every endpoint stored is one caller-driven insert that only a
+        // `DeleteLicenseEndpoint` releases, so the store carries a maximum and the create
+        // past it is refused with this operation's own modeled quota error rather than
+        // growing without bound.
+        if store.license_endpoints.len() >= crate::state::MAX_LICENSE_ENDPOINTS {
+            return Err(
+                CreateLicenseEndpointErrorModeled::ServiceQuotaExceededException(
+                    crate::state::quota_exceeded(
+                        crate::state::RESOURCE_TYPE_LICENSE_ENDPOINT,
+                        "You exceeded the number of license endpoints this emulator stores. \
+                         Delete a license endpoint and try again.",
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The minted id satisfies the modeled `^le-[0-9a-f]{32}$` label pattern.
+        let license_endpoint_id = store.mint_id("le");
+        let endpoint = crate::state::LicenseEndpoint::new(
+            license_endpoint_id.clone(),
+            input.vpc_id,
+            input.subnet_ids,
+            input.security_group_ids,
+            input.tags.unwrap_or_default(),
+        );
+        store
+            .license_endpoints
+            .insert(license_endpoint_id.clone(), endpoint);
+        if let Some(key) = token {
+            store.remember_resource(key, &license_endpoint_id);
+        }
+
+        Ok(CreateLicenseEndpointOutput {
+            license_endpoint_id,
+        })
     }
 }

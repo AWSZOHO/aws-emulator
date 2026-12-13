@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteLicenseEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteLicenseEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteLicenseEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +136,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteLicenseEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteLicenseEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteLicenseEndpoint"))
+        // A license endpoint hangs off nothing, so the endpoint's own id is the whole
+        // address of this delete and the request carries nothing else it needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteLicenseEndpointErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // This operation models `ResourceNotFoundException`, so a delete naming an endpoint
+        // this account never held is a 404 rather than an empty success. A delete naming one
+        // this service has ALREADY removed is the other case: the operation is `@idempotent`
+        // and AWS's own removal of the VPC endpoint behind a license endpoint takes minutes,
+        // during which a repeated delete is served, while this emulator compresses that span
+        // to seconds (`crate::state::LICENSE_ENDPOINT_REMOVED_AFTER`) — so the retry of a
+        // delete this service already served answers the same empty success it did.
+        if store
+            .settled_license_endpoint(&input.license_endpoint_id)
+            .is_none()
+        {
+            if store.license_endpoint_was_removed(&input.license_endpoint_id) {
+                return Ok(DeleteLicenseEndpointOutput {});
+            }
+            return Err(DeleteLicenseEndpointErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_LICENSE_ENDPOINT,
+                    &input.license_endpoint_id,
+                ),
+            )
+            .into());
+        }
+
+        // The service takes the endpoint away rather than answering with it gone: it carries
+        // `DELETE_IN_PROGRESS` until the removal comes due, which is what a read between
+        // this call and the removal reports, and the client token of the create that made it
+        // is released with it (`crate::state::settle_license_endpoints`). The operation is
+        // `@idempotent`, so a repeated delete of an endpoint already being removed answers
+        // the same empty success and does not push the removal out.
+        store.begin_license_endpoint_deletion(&input.license_endpoint_id);
+
+        Ok(DeleteLicenseEndpointOutput {})
     }
 }
