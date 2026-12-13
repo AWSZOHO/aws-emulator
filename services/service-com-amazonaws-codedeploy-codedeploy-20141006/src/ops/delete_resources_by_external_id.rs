@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteResourcesByExternalId
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteResourcesByExternalId`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Removes every CodeDeploy record linked to the external resource the request
+//! names, and only those: an id that names no external resource at all is refused,
+//! and a record linked to another id, or to none, is left exactly where it was.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteResourcesByExternalId::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! WHICH records can be linked, and why nothing in this API links one, is
+//! [`crate::state::external_id`]: the model carries an external id on
+//! `DeploymentInfo` alone, and the link is made by CloudFormation when it
+//! configures a blue/green deployment on a caller's behalf, which is what this
+//! operation's own documentation says it exists for. An account that has run no
+//! such stack therefore has nothing linked, and a call that removes nothing is the
+//! faithful answer rather than a failure: the operation models no "does not exist"
+//! error, so deleting by an id nothing is linked to succeeds.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -59,6 +64,18 @@
 //!
 //! * `externalId` (ExternalId) — The unique ID of an external resource (for example, a
 //!   CloudFormation stack ID) that is linked to one or more CodeDeploy resources.
+//!
+//! ## Output
+//!
+//! The output shape carries no member, so a successful deletion answers an empty
+//! body (`smithy_query(query="shape",shape="DeleteResourcesByExternalIdOutput")`).
+//!
+//! ## Errors
+//!
+//! The model lists NO error for this operation, and the refusal it answers is not a
+//! modelled shape: a request that names no external resource is answered with the
+//! RECORDED `ExternalIdRequiredException` (HTTP 400) — see
+//! [`EXTERNAL_ID_REQUIRED_SCHEMA`] below.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -71,18 +88,184 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-codedeploy-codedeploy-2
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `DeleteResourcesByExternalIdError` alias below. An operation that models no errors
+// here — hence the error channel below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
+//
+// This operation's model lists none, so the enum stays uninhabited and the refusal
+// this operation does answer is the one below, whose shape no model carries.
 #[smithy_macros::operation_error("com.amazonaws.codedeploy#DeleteResourcesByExternalId")]
 #[derive(Debug)]
 pub enum DeleteResourcesByExternalIdErrorModeled {
 }
 
+/// The `message` member of the refusal a request that names no external resource
+/// earns, named `Message` on the wire the way the XML error envelopes spell it —
+/// the same member spelling `crate::scaffolded`'s synthetic shapes use.
+static EXTERNAL_ID_REQUIRED_MESSAGE: ::aws_smithy_schema::Schema =
+    ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "smithy.framework#ExternalIdRequired$message",
+            "smithy.framework",
+            "message",
+        ),
+        ::aws_smithy_schema::ShapeType::String,
+        "message",
+        0,
+    )
+    .with_xml_name("Message");
+
+/// Schema for that refusal.
+///
+/// RECORDED behaviour, not modelled: this operation's model lists no error at all
+/// and the service's shapes carry none of this name, yet CodeDeploy refuses a call
+/// that names no external resource with the code
+/// [`EXTERNAL_ID_REQUIRED_CODE`]. Deliberately in the `smithy.framework` namespace,
+/// as `crate::scaffolded`'s synthetic shapes are, so it cannot collide with a
+/// modelled shape; the wire `__type` comes from
+/// [`DeleteResourcesByExternalIdError::shape_name`], not from here.
+pub static EXTERNAL_ID_REQUIRED_SCHEMA: ::aws_smithy_schema::Schema =
+    ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "smithy.framework#ExternalIdRequired",
+            "smithy.framework",
+            "ExternalIdRequired",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[&EXTERNAL_ID_REQUIRED_MESSAGE],
+    );
+
+/// The wire error code a request that names no external resource is refused with.
+/// A literal rather than a variant of the generated error enum because no model
+/// carries the shape; it is what a client branches on.
+const EXTERNAL_ID_REQUIRED_CODE: &str = "ExternalIdRequiredException";
+
+/// The HTTP status that refusal carries: a request this service cannot act on,
+/// which is the status every other "you did not give me this" refusal of this
+/// service answers with.
+const EXTERNAL_ID_REQUIRED_STATUS: u16 = 400;
+
+/// The refusal of a call that named no external resource.
+///
+/// The sentence is FIXED — it states what the call is missing and nothing about the
+/// request — so every such refusal answers the same text
+/// ([`crate::state::external_id::EXTERNAL_ID_REQUIRED`]).
+#[derive(Debug, Clone)]
+pub struct ExternalIdRequired {
+    pub message: String,
+}
+
+impl ExternalIdRequired {
+    /// The refusal, with the one sentence it carries.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            message: crate::state::external_id::EXTERNAL_ID_REQUIRED.to_string(),
+        }
+    }
+}
+
+impl Default for ExternalIdRequired {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ::std::fmt::Display for ExternalIdRequired {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        write!(f, "{EXTERNAL_ID_REQUIRED_CODE}: {}", self.message)
+    }
+}
+
+impl ::std::error::Error for ExternalIdRequired {}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for ExternalIdRequired {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        serializer.write_string(&EXTERNAL_ID_REQUIRED_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::delete_resources_by_external_id::DeleteResourcesByExternalIdError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DeleteResourcesByExternalIdError = crate::scaffolded::Scaffolded<DeleteResourcesByExternalIdErrorModeled>;
+/// (`crate::ops::delete_resources_by_external_id::DeleteResourcesByExternalIdError`).
+///
+/// Two channels, not one: the scaffold wrapper (this operation's modelled errors —
+/// it has none — plus the refusal a handler needs for something its model cannot
+/// express, which is how an unreachable store is reported), and
+/// [`ExternalIdRequired`], the refusal CodeDeploy answers a call that names no
+/// external resource with, whose shape is in no model.
+#[derive(Debug)]
+pub enum DeleteResourcesByExternalIdError {
+    /// A modelled error, or a refusal the scaffold channel words.
+    Scaffolded(crate::scaffolded::Scaffolded<DeleteResourcesByExternalIdErrorModeled>),
+    /// The refusal of a call that named no external resource.
+    ExternalIdRequired(ExternalIdRequired),
+}
+
+impl ::std::fmt::Display for DeleteResourcesByExternalIdError {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Scaffolded(error) => write!(f, "{error}"),
+            Self::ExternalIdRequired(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl ::std::error::Error for DeleteResourcesByExternalIdError {
+    fn source(&self) -> Option<&(dyn ::std::error::Error + 'static)> {
+        match self {
+            Self::Scaffolded(error) => error.source(),
+            Self::ExternalIdRequired(error) => error.source(),
+        }
+    }
+}
+
+/// Every method delegates to the channel the active variant belongs to, so the
+/// scaffold wrapper keeps rendering exactly as it does for every other operation and
+/// only this operation's own refusal answers its own code and status.
+impl smithy_server_runtime::OperationError for DeleteResourcesByExternalIdError {
+    fn as_serializable(&self) -> &dyn ::aws_smithy_schema::serde::SerializableStruct {
+        match self {
+            Self::Scaffolded(error) => error.as_serializable(),
+            Self::ExternalIdRequired(error) => error,
+        }
+    }
+
+    fn variant_schema(&self) -> &'static ::aws_smithy_schema::Schema {
+        match self {
+            Self::Scaffolded(error) => error.variant_schema(),
+            Self::ExternalIdRequired(_) => &EXTERNAL_ID_REQUIRED_SCHEMA,
+        }
+    }
+
+    /// The wire error code (`__type` on the JSON and CBOR formats this service
+    /// speaks). Keep the literal as it is: it is what a client branches on.
+    fn shape_name(&self) -> &'static str {
+        match self {
+            Self::Scaffolded(error) => error.shape_name(),
+            Self::ExternalIdRequired(_) => EXTERNAL_ID_REQUIRED_CODE,
+        }
+    }
+
+    fn http_status(&self) -> u16 {
+        match self {
+            Self::Scaffolded(error) => error.http_status(),
+            Self::ExternalIdRequired(_) => EXTERNAL_ID_REQUIRED_STATUS,
+        }
+    }
+
+    fn query_error_code(&self) -> Option<&'static str> {
+        match self {
+            Self::Scaffolded(error) => error.query_error_code(),
+            // No `awsQueryError` code to honour: the shape is in no model, and
+            // neither wire format this service declares carries one.
+            Self::ExternalIdRequired(_) => None,
+        }
+    }
+}
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -90,7 +273,18 @@ pub type DeleteResourcesByExternalIdError = crate::scaffolded::Scaffolded<Delete
 /// this operation is implemented.
 impl From<DeleteResourcesByExternalIdErrorModeled> for DeleteResourcesByExternalIdError {
     fn from(modeled: DeleteResourcesByExternalIdErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Scaffolded(crate::scaffolded::Scaffolded::Modeled(modeled))
+    }
+}
+
+/// The same for a refusal the scaffold channel words (`Scaffolded::validation`).
+impl From<crate::scaffolded::Scaffolded<DeleteResourcesByExternalIdErrorModeled>>
+    for DeleteResourcesByExternalIdError
+{
+    fn from(
+        scaffolded: crate::scaffolded::Scaffolded<DeleteResourcesByExternalIdErrorModeled>,
+    ) -> Self {
+        Self::Scaffolded(scaffolded)
     }
 }
 
@@ -130,18 +324,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteResourcesByExternalId` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteResourcesByExternalIdErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteResourcesByExternalId"))
+        let _ = ctx;
+        // The member is optional and carries no modelled constraint, so the
+        // boundary let through a request that named no external resource: an
+        // absent id, and one that is empty or nothing but space, name none
+        // ([`crate::state::external_id::stated`]). An id that names no external
+        // resource can be linked to no record, so the call is refused as the
+        // recorded service refuses it instead of silently deleting nothing.
+        let external_id = input.external_id;
+        let Some(external_id) = crate::state::external_id::stated(external_id.as_deref()) else {
+            return Err(DeleteResourcesByExternalIdError::ExternalIdRequired(
+                ExternalIdRequired::new(),
+            ));
+        };
+
+        // Every record linked to that id leaves the store, through the ONE place
+        // this store removes them, so no later read (`GetDeployment`,
+        // `ListDeployments`, a deployment group's derived last-deployment members)
+        // can report one. Removing nothing is a success: the operation models no
+        // "does not exist" error, and an account CloudFormation has linked nothing
+        // for is already in the state the caller asked for.
+        crate::state::with_state(&*self.engine, |state| {
+            state.delete_resources_linked_to(external_id);
+        })
+        .ok_or_else(|| {
+            crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
+        })?;
+
+        Ok(DeleteResourcesByExternalIdOutput::default())
     }
 }

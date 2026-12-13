@@ -108,6 +108,11 @@ pub mod revision_digest;
 /// request names becomes the revision's identity, or the refusal it earns.
 pub mod revision_location;
 
+/// The EXTERNAL RESOURCE a record of this store is linked to: the one place an
+/// `externalId` is read as naming one, and the one place every record it names is
+/// removed.
+pub mod external_id;
+
 /// The deployment members a read SUMMARISES or DEFAULTS rather than echoes back:
 /// the status summary of the targets a deployment holds, and the file-handling
 /// policy every deployment runs under.
