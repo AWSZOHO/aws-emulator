@@ -193,8 +193,14 @@ fn listed(listing: &Value, id: &str) -> Value {
 }
 
 /// `reading` with the instants taken out, which is everything about it a delay cannot move.
+///
+/// `AssociationStatus$Date` is an instant of its own and is taken out with them
+/// ([`assert_status_instant_moved_with_the_store`] is what reads it).
 fn without_instants(reading: &Value) -> Value {
     let mut stripped = reading.clone();
+    if let Some(status) = stripped.get_mut("Status").and_then(Value::as_object_mut) {
+        status.remove("Date");
+    }
     if let Some(members) = stripped.as_object_mut() {
         for member in INSTANT_MEMBERS {
             members.remove(member);
@@ -306,6 +312,45 @@ fn assert_instants_moved_with_the_store(
     }
 }
 
+/// The instant the association's status carries, or `None` where the reading reports no status
+/// at all.
+fn status_instant(reading: &Value) -> Option<f64> {
+    reading["Status"]["Date"].as_f64()
+}
+
+/// "The date when the status changed" (`AssociationStatus$Date`) is an instant too, and which
+/// store it belongs to depends on who stated the status: the status State Manager holds for an
+/// association of one node is reached at an instant of THIS store, so it moves with the store
+/// like every other instant, while a status a NODE reported carries the instant that node
+/// stated, which is no instant of this store and does not move.
+fn assert_status_instant_moved_with_the_store(
+    before: &Value,
+    after: &Value,
+    case: &str,
+    fixture: &Fixture,
+    delay: Duration,
+) {
+    let moved_by = if fixture.reported_failed {
+        Duration::ZERO
+    } else {
+        delay
+    };
+    match (status_instant(before), status_instant(after)) {
+        (None, None) => {}
+        (Some(first), Some(second)) => {
+            let moved = first - moved_by.as_secs_f64();
+            assert!(
+                (second - moved).abs() < HALF_A_MILLISECOND,
+                "case {case:?}: expected the status to be dated {moved}, got {second}"
+            );
+        }
+        (first, second) => panic!(
+            "case {case:?}: expected the status to be reported by both reads or by neither, \
+             got {first:?} then {second:?}"
+        ),
+    }
+}
+
 /// A read of a settled association reports the same association however long the host took to get
 /// to it: the same progress, member for member the same everything else, and the instants the
 /// store holds.
@@ -369,6 +414,7 @@ async fn a_later_read_reports_the_same_association_however_long_the_host_took() 
                  {first:?}"
             );
             assert_instants_moved_with_the_store(first, second, &case, delay);
+            assert_status_instant_moved_with_the_store(first, second, &case, fixture, delay);
 
             // And the listing reads the same association from the same place the describe does,
             // so a delay cannot move the two apart from each other either.

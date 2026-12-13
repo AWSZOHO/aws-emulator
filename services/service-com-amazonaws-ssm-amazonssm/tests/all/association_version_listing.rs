@@ -118,8 +118,11 @@ fn history_rows() -> Vec<HistoryRow> {
                     ("AssociationVersion", json!("1")),
                     ("Name", json!(AGENT)),
                     ("ScheduleExpression", json!("rate(30 minutes)")),
+                    // The node the create named the deprecated way is what the version is
+                    // registered against (`all/association_targets_and_refusals.rs`).
+                    ("Targets", json!([{"Key": "InstanceIds", "Values": [NODE]}])),
                 ],
-                unset: vec!["AssociationName", "ComplianceSeverity", "Targets"],
+                unset: vec!["AssociationName", "ComplianceSeverity"],
             }],
         },
         HistoryRow {

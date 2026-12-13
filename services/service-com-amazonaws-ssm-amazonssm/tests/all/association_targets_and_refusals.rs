@@ -15,8 +15,9 @@
 //!    LOCATION rather than through target criteria is registered against the no-op automation
 //!    target, and every projection of the association — the create's own answer, a batch
 //!    entry's, the read of one association, the listing and the version history — reports that
-//!    one target. An association that names criteria echoes them, and one that names its node
-//!    the deprecated way, or names no resources at all, reports no targets.
+//!    one target. An association that names criteria echoes them, one that names its node the
+//!    deprecated way is registered against the criteria naming that node, and one that names no
+//!    resources at all reports no targets.
 //! 2. A rate control outside the expression its shape publishes is refused quoting that
 //!    expression as the model declares it, the whole-value anchors included — at whichever
 //!    member of whichever operation carries one.
@@ -130,10 +131,14 @@ fn target_rows() -> Vec<TargetRow> {
             targets: Some(json!([{"Key": "tag:Env", "Values": ["prod"]}])),
         },
         TargetRow {
+            // "InstanceId has been deprecated. To specify a managed node ID for an
+            // association, use the Targets parameter" (`CreateAssociationRequest$InstanceId`):
+            // the node named the deprecated way IS the resource, so it is registered as the
+            // criteria that name it.
             case: "the deprecated InstanceId member, which IS the resource",
             name: AGENT,
             members: json!({"InstanceId": NODE}),
-            targets: None,
+            targets: Some(json!([{"Key": "InstanceIds", "Values": [NODE]}])),
         },
         TargetRow {
             case: "neither criteria, nor a map, nor a location",
@@ -166,9 +171,9 @@ fn reported_targets(projection: &Value) -> Option<Value> {
 }
 
 /// RULE 1: the targets an association is registered with are the criteria the create
-/// supplied, or the no-op automation target where the create named its resources through a
-/// target map or a target location — and every projection of the association reports the same
-/// list.
+/// supplied, the criteria that name the node a create named the deprecated way, or the no-op
+/// automation target where the create named its resources through a target map or a target
+/// location — and every projection of the association reports the same list.
 #[tokio::test]
 async fn an_association_reports_the_targets_it_was_registered_with() {
     for row in target_rows() {
@@ -266,7 +271,7 @@ async fn a_batch_reports_the_targets_each_entry_registered() {
     let expected: Vec<Option<Value>> = vec![
         Some(no_op_target()),
         Some(json!([{"Key": "InstanceIds", "Values": [NODE]}])),
-        None,
+        Some(json!([{"Key": "InstanceIds", "Values": [OTHER_NODE]}])),
     ];
 
     let case = "one entry per targeting form";

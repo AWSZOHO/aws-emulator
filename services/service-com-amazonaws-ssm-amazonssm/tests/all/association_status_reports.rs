@@ -8,6 +8,8 @@
 //! the deprecated `InstanceId` member is persisted on that association exactly as the node
 //! sent it, and from then on it is what the association's own `Status`, its progress
 //! (`Overview`) and its per-node status report read, until that node reports another status.
+//! Until one has reported, such an association carries the status State Manager holds for it
+//! — the document is associated with the node — which is what a create answers with.
 //! A report of the status already reported changes nothing and is refused `StatusUnchanged`;
 //! a document/node pair the endpoint holds no association for is refused
 //! `AssociationDoesNotExist`, and both refusals carry the error code alone.
@@ -203,10 +205,19 @@ async fn a_reported_status_is_what_every_read_of_the_association_reports() {
         &json!({ "Name": AGENT, "InstanceId": NODE }),
     )
     .await;
-    assert!(
-        description["Status"].is_null(),
-        "case {case:?}: a create reports no status, because no node has reported one: \
+    // No node has reported yet, so the status is the one State Manager holds for an
+    // association OF a node: the document is associated with it
+    // (`state::associations::ASSOCIATION_STATUS_ASSOCIATED`).
+    assert_eq!(
+        description["Status"]["Name"].as_str(),
+        Some("Associated"),
+        "case {case:?}: a create reports the association as associated with the node: \
          {description}"
+    );
+    assert_eq!(
+        description["Status"]["Message"].as_str(),
+        Some(format!("Associated with {AGENT}").as_str()),
+        "case {case:?}: expected the document the status is about, got {description}"
     );
     let association_id = description["AssociationId"]
         .as_str()
@@ -418,15 +429,21 @@ async fn a_pair_no_association_pairs_is_refused() {
         assert_refused(row, status, &response, "AssociationDoesNotExist");
     }
 
-    // The association that DOES pair is untouched by every refusal above.
+    // The association that DOES pair is untouched by every refusal above: its status is
+    // still the one State Manager holds for it rather than any report.
     let read = described(
         &router,
         "the association that does pair",
         &json!({ "AssociationId": association_id }),
     )
     .await;
+    assert_eq!(
+        read["Status"]["Message"].as_str(),
+        Some(format!("Associated with {AGENT}").as_str()),
+        "a refused report persists nothing: {read}"
+    );
     assert!(
-        read["Status"].is_null(),
+        read["Status"]["AdditionalInfo"].is_null(),
         "a refused report persists nothing: {read}"
     );
 }

@@ -177,6 +177,19 @@ pub const EXECUTION_STATUS_CANCELLING: &str = "CANCELLING";
 /// stopped them.
 pub const EXECUTION_STATUS_CANCELLED: &str = "CANCELLED";
 
+/// What EXPLAINS the status of a run a cancel stopped: "the details explaining the status"
+/// (`MaintenanceWindowExecution$StatusDetails`) of such a run is that the orchestration the
+/// window was running has been cancelled — fixed text with no variable part, so nothing of
+/// the request or of the run is in it.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-maintenance-window-execution-cancelled-while-running` steps `task#8` and `task#9`):
+/// both reads of a window execution cancelled while it was running report this sentence as
+/// its detail, which is what tells a cancellation from a failure. It is a property of the
+/// run's own status rather than of the work it held, which is why it is stated here rather
+/// than read off the task executions below it ([`held_detail`]).
+pub const EXECUTION_CANCELLED_DETAIL: &str = "The orchestration has been cancelled.";
+
 /// The WORK one dispatch of a maintenance-window task handed to the service its `TaskArn`
 /// names, as far as how long that dispatch takes is concerned.
 ///
@@ -631,6 +644,20 @@ fn held_detail(status: &str, held: Option<&[String]>) -> Option<String> {
     held?.iter().find(|detail| !detail.is_empty()).cloned()
 }
 
+/// What a RUN that reached `status` states as the detail explaining it, where that status is
+/// the run's own fact rather than the work it held.
+///
+/// A cancel is such a fact: the orchestration was stopped by a caller, which nothing the run
+/// dispatched can explain, so the run states the cancellation itself
+/// ([`EXECUTION_CANCELLED_DETAIL`]) — while it is still stopping what it dispatched as much as
+/// once it has stopped, the two being one cancellation reported at two points of it. Every
+/// other status is explained by what the run HELD, or by nothing ([`held_detail`]).
+#[must_use]
+fn cancellation_detail(status: &str) -> Option<String> {
+    (status == EXECUTION_STATUS_CANCELLING || status == EXECUTION_STATUS_CANCELLED)
+        .then(|| EXECUTION_CANCELLED_DETAIL.to_string())
+}
+
 /// How the invocation of a task of `task_type` that reached `status` is ANNOUNCED.
 ///
 /// The record itself carries a `MaintenanceWindowExecutionStatus`
@@ -924,7 +951,15 @@ impl ComAmazonawsSsmAmazonssmState {
                         // ([`super::maintenance_window_dispatch`]).
                         execution_id: None,
                         task_type: task.task_type.clone(),
-                        parameters: None,
+                        // "The parameters that were provided for the invocation when it was
+                        // run": the inputs of the call this dispatch makes, resolved against
+                        // its own ids
+                        // ([`super::maintenance_window_task_calls::invocation_parameters`]).
+                        parameters: owed_start.as_ref().and_then(|start| {
+                            super::maintenance_window_task_calls::invocation_parameters(
+                                &start.body,
+                            )
+                        }),
                         status: EXECUTION_STATUS_PENDING.to_string(),
                         status_details: None,
                         started_at: dispatched_at,
@@ -1240,10 +1275,13 @@ impl ComAmazonawsSsmAmazonssmState {
             let stood_at = run.status.clone();
             let reached = carried_forward(&mut run.status, &mut run.ended_at, status, ended_at);
             // "The details explaining the status"
-            // (`MaintenanceWindowExecution$StatusDetails`): a run is as good as the task
-            // executions it dispatched, so what explains its status is what explained theirs.
+            // (`MaintenanceWindowExecution$StatusDetails`): a cancel is the RUN's own fact and
+            // is stated as such ([`cancellation_detail`]); otherwise a run is as good as the
+            // task executions it dispatched, so what explains its status is what explained
+            // theirs.
             if run.status_details.is_none() {
-                run.status_details = held_detail(&reached, Some(task_details.as_slice()));
+                run.status_details = cancellation_detail(&reached)
+                    .or_else(|| held_detail(&reached, Some(task_details.as_slice())));
             }
             if reached != stood_at {
                 reached_statuses.push(WindowEvent {

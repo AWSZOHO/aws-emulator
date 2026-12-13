@@ -569,8 +569,13 @@ fn creation_rows() -> Vec<Row> {
             echoed: vec![
                 ("AssociationVersion", json!("1")),
                 ("InstanceId", json!(NODE)),
+                // The node the deprecated member names IS the resource the association runs
+                // on, so State Manager registers it against the criteria that name that node
+                // (`all/association_targets_and_refusals.rs` pins the rule over every form a
+                // create takes).
+                ("Targets", json!([{"Key": "InstanceIds", "Values": [NODE]}])),
             ],
-            unset: vec!["Targets", "ScheduleExpression"],
+            unset: vec!["ScheduleExpression"],
         },
         Row {
             case: "an automation document with target maps and a document version",

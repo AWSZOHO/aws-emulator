@@ -628,6 +628,50 @@ fn stated_cloud_watch(cloud_watch: &CloudWatchOutputConfig) -> Value {
     Value::Object(stated)
 }
 
+/// The PARAMETERS one dispatch ran with, as a read of its invocation reports them: "the
+/// parameters that were provided for the invocation when it was run"
+/// (`MaintenanceWindowExecutionTaskInvocationIdentity$Parameters`).
+///
+/// They are the inputs of the call the dispatch makes in the service its task's `TaskArn`
+/// names ([`ComAmazonawsSsmAmazonssmState::owed_task_start`]) — the document and version an
+/// `AUTOMATION` task starts, the document, criteria and bounds a `RUN_COMMAND` task sends, the
+/// input a `STEP_FUNCTIONS` execution carries, the payload a `LAMBDA` invocation is given —
+/// with every parameter template already resolved against the ids of THAT dispatch, so what
+/// the invocation reports is what it really ran with rather than what was registered.
+///
+/// `Parameters` is "a string" rather than a modelled structure, and Systems Manager states it
+/// as the JSON document of those inputs keyed in LOWER CAMEL CASE, which is the member
+/// spelling of the operation performed rather than the API's own capitalisation. RECORDED
+/// BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-maintenance-window-one-time-automation-run` step `task#10`): the invocation of an
+/// `AUTOMATION` task reports `{"documentName":…,"documentVersion":…}`, the runbook and the
+/// version the registered task states.
+///
+/// `None` for a dispatch that owes no call at all — a task type whose work nothing here
+/// performs, or one naming nothing to run against — which ran no parameters to report.
+#[must_use]
+pub fn invocation_parameters(body: &str) -> Option<String> {
+    let Ok(Value::Object(stated)) = ::serde_json::from_str::<Value>(body) else {
+        return None;
+    };
+    let reported: Map<String, Value> = stated
+        .into_iter()
+        .map(|(member, value)| (lower_camel_case(member.as_str()), value))
+        .collect();
+    Some(Value::Object(reported).to_string())
+}
+
+/// `member` with its first character in lower case, which is how the parameters above are
+/// keyed. A member already spelled that way is unchanged.
+#[must_use]
+fn lower_camel_case(member: &str) -> String {
+    let mut characters = member.chars();
+    match characters.next() {
+        Some(first) => first.to_lowercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! The rules this module owns, over a SET of registrations rather than one. What the whole
@@ -800,6 +844,50 @@ mod tests {
                 Value::Object(expected),
                 "case {case:?}: expected the members the registration states, got {}",
                 owed.body
+            );
+        }
+    }
+
+    /// RULE: the parameters an invocation reports are the inputs of the call its dispatch
+    /// makes, keyed in lower camel case and carrying the same values — so a client auditing the
+    /// invocation reads what it ran with. A dispatch whose body is no document reports none.
+    ///
+    /// The rows differ along the shape of the call: the members an `AUTOMATION` start carries,
+    /// the nested document and list a `RUN_COMMAND` send carries, a call whose members are
+    /// already spelled that way, one carrying no member at all, and a body that is no object.
+    #[test]
+    fn an_invocation_reports_the_call_it_ran_keyed_in_lower_camel_case() {
+        // (case, the body of the call the dispatch makes, what the invocation reports)
+        let rows: [(&str, &str, Option<&str>); 5] = [
+            (
+                "the start of an Automation execution",
+                r#"{"DocumentName":"patch-wave","DocumentVersion":"$DEFAULT"}"#,
+                Some(r#"{"documentName":"patch-wave","documentVersion":"$DEFAULT"}"#),
+            ),
+            (
+                "a send whose members nest a document and a list",
+                r#"{"DocumentName":"AWS-RunShellScript","Targets":[{"Key":"InstanceIds","Values":["i-0abc1234"]}],"MaxErrors":"0","Parameters":{"commands":["df"]}}"#,
+                Some(
+                    r#"{"documentName":"AWS-RunShellScript","targets":[{"Key":"InstanceIds","Values":["i-0abc1234"]}],"maxErrors":"0","parameters":{"commands":["df"]}}"#,
+                ),
+            ),
+            (
+                "a call whose members are already spelled that way",
+                r#"{"stateMachineArn":"arn:aws:states:us-west-2:123456789012:stateMachine:patch","input":"{}"}"#,
+                Some(
+                    r#"{"stateMachineArn":"arn:aws:states:us-west-2:123456789012:stateMachine:patch","input":"{}"}"#,
+                ),
+            ),
+            ("a call carrying no member at all", "{}", Some("{}")),
+            ("a body that is no document", "not a document", None),
+        ];
+
+        for (case, body, reported) in rows {
+            let rendered = invocation_parameters(body);
+            assert_eq!(
+                rendered.as_deref(),
+                reported,
+                "case {case:?}: expected {reported:?}, got {rendered:?}"
             );
         }
     }

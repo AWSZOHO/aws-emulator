@@ -44,7 +44,11 @@
 //! What a managed node REPORTS for an association ([`AssociationRecord::reported_status`]) is
 //! held with it rather than derived from the clock: `UpdateAssociationStatus` is the node's own
 //! report of how the association went there, so once a node has reported, that report is what
-//! the association's status, its progress and its per-node status report read.
+//! the association's status, its progress and its per-node status report read. Until one has,
+//! an association created FOR a node — the deprecated `InstanceId` pairing — carries the
+//! status State Manager holds for it ([`AssociationRecord::status`]): the document is
+//! associated with that node, and it has been applied once the run that applies it has
+//! finished.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
@@ -90,6 +94,27 @@ pub const ASSOCIATION_DETAILED_STATUS_SUCCESS: &str = ASSOCIATION_STATUS_SUCCESS
 /// and has not finished yet — the detail Systems Manager reports while the nodes are still
 /// working through it, where the status itself is still `Pending`.
 pub const ASSOCIATION_DETAILED_STATUS_IN_PROGRESS: &str = "InProgress";
+
+/// The `AssociationStatus$Name` an association of ONE managed node carries from the instant
+/// it is created: the document IS associated with the node, which is what State Manager
+/// states for it before that node has applied the document.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-node-compliance-items-and-association-status` step `setup#12`): a create that named
+/// its node through the deprecated `InstanceId` member answers a `Status` carrying this name.
+/// It is outside the modelled `AssociationStatusName` value set
+/// (`crate::ops::types::ASSOCIATION_STATUS_NAME_VALUES`, which declares the three statuses a
+/// node may REPORT through `UpdateAssociationStatus`), so it is written here rather than read
+/// from that set.
+pub const ASSOCIATION_STATUS_ASSOCIATED: &str = "Associated";
+
+/// How that status is DESCRIBED: `AssociationStatus$Message` is "the reason for the status",
+/// and the reason an association of a node holds a status at all is the document it
+/// associates — fixed text followed by the name of that document, as the same recorded create
+/// states it.
+pub fn associated_with(document_name: &str) -> String {
+    format!("Associated with {document_name}")
+}
 
 /// How long a run of an association takes to finish on the nodes it was dispatched to.
 ///
@@ -257,6 +282,21 @@ pub fn no_op_automation_target() -> Target {
     Target {
         key: Some(NO_OP_AUTOMATION_TARGET_KEY.to_string()),
         values: Some(vec![NO_OP_AUTOMATION_TARGET_VALUE.to_string()]),
+    }
+}
+
+/// The criteria that name exactly the managed node `instance_id`: `Key=InstanceIds` carrying
+/// that one node id, the form the `Target` doc gives for naming nodes by id
+/// ([`super::commands::TARGET_KEY_INSTANCE_IDS`]).
+///
+/// It is what a call that named its node the deprecated way targets
+/// ([`AssociationVersionRecord::registered_targets`]), and it selects that node through the
+/// one node matcher of this service ([`super::commands::nodes_matching_target`]), so the
+/// association is dispatched to the node whichever spelling named it.
+pub fn node_id_target(instance_id: &str) -> Target {
+    Target {
+        key: Some(super::commands::TARGET_KEY_INSTANCE_IDS.to_string()),
+        values: Some(vec![instance_id.to_string()]),
     }
 }
 
@@ -602,21 +642,33 @@ impl AssociationVersionRecord {
     /// want to run the association" (`TargetLocations`) each name those resources without
     /// naming criteria, and the target State Manager registers in their place is the one
     /// Systems Manager publishes for an association that selects no resource of its own
-    /// ([`NO_OP_AUTOMATION_TARGET_KEY`]). `names_a_node` is a create that named its node
-    /// through the deprecated `InstanceId` member, which IS the resource the association
-    /// runs on and needs no target in its place.
+    /// ([`NO_OP_AUTOMATION_TARGET_KEY`]).
+    ///
+    /// `names_a_node` is the node a call named through the deprecated `InstanceId` member:
+    /// that node IS the resource the association runs on, so the criteria State Manager
+    /// registers for it are the criteria that name exactly that node
+    /// ([`node_id_target`]) — "InstanceId has been deprecated. To specify a managed node ID
+    /// for an association, use the Targets parameter" (`CreateAssociationRequest$InstanceId`),
+    /// which is the one targeting the two spellings share.
     ///
     /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
     /// `ssm-association-batch-target-map-key-beyond-model-length-accepted` steps `task#3`
     /// and `task#4`, and `ssm-create-association-target-location-concurrency-length` step
     /// `task#5`): an association created with target maps, and one created with target
     /// locations, each report that one target from the call that created them and from every
-    /// read of them afterwards.
+    /// read of them afterwards. Fixture `ssm-node-compliance-items-and-association-status`
+    /// steps `setup#12`, `task#19` and `task#20`: an association created for a node through
+    /// the deprecated member reports the node-id criteria naming it from the create and from
+    /// every read of it afterwards.
     ///
     /// Applied where a version is WRITTEN, so one reading serves the create of an
     /// association, the create of a batch of them and the update that applies a new version.
-    pub fn registered_targets(&mut self, names_a_node: bool) {
-        if !self.targets.is_empty() || names_a_node {
+    pub fn registered_targets(&mut self, names_a_node: Option<&str>) {
+        if !self.targets.is_empty() {
+            return;
+        }
+        if let Some(instance_id) = names_a_node {
+            self.targets = vec![node_id_target(instance_id)];
             return;
         }
         if self.target_maps.is_empty() && self.target_locations.is_empty() {
@@ -1055,16 +1107,59 @@ impl AssociationRecord {
         }
     }
 
+    /// "The association status" of this association, as of `now`.
+    ///
+    /// The status a managed node REPORTED through `UpdateAssociationStatus` is the status,
+    /// held exactly as that call supplied it. Until one has reported, the status is the one
+    /// State Manager itself holds for an association OF ONE NODE — a create that named its
+    /// node through the deprecated `InstanceId` member, which is the form that member's own
+    /// status is "only used for" (`UpdateAssociationStatus`): the document is associated with
+    /// that node from the instant the association is created
+    /// ([`ASSOCIATION_STATUS_ASSOCIATED`]), and once the run that applies it to the node has
+    /// finished the association has been applied, which is the terminal status that run
+    /// reached ([`AssociationRunRecord::status`]). An association that selects its nodes by
+    /// CRITERIA has no such status: nothing is associated with one node for State Manager to
+    /// hold a status of, and only a node's own report puts one there.
+    ///
+    /// Derived from the stored instants rather than written by a read, so two callers see the
+    /// same status whether or not either of them called, and it never moves back: the run it
+    /// reads is the last one that had finished by `now`
+    /// ([`AssociationRecord::last_finished_run`]).
+    pub fn status(&self, version: &AssociationVersionRecord, now: SystemTime) -> Option<AssociationStatus> {
+        if let Some(reported) = self.reported_status.as_ref() {
+            return Some(reported.clone());
+        }
+        self.instance_id.as_deref()?;
+        // The reason the association holds a status at all is the document it associates, so
+        // one sentence describes it whichever stage it has reached ([`associated_with`]).
+        let message = associated_with(&version.document_name);
+        Some(match self.last_finished_run(now) {
+            Some(run) => AssociationStatus {
+                date: crate::state::wire_instant(run.finished_at()),
+                name: run.status(now).to_string(),
+                message,
+                additional_info: None,
+            },
+            None => AssociationStatus {
+                date: crate::state::wire_instant(self.created_at),
+                name: ASSOCIATION_STATUS_ASSOCIATED.to_string(),
+                message,
+                additional_info: None,
+            },
+        })
+    }
+
     /// The modelled `AssociationDescription` of one of this association's versions, as of
     /// `now`.
     ///
     /// Every member is what the create or the update that wrote `version` supplied, the id
-    /// and the version number this store minted, or the overview above. A member no call
-    /// set is left unset rather than invented; the execution dates are those of the most
+    /// and the version number this store minted, the overview above or the status
+    /// ([`AssociationRecord::status`]). A member no call set is left unset rather than
+    /// invented; the execution dates are those of the most
     /// recent run that had finished by `now` ([`AssociationRecord::last_finished_run`]),
     /// which a run dispatched since does not un-report, and the members only a NODE
-    /// reports — the per-node status it sent through `UpdateAssociationStatus` and the
-    /// alarms an execution invoked — are unset, because no node has reported one.
+    /// reports — the alarms an execution invoked — are unset, because no node has reported
+    /// one.
     pub fn to_association_description(
         &self,
         version: &AssociationVersionRecord,
@@ -1079,10 +1174,10 @@ impl AssociationRecord {
             association_version: Some(version.version.to_string()),
             date: Some(crate::state::wire_instant(self.created_at)),
             last_update_association_date: Some(crate::state::wire_instant(self.updated_at())),
-            // "The association status" is the result a managed node reports for the
-            // association through `UpdateAssociationStatus`, held as that call supplied it
-            // and unset until one has reported.
-            status: self.reported_status.clone(),
+            // "The association status": what a node reported for the association, or the
+            // status State Manager holds for an association of one node
+            // ([`AssociationRecord::status`]).
+            status: self.status(version, now),
             overview: Some(self.overview(now)),
             document_version: version.document_version.clone(),
             automation_target_parameter_name: version.automation_target_parameter_name.clone(),
