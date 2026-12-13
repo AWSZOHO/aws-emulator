@@ -16,6 +16,12 @@
 //! along what that generalises over — how many reports share the hour, whether they
 //! repeat each other's quantity or instant, which member spells the quantity, and whether
 //! they carry allocations — rather than along the shape of any one recorded request.
+//!
+//! And a token the ledger HAS seen is compared against the request it stands for in that
+//! request's normalized form — "For requests that are identical after the Timestamp is
+//! rounded down, the API is idempotent and returns the metering record ID" — so the last
+//! table here drives where in the hour an instant falls, which hour it falls in, the wire
+//! order of a set-valued member, and which member spells a quantity.
 
 use serde_json::{json, Value};
 
@@ -263,9 +269,262 @@ async fn a_report_carrying_no_client_token_is_still_one_per_hour() {
     }
 }
 
+/// One row of the retry-identity table: the report a `ClientToken` is first seen on, and
+/// the retry it is presented with.
+struct RetryRow {
+    case: &'static str,
+    dimension: &'static str,
+    /// The members the first report carries beside the product, dimension and instant.
+    first: Value,
+    /// Seconds into [`shared_hour_start`] the first report's `Timestamp` names.
+    at: i64,
+    /// The members the retry spells differently, merged over the first report. A member
+    /// the patch names `null` is one the retry leaves out.
+    patch: Value,
+    /// Whether the retry is still a DIFFERENT report once the request is normalized — the
+    /// instant taken as its hour, the quantity by value, the allocations as a set.
+    conflicts: bool,
+}
+
+/// The retry-identity table. Every row reports once under a token of its own and then
+/// retries under the same token, differing from the others along what the normalization
+/// generalises over: where in the hour the instant falls (including both ends of the
+/// bucket and one second past each), which hour it falls in, the wire order of the
+/// allocation list and of the tags inside one allocation, which buckets the quantity is
+/// split into, and which member spells a quantity.
+fn retry_rows(hour_start: i64) -> Vec<RetryRow> {
+    // Two allocations, named by their tags, splitting a quantity of 4.
+    let split = json!([
+        {"AllocatedUsageQuantity": 1, "Tags": [{"Key": "team", "Value": "blue"}]},
+        {"AllocatedUsageQuantity": 3, "Tags": [{"Key": "team", "Value": "red"}]},
+    ]);
+    vec![
+        RetryRow {
+            case: "the instant re-stamped later in the hour it reported",
+            dimension: DIMENSIONS[0],
+            first: json!({"UsageQuantity": 10}),
+            at: 120,
+            patch: json!({"Timestamp": hour_start + 3_000}),
+            conflicts: false,
+        },
+        RetryRow {
+            case: "the instant re-stamped at the first second of that hour",
+            dimension: DIMENSIONS[1],
+            first: json!({"UsageQuantity": 7}),
+            at: 1_500,
+            patch: json!({"Timestamp": hour_start}),
+            conflicts: false,
+        },
+        RetryRow {
+            case: "the instant re-stamped at the last second of that hour",
+            dimension: DIMENSIONS[2],
+            first: json!({"UsageQuantity": 7}),
+            at: 1_500,
+            // The bucket is [start, start + 3600), so its last second is still in it.
+            patch: json!({"Timestamp": hour_start + USAGE_BUCKET_SECS - 1}),
+            conflicts: false,
+        },
+        RetryRow {
+            case: "the instant one second before that hour",
+            dimension: DIMENSIONS[0],
+            first: json!({"UsageQuantity": 2}),
+            at: 0,
+            patch: json!({"Timestamp": hour_start - 1}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the instant one second past that hour",
+            dimension: DIMENSIONS[1],
+            first: json!({"UsageQuantity": 2}),
+            at: USAGE_BUCKET_SECS - 1,
+            patch: json!({"Timestamp": hour_start + USAGE_BUCKET_SECS}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the same second of a whole hour earlier",
+            dimension: DIMENSIONS[2],
+            first: json!({"UsageQuantity": 5}),
+            at: 600,
+            patch: json!({"Timestamp": hour_start - USAGE_BUCKET_SECS + 600}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the same allocation buckets listed in reverse order",
+            dimension: DIMENSIONS[0],
+            first: json!({"UsageQuantity": 4, "UsageAllocations": split}),
+            at: 240,
+            patch: json!({"UsageAllocations": [
+                {"AllocatedUsageQuantity": 3, "Tags": [{"Key": "team", "Value": "red"}]},
+                {"AllocatedUsageQuantity": 1, "Tags": [{"Key": "team", "Value": "blue"}]},
+            ]}),
+            conflicts: false,
+        },
+        RetryRow {
+            case: "the same three allocation buckets rotated",
+            dimension: DIMENSIONS[1],
+            first: json!({"UsageQuantity": 6, "UsageAllocations": [
+                {"AllocatedUsageQuantity": 1, "Tags": [{"Key": "team", "Value": "blue"}]},
+                {"AllocatedUsageQuantity": 2, "Tags": [{"Key": "team", "Value": "red"}]},
+                {"AllocatedUsageQuantity": 3},
+            ]}),
+            at: 300,
+            patch: json!({"UsageAllocations": [
+                {"AllocatedUsageQuantity": 3},
+                {"AllocatedUsageQuantity": 1, "Tags": [{"Key": "team", "Value": "blue"}]},
+                {"AllocatedUsageQuantity": 2, "Tags": [{"Key": "team", "Value": "red"}]},
+            ]}),
+            conflicts: false,
+        },
+        RetryRow {
+            case: "the tags of one allocation listed in another order",
+            dimension: DIMENSIONS[2],
+            first: json!({"UsageQuantity": 4, "UsageAllocations": [
+                {"AllocatedUsageQuantity": 4, "Tags": [
+                    {"Key": "team", "Value": "blue"},
+                    {"Key": "env", "Value": "prod"},
+                ]},
+            ]}),
+            at: 360,
+            patch: json!({"UsageAllocations": [
+                {"AllocatedUsageQuantity": 4, "Tags": [
+                    {"Key": "env", "Value": "prod"},
+                    {"Key": "team", "Value": "blue"},
+                ]},
+            ]}),
+            conflicts: false,
+        },
+        RetryRow {
+            case: "the same buckets holding each other's share",
+            dimension: DIMENSIONS[0],
+            first: json!({"UsageQuantity": 4, "UsageAllocations": split}),
+            at: 420,
+            patch: json!({"UsageAllocations": [
+                {"AllocatedUsageQuantity": 3, "Tags": [{"Key": "team", "Value": "blue"}]},
+                {"AllocatedUsageQuantity": 1, "Tags": [{"Key": "team", "Value": "red"}]},
+            ]}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the same quantity split into other buckets",
+            dimension: DIMENSIONS[1],
+            first: json!({"UsageQuantity": 4, "UsageAllocations": split}),
+            at: 480,
+            patch: json!({"UsageAllocations": [
+                {"AllocatedUsageQuantity": 4, "Tags": [{"Key": "team", "Value": "blue"}]},
+            ]}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "another quantity for the same hour",
+            dimension: DIMENSIONS[2],
+            first: json!({"UsageQuantity": 4}),
+            at: 540,
+            patch: json!({"UsageQuantity": 5}),
+            conflicts: true,
+        },
+        RetryRow {
+            case: "the quantity and its shares respelled in the decimal member",
+            dimension: DIMENSIONS[0],
+            first: json!({"UsageQuantity": 4, "UsageAllocations": split}),
+            at: 600,
+            patch: json!({
+                "UsageQuantity": null,
+                "UsageQuantityAsDecimal": "4.000",
+                "UsageAllocations": [
+                    {"AllocatedUsageQuantityAsDecimal": "1.0", "Tags": [{"Key": "team", "Value": "blue"}]},
+                    {"AllocatedUsageQuantityAsDecimal": "3.00", "Tags": [{"Key": "team", "Value": "red"}]},
+                ],
+            }),
+            conflicts: false,
+        },
+    ]
+}
+
+/// The retry a row sends: the first report with the row's members spelled differently.
+/// A member the patch names `null` is one the retry leaves OUT, so a row can move a
+/// quantity from one member of its pair to the other.
+fn retried(first: &Value, patch: &Value) -> Value {
+    let mut retry = first.clone();
+    let members = retry.as_object_mut().expect("a request is a JSON object");
+    for (member, value) in patch.as_object().expect("a patch is a JSON object") {
+        if value.is_null() {
+            members.remove(member);
+        } else {
+            members.insert(member.clone(), value.clone());
+        }
+    }
+    retry
+}
+
+/// What a `ClientToken` stands for is the request in its NORMALIZED form: the instant it
+/// reported taken as the hour it falls in — "For requests that are identical after the
+/// Timestamp is rounded down, the API is idempotent and returns the metering record ID" —
+/// the quantity by value, and the allocations as the set of tagged buckets they split it
+/// into. A retry that is the same report after that normalization replays the stored
+/// `MeteringRecordId`; only one that still differs is the 409
+/// `IdempotencyConflictException`. Either way the retry writes nothing.
+#[tokio::test]
+async fn a_reused_client_token_is_compared_against_the_normalized_request() {
+    let hour_start = shared_hour_start();
+
+    for (index, row) in retry_rows(hour_start).iter().enumerate() {
+        // A store of its own per row, so the row's own report is all the ledger holds.
+        let (router, engine) = seeded();
+        let case = row.case;
+
+        let mut first = meter_usage_request(row.dimension, hour_start + row.at, &row.first);
+        if let Some(allocations) = row.first.get("UsageAllocations") {
+            first["UsageAllocations"] = allocations.clone();
+        }
+        first["ClientToken"] = json!(fresh_token(index));
+        let stored = ok_call(&router, "MeterUsage", &first).await;
+        let stored_id = metering_record_id(case, &stored);
+
+        let retry = retried(&first, &row.patch);
+        if row.conflicts {
+            expect_error(
+                &router,
+                case,
+                "MeterUsage",
+                &retry,
+                409,
+                "IdempotencyConflictException",
+            )
+            .await;
+        } else {
+            let replay = ok_call(&router, "MeterUsage", &retry).await;
+            assert_eq!(
+                metering_record_id(case, &replay),
+                stored_id,
+                "case {case:?}: a retry identical after the Timestamp is rounded down replays \
+                 {stored_id}, got {replay}"
+            );
+        }
+
+        // Neither answer metered anything further, and the record the ledger holds is the
+        // one the FIRST report stored — a replay reports it rather than re-metering it.
+        assert_eq!(
+            ledger_len(&engine),
+            1,
+            "case {case:?}: the retry must store no further record, got {} record(s)",
+            ledger_len(&engine)
+        );
+        let state = engine.state::<MeteringState>();
+        let state = state.lock();
+        let only = &state.metering_records[0];
+        assert_eq!(
+            (only.metering_record_id.as_str(), only.timestamp_secs),
+            (stored_id.as_str(), hour_start + row.at),
+            "case {case:?}: the ledger still holds the first report's record, got {only:?}"
+        );
+    }
+}
+
 /// And a token is still a token: reusing one is judged against the usage it stands for,
 /// not against the hour — a retry that reports other usage conflicts (HTTP 409) even
-/// where the hour has room for the report, and an identical retry replays its record.
+/// where the hour has room for the report, and a retry reporting the same usage replays
+/// its record, the re-stamped instant of a client that retries with a fresh `now`
+/// included.
 #[tokio::test]
 async fn a_reused_client_token_is_judged_against_the_usage_it_stands_for() {
     let (router, engine) = seeded();
@@ -289,9 +548,15 @@ async fn a_reused_client_token_is_judged_against_the_usage_it_stands_for() {
             json!({"UsageQuantity": 8}),
         ),
         (
+            // Identical after the Timestamp is rounded down, so the same report.
             "another instant in the same hour",
-            "conflicts",
+            "replays",
             json!({"Timestamp": hour_start + 2_000}),
+        ),
+        (
+            "an instant in another hour",
+            "conflicts",
+            json!({"Timestamp": hour_start + 45 - USAGE_BUCKET_SECS}),
         ),
     ];
 

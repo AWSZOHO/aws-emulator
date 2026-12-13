@@ -271,6 +271,39 @@ fn allocation_tag_set(allocation: &UsageAllocation) -> Vec<(String, String)> {
     tags
 }
 
+/// One allocation as the BUCKET it is: the tag set that names the bucket, and the share
+/// allocated to it by value (`None` for an allocation that names its share in neither
+/// member or in both, which is its own refusal).
+///
+/// Neither the member a share arrived in nor the order its tags arrived in is part of it,
+/// exactly as [`allocation_tag_set`] and [`Quantity`] each state for their own half.
+pub type AllocationBucket = (Vec<(String, String)>, Option<Quantity>);
+
+/// The allocations a request carries, as the SET of buckets they split its quantity into.
+///
+/// `MeterUsageRequest$UsageAllocations` — "The set of UsageAllocations to submit ... each
+/// UsageAllocation must have a unique set of tags (include no tags)": a set, whose members
+/// are named by their tags, so the wire order of the list carries no more meaning than the
+/// wire order of the tags inside one of its members. This is the one normalization of such
+/// a list, so everything comparing two requests' allocations (see
+/// [`crate::state::meter_usage_fingerprint`]) compares the same thing.
+#[must_use]
+pub fn allocation_buckets(allocations: &[UsageAllocation]) -> Vec<AllocationBucket> {
+    let mut buckets: Vec<AllocationBucket> = allocations
+        .iter()
+        .map(|allocation| {
+            (
+                allocation_tag_set(allocation),
+                allocation_quantity(allocation)
+                    .map(|reported| reported.value)
+                    .ok(),
+            )
+        })
+        .collect();
+    buckets.sort();
+    buckets
+}
+
 /// What a caller whose allocated shares do not add up to the quantity they split is told.
 ///
 /// Entirely fixed text, as recorded: the first clause of the sentence

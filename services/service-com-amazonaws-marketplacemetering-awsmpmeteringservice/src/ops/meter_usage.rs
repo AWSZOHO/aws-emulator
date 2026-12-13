@@ -18,8 +18,10 @@
 //!     request parameter is not rounded down to the hour and is not used for duplicate
 //!     validation. Requests with duplicate Timestamps are aggregated as long as the
 //!     ClientToken is unique." So a token the ledger has not seen meters usage of its
-//!     own even where the hour it reports already holds records: the hour rule is never
-//!     carried into this regime.
+//!     own even where the hour it reports already holds records: the hour is no
+//!     de-duplication key in this regime. It remains the only form a reported instant is
+//!     COMPARED in, because identity between a token's request and a retry of it is what
+//!     the operation states it to be (see the `ClientToken` bullet below).
 //! * `UsageQuantity` and `UsageQuantityAsDecimal` are two spellings of ONE quantity:
 //!   at most one of them may be present, and it is the VALUE that is compared, never
 //!   the text — "Quantities are compared by value when checking for duplicate or
@@ -28,7 +30,15 @@
 //!   member and add up to it.
 //! * A `ClientToken` seen before replays its stored id when every member describing the
 //!   reported usage matches, and is an `IdempotencyConflictException` (HTTP 409) when one
-//!   does not. The ledger is only READ there, so the answer does not depend on whether
+//!   does not. What "matches" means is the operation's own statement of identity — "For
+//!   requests that are identical after the Timestamp is rounded down, the API is
+//!   idempotent and returns the metering record ID" — so the retry is compared in the
+//!   NORMALIZED form of the request it repeats: the reported instant as the hour it falls
+//!   in, the quantity by value, and the allocations as the set of tagged buckets they
+//!   split it into. A retry that re-stamps `now` inside the same hour, respells its
+//!   quantity, or lists the same buckets in another order therefore replays its record,
+//!   and only a report that still differs after that normalization conflicts. The ledger
+//!   is only READ there, so the answer does not depend on whether
 //!   this call goes on to write: a `DryRun` retry carrying a consumed token takes those
 //!   same two answers. `DryRun` is the mode the call runs in, not part of the usage the
 //!   token stands for, so it is no part of what a retry is compared against.
@@ -382,10 +392,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What a `ClientToken` already stands for is READ from the ledger, so it answers
         // every call carrying one, whatever mode that call runs in: looking a token up
         // writes nothing, and the token stands for the usage that was reported, which is
-        // what a retry is compared against. `DryRun` only selects whether the reported
-        // usage is carried out, so it is no part of that comparison — hence this runs
-        // ABOVE the dry-run return, and a dry-run retry is refused or replayed exactly as
-        // the retry that would write.
+        // what a retry is compared against. That comparison is taken over the NORMALIZED
+        // request — the hour the instant falls in, the quantity by value, the allocations
+        // as a set (see `meter_usage_fingerprint`) — so a retry that is the same report
+        // after the Timestamp is rounded down replays instead of conflicting. `DryRun`
+        // only selects whether the reported usage is carried out, so it is no part of that
+        // comparison — hence this runs ABOVE the dry-run return, and a dry-run retry is
+        // refused or replayed exactly as the retry that would write.
         let fingerprint = crate::state::meter_usage_fingerprint(
             &input.product_code,
             &input.usage_dimension,

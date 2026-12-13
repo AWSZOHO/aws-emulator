@@ -76,8 +76,12 @@ pub use usage_window::*;
 ///
 /// That sentence states the rule for usage validated by the instant it reports: every
 /// `BatchMeterUsage` record, and a `MeterUsage` request carrying no `ClientToken`. A
-/// `MeterUsage` request that carries one is validated by its token instead, so its
-/// reported instant is neither rounded nor compared (see that operation's module docs).
+/// `MeterUsage` request that carries one is validated by its token instead, so the hour
+/// it reports is no de-duplication key for it (see that operation's module docs) — but
+/// the hour is still the only form a reported instant is ever COMPARED in, because
+/// "requests that are identical after the Timestamp is rounded down" is what the
+/// operation states identity to be: that is how [`meter_usage_fingerprint`] takes the
+/// instant a token's request reported.
 pub const USAGE_BUCKET_SECS: i64 = 3600;
 
 /// `UsageRecordResultStatus` values, as `USAGE_RECORD_RESULT_STATUS_VALUES` in the
@@ -573,8 +577,19 @@ pub fn registration_signature(
 ///
 /// `MeterUsageRequest$ClientToken`: "Passing the same value to a later call to an
 /// operation requires that you also pass the same value for all other parameters" —
-/// so this is what a replay is compared against. Tags within one allocation are
-/// sorted, because a tag set is a set and its wire order carries no meaning.
+/// so this is what a replay is compared against, and it compares the request in its
+/// NORMALIZED form, the one the operation states:
+///
+/// * the reported instant counts as the hour it falls in ([`hour_bucket`]) — "For
+///   requests that are identical after the Timestamp is rounded down, the API is
+///   idempotent and returns the metering record ID" is the model's one statement of what
+///   makes two of this operation's requests identical, and the raw second it arrived as
+///   is compared by no rule the operation states;
+/// * the allocations are the SET of buckets they split the quantity into
+///   ([`allocation_buckets`]), tags and buckets alike unordered, because a set's wire
+///   order carries no meaning;
+/// * a quantity is its VALUE, never the member or the text it arrived in.
+///
 /// `DryRun` is no part of it: it selects whether the reported usage is carried out, so
 /// two calls differing only there report the SAME usage, and the token stands for that
 /// usage — which is why a dry-run retry replays the stored id rather than conflicting.
@@ -588,25 +603,11 @@ pub fn meter_usage_fingerprint(
     let mut hasher = DefaultHasher::new();
     product_code.hash(&mut hasher);
     dimension.hash(&mut hasher);
-    timestamp_secs.hash(&mut hasher);
+    hour_bucket(timestamp_secs).hash(&mut hasher);
     quantity.hash(&mut hasher);
-    allocations.len().hash(&mut hasher);
-    for allocation in allocations {
-        // By VALUE, like the quantity itself: a retry that spells one allocated share
-        // in the other member carries the same request.
-        allocation_quantity(allocation)
-            .map(|reported| reported.value)
-            .ok()
-            .hash(&mut hasher);
-        let mut tags: Vec<(&str, &str)> = allocation
-            .tags
-            .iter()
-            .flatten()
-            .map(|tag| (tag.key.as_str(), tag.value.as_str()))
-            .collect();
-        tags.sort_unstable();
-        tags.hash(&mut hasher);
-    }
+    // A `Vec`'s own hash carries its length, so how MANY buckets the request split its
+    // quantity into is part of the fingerprint without counting them separately.
+    allocation_buckets(allocations).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -619,4 +620,124 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::Tag;
+
+    /// 2026-03-15T12:10:00Z — 600 seconds into its hour, so the bucket has room on both
+    /// sides of it.
+    const MID_HOUR: i64 = 1_773_576_600;
+
+    /// One allocation: the share it names in the whole-number member, and its tags in the
+    /// order the wire carried them.
+    fn allocation(share: i32, tags: &[(&str, &str)]) -> UsageAllocation {
+        UsageAllocation {
+            allocated_usage_quantity: Some(share),
+            allocated_usage_quantity_as_decimal: None,
+            tags: Some(
+                tags.iter()
+                    .map(|(key, value)| Tag {
+                        key: (*key).to_string(),
+                        value: (*value).to_string(),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The fingerprint of one report of 4 units split into `allocations`, at
+    /// `timestamp_secs`.
+    fn fingerprint(timestamp_secs: i64, allocations: &[UsageAllocation]) -> u64 {
+        meter_usage_fingerprint(
+            "7xkh1qv0ab2cd3ef",
+            "Users",
+            timestamp_secs,
+            Quantity::from_whole(4),
+            allocations,
+        )
+    }
+
+    #[test]
+    fn a_reported_instant_counts_as_the_hour_it_falls_in() {
+        let hour_start = MID_HOUR - 600;
+        let rows: &[(&str, i64, bool)] = &[
+            ("the same second", MID_HOUR, true),
+            ("a minute later in the hour", MID_HOUR + 60, true),
+            ("the first second of the hour", hour_start, true),
+            // The bucket is [start, start + 3600).
+            ("the last second of the hour", hour_start + USAGE_BUCKET_SECS - 1, true),
+            ("one second before the hour", hour_start - 1, false),
+            ("one second past the hour", hour_start + USAGE_BUCKET_SECS, false),
+            ("a whole hour earlier", MID_HOUR - USAGE_BUCKET_SECS, false),
+        ];
+        let reported = fingerprint(MID_HOUR, &[]);
+        for (case, timestamp_secs, same) in rows {
+            let actual = fingerprint(*timestamp_secs, &[]);
+            assert_eq!(
+                actual == reported,
+                *same,
+                "case {case:?}: expected same request {same}, got fingerprint {actual} against \
+                 {reported}"
+            );
+        }
+    }
+
+    #[test]
+    fn allocations_are_compared_as_the_set_of_buckets_they_are() {
+        let blue = allocation(1, &[("team", "blue")]);
+        let red = allocation(3, &[("team", "red")]);
+        let reported = fingerprint(MID_HOUR, &[blue.clone(), red.clone()]);
+        let rows: &[(&str, Vec<UsageAllocation>, bool)] = &[
+            ("the same order", vec![blue.clone(), red.clone()], true),
+            ("the buckets reversed", vec![red.clone(), blue.clone()], true),
+            (
+                "one bucket's tags reversed",
+                vec![
+                    allocation(1, &[("team", "blue")]),
+                    allocation(3, &[("team", "red")]),
+                ],
+                true,
+            ),
+            (
+                "the buckets holding each other's share",
+                vec![allocation(3, &[("team", "blue")]), allocation(1, &[("team", "red")])],
+                false,
+            ),
+            (
+                "the same total in one bucket",
+                vec![allocation(4, &[("team", "blue")])],
+                false,
+            ),
+            ("no allocations at all", vec![], false),
+        ];
+        for (case, allocations, same) in rows {
+            let actual = fingerprint(MID_HOUR, allocations);
+            assert_eq!(
+                actual == reported,
+                *same,
+                "case {case:?}: expected same request {same}, got fingerprint {actual} against \
+                 {reported}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tag_set_is_compared_as_a_set_whatever_its_wire_order() {
+        let tags = [("env", "prod"), ("team", "blue"), ("zone", "a")];
+        let reported = fingerprint(MID_HOUR, &[allocation(4, &tags)]);
+        // Every rotation of one allocation's tags is the same tag set.
+        for shift in 1..tags.len() {
+            let mut rotated = tags;
+            rotated.rotate_left(shift);
+            let actual = fingerprint(MID_HOUR, &[allocation(4, &rotated)]);
+            assert_eq!(
+                actual, reported,
+                "case rotation by {shift}: a tag set carries no wire order, got {actual} against \
+                 {reported}"
+            );
+        }
+    }
 }

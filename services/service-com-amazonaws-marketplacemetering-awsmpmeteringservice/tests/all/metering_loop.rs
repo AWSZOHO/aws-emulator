@@ -1382,11 +1382,14 @@ async fn meter_usage_client_token_answers_a_dry_run_retry_the_same() {
             true,
         ),
         (
-            "reported instant changed",
+            // Another HOUR: a retry re-stamped INSIDE the hour it already reported is the
+            // same report once the Timestamp is rounded down, which the
+            // `client_token_regimes` suite drives over both ends of the bucket.
+            "reported instant moved to another hour",
             7_340,
             |r| {
                 let reported = r["Timestamp"].as_i64().expect("the row reports an instant");
-                r["Timestamp"] = json!(reported - 1);
+                r["Timestamp"] = json!(reported - 3_600);
             },
             true,
         ),
