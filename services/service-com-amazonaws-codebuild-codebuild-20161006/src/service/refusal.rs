@@ -106,11 +106,27 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         }
         // A sort KEY outside its enum: CodeBuild names the member and quotes the value
         // back, which is the one sentence that serves every criterion a request may ask to
-        // be sorted by.
-        ViolationKind::EnumValue(_) if path == SORT_KEY_PATH => violation
-            .value
-            .as_deref()
-            .map(|submitted| invalid_sort_key_message(&path, submitted)),
+        // be sorted by — on every listing but the ones whose criterion it reports through
+        // the shared envelope instead ([`ENVELOPED_SORT_KEYS`]).
+        ViolationKind::EnumValue(_) if path == SORT_KEY_PATH && states_sort_key(input) => {
+            violation
+                .value
+                .as_deref()
+                .map(|submitted| invalid_sort_key_message(&path, submitted))
+        }
+        // The STATE a batch-build listing filters on, outside the enum of states a build
+        // reaches: CodeBuild names the filter it was carried on and quotes the value back.
+        ViolationKind::EnumValue(_) if is_build_status(violation) && path == FILTER_STATUS_PATH => {
+            violation
+                .value
+                .as_deref()
+                .map(invalid_build_batch_filter_status_message)
+        }
+        // The NAMESPACE an artifact destination writes under, outside its enum: CodeBuild
+        // names the kind of value it could not read and nothing of the request.
+        ViolationKind::EnumValue(_) if is_artifact_namespace(violation) => {
+            Some(INVALID_ARTIFACT_NAMESPACE_MESSAGE.to_string())
+        }
         // An input list of resource identifiers the request left EMPTY, or omitted
         // altogether: both are a request that names nothing to act on, which CodeBuild
         // states in one sentence naming the KIND of identifier the list holds. A value a
@@ -559,6 +575,35 @@ fn invalid_sort_key_message(member: &str, submitted: &str) -> String {
     format!("Invalid {member} type specified: {submitted}")
 }
 
+/// What CodeBuild states as the reason a batch-build listing was asked to filter on a state
+/// no build reaches, carried by the modelled `InvalidInputException`.
+///
+/// The prefix is fixed and names the FILTER the value arrived on — a batch build's — and the
+/// trailing token is that value, taken from the request exactly as sent, so a wrong-case
+/// spelling of a modelled state is quoted back as the caller wrote it. Recorded behaviour —
+/// the model states no message for the error.
+fn invalid_build_batch_filter_status_message(submitted: &str) -> String {
+    format!("Invalid build batch filter status type: {submitted}")
+}
+
+/// The validation path of the member a listing carries the state it filters on: the `status`
+/// of its `filter`.
+///
+/// Both inputs that filter batch builds by state name it this way (`ListBuildBatches` and
+/// `ListBuildBatchesForProject`, each carrying a `BuildBatchFilter`), and so do the report
+/// listings — which is why the sentence above is keyed to the enumerated type as well
+/// ([`is_build_status`]): a report run's state is a different type and a different refusal.
+const FILTER_STATUS_PATH: &str = "filter.status";
+
+/// What CodeBuild states as the reason a build was given an artifact namespace it does not
+/// define, carried by the modelled `InvalidInputException`.
+///
+/// The sentence is FIXED: it names the KIND of value that could not be read and quotes
+/// neither the rejected value, the member path nor the permitted set, so it is the same
+/// wherever an artifact destination is configured or overridden. Recorded behaviour — the
+/// model states no message for the error.
+const INVALID_ARTIFACT_NAMESPACE_MESSAGE: &str = "Invalid type provided: Artifact namespace type";
+
 /// The validation path of the input member that names the criterion a listing is sorted BY.
 ///
 /// Every operation of this service that takes one names it `sortBy` — the project, fleet,
@@ -626,10 +671,39 @@ fn states_resource_list_length(path: &str, input: Option<&'static Schema>) -> bo
 /// whose input models a sort order is covered, including the ones whose handlers are
 /// still scaffolded, and no other enum of this service declares the same values.
 fn is_sort_order(violation: &Violation) -> bool {
-    let declared = crate::ops::types::SORT_ORDER_TYPE_VALUES;
+    is_value_of(violation, crate::ops::types::SORT_ORDER_TYPE_VALUES)
+}
+
+/// `true` when `violation` is a value outside the model's `StatusType` value set — the states
+/// a BUILD reaches, which is what a batch-build listing filters on
+/// (`smithy_query(query="shape", shape="BuildBatchFilter")`).
+///
+/// Keyed to the enumerated TYPE for the reason [`is_sort_order`] is, and needed beside the
+/// member path because the report listings spell their own filter's state the same way over a
+/// type of their own.
+fn is_build_status(violation: &Violation) -> bool {
+    is_value_of(violation, crate::ops::types::STATUS_TYPE_VALUES)
+}
+
+/// `true` when `violation` is a value outside the model's `ArtifactNamespace` value set — the
+/// namespace an artifact destination writes its output under.
+///
+/// Keyed to the enumerated TYPE for the reason [`is_sort_order`] is, so every member the
+/// model types with it is refused alike: the destination a project is created or updated with,
+/// the one a build overrides it with, and each secondary destination beside them.
+fn is_artifact_namespace(violation: &Violation) -> bool {
+    is_value_of(violation, crate::ops::types::ARTIFACT_NAMESPACE_VALUES)
+}
+
+/// `true` when `violation` is a value outside the enumerated type whose value set is
+/// `declared`.
+///
+/// The ONE place a violation is matched against an enumerated type of this model: the set a
+/// violation carries comes from the schema of the member that failed, so the comparison is
+/// against the MODEL rather than against a member name, and it is set equality — the order
+/// codegen happens to list an enum's values in is not part of the test.
+fn is_value_of(violation: &Violation, declared: &[&str]) -> bool {
     match &violation.kind {
-        // Set equality, so the order codegen happens to list an enum's values in is
-        // not part of the test.
         ViolationKind::EnumValue(allowed) => {
             allowed.len() == declared.len()
                 && allowed
@@ -808,9 +882,36 @@ fn stated_clause(violation: &Violation, quoted: Option<&str>) -> Violation {
     }
 }
 
+/// The listings whose refused sort CRITERION is reported through the shared constraint
+/// envelope rather than with CodeBuild's own sentence, keyed as
+/// [`ENVELOPED_IDENTIFIER_LISTS`] is: the input shape and the member that carries it.
+///
+/// One entry. Recorded behaviour refuses a report-group listing's criterion by naming the
+/// member, quoting the value the request sent and stating the model's value set — the
+/// envelope — while the sibling listings get the sentence, `ListProjects` among them with a
+/// criterion type whose values are the very same three. Nothing of the model tells those two
+/// members apart, so this is keyed to the input.
+const ENVELOPED_SORT_KEYS: [(&str, &str); 1] = [("ListReportGroupsInput", SORT_KEY_PATH)];
+
+/// Whether a refused sort criterion of the input being served is one CodeBuild states its own
+/// sentence for, which is every listing but the ones refused with the envelope instead
+/// ([`ENVELOPED_SORT_KEYS`]).
+fn states_sort_key(input: Option<&'static Schema>) -> bool {
+    let shape = input.map(|input| input.shape_id().shape_name());
+    !ENVELOPED_SORT_KEYS
+        .iter()
+        .any(|(input_shape, member)| Some(*input_shape) == shape && *member == SORT_KEY_PATH)
+}
+
 /// `violation` with an enumerated type's value set stated in the order CodeBuild lists it:
 /// the order the front door's own TABLE of those values is walked, which is
 /// `::service_common::validation_message::in_hashed_enum_order`.
+///
+/// WHICH values are stated is decided first, by the set this service ADMITS for the type
+/// (`super::published_enum_sets`): a type whose live set has grown past the model snapshot
+/// states the live one, so a caller is never told a value the service takes is illegal. The
+/// order is then derived from the values that end up being stated, so a live set and a
+/// snapshot one are listed by the one derivation.
 ///
 /// Neither the order the model declares a type's values in nor a sorted one: the admissible
 /// values are held in a table keyed on each value's own text, and the refusal enumerates that
@@ -823,7 +924,9 @@ fn stated_clause(violation: &Violation, quoted: Option<&str>) -> Violation {
 /// wherever it is carried, and a type the model gains needs no entry anywhere. A violation of
 /// any other kind is left exactly as the framework worded it.
 fn stated_value_set(violation: &Violation) -> Violation {
-    ::service_common::validation_message::in_hashed_enum_order(violation)
+    ::service_common::validation_message::in_hashed_enum_order(
+        &super::published_enum_sets::in_admitted_set(violation),
+    )
 }
 
 /// The validation paths, across every input in [`super::INPUT_SCHEMAS`], of the members
@@ -883,6 +986,7 @@ const COLLECTION_STEP: &str = "member";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_smithy_schema_server::constraints::EnumTrait;
 
     /// RULE: every list this service refuses empty in CodeBuild's own words is a list the
     /// MODEL declares and bounds below at one — so an entry cannot claim that sentence for a
@@ -1059,6 +1163,167 @@ mod tests {
             assert_eq!(
                 stated, expected,
                 "case {wait:?} over {min:?}..{max:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// One enumerated violation at `path` over `declared`, as the constraint walk reports one.
+    fn enum_violation(path: &str, submitted: &str, declared: &[&str]) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind: ViolationKind::EnumValue(
+                declared.iter().map(|value| (*value).to_string()).collect(),
+            ),
+            value: Some(submitted.to_string()),
+            sensitive: false,
+        }
+    }
+
+    /// The input shape of the operation `operation` names, which is what a sentence keyed to
+    /// an input is chosen by.
+    fn input_of(operation: &str) -> Option<&'static Schema> {
+        super::super::input_schema(operation)
+    }
+
+    /// RULE: which sentence an enumerated member's refusal gets is decided by the enumerated
+    /// TYPE the member carries — the states a build reaches, the namespace an artifact writes
+    /// under, the direction a listing is sorted in — and, for the criterion a listing is
+    /// sorted BY, by the input as well, since two listings carry the same three values under
+    /// the same member name and are refused differently.
+    ///
+    /// The rows span every enumerated type this service words a refusal of itself, the two
+    /// report-side types it does not (a report run's state, carried under the same `filter`
+    /// member as a build's, and the kind of a report group), and both listings whose
+    /// criterion is the same value set.
+    #[test]
+    fn an_enumerated_refusal_is_keyed_to_the_type_and_to_the_input() {
+        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 8] = [
+            (
+                "a batch-build listing filtering on a state no build reaches",
+                enum_violation(
+                    FILTER_STATUS_PATH,
+                    "COMPLETED",
+                    crate::ops::types::STATUS_TYPE_VALUES,
+                ),
+                Some("ListBuildBatches"),
+                Some("Invalid build batch filter status type: COMPLETED"),
+            ),
+            (
+                "the same filter on the per-project listing",
+                enum_violation(
+                    FILTER_STATUS_PATH,
+                    "in_progress",
+                    crate::ops::types::STATUS_TYPE_VALUES,
+                ),
+                Some("ListBuildBatchesForProject"),
+                Some("Invalid build batch filter status type: in_progress"),
+            ),
+            (
+                "a report listing filtering on a state no report run reaches",
+                enum_violation(
+                    FILTER_STATUS_PATH,
+                    "BOGUS",
+                    crate::ops::types::REPORT_STATUS_TYPE_VALUES,
+                ),
+                Some("ListReportsForReportGroup"),
+                None,
+            ),
+            (
+                "an artifact namespace outside its enum, overridden by a build",
+                enum_violation(
+                    "artifactsOverride.namespaceType",
+                    "BUILD",
+                    crate::ops::types::ARTIFACT_NAMESPACE_VALUES,
+                ),
+                Some("StartBuild"),
+                Some("Invalid type provided: Artifact namespace type"),
+            ),
+            (
+                "the same namespace on the destination a project is created with",
+                enum_violation(
+                    "artifacts.namespaceType",
+                    "none",
+                    crate::ops::types::ARTIFACT_NAMESPACE_VALUES,
+                ),
+                Some("CreateProject"),
+                Some("Invalid type provided: Artifact namespace type"),
+            ),
+            (
+                "a project listing's criterion",
+                enum_violation(
+                    SORT_KEY_PATH,
+                    "name",
+                    crate::ops::types::PROJECT_SORT_BY_TYPE_VALUES,
+                ),
+                Some("ListProjects"),
+                Some("Invalid sortBy type specified: name"),
+            ),
+            (
+                "a report-group listing's criterion, the same three values",
+                enum_violation(
+                    SORT_KEY_PATH,
+                    "MODIFIED_TIME",
+                    crate::ops::types::REPORT_GROUP_SORT_BY_TYPE_VALUES,
+                ),
+                Some("ListReportGroups"),
+                None,
+            ),
+            (
+                "the kind a report group is created with",
+                enum_violation("type", "SBOM_REPORT", crate::ops::types::REPORT_TYPE_VALUES),
+                Some("CreateReportGroup"),
+                None,
+            ),
+        ];
+
+        for (case, violation, operation, expected) in rows {
+            let input = operation.and_then(input_of);
+            assert!(
+                operation.is_none() || input.is_some(),
+                "case {case:?}: this service validates no input for {operation:?}"
+            );
+            let stated = codebuild_sentence(&violation, input);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a listing whose refused criterion keeps the shared envelope is a listing the
+    /// MODEL gives a `sortBy` member — so an entry cannot silence the sentence for an input
+    /// that carries no criterion at all.
+    #[test]
+    fn every_enveloped_sort_key_is_a_criterion_the_model_declares() {
+        for (shape, member_name) in ENVELOPED_SORT_KEYS {
+            let input = super::super::INPUT_SCHEMAS
+                .iter()
+                .copied()
+                .find(|input| input.shape_id().shape_name() == shape)
+                .unwrap_or_else(|| panic!("case {shape}: this service validates no such input"));
+            let member = input
+                .members()
+                .iter()
+                .copied()
+                .find(|member| member.member_name() == Some(member_name))
+                .unwrap_or_else(|| {
+                    panic!("case {shape}${member_name}: the input declares no such member")
+                });
+            let declared = member
+                .traits()
+                .and_then(|traits| traits.get(&EnumTrait::TRAIT_ID))
+                .and_then(|carried| carried.as_any().downcast_ref::<EnumTrait>())
+                .unwrap_or_else(|| {
+                    panic!("case {shape}${member_name}: the model declares no value set here")
+                });
+            assert!(
+                !declared.values.is_empty(),
+                "case {shape}${member_name}: expected an enumerated member, got an empty set"
+            );
+            assert!(
+                !states_sort_key(Some(input)),
+                "case {shape}${member_name}: expected the shared envelope for this listing"
             );
         }
     }

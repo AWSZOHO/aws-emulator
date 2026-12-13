@@ -153,6 +153,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let arn = crate::state::report_group_arn(&region, &input.name);
 
+        // The KIND of report group asked for. CodeBuild creates more kinds than the model
+        // snapshot declares, so the member is judged here rather than at the request boundary
+        // (`skip_validation` on `CreateReportGroupInput`, see
+        // `crate::service::published_enum_sets`) — with the clause that boundary states, over
+        // the set the service actually takes.
+        if let Some(message) =
+            crate::service::published_enum_sets::refusing_report_group_type(&input.r#type)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateReportGroupErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // An `S3` export has to name the bucket the raw data is exported to, the one
         // rule `crate::state` states for an export configuration — asked here about the
         // configuration the report group would be minted with, the way

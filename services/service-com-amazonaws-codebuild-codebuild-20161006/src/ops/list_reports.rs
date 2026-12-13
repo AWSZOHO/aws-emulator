@@ -156,7 +156,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
+        let _ = (ctx, &self.engine);
+        // The STATE the listing filters on is judged here even while the listing itself is
+        // scaffolded, because the member carries `skip_validation` on the filter's shape
+        // (`crate::service::published_enum_sets`): CodeBuild filters report runs by more
+        // states than the model snapshot declares, so a boundary walk — which can only judge a
+        // member against the model — would refuse a state the service takes. A request that
+        // names a state no report run reaches is a BAD REQUEST whichever listing serves it, so
+        // it is refused with the clause that walk states rather than reported as unwritten.
+        if let Some(message) = crate::service::published_enum_sets::refusing_report_filter_status(
+            input
+                .filter
+                .as_ref()
+                .and_then(|filter| filter.status.as_deref()),
+        ) {
+            return Err(ListReportsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // Implement `ListReports` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(ListReportsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.

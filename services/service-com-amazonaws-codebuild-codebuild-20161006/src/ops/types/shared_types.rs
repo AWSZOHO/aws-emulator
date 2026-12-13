@@ -663,7 +663,17 @@ pub struct BuildBatchFilter {
     pub status: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.codebuild#ReportFilter")]
+// `status` carries `skip_validation` because the set of states CodeBuild filters report runs
+// by is WIDER than the one the model snapshot declares: the live service also takes the state
+// a run that produced its results ends in (`crate::service::published_enum_sets`), and a
+// boundary walk can only judge a member against the model, so it would refuse a state the
+// service takes. The admitted set is applied by the two listings that carry this filter
+// (`crate::ops::list_reports`, `crate::ops::list_reports_for_report_group`), which state the
+// same clause the walk would have stated.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.codebuild#ReportFilter",
+    skip_validation = ["status"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ReportFilter {
     pub status: Option<String>,

@@ -55,6 +55,11 @@ mod refusal;
 /// a collection member is about, which only the request carries.
 mod quoted_collection;
 
+/// Which values an enumerated type of this service admits — and so which values its refusal
+/// of a value outside that type states — where the live set is wider than the snapshot's.
+/// Reached by the handlers of the members it judges, hence `pub(crate)`.
+pub(crate) mod published_enum_sets;
+
 /// Which operation is serving the request, for the refusal wording that is a fact about
 /// the operation rather than about the constraint alone.
 mod served_operation;

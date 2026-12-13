@@ -166,6 +166,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The STATE the listing filters on, judged before the group is read: CodeBuild filters
+        // report runs by more states than the model snapshot declares, so the member is judged
+        // here rather than at the request boundary (`skip_validation` on `ReportFilter`, see
+        // `crate::service::published_enum_sets`) — with the clause that boundary states, over
+        // the set the service actually takes. A state it takes selects the runs that are in
+        // it, which for a group holding none is an empty page.
+        if let Some(message) = crate::service::published_enum_sets::refusing_report_filter_status(
+            input
+                .filter
+                .as_ref()
+                .and_then(|filter| filter.status.as_deref()),
+        ) {
+            return Err(ListReportsForReportGroupErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The ARN's own FIELDS are read first, and in order, exactly as
         // `crate::ops::get_report_group_trend` reads them: a region field that cannot be a
         // Region is the first one at fault, so it is what the refusal names, and the

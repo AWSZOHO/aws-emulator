@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-codebuild-codebuild-20161006.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.codebuild#CreateReportGroupInput")]
+// `type` carries `skip_validation` because the kinds of report group CodeBuild creates are
+// MORE than the model snapshot declares: the live service also takes a software bill of
+// materials (`crate::service::published_enum_sets`), and a boundary walk can only judge a
+// member against the model, so it would refuse a kind the service creates. The admitted set
+// is applied by this operation's handler, which states the same clause the walk would have
+// stated; `skip_validation` drops only this member's constraint traits, so `name`,
+// `exportConfig` and `tags` are still judged at the boundary, and the member stays
+// `@required` — absence is found by the deserializer rather than by the constraint walk.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.codebuild#CreateReportGroupInput",
+    skip_validation = ["type"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateReportGroupInput {
     pub name: String,

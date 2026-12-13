@@ -17,7 +17,8 @@
 //! * a project NAME carried as the empty string is no project identifier: `400
 //!   InvalidInputException` stating that a project name cannot be empty;
 //! * a sort criterion outside its enumerated type: `400 InvalidInputException` naming the
-//!   member and quoting the value exactly as the request wrote it.
+//!   member and quoting the value exactly as the request wrote it — except on the report-group
+//!   listing, whose criterion CodeBuild reports through the shared constraint envelope.
 //!
 //! Each table spans the class the rule is about — several operations, every modelled kind a
 //! member can be, both forms of "no list at all", and several shapes of unmodelled value —
@@ -337,7 +338,10 @@ async fn an_empty_project_name_is_refused_in_codebuilds_own_words() {
 /// `InvalidInputException` worded `Invalid sortBy type specified: <value>` — the prefix is
 /// fixed and names the member, and the trailing token is the value taken from the request
 /// exactly as sent, so one sentence serves every operation that takes a criterion whatever
-/// its own value set is.
+/// its own value set is. The one listing CodeBuild reports through the shared constraint
+/// envelope instead is the report-group listing, whose criterion type declares the very same
+/// three values as `ListProjects`': nothing of the model tells those two members apart, so
+/// which sentence a criterion gets is a fact about the OPERATION.
 ///
 /// The rows span every operation of this service whose input models a `sortBy`
 /// (`smithy_query(query="operation",
@@ -351,7 +355,6 @@ async fn an_unmodelled_sort_criterion_is_refused_in_codebuilds_own_words() {
 
     let operations = [
         "ListProjects",
-        "ListReportGroups",
         "ListSharedProjects",
         "ListSharedReportGroups",
         "ListFleets",
@@ -378,6 +381,28 @@ async fn an_unmodelled_sort_criterion_is_refused_in_codebuilds_own_words() {
                 "case {case:?}: the sentence must not state a constraint, got {stated:?}"
             );
         }
+    }
+
+    // The report-group listing states the criterion's value set instead, in the envelope that
+    // names the member and quotes the value back.
+    for value in ["name", "BOGUS", "", "NAME ", "MODIFIED_TIME"] {
+        let case = format!("ListReportGroups with sortBy {value:?}");
+        let stated = invalid_input(
+            &router,
+            &case,
+            "ListReportGroups",
+            request("ListReportGroups", "sortBy", json!(value)),
+        )
+        .await;
+        assert_eq!(
+            stated,
+            format!(
+                "1 validation error detected: Value '{value}' at 'sortBy' failed to satisfy \
+                 constraint: Member must satisfy enum value set: [CREATED_TIME, NAME, \
+                 LAST_MODIFIED_TIME]"
+            ),
+            "case {case:?}: expected the shared constraint envelope, got {stated:?}"
+        );
     }
 
     // The control: every value `ProjectSortByType` declares is served — the refusal is about
