@@ -731,8 +731,17 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// hold ([`MAX_RECLAIMED_TOKENS`], [`Self::reclaimed_token_has_expired`]) — so every
     /// lookup that decides what to answer a presented token, under locks one call takes
     /// one at a time while the store keeps serving other callers, resolves it through
-    /// this one function and they cannot disagree about it: a token whose entry is
-    /// reclaimed between two of them is answered exactly as it was by the first.
+    /// this one function and two of them asked for the same instant cannot disagree about
+    /// it: a token whose entry is reclaimed between them is answered exactly as it was by
+    /// the first.
+    ///
+    /// `now` is the instant the decision is TAKEN, which is why a caller that asks again
+    /// after releasing and re-taking the guard reads the clock again rather than passing an
+    /// instant the clock has moved past: between two such lookups the token can only have
+    /// moved further along its OWN lifetime, and an entry is swept only by a caller whose
+    /// own reading of the clock had already passed that entry's expiry — a reading that
+    /// precedes the later lookup's — so a token swept in between is answered
+    /// [`TokenLookup::Expired`], the verdict its lifetime earns it.
     ///
     /// What makes a token unusable is its own expiry against [`TOKEN_LIFETIME`], which
     /// the model documents on both `ConfigurationToken` and `NextPollConfigurationToken`.

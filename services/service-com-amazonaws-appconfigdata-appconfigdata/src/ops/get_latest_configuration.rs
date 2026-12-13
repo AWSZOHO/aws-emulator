@@ -304,6 +304,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(session_store_unavailable());
         };
 
+        // The instant this poll was received, which the verdict about the presented token
+        // and the resolution of the configuration it is over are decided at. It is the
+        // instant THOSE decisions are taken; a decision this handler takes later, after it
+        // has released a store it took the guard of, reads the clock again (STEP 4), because
+        // what a token is worth is its own lifetime against the clock and the clock does not
+        // stop while a store is being read.
         let now = std::time::SystemTime::now();
         let token = input.configuration_token;
         // The Region this poll was signed for, which is the endpoint a configuration
@@ -549,9 +555,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // inside that window is answered as the token it is rather than as a value this
         // service never minted
         // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`).
+        //
+        // That re-check — and every instant this rotation records — is asked of the clock
+        // as it stands when the rotation is TAKEN, read under the guard the rotation is
+        // recorded under, and not at the instant this handler read before it released the
+        // store: what a token is worth is its own lifetime against the clock, so asking
+        // about an instant the clock has already moved past asks a question no caller
+        // presented. An entry is only ever swept by a caller whose OWN reading of the clock
+        // had already passed that entry's expiry, and that reading precedes this one, so a
+        // token swept inside the window has run out by this instant and is answered as the
+        // expired token it is rather than as a value this service never minted. Reading the
+        // clock under the guard is what makes the two inseparable: nothing can sweep between
+        // the reading and the verdict it decides.
         let next_poll_configuration_token = {
             let mut state = state.lock();
-            match state.lookup_token(&token, now) {
+            let rotation_at = std::time::SystemTime::now();
+            match state.lookup_token(&token, rotation_at) {
                 crate::state::TokenLookup::Usable(_) => {}
                 crate::state::TokenLookup::Expired => {
                     return Err(bad_configuration_token("Expired"))
@@ -560,7 +579,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(bad_configuration_token("Corrupted"))
                 }
             }
-            state.record_token_use(&token, now);
+            state.record_token_use(&token, rotation_at);
             let mut next_session = session.clone();
             next_session.last_served = Some(std::sync::Arc::clone(&deployed));
             // The successor carries the configuration this poll served, so the next poll
@@ -590,7 +609,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     state.restore_chain(&session.chain);
                     None
                 }
-                Resolution::FromBinding(_) => Some(state.withdraw_chain(&token, now)),
+                Resolution::FromBinding(_) => Some(state.withdraw_chain(&token, rotation_at)),
             };
             // The successor this poll MINTS carries the instant it was minted at: the
             // floor `RequiredMinimumPollIntervalInSeconds` sets is realised by refusing
@@ -599,8 +618,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the token that was PRESENTED — a token is bounded by TIME and by nothing
             // else, so a client may re-present one it still holds and be served for the
             // rest of that token's lifetime.
-            next_session.minted_by_poll_at = Some(now);
-            state.store_session(next_session, now)
+            next_session.minted_by_poll_at = Some(rotation_at);
+            state.store_session(next_session, rotation_at)
         };
 
         // An access record for the poll: which configuration was read and whether

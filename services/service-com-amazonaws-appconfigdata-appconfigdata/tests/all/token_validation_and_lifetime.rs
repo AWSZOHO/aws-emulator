@@ -1279,3 +1279,155 @@ async fn a_token_swept_while_its_own_poll_is_in_flight_is_still_expired() {
     }
 }
 
+/// Which side of the in-flight poll's OWN reading of the clock the token's lifetime runs
+/// out on — the one dimension the rule generalises over, since nothing else about the two
+/// rows differs: either way the token is one this service minted, either way its lifetime
+/// is over by the time the rotation is taken, and either way the entry it resolved to was
+/// swept by another caller while the poll read the control plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RanOut {
+    /// Already run out when the poll read the clock, which is the side a lookup asked for
+    /// the poll's own instant can see.
+    BeforeThePollReadTheClock,
+    /// Still running when the poll read the clock, and run out by the time the rotation is
+    /// taken: the side that is invisible to a lookup asked for the poll's instant.
+    WhileThePollWasInFlight,
+}
+
+const RAN_OUT_CASES: &[RanOut] = &[
+    RanOut::BeforeThePollReadTheClock,
+    RanOut::WhileThePollWasInFlight,
+];
+
+/// How long after the window opens the token's lifetime runs out, for the row whose expiry
+/// has to land strictly AFTER an instant the in-flight poll has already read.
+///
+/// The instant is what that row is about, so it is deliberately close to the window's own
+/// opening; the test then looks again until the clock has passed it rather than waiting a
+/// fixed time for it, and the sweep that follows is made at the sweeping caller's own,
+/// later reading of the clock. It is a placement, never a measurement — no verdict turns
+/// on its size.
+const RUNS_OUT_IN: Duration = Duration::from_millis(100);
+
+/// The tokens the rows are driven with: the one a session is STARTED with and the one a
+/// served poll MINTED — the two a client ever presents. What a session's negotiated poll
+/// floor bounds is the RATE it may poll at and not its tokens' lifetimes
+/// ([`super::next_poll_token_poll_rate`]), so it is not a dimension of this rule.
+const PRESENTED_IN_FLIGHT: &[Presented] =
+    &[Presented::InitialToken, Presented::TokenAServedPollMinted];
+
+/// A poll in flight resolves the token it was given again under the guard its rotation is
+/// recorded under, and that lookup is asked of the clock as it stands when the rotation is
+/// TAKEN — so whichever side of the poll's own reading of the clock the token's lifetime
+/// runs out on, a token this service minted earns the modelled `Expired` problem and never
+/// the `Corrupted` one reserved for a value it never minted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lifetime_that_runs_out_while_a_poll_is_in_flight_is_expired_not_corrupted() {
+    let emulator = Arc::new(Emulator::new());
+    let hierarchy = emulator
+        .create_hierarchy("MyApp", "Prod", "MyProfile")
+        .await;
+    emulator
+        .deploy(
+            &hierarchy,
+            &hierarchy.profile_id,
+            br#"{"feature":"on"}"#,
+            "application/json",
+            Some("v-one"),
+        )
+        .await;
+
+    for ran_out in RAN_OUT_CASES.iter().copied() {
+        for case in PRESENTED_IN_FLIGHT.iter().copied() {
+            let label = format!("{ran_out:?} presenting {case:?}");
+            let token = token_presented(&emulator, case, &hierarchy).await;
+
+            // Park the poll on the control-plane read, which it makes with no guard of the
+            // session store held: the guard is taken before the poll is dispatched, so the
+            // poll gets past its first lookup of the token — which finds it live — and no
+            // further until this test lets go of it.
+            let control_plane = emulator.control_plane();
+            let parked = control_plane.lock();
+
+            let dispatched = Arc::new(AtomicBool::new(false));
+            let polling = std::thread::spawn({
+                let emulator = Arc::clone(&emulator);
+                let dispatched = Arc::clone(&dispatched);
+                let token = token.clone();
+                move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("the in-flight poll's own runtime is built");
+                    runtime.block_on(async move {
+                        dispatched.store(true, Ordering::SeqCst);
+                        emulator.get_latest_configuration(&token).await
+                    })
+                }
+            });
+            wait_until(case, &format!("{label}: the poll was dispatched"), || {
+                dispatched.load(Ordering::SeqCst)
+            });
+            // Give the poll its turn on its own thread, looking again rather than waiting a
+            // fixed time: it cannot finish while this test holds the control-plane store,
+            // so this loop ends at its deadline with the poll parked on that read.
+            let settled = Instant::now() + SETTLING;
+            while !polling.is_finished() && Instant::now() < settled {
+                std::thread::sleep(LOOK_AGAIN);
+            }
+            assert!(
+                !polling.is_finished(),
+                "case {label}: the poll must still be in flight, parked on the control-plane \
+                 read whose store this test is holding"
+            );
+
+            // The window. Its opening is read AFTER the poll read its own instant, so an
+            // expiry placed past it is one the poll's instant cannot have reached.
+            let window_opened = SystemTime::now();
+            let ran_out_at = match ran_out {
+                RanOut::BeforeThePollReadTheClock => window_opened - RAN_OUT_SINCE,
+                RanOut::WhileThePollWasInFlight => window_opened + RUNS_OUT_IN,
+            };
+            set_expiry(&emulator, &token, ran_out_at);
+            wait_until(
+                case,
+                &format!("{label}: the token's lifetime ran out"),
+                || SystemTime::now() >= ran_out_at,
+            );
+            // Another caller's mint is what sweeps an entry whose lifetime has run out, and
+            // it sweeps at that caller's own reading of the clock — which is why the test
+            // waits for the lifetime to be over before minting rather than naming a future
+            // instant no caller could have read.
+            {
+                let state = emulator.state();
+                let mut store = state.lock();
+                mint_session(&mut store, SystemTime::now());
+                assert!(
+                    store.session(&token).is_none(),
+                    "case {label}: the mint must have swept the entry whose lifetime ran out"
+                );
+            }
+
+            // Let the parked poll run on into the lookup it makes under the guard its
+            // rotation is recorded under.
+            drop(parked);
+            let answered = polling.join().expect("the in-flight poll ran to completion");
+            assert_expired(&answered, &label);
+            assert_eq!(
+                answered.json()["Message"].as_str(),
+                Some(EXPIRED_MESSAGE),
+                "case {label}: expected the service's sentence for an expired token, got {}",
+                answered.text()
+            );
+            assert_ne!(
+                answered.json()["Details"]["InvalidParameters"]["ConfigurationToken"]["Problem"]
+                    .as_str(),
+                Some("Corrupted"),
+                "case {label}: a token this service minted is never answered as a value it \
+                 never minted, got {}",
+                answered.text()
+            );
+        }
+    }
+}
+
