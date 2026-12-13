@@ -174,6 +174,18 @@ fn seeded_at(offset_secs: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(BASE_SECS + offset_secs)
 }
 
+/// The hub content document a seeded content carries: one a `Model` import would have
+/// written, declaring one dependency so a reader has a location to report.
+pub(crate) fn seeded_document(content_name: &str) -> String {
+    json!({
+        "Dependencies": [{
+            "DependencyOriginPath": format!("s3://seeded-hub/{content_name}/script.py"),
+            "DependencyCopyPath": "code/script.py",
+        }],
+    })
+    .to_string()
+}
+
 /// Write `hub` and its `contents` into the shared store the handler reads.
 pub(crate) fn seed(emulator: &Emulator, hub: &str, contents: &[Seeded<'_>]) {
     let store = emulator
@@ -222,11 +234,26 @@ pub(crate) fn seed(emulator: &Emulator, hub: &str, contents: &[Seeded<'_>]) {
                 document_schema_version: content.document_schema_version.to_string(),
                 display_name: Some(format!("{} display", content.name)),
                 description: Some(format!("{} description", content.name)),
+                // The members `ImportHubContent` stores: a seeded content stands in for an
+                // imported one, so it carries the document the import would have written
+                // and the dependencies that document declares.
+                document: seeded_document(content.name),
+                markdown: Some(format!("# {}", content.name)),
+                dependencies: state::hub_content_dependencies(&seeded_document(content.name)),
                 support_status: Some("Supported".to_string()),
                 search_keywords: Some(vec![content.content_type.to_string()]),
                 status: content.status.to_string(),
                 creation_time: seeded_at(content.created_after_base),
                 original_creation_time: Some(seeded_at(0)),
+                last_modified_time: seeded_at(content.created_after_base),
+                // A content seeded in a NON-terminal status stands in for an import the
+                // clock has not finished, so its transition is not due for a long while;
+                // every other seeded status is terminal and owes nothing.
+                available_at: if content.status == "Importing" {
+                    SystemTime::now() + Duration::from_secs(3_600)
+                } else {
+                    seeded_at(content.created_after_base)
+                },
                 sage_maker_public_hub_content_arn: content.public_arn.map(str::to_string),
                 // A seeded content carries no `MinVersion` and no tags: both are what
                 // `CreateHubContentReference` stores, and these records stand in for the

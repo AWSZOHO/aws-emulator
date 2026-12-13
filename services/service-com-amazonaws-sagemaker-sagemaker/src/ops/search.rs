@@ -1774,6 +1774,12 @@ fn settle_due(
                 }
             }
         }
+        "HubContent" => {
+            // An import the clock has finished is `Available` to this search exactly as it
+            // is to `DescribeHubContent` and `ListHubContents`, which settle through the
+            // same pass.
+            settled.extend(store.settle_hub_contents(now));
+        }
         // Every other resource kind this search reports is born in a terminal status, so
         // the clock owes it nothing.
         _ => {}

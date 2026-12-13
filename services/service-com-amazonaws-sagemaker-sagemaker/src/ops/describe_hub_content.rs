@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeHubContent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeHubContent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeHubContent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports ONE stored version of one hub content — the version the request
+//! names, or the greatest the hub holds when it names none — replaying the document the
+//! import stored, the dependencies that document declares and the metadata beside them,
+//! and materialising the `Available` transition the clock already owed the import. A hub
+//! or a content version this account holds none of is refused with the modelled
+//! `ResourceNotFound`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -186,18 +183,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeHubContent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeHubContentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The requested type is a modelled enum, so a value outside its set is refused
+        // BEFORE this handler runs: whatever reaches here names one of the modelled types.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeHubContent"))
+        // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
+        let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+
+        let mut store = state.lock();
+
+        // The one write a reporting call makes: the `Importing` -> `Available` transition
+        // the clock already owed every stored version. It was due at the stored instant
+        // whether or not anybody described the content, so a waiter terminates and no
+        // caller's read changes the outcome — and a describe and a listing at the same
+        // instant report the same status.
+        let settled = store.settle_hub_contents(::std::time::SystemTime::now());
+
+        let hub_arn = store
+            .hubs
+            .get(&hub_name)
+            .map(|hub| hub.arn.clone())
+            .ok_or_else(|| {
+                DescribeHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::hub_not_found(&hub_name)),
+                })
+            })?;
+
+        // `HubContentVersion` is optional, and the content is held once per version: a
+        // request that names one reports THAT version, and one that names none reports the
+        // content's current revision, i.e. the greatest version stored. The store keys a
+        // content's versions by their parsed components ascending, so the last of them is
+        // the greatest.
+        let content = {
+            let versions = store.hub_content_versions(
+                &hub_name,
+                &input.hub_content_type,
+                &input.hub_content_name,
+            );
+            match input.hub_content_version.as_deref() {
+                Some(requested) => versions
+                    .iter()
+                    .find(|content| content.version == requested)
+                    .copied(),
+                None => versions.last().copied(),
+            }
+            .cloned()
+        }
+        .ok_or_else(|| {
+            DescribeHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::hub_content_not_found(
+                    &input.hub_content_name,
+                    input.hub_content_version.as_deref(),
+                )),
+            })
+        })?;
+        drop(store);
+
+        let output = DescribeHubContentOutput {
+            hub_content_name: content.name,
+            hub_content_arn: content.arn,
+            hub_content_version: content.version,
+            hub_content_type: content.content_type,
+            document_schema_version: content.document_schema_version,
+            // `HubName` is modelled `HubName` here rather than `HubNameOrArn`, so the
+            // hub's NAME is reported whichever form the request addressed it by.
+            hub_name,
+            hub_arn,
+            hub_content_display_name: content.display_name,
+            hub_content_description: content.description,
+            hub_content_markdown: content.markdown,
+            hub_content_document: content.document,
+            sage_maker_public_hub_content_arn: content.sage_maker_public_hub_content_arn,
+            reference_min_version: content.reference_min_version,
+            support_status: content.support_status,
+            hub_content_search_keywords: content.search_keywords,
+            // The locations the stored document declares, reported only when it declares
+            // any: a content whose document names no dependency has none to report.
+            hub_content_dependencies: (!content.dependencies.is_empty())
+                .then_some(content.dependencies),
+            hub_content_status: content.status,
+            // `FailureReason` is "the failure reason if importing hub content failed": a
+            // version this account holds was imported, so there is no failure to report.
+            failure_reason: None,
+            creation_time: crate::state::timestamp(content.creation_time),
+            last_modified_time: Some(crate::state::timestamp(content.last_modified_time)),
+            created_by: Some(content.created_by),
+            last_modified_by: Some(content.last_modified_by),
+        };
+
+        for arn in settled {
+            // Each transition is a state change, so it leaves the same record a write does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(output)
     }
 }

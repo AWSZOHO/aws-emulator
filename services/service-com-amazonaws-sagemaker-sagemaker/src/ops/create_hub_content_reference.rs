@@ -307,6 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &content_name,
             &resolved.version,
         );
+        let now = ::std::time::SystemTime::now();
         store.hub_contents.insert(
             key,
             crate::state::HubContent {
@@ -321,14 +322,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 document_schema_version: resolved.document_schema_version.clone(),
                 display_name: resolved.display_name.clone(),
                 description: resolved.description.clone(),
+                // The document, its markdown and the dependencies it declares are the
+                // RESOLVED content's as well: a reference reports the content it points
+                // at, so a reader of the private hub reads the same document as a reader
+                // of the public one.
+                document: resolved.document.clone(),
+                markdown: resolved.markdown.clone(),
+                dependencies: resolved.dependencies.clone(),
                 support_status: resolved.support_status.clone(),
                 search_keywords: resolved.search_keywords.clone(),
                 status: REFERENCE_STATUS.to_string(),
-                creation_time: ::std::time::SystemTime::now(),
+                creation_time: now,
                 // `OriginalCreationTime` is when the content was created "before any
                 // updates or revisions": this reference has had none, so it has no earlier
                 // creation to report.
                 original_creation_time: None,
+                last_modified_time: now,
+                // Nothing is imported, so the clock owes this record no transition: the
+                // instant it was written is the instant it was complete.
+                available_at: now,
                 sage_maker_public_hub_content_arn: Some(
                     input.sage_maker_public_hub_content_arn.clone(),
                 ),

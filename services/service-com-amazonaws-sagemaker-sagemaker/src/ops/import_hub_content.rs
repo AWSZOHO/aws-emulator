@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ImportHubContent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ImportHubContent`'s real behaviour. Implement it here — this is
+//! IMPLEMENTED: records ONE version of a hub content in the hub the request names — the
+//! document it carried, its markdown, the dependencies that document declares and the
+//! metadata beside them — minting the content ARN at that version and answering it with
+//! the hub's own ARN. The version is the request's `HubContentVersion` or, when it names
+//! none, the content's first version or the next revision above the greatest the hub
+//! already holds. The imported version starts in `Importing` with the `Available`
+//! transition the clock owes; a hub that does not exist is refused with the modelled
+//! `ResourceNotFound` and a version the hub already holds with `ResourceInUse`. This is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ImportHubContent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +168,151 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ImportHubContent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ImportHubContentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `HubContentType` and `SupportStatus` are modelled enums, so a value outside
+        // either set is refused BEFORE this handler runs: whatever reaches here names a
+        // member of the modelled set and is stored as sent.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ImportHubContent"))
+        // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
+        let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+        let region = crate::state::request_region(ctx);
+        // Who imported the content: the identity whose credentials signed this request, as
+        // every write of this service that records a creator reads it. Resolved before the
+        // store guard is taken, because the answer comes from the account's own records.
+        let created_by = crate::state::caller_user_context(&*self.engine, ctx);
+
+        let mut store = state.lock();
+
+        // There is nothing to import INTO when the hub does not exist, and this operation
+        // models `ResourceNotFound` for exactly that — worded the way every operation of
+        // this service that resolves a hub words it.
+        let hub_arn = store
+            .hubs
+            .get(&hub_name)
+            .map(|hub| hub.arn.clone())
+            .ok_or_else(|| {
+                ImportHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::hub_not_found(&hub_name)),
+                })
+            })?;
+
+        // What the hub already holds of THIS content decides two members of the record: the
+        // version an import that names none takes, and when the content was first created.
+        let (greatest_held, first_created) = {
+            let held = store.hub_content_versions(
+                &hub_name,
+                &input.hub_content_type,
+                &input.hub_content_name,
+            );
+            (
+                // The store keys a content's versions by their parsed components ascending,
+                // so the last one is the greatest.
+                held.last().map(|content| content.version.clone()),
+                // `OriginalCreationTime` is when the content was created "before any
+                // updates or revisions": for a version that revises an existing content
+                // that is the earliest version's own original creation, and the FIRST
+                // version of a content has no earlier creation to report.
+                held.first().map(|content| {
+                    content
+                        .original_creation_time
+                        .unwrap_or(content.creation_time)
+                }),
+            )
+        };
+        let version = match input.hub_content_version.clone() {
+            Some(version) => version,
+            None => greatest_held.as_deref().map_or_else(
+                || crate::state::HUB_CONTENT_FIRST_VERSION.to_string(),
+                crate::state::next_hub_content_version,
+            ),
+        };
+
+        let key = crate::state::HubContentKey {
+            hub_name: hub_name.clone(),
+            hub_content_type: input.hub_content_type.clone(),
+            hub_content_name: input.hub_content_name.clone(),
+            version: crate::state::version_key(&version),
+            version_text: version.clone(),
+        };
+        // A version the hub already holds is refused, never overwritten: otherwise the
+        // caller reads a 200 for content it did not import, and the content it did import
+        // is gone. This operation models `ResourceInUse` for exactly that collision, and it
+        // is decided BEFORE the quota: a call that would add no record cannot be over the
+        // limit.
+        if store.hub_contents.contains_key(&key) {
+            return Err(ImportHubContentErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(crate::state::hub_content_version_in_use(&version)),
+            })
+            .into());
+        }
+        // The store is bounded, so a caller varying `HubContentName` cannot grow one hub
+        // without end. `ResourceLimitExceeded` is the limit failure this operation models.
+        let held = store.hub_contents_held(&hub_name);
+        if held >= crate::state::HUB_CONTENT_QUOTA {
+            return Err(ImportHubContentErrorModeled::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    message: Some(format!(
+                        "The service limit for hub contents in hub {hub_name} is {}, with \
+                         current utilization of {held} and a request delta of 1.",
+                        crate::state::HUB_CONTENT_QUOTA,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let arn = crate::state::hub_content_arn(
+            &region,
+            &hub_name,
+            &input.hub_content_type,
+            &input.hub_content_name,
+            &version,
+        );
+        store.hub_contents.insert(
+            key,
+            crate::state::HubContent {
+                name: input.hub_content_name,
+                arn: arn.clone(),
+                content_type: input.hub_content_type,
+                version,
+                document_schema_version: input.document_schema_version,
+                display_name: input.hub_content_display_name,
+                description: input.hub_content_description,
+                // The dependencies are read out of the document being stored, so a reader
+                // reports the locations that document declares and no others.
+                dependencies: crate::state::hub_content_dependencies(&input.hub_content_document),
+                document: input.hub_content_document,
+                markdown: input.hub_content_markdown,
+                support_status: input.support_status,
+                search_keywords: input.hub_content_search_keywords,
+                // The import is not finished at the call that starts it: the clock owes
+                // this version its `Available` transition.
+                status: crate::state::HUB_CONTENT_STATUS_IMPORTING.to_string(),
+                creation_time: now,
+                original_creation_time: first_created,
+                last_modified_time: now,
+                available_at: now + crate::state::HUB_CONTENT_AVAILABLE_AFTER,
+                // An import carries its own document rather than pointing at content
+                // another hub holds, so it references nothing: both members below belong to
+                // a `ModelReference`.
+                sage_maker_public_hub_content_arn: None,
+                reference_min_version: None,
+                tags: input.tags.unwrap_or_default(),
+                // The importing identity is also the last one to have modified the version:
+                // this call is the only change made to it so far.
+                last_modified_by: created_by.clone(),
+                created_by,
+            },
+        );
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(ImportHubContentOutput {
+            hub_arn,
+            hub_content_arn: arn,
+        })
     }
 }

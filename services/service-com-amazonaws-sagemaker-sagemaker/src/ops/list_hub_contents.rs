@@ -2,7 +2,8 @@
 
 //! @op ListHubContents
 //! IMPLEMENTED: resolves the hub named by `HubName` in `crate::state`, then filters,
-//! sorts and pages that hub's stored contents. This is the ONLY file to touch for this
+//! sorts and pages that hub's stored contents, materialising the `Available` transition
+//! the clock already owed any import in flight. This is the ONLY file to touch for this
 //! operation.
 //!
 //! ## Shape of an operation
@@ -183,9 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        // Reporting only: this listing reads the stored contents of the hub the request
-        // names and writes nothing, so it needs no request metadata.
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
@@ -223,7 +222,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .map(crate::state::version_key);
 
-        let store = state.lock();
+        let mut store = state.lock();
+        // The one write this reporting call makes: the `Importing` -> `Available`
+        // transition the clock already owed every stored version. Each was due at its
+        // stored instant whether or not anybody listed the hub, so a sort or a report of a
+        // status reads the status a `DescribeHubContent` at this same instant answers.
+        let settled = store.settle_hub_contents(::std::time::SystemTime::now());
         if !store.hubs.contains_key(&hub_name) {
             // The one modelled error: there is no such hub to list the contents of, worded
             // the way every operation that resolves a hub words it.
@@ -325,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => None,
         };
 
-        Ok(ListHubContentsOutput {
+        let output = ListHubContentsOutput {
             hub_content_summaries: page
                 .iter()
                 .map(|content| HubContentInfo {
@@ -349,6 +353,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .collect(),
             next_token,
-        })
+        };
+        drop(store);
+
+        for arn in settled {
+            // Each transition is a state change, so it leaves the same record a write does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(output)
     }
 }
