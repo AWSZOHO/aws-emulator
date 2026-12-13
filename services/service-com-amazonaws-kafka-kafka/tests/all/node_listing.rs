@@ -27,7 +27,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// `GET /v1/clusters/{ClusterArn}/nodes` — the route this suite drives. `query`
@@ -671,17 +671,19 @@ async fn the_reported_instance_type_follows_an_applied_broker_type_update() {
         update.status, update.body
     );
 
-    // The change is in effect for the caller's FIRST read: an update answers no
-    // status of the cluster, only the operation it filed.
+    // The brokers move when the operation the update filed comes due, not where
+    // the call stands: while it is in flight every node still reports the type it
+    // is running on.
     let during = nodes("during the update", &list_nodes(&emulator, &arn, "").await);
     for node in &during {
         assert_eq!(
             node.get("instanceType").and_then(Value::as_str),
-            Some(target),
-            "case during the update: expected the applied type {target:?}, got {node}"
+            Some("kafka.m5.large"),
+            "case during the update: an in-flight update has not moved the nodes yet, got {node}"
         );
     }
 
+    poll_until_active(&emulator, &arn, "after the update").await;
     let after = nodes("after the update", &list_nodes(&emulator, &arn, "").await);
     assert_eq!(
         after.len(),

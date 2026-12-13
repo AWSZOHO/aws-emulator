@@ -5,10 +5,10 @@
 //! applies the custom configuration the request names for that new version.
 //!
 //! The call records a cluster operation and hands the cluster the change the
-//! clock applies at [`crate::state::CLUSTER_UPDATE_DELAY`] — no span at all, since
-//! an update answers no status of the cluster, only that operation's handle — so
-//! the caller's first read already carries the new version at the new
-//! `CurrentVersion`. The operation this returns is readable through
+//! clock applies at [`crate::state::CLUSTER_UPDATE_DELAY`] — one update span,
+//! since what the caller is handed is that operation's handle to track — so the
+//! cluster reads `UPDATING` until it is due and then carries the new version at
+//! the new `CurrentVersion`. The operation this returns is readable through
 //! `DescribeClusterOperation`, and the applied version through `DescribeCluster`'s
 //! `CurrentBrokerSoftwareInfo`.
 //!

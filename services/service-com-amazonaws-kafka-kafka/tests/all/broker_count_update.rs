@@ -31,12 +31,12 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
-    MAX_BROKER_NODES_PER_CLUSTER, OPERATION_STATE_COMPLETE,
+    MAX_BROKER_NODES_PER_CLUSTER, OPERATION_STATE_COMPLETE, OPERATION_STATE_IN_PROGRESS,
     OPERATION_TYPE_UPDATE_BROKER_COUNT, PROVISIONED_ONLY_MESSAGE, RESOURCE_NOT_FOUND_MESSAGE,
 };
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// `PUT /v1/clusters/{ClusterArn}/nodes/count` — the route this suite drives.
@@ -246,35 +246,36 @@ async fn an_accepted_update_lands_the_broker_nodes_once_the_clock_owes_it() {
             .to_string();
         assert_operation_arn(&operation_arn, &arn, case);
 
-        // The change is in effect for the caller's FIRST read: an update answers
-        // no status of the cluster, only the operation it filed.
+        // The cluster is PARKED while the operation it filed runs: the caller's
+        // first read reports it UPDATING under that operation, still holding the
+        // nodes it has.
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             rolling.at("/clusterInfo/state").as_str(),
-            Some("ACTIVE"),
-            "case {case}: expected the cluster to read ACTIVE on the first read, got {}",
+            Some("UPDATING"),
+            "case {case}: expected the cluster UPDATING while its operation runs, got {}",
             rolling.body
         );
         assert_eq!(
-            rolling.at("/clusterInfo/activeOperationArn"),
-            &Value::Null,
-            "case {case}: a completed update is no longer the cluster's active operation, got {}",
+            rolling.at("/clusterInfo/activeOperationArn").as_str(),
+            Some(operation_arn.as_str()),
+            "case {case}: expected the filed operation to be the active one, got {}",
             rolling.at("/clusterInfo/activeOperationArn")
         );
         assert_eq!(
             rolling.at("/clusterInfo/numberOfBrokerNodes").as_i64(),
-            Some(*target),
-            "case {case}: the first read carries the target broker count, got {}",
+            Some(*initial),
+            "case {case}: an in-flight update has not moved the broker count yet, got {}",
             rolling.at("/clusterInfo/numberOfBrokerNodes")
         );
         assert_eq!(
             listed_broker_ids(&emulator, &arn, case).await,
-            (1..=*target).collect::<Vec<i64>>(),
-            "case {case}: the first read lists the nodes the update leaves behind"
+            (1..=*initial).collect::<Vec<i64>>(),
+            "case {case}: an in-flight update has not moved the nodes yet"
         );
-        // The VERSION moved with it: "A successful operation
-        // will then generate a new version" is what `CurrentVersion` documents,
-        // and the operation succeeded when the service accepted it.
+        // The VERSION moved when the service ACCEPTED the change: "A successful
+        // operation will then generate a new version" is what `CurrentVersion`
+        // documents, and the operation succeeded when the service accepted it.
         assert_ne!(
             rolling.at("/clusterInfo/currentVersion").as_str(),
             Some(version.as_str()),
@@ -284,7 +285,7 @@ async fn an_accepted_update_lands_the_broker_nodes_once_the_clock_owes_it() {
 
         // The operation record reports what it changed — the counts, and the
         // ids of the nodes it created or deleted to get there — and that it is
-        // complete.
+        // running.
         let operation = describe_operation(&emulator, &operation_arn).await;
         assert_eq!(
             operation.status, 200,
@@ -301,9 +302,9 @@ async fn an_accepted_update_lands_the_broker_nodes_once_the_clock_owes_it() {
             operation
                 .at("/clusterOperationInfo/operationState")
                 .as_str(),
-            Some(OPERATION_STATE_COMPLETE),
-            "case {case}: the operation an update answered is complete for the caller's \
-             first read of it, got {}",
+            Some(OPERATION_STATE_IN_PROGRESS),
+            "case {case}: an update's operation is in progress while the cluster is \
+             UPDATING, got {}",
             operation.at("/clusterOperationInfo/operationState")
         );
         assert_eq!(
@@ -347,7 +348,10 @@ async fn an_accepted_update_lands_the_broker_nodes_once_the_clock_owes_it() {
             "case {case}: expected the ids of the nodes the update removes, got {deleted:?}"
         );
 
+        // And the CLOCK lands it.
+        poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
+
         assert_eq!(
             after.at("/clusterInfo/state").as_str(),
             Some("ACTIVE"),
@@ -484,7 +488,7 @@ async fn a_target_outside_the_modelled_range_is_refused() {
                 "case {case}: expected 200 for a count within the published bounds, got {} {}",
                 reply.status, reply.body
             );
-            sleep_past_update();
+            poll_until_active(&emulator, &arn, &case).await;
             let after = emulator.describe(&arn).await;
             assert_eq!(
                 after.at("/clusterInfo/numberOfBrokerNodes").as_i64(),
@@ -745,7 +749,7 @@ async fn a_current_version_other_than_the_clusters_is_refused() {
         "expected the cluster's own version to be accepted, got {} {}",
         accepted.status, accepted.body
     );
-    sleep_past_update();
+    poll_until_active(&emulator, &arn, "replayed-version").await;
     let replayed = update_broker_count(&emulator, &arn, &version, 5).await;
     assert_eq!(
         replayed.status, 400,
@@ -901,7 +905,7 @@ async fn consecutive_updates_each_mint_their_own_operation() {
         assert_operation_arn(&operation_arn, &arn, &case);
         operations.push(operation_arn);
 
-        sleep_past_update();
+        poll_until_active(&emulator, &arn, &case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
             after.at("/clusterInfo/numberOfBrokerNodes").as_i64(),

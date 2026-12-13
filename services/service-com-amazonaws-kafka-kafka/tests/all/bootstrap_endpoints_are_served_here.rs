@@ -34,7 +34,7 @@ use std::collections::BTreeSet;
 
 use crate::bootstrap_broker_cardinality::{published, split};
 use crate::broker_data_plane::Client;
-use crate::kafka_harness::{ClusterRequest, Emulator};
+use crate::kafka_harness::{poll_until_active, ClusterRequest, Emulator};
 
 /// Whether a member names one of the ENCRYPTED access methods, which is the wire a client
 /// dials it over: every SASL method of Amazon MSK runs over TLS, as does the TLS method
@@ -238,9 +238,11 @@ async fn every_published_bootstrap_pair_is_an_address_this_emulator_answers() {
     let mut announced: BTreeSet<String> = BTreeSet::new();
     for (row, arn) in rows.iter().zip(&arns) {
         let case = row.case;
-        // A cluster still `CREATING` has no brokers to bootstrap against, and that move is
-        // one the CLOCK owes it, so this LOOKS AGAIN until it publishes an address rather
-        // than waiting out a span.
+        // A cluster still `CREATING` has no brokers to bootstrap against, and a cluster an
+        // accepted connectivity change is still being applied to has not been moved onto
+        // the network layers that change asked for — both moves are ones the CLOCK owes it,
+        // so this LOOKS AGAIN until the cluster is serving rather than waiting out a span.
+        poll_until_active(&emulator, arn, case).await;
         let first = row
             .members
             .first()

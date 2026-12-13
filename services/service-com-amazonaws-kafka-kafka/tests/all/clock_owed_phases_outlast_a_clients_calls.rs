@@ -13,7 +13,7 @@
 //! intermediate state, and every precondition that exists BECAUSE the resource is
 //! still settling becomes unreachable.
 //!
-//! The rows span what the rule generalises over: WHICH transition is in flight —
+//! The rows span what the rule generalises over — WHICH transition is in flight —
 //! a cluster's activation, the change an accepted cluster update applies, a topic's
 //! activation, a topic's removal — and, for the cluster phases, which operation
 //! starts the phase and which operations it refuses.
@@ -52,11 +52,37 @@ async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
         started,
     );
 
-    // ROW 2 — a topic's activation, owed from the create that filed it. (An
-    // accepted cluster UPDATE owes no instant at all: it answers the handle of the
-    // operation it filed and no status of the cluster, so the change it carries is
-    // in effect for the caller's first read, which
-    // `an_accepted_update_is_in_effect_for_the_callers_first_read` below pins.)
+    // ROW 2 — the change an accepted cluster UPDATE applies, owed from the update
+    // that filed it: the operation the caller was handed is what it tracks, so the
+    // cluster stays UPDATING long enough for that caller to see it.
+    poll_until_active(&emulator, &cluster, "owed-instants").await;
+    let version = emulator
+        .describe(&cluster)
+        .await
+        .at("/clusterInfo/currentVersion")
+        .as_str()
+        .expect("an ACTIVE cluster reports a currentVersion")
+        .to_string();
+    let started = SystemTime::now();
+    let updated = emulator
+        .call(
+            "PUT",
+            &format!("/v1/clusters/{}/monitoring", pct(&cluster)),
+            Some(json!({ "currentVersion": version, "enhancedMonitoring": "PER_BROKER" })),
+        )
+        .await;
+    assert_eq!(
+        updated.status, 200,
+        "case {:?}: expected UpdateMonitoring to be accepted, got {} {}",
+        "a cluster update", updated.status, updated.body
+    );
+    assert_owed_past_a_call_sequence(
+        "a cluster update",
+        owed_due(&emulator, Owed::ClusterUpdate(&cluster)),
+        started,
+    );
+
+    // ROW 3 — a topic's activation, owed from the create that filed it.
     poll_until_active(&emulator, &cluster, "owed-instants").await;
     let started = SystemTime::now();
     let created = emulator
@@ -81,7 +107,7 @@ async fn every_clock_owed_instant_is_stored_past_a_clients_next_calls() {
         started,
     );
 
-    // ROW 3 — a topic's removal, owed from the delete that accepted it.
+    // ROW 4 — a topic's removal, owed from the delete that accepted it.
     let started = SystemTime::now();
     let deleted = emulator
         .call(
@@ -248,17 +274,20 @@ async fn a_creating_cluster_is_observable_until_it_settles() {
     );
 }
 
-/// RULE: an accepted cluster update is in effect for the caller's FIRST read —
+/// RULE: an accepted cluster update is an ASYNCHRONOUS cluster operation —
 /// whichever update started it. The 200 hands back a cluster operation and nothing
 /// else (`{ClusterArn, ClusterOperationArn}` is the operation's whole output), so
-/// the handle a caller is given is the unit of work and not a transient status to
-/// poll: the cluster reads `ACTIVE` at the new configuration and the new version,
-/// and the operation is listed under `OperationArn` reporting `UPDATE_COMPLETE`.
+/// the handle a caller is given is what it tracks: until the clock owes that
+/// operation its completion the cluster reads `UPDATING` with the handle as its
+/// `ActiveOperationArn` and the setting the update moves still at its old value,
+/// the operation is listed under `OperationArn` reporting `UPDATE_IN_PROGRESS`,
+/// and the calls that state refuses are refused; once it lands the cluster is
+/// `ACTIVE` with the change applied and the operation reports `UPDATE_COMPLETE`.
 ///
 /// The rows are the three updates whose whole answer IS that handle: a broker-type
 /// change, a security change and a Kafka-version upgrade.
 #[tokio::test]
-async fn an_accepted_update_is_in_effect_for_the_callers_first_read() {
+async fn an_accepted_update_is_observable_until_its_operation_lands() {
     let emulator = Emulator::new();
     for row in update_rows() {
         let UpdateRow {
@@ -305,7 +334,7 @@ async fn an_accepted_update_is_in_effect_for_the_callers_first_read() {
             })
             .to_string();
 
-        // The change, read the way the client that made the call reads it.
+        // The phase, read the way the client that made the call reads it.
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             (
@@ -313,9 +342,13 @@ async fn an_accepted_update_is_in_effect_for_the_callers_first_read() {
                 rolling.at("/clusterInfo/activeOperationArn").as_str(),
                 rolling.at(applied_at).as_str(),
             ),
-            (Some("ACTIVE"), None, Some(applied)),
-            "case {case:?}: the cluster must read ACTIVE with no operation active and the \
-             change applied (it was {before_applied:?} before), got {}",
+            (
+                Some("UPDATING"),
+                Some(operation_arn.as_str()),
+                Some(before_applied.as_str()),
+            ),
+            "case {case:?}: the cluster must read UPDATING under the operation it filed, with \
+             the change not applied yet (it lands as {applied:?}), got {}",
             rolling.body
         );
         let listed = emulator
@@ -336,18 +369,60 @@ async fn an_accepted_update_is_in_effect_for_the_callers_first_read() {
             operation
                 .at("/clusterOperationInfo/operationState")
                 .as_str(),
-            Some("UPDATE_COMPLETE"),
-            "case {case:?}: the operation the update answered must report that it finished, \
+            Some("UPDATE_IN_PROGRESS"),
+            "case {case:?}: the operation the update answered must report that it is running, \
              got {}",
             operation.body
         );
 
-        // And every later reader sees the same.
+        // The calls this phase refuses are refused, and refuse nothing else: a
+        // cluster takes one change at a time, and a delete waits for the work it
+        // has in flight.
+        for (operation_name, refused_method, refused_suffix, body, sentence) in [
+            (
+                "DeleteCluster",
+                "DELETE",
+                "",
+                None,
+                "You can't delete cluster in UPDATING state.".to_string(),
+            ),
+            (
+                "RebootBroker",
+                "PUT",
+                "/reboot-broker",
+                Some(json!({ "brokerIds": ["1"] })),
+                ACTIVE_ONLY_REFUSAL.to_string(),
+            ),
+        ] {
+            let reply = emulator
+                .call(
+                    refused_method,
+                    &format!("/v1/clusters/{}{refused_suffix}", pct(&arn)),
+                    body,
+                )
+                .await;
+            assert_eq!(
+                (reply.status, reply.error_code(), reply.error_message()),
+                (400, "BadRequestException", sentence.as_str()),
+                "case {case:?}: expected {operation_name} to be refused while the cluster is \
+                 UPDATING, got {} {}",
+                reply.status,
+                reply.body
+            );
+        }
+
+        // And the CLOCK ends the phase, with nothing but the stored instant
+        // deciding when: the change lands and the operation reports it finished.
+        poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
-            after.at(applied_at).as_str(),
-            Some(applied),
-            "case {case:?}: the landed operation must leave the change applied, got {}",
+            (
+                after.at(applied_at).as_str(),
+                after.at("/clusterInfo/activeOperationArn").as_str(),
+            ),
+            (Some(applied), None),
+            "case {case:?}: the landed operation must leave the change applied and no longer \
+             be the cluster's active operation, got {}",
             after.body
         );
         let operation = describe_operation(&emulator, &operation_arn).await;
@@ -359,10 +434,15 @@ async fn an_accepted_update_is_in_effect_for_the_callers_first_read() {
             "case {case:?}: the landed operation must report that it finished, got {}",
             operation.body
         );
+        assert!(
+            !operation.at("/clusterOperationInfo/endTime").is_null(),
+            "case {case:?}: a finished operation reports when it ended, got {}",
+            operation.body
+        );
     }
 }
 
-/// One row of [`an_accepted_update_is_in_effect_for_the_callers_first_read`]: the
+/// One row of [`an_accepted_update_is_observable_until_its_operation_lands`]: the
 /// update operation that starts the phase, the cluster it starts it on, the change
 /// it carries, and the member that reads the change back once it has landed.
 struct UpdateRow {

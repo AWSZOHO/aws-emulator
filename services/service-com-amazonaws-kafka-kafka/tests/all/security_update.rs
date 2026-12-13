@@ -35,7 +35,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// `UpdateSecurity`, which the model binds to
@@ -341,21 +341,32 @@ async fn a_security_update_lands_once_the_clock_makes_it_due() {
             case.name()
         );
 
-        // The change is in effect for the caller's FIRST read: an update answers
-        // no status of the cluster, only the operation it filed.
+        // The change comes due with the operation the call filed, not with the
+        // call: the caller's first read sees the cluster UPDATING under it, with
+        // the security settings it still runs.
         assert_eq!(
             member(&mid, "/state"),
-            json!("ACTIVE"),
-            "case {}: expected the cluster to be ACTIVE on the first read, got {}",
+            json!("UPDATING"),
+            "case {}: expected the cluster UPDATING on the first read, got {}",
             case.name(),
             member(&mid, "/state")
         );
         assert_eq!(
             member(&mid, "/activeOperationArn"),
-            Value::Null,
-            "case {}: a completed update is no longer the active operation, got {}",
+            json!(operation_arn.clone()),
+            "case {}: expected the filed operation to be the active one, got {}",
             case.name(),
             member(&mid, "/activeOperationArn")
+        );
+        assert_eq!(
+            (
+                member(&mid, "/clientAuthentication"),
+                member(&mid, "/encryptionInfo"),
+            ),
+            (authentication_before.clone(), encryption_before.clone()),
+            "case {}: an in-flight update has not moved the security settings yet, got {}",
+            case.name(),
+            member(&mid, "/encryptionInfo")
         );
         assert_ne!(
             member(&mid, "/currentVersion"),
@@ -422,10 +433,11 @@ async fn a_security_update_lands_once_the_clock_makes_it_due() {
         "every update must mint its own cluster-operation ARN, got {operations:?}"
     );
 
-    // PHASE 3 — and every later reader sees the same.
+    // PHASE 3 — the CLOCK lands each change, and every later reader sees the same.
     for ((case, arn), (version, expected_authentication, expected_encryption, operation_arn)) in
         cases.iter().zip(&arns).zip(&started)
     {
+        poll_until_active(&emulator, arn, case.name()).await;
         let after = described(&emulator, case.name(), arn).await;
         assert_eq!(
             member(&after, "/state"),

@@ -25,11 +25,11 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
     INSTANCE_TYPE_MAX_LEN, INSTANCE_TYPE_MIN_LEN, OPERATION_STATE_COMPLETE,
-    OPERATION_TYPE_UPDATE_BROKER_TYPE, RESOURCE_NOT_FOUND_MESSAGE,
+    OPERATION_STATE_IN_PROGRESS, OPERATION_TYPE_UPDATE_BROKER_TYPE, RESOURCE_NOT_FOUND_MESSAGE,
 };
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// `PUT /v1/clusters/{ClusterArn}/nodes/type` — the route this suite drives.
@@ -189,31 +189,33 @@ async fn an_update_lands_on_the_cluster_once_the_clock_owes_it() {
             .to_string();
         assert_operation_arn(&operation_arn, &arn, case);
 
-        // The change is in effect for the caller's FIRST read: an update answers
-        // no status of the cluster, only the operation it filed.
+        // The cluster is PARKED while the operation it filed runs: the caller's
+        // first read reports it UPDATING under that operation, still on the
+        // instance type it is moving off.
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             rolling.at("/clusterInfo/state").as_str(),
-            Some("ACTIVE"),
-            "case {case}: expected the cluster to read ACTIVE on the first read, got {}",
+            Some("UPDATING"),
+            "case {case}: expected the cluster UPDATING while its operation runs, got {}",
             rolling.body
         );
-        assert!(
-            rolling.at("/clusterInfo/activeOperationArn").is_null(),
-            "case {case}: a completed update is no longer the active operation, got {}",
+        assert_eq!(
+            rolling.at("/clusterInfo/activeOperationArn").as_str(),
+            Some(operation_arn.as_str()),
+            "case {case}: expected the filed operation to be the active one, got {}",
             rolling.at("/clusterInfo/activeOperationArn")
         );
         assert_eq!(
             rolling
                 .at("/clusterInfo/brokerNodeGroupInfo/instanceType")
                 .as_str(),
-            Some(*target),
-            "case {case}: the first read carries the target instance type, got {}",
+            Some(*source),
+            "case {case}: an in-flight update has not moved the brokers yet, got {}",
             rolling.at("/clusterInfo/brokerNodeGroupInfo/instanceType")
         );
-        // The VERSION moved with it: the accepted update
-        // generated the cluster's next version, which is what a further change
-        // must quote.
+        // The VERSION moved when the service ACCEPTED the change: it is what a
+        // further change must quote, so the version the update was accepted from
+        // is already spent.
         assert_ne!(
             rolling.at("/clusterInfo/currentVersion").as_str(),
             Some(version.as_str()),
@@ -221,7 +223,7 @@ async fn an_update_lands_on_the_cluster_once_the_clock_owes_it() {
             rolling.at("/clusterInfo/currentVersion")
         );
 
-        // The operation record reports what it changed, and that it is complete.
+        // The operation record reports what it changed, and that it is running.
         let operation = describe_operation(&emulator, &operation_arn).await;
         assert_eq!(
             operation.status, 200,
@@ -238,9 +240,9 @@ async fn an_update_lands_on_the_cluster_once_the_clock_owes_it() {
             operation
                 .at("/clusterOperationInfo/operationState")
                 .as_str(),
-            Some(OPERATION_STATE_COMPLETE),
-            "case {case}: the operation an update answered is complete for the caller's \
-             first read of it, got {}",
+            Some(OPERATION_STATE_IN_PROGRESS),
+            "case {case}: an update's operation is in progress while the cluster is \
+             UPDATING, got {}",
             operation.at("/clusterOperationInfo/operationState")
         );
         assert_eq!(
@@ -266,6 +268,8 @@ async fn an_update_lands_on_the_cluster_once_the_clock_owes_it() {
             operation.at("/clusterOperationInfo/targetClusterInfo/instanceType")
         );
 
+        // And it settles on the clock, without any caller having to ask twice.
+        poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
             after.at("/clusterInfo/state").as_str(),
@@ -392,7 +396,7 @@ async fn a_target_that_could_not_be_a_broker_type_is_refused() {
                 "case {case}: expected 200 for a broker type within the published bounds, got {} {}",
                 reply.status, reply.body
             );
-            sleep_past_update();
+            poll_until_active(&emulator, &arn, &case).await;
             let after = emulator.describe(&arn).await;
             assert_eq!(
                 after
@@ -614,7 +618,7 @@ async fn a_current_version_other_than_the_clusters_is_refused() {
         "expected the cluster's own version to be accepted, got {} {}",
         accepted.status, accepted.body
     );
-    sleep_past_update();
+    poll_until_active(&emulator, &arn, "replayed-version").await;
     let replayed = update_broker_type(&emulator, &arn, &version, "kafka.m5.xlarge").await;
     assert_eq!(
         replayed.status, 400,
@@ -745,7 +749,7 @@ async fn consecutive_updates_each_mint_their_own_operation() {
         assert_operation_arn(&operation_arn, &arn, &case);
         operations.push(operation_arn);
 
-        sleep_past_update();
+        poll_until_active(&emulator, &arn, &case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
             after

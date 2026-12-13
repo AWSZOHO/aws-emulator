@@ -26,7 +26,7 @@ use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// `PUT /v1/clusters/{ClusterArn}/connectivity`, signed for `region`.
@@ -287,21 +287,29 @@ async fn a_connectivity_update_lands_once_the_clock_makes_it_due() {
             case.name()
         );
 
-        // The change is in effect for the caller's FIRST read: an update answers
-        // no status of the cluster, only the operation it filed.
+        // The change comes due with the operation the call filed, not with the
+        // call: the caller's first read sees the cluster UPDATING under it, with
+        // the connectivity it still runs.
         assert_eq!(
             member(&mid, "/state"),
-            json!("ACTIVE"),
-            "case {}: expected the cluster to be ACTIVE on the first read, got {}",
+            json!("UPDATING"),
+            "case {}: expected the cluster UPDATING on the first read, got {}",
             case.name(),
             member(&mid, "/state")
         );
         assert_eq!(
             member(&mid, "/activeOperationArn"),
-            Value::Null,
-            "case {}: a completed update is no longer the active operation, got {}",
+            json!(operation.clone()),
+            "case {}: expected the filed operation to be the active one, got {}",
             case.name(),
             member(&mid, "/activeOperationArn")
+        );
+        assert_eq!(
+            member(&mid, "/brokerNodeGroupInfo/connectivityInfo"),
+            connectivity_before,
+            "case {}: an in-flight update has not moved the connectivity yet, got {}",
+            case.name(),
+            member(&mid, "/brokerNodeGroupInfo/connectivityInfo")
         );
         assert_ne!(
             member(&mid, "/currentVersion"),
@@ -327,10 +335,11 @@ async fn a_connectivity_update_lands_once_the_clock_makes_it_due() {
         "every update must mint its own cluster-operation ARN, got {operations:?}"
     );
 
-    // PHASE 3 — and every later reader sees the same.
+    // PHASE 3 — the CLOCK lands each change, and every later reader sees the same.
     for ((case, arn), (version, connectivity_before, operation)) in
         cases.iter().zip(&arns).zip(&started)
     {
+        poll_until_active(&emulator, arn, case.name()).await;
         let after = described(&emulator, case.name(), arn).await;
         assert_eq!(
             member(&after, "/state"),
@@ -783,7 +792,7 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         second.body
     );
 
-    sleep_past_update();
+    poll_until_active(&emulator, &arn, "in-flight").await;
     let landed = described(&emulator, "in-flight", &arn).await;
     assert_eq!(
         member(&landed, "/brokerNodeGroupInfo/connectivityInfo"),

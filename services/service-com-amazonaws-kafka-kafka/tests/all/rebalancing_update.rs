@@ -30,7 +30,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_cluster_state_refusal, pct, sleep_past_activation, ClusterRequest,
+    assert_cluster_state_refusal, pct, poll_until_active, sleep_past_activation, ClusterRequest,
     Emulator, Reply, ACCOUNT, REGION,
 };
 
@@ -208,10 +208,10 @@ async fn an_accepted_update_applies_the_submitted_status_when_it_falls_due() {
             })
             .to_string();
 
-        // The change is in effect for the caller's FIRST read: an update answers
-        // no status of the cluster, only the operation it filed — and it is at the
-        // NEW version the accepted update generated, which is what a further
-        // change must quote.
+        // The change comes due with the operation the call filed, not with the
+        // call: the caller's first read sees the cluster UPDATING under it at the
+        // status it still runs — and at the NEW version the accepted update
+        // generated, which is what a further change must quote.
         let during = described(&emulator, &case.created.name, &arn).await;
         assert_eq!(
             (
@@ -219,8 +219,13 @@ async fn an_accepted_update_applies_the_submitted_status_when_it_falls_due() {
                 member(&during, "/activeOperationArn"),
                 member(&during, "/rebalancing/status"),
             ),
-            (json!("ACTIVE"), Value::Null, json!(case.status)),
-            "case {}: expected an ACTIVE cluster at its submitted status, got {during}",
+            (
+                json!("UPDATING"),
+                json!(operation_arn.clone()),
+                case.created_status
+                    .map_or(Value::Null, |status| json!(status)),
+            ),
+            "case {}: expected an UPDATING cluster still at its old status, got {during}",
             case.created.name
         );
         assert_ne!(
@@ -263,7 +268,8 @@ async fn an_accepted_update_applies_the_submitted_status_when_it_falls_due() {
             in_flight.body
         );
 
-        // And every later reader sees the same.
+        // And the CLOCK lands it: every later reader sees the submitted status.
+        poll_until_active(&emulator, &arn, &case.created.name).await;
         let after = described(&emulator, &case.created.name, &arn).await;
         assert_eq!(
             (

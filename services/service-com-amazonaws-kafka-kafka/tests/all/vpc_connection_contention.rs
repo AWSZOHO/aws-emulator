@@ -572,27 +572,24 @@ async fn the_multi_vpc_setup_sequence_resolves_and_both_cluster_views_agree() {
             .unwrap_or_else(|| panic!("case {case}: UpdateConnectivity returned no clusterOperationArn"))
             .to_string();
 
-        // The change is in effect for the caller's FIRST read: an update answers
-        // no status of the cluster, only the handle of the operation it filed, so
-        // both readers report a cluster with nothing in flight — and they report
+        // The change comes due with the operation the call filed: both readers
+        // report the cluster UPDATING under that one operation — and they report
         // ONE record, which is what this suite is about.
         let v1 = View::V1.read(&emulator, &arn).await;
         let v2 = View::V2.read(&emulator, &arn).await;
         for (view, reply) in [(View::V1, &v1), (View::V2, &v2)] {
-            assert!(
-                reply
-                    .body
-                    .pointer("/clusterInfo/activeOperationArn")
-                    .is_none_or(Value::is_null),
-                "case {case}: expected {} to report no active operation on the first read \
-                 after the update, got {}",
+            assert_eq!(
+                reply.at("/clusterInfo/activeOperationArn").as_str(),
+                Some(operation.as_str()),
+                "case {case}: expected {} to report the filed operation as the active one, \
+                 got {}",
                 view.name(),
                 reply.at("/clusterInfo/activeOperationArn")
             );
             assert_eq!(
                 reply.at("/clusterInfo/state").as_str(),
-                Some("ACTIVE"),
-                "case {case}: expected {} to report ACTIVE on the first read after the \
+                Some("UPDATING"),
+                "case {case}: expected {} to report UPDATING on the first read after the \
                  update, got {}",
                 view.name(),
                 reply.at("/clusterInfo/state")
@@ -607,13 +604,8 @@ async fn the_multi_vpc_setup_sequence_resolves_and_both_cluster_views_agree() {
             v2.at("/clusterInfo/activeOperationArn")
         );
 
-        // And the operation the call answered is complete on the first probe.
-        let probes = poll_operation_state(&emulator, case, &operation, "UPDATE_COMPLETE").await;
-        assert_eq!(
-            probes, 1,
-            "case {case}: the operation an update answered must be complete for the caller's \
-             first read of it, but the poll took {probes} probe(s)"
-        );
+        // And the operation the call answered reaches UPDATE_COMPLETE on the clock.
+        poll_operation_state(&emulator, case, &operation, "UPDATE_COMPLETE").await;
 
         // Settled: the cluster is ACTIVE again at a new version, with no
         // operation in flight in EITHER view, and the submitted connectivity is

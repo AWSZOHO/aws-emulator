@@ -29,14 +29,14 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
-    BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, OPERATION_STATE_COMPLETE,
+    BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, OPERATION_STATE_COMPLETE, OPERATION_STATE_IN_PROGRESS,
     OPERATION_TYPE_UPDATE_CLUSTER_CONFIGURATION, PROVISIONED_ONLY_MESSAGE,
     RESOURCE_NOT_FOUND_MESSAGE,
 };
 
 use crate::kafka_harness::{
     assert_cluster_state_refusal, assert_configuration_arn_resolves_to_nothing, pct,
-    sleep_past_activation, sleep_past_update, ClusterRequest, ConfigurationRequest, Emulator, Reply,
+    poll_until_active, sleep_past_activation, ClusterRequest, ConfigurationRequest, Emulator, Reply,
     ACCOUNT, REGION,
 };
 
@@ -205,18 +205,18 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
             "case {case}: expected a cluster-operation ARN of this region, got {operation_arn:?}"
         );
 
-        // The change is in effect for the caller's FIRST read: an update answers
-        // no status of the cluster, only the operation it filed — and the VERSION
-        // the accepted update generated is already the one a further change must
-        // quote.
+        // The change comes due with the operation the call filed, not with the
+        // call: a reader in between sees the cluster UPDATING under that operation,
+        // still running the configuration it had — while the VERSION the accepted
+        // update generated is already the one a further change must quote.
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             (
                 rolling.at("/clusterInfo/state").as_str(),
                 rolling.at("/clusterInfo/activeOperationArn").as_str(),
             ),
-            (Some("ACTIVE"), None),
-            "case {case}: expected the cluster to read ACTIVE with no operation active, got {}",
+            (Some("UPDATING"), Some(operation_arn.as_str())),
+            "case {case}: expected the cluster UPDATING under the operation it filed, got {}",
             rolling.body
         );
         assert_ne!(
@@ -227,11 +227,11 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
         );
         assert_eq!(
             reported_configuration(&emulator, &arn).await,
-            (Some((*configuration_arn).to_string()), Some(*revision)),
-            "case {case}: the first read after the update carries the named revision"
+            (None, None),
+            "case {case}: an in-flight update has not applied the revision yet"
         );
 
-        // The operation record reports what it changed, and that it is complete.
+        // The operation record reports what it changed, and that it is running.
         let operation = describe_operation(&emulator, &operation_arn).await;
         assert_eq!(
             operation.status, 200,
@@ -248,10 +248,10 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
             ),
             (
                 Some(OPERATION_TYPE_UPDATE_CLUSTER_CONFIGURATION),
-                Some(OPERATION_STATE_COMPLETE),
+                Some(OPERATION_STATE_IN_PROGRESS),
                 Some(arn.as_str()),
             ),
-            "case {case}: expected a complete cluster-configuration operation on this \
+            "case {case}: expected a running cluster-configuration operation on this \
              cluster, got {}",
             operation.body
         );
@@ -275,6 +275,7 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
             operation.at("/clusterOperationInfo/sourceClusterInfo")
         );
 
+        poll_until_active(&emulator, &arn, case).await;
         let after = emulator.describe(&arn).await;
         assert_eq!(
             after.at("/clusterInfo/state").as_str(),
@@ -352,7 +353,7 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
         "case repointed: expected the first update to be accepted, got {} {}",
         first.status, first.body
     );
-    sleep_past_update();
+    poll_until_active(&emulator, &arn, "repointed").await;
     let version = current_version(&emulator, &arn).await;
     let second = apply_revision(&emulator, &arn, &version, &binary, 1).await;
     assert_eq!(
@@ -378,7 +379,7 @@ async fn an_update_lands_the_named_revision_once_the_clock_owes_it() {
         "case repointed: the operation must report the configuration the cluster ran, got {}",
         operation.at("/clusterOperationInfo/sourceClusterInfo")
     );
-    sleep_past_update();
+    poll_until_active(&emulator, &arn, "repointed").await;
     assert_eq!(
         reported_configuration(&emulator, &arn).await,
         (Some(binary.clone()), Some(1)),
@@ -467,7 +468,7 @@ async fn only_a_revision_this_region_holds_is_applied() {
             "case {case}: expected 200 for a revision the configuration holds, got {} {}",
             reply.status, reply.body
         );
-        sleep_past_update();
+        poll_until_active(&emulator, &arn, case).await;
         assert_eq!(
             reported_configuration(&emulator, &arn).await,
             (Some((*configuration_arn).to_string()), Some(*revision)),

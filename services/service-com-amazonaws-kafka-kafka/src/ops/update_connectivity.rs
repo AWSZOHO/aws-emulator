@@ -5,10 +5,11 @@
 //! [`crate::state::ComAmazonawsKafkaKafkaState`]: the submitted settings become
 //! the cluster's own — together with a new cluster version — when the clock makes
 //! the returned cluster operation due (see [`crate::state::Cluster::settle`]),
-//! which an update answering no status of the cluster owes no span at all
-//! ([`crate::state::CLUSTER_UPDATE_DELAY`]): the caller's first
-//! `DescribeCluster*` reports `ACTIVE` with the change applied, and its first read
-//! of that operation reports it complete.
+//! one update span after the accepting call
+//! ([`crate::state::CLUSTER_UPDATE_DELAY`]): a `DescribeCluster*` taken straight
+//! afterwards reports `UPDATING` under that operation, and a caller that tracks
+//! the operation to `UPDATE_COMPLETE` reads the cluster back `ACTIVE` with the
+//! change applied.
 //!
 //! The update is started through
 //! [`crate::state::ComAmazonawsKafkaKafkaState::start_connectivity_update`], the

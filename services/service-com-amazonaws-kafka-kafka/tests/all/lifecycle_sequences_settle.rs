@@ -32,8 +32,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    given_iam_role_trusting, pct, poll_until_channel_active, sleep_past_activation,
-    sleep_past_channel_activation, sleep_past_configuration_deletion, sleep_past_update,
+    given_iam_role_trusting, pct, poll_until_active, poll_until_channel_active,
+    sleep_past_activation, sleep_past_channel_activation, sleep_past_configuration_deletion,
     sleep_past_vpc_connection_activation, sleep_past_vpc_connection_rejection, trust_policy_for,
     ClusterRequest, ConnectionRequest, Emulator, Reply, ACCOUNT,
 };
@@ -180,14 +180,29 @@ async fn the_vpc_connection_sequence_settles_at_every_step() {
     assert_operation_state(
         &emulator,
         &operation,
-        "UPDATE_COMPLETE",
+        "UPDATE_IN_PROGRESS",
         "the connectivity update on the caller's first read of it",
     )
     .await;
     assert_eq!(
         cluster_state(&emulator, &cluster).await,
+        "UPDATING",
+        "the cluster must be UPDATING while the operation it filed runs"
+    );
+
+    // One update span, and the FIRST read after it reports the terminal values.
+    poll_until_active(&emulator, &cluster, "the connectivity update").await;
+    assert_operation_state(
+        &emulator,
+        &operation,
+        "UPDATE_COMPLETE",
+        "the connectivity update once its span has passed",
+    )
+    .await;
+    assert_eq!(
+        cluster_state(&emulator, &cluster).await,
         "ACTIVE",
-        "the cluster must be ACTIVE again on the first read after the update"
+        "the cluster must be ACTIVE again on the first read after the update lands"
     );
 
     // Step 2: the connection itself, which the client polls to AVAILABLE.
@@ -926,8 +941,18 @@ async fn the_cluster_operation_sequence_settles_at_every_step() {
     assert_operation_state(
         &emulator,
         &operation,
-        "UPDATE_COMPLETE",
+        "UPDATE_IN_PROGRESS",
         "the broker-count change on the caller's first read of it",
+    )
+    .await;
+
+    // One update span, and the FIRST read after it reports the terminal values.
+    poll_until_active(&emulator, &cluster, "the broker-count change").await;
+    assert_operation_state(
+        &emulator,
+        &operation,
+        "UPDATE_COMPLETE",
+        "the broker-count change once its span has passed",
     )
     .await;
     let described = emulator.describe_v2(&cluster).await;
@@ -970,7 +995,7 @@ async fn the_cluster_operation_sequence_settles_at_every_step() {
             pointed.status, pointed.body
         );
         let operation = operation_arn(&pointed, "UpdateClusterConfiguration");
-        sleep_past_update();
+        poll_until_active(&emulator, &cluster, case).await;
         assert_operation_state(
             &emulator,
             &operation,

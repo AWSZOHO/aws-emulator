@@ -10,10 +10,11 @@
 //!
 //! It records a CLUSTER OPERATION, whose ARN is the handle the response hands
 //! back, and the broker nodes the target asks for are created or deleted once the
-//! clock owes that operation its completion — which an update answering no status
-//! of the cluster owes no span at all
-//! ([`crate::state::CLUSTER_UPDATE_DELAY`]), so the caller's first read finds the
-//! cluster `ACTIVE` at a new `CurrentVersion` with the nodes in place. The broker
+//! clock owes that operation its completion — one update span after the accepting
+//! call ([`crate::state::CLUSTER_UPDATE_DELAY`]), so a caller reading the cluster
+//! straight afterwards finds it `UPDATING` and one that tracks the operation to
+//! `UPDATE_COMPLETE` finds it `ACTIVE` at a new `CurrentVersion` with the nodes
+//! in place. The broker
 //! nodes are the stored record, so
 //! `GetBootstrapBrokers`, `ListNodes` and the cluster readers' `NumberOfBrokerNodes`
 //! all follow from the one change this operation schedules.

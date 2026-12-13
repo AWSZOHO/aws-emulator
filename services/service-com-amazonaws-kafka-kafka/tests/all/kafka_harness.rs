@@ -1468,6 +1468,10 @@ pub const HELD_WINDOW: Duration = Duration::from_secs(600);
 pub enum Owed<'a> {
     /// A cluster's `CREATING` -> `ACTIVE` activation, by cluster ARN.
     ClusterActivation(&'a str),
+    /// The completion of the cluster operation an accepted update filed, by
+    /// cluster ARN: the instant the cluster leaves the state that change put it
+    /// in with the change applied.
+    ClusterUpdate(&'a str),
     /// A topic's activation, by its cluster's ARN and its own name.
     TopicActivation(&'a str, &'a str),
     /// A topic's removal from the registry, by the same pair.
@@ -1492,6 +1496,26 @@ pub fn hold_until(emulator: &Emulator, owed: Owed<'_>, window: Duration) {
                 .get_mut(arn)
                 .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
             held.active_due = due;
+        }
+        Owed::ClusterUpdate(arn) => {
+            let held = store
+                .clusters
+                .get_mut(arn)
+                .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
+            let pending = held
+                .pending_update
+                .as_mut()
+                .unwrap_or_else(|| panic!("the cluster {arn} has an update in flight"));
+            pending.due = due;
+            // The operation RECORD carries the same instant, so moving one without
+            // the other would leave the two halves of one change disagreeing about
+            // when the work finished.
+            let operation_arn = pending.operation_arn.clone();
+            let operation = store
+                .cluster_operations
+                .get_mut(&operation_arn)
+                .unwrap_or_else(|| panic!("the registry holds the operation {operation_arn}"));
+            operation.end_due = due;
         }
         Owed::TopicActivation(cluster, topic) => {
             let held = store
@@ -1535,6 +1559,13 @@ pub fn owed_due(emulator: &Emulator, owed: Owed<'_>) -> SystemTime {
     };
     match owed {
         Owed::ClusterActivation(arn) => cluster(arn).active_due,
+        Owed::ClusterUpdate(arn) => {
+            cluster(arn)
+                .pending_update
+                .as_ref()
+                .unwrap_or_else(|| panic!("the cluster {arn} has an update in flight"))
+                .due
+        }
         Owed::TopicActivation(arn, name) => topic(arn, name).active_due,
         Owed::TopicRemoval(arn, name) => topic(arn, name)
             .removal_due
@@ -1957,15 +1988,11 @@ pub fn msk_cluster_alias(cluster_arn: &str) -> String {
     format!("{name}-{tail}")
 }
 
-/// Wait past an accepted cluster UPDATE, which is no wait at all: an update
-/// answers only the handle of the cluster operation it filed and no status of the
-/// cluster, so [`CLUSTER_UPDATE_DELAY`] is [`Duration::ZERO`] and the change is in
-/// effect for the caller's first read
-/// (`tests/all/cluster_update_is_in_effect_on_the_first_read.rs` is the suite that
-/// pins that). Kept as the ONE place the suites that drove an update before this
-/// span went away express "and now read it back", so none of them names a span
-/// that no longer exists; a suite that has to observe a cluster operation ROLLING
-/// drives a node restart and waits through [`sleep_past_broker_reboot`] instead.
+/// Sleep past the emulator's own `UPDATING` -> `ACTIVE` span, so a later read sees
+/// the change an accepted cluster update left the clock to apply
+/// ([`CLUSTER_UPDATE_DELAY`]). The ONE place the suites that only need the change
+/// LANDED express "and now read it back"; a suite whose rule is the phase itself
+/// polls for the condition through [`poll_until_active`] instead.
 pub fn sleep_past_update() {
     std::thread::sleep(CLUSTER_UPDATE_DELAY + Duration::from_millis(250));
 }

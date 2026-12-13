@@ -479,9 +479,8 @@ async fn the_broker_level_reads_are_refused_until_the_cluster_has_brokers() {
     );
     assert_eq!(
         reported_state(&emulator, &arn).await,
-        "ACTIVE",
-        "an accepted update is in effect for the caller's first read, so the cluster is \
-         ACTIVE again"
+        "UPDATING",
+        "an accepted update parks the cluster under the operation it filed"
     );
     for read in &reads {
         let reply = emulator

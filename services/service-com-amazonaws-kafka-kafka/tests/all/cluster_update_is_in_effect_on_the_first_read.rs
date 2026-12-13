@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH of this service's transitions hold a caller in a transient value, over
-//! the whole family of cluster updates.
+//! What an accepted cluster update puts in effect for the caller's FIRST read —
+//! and what it leaves to the clock — over the whole family of cluster updates.
 //!
-//! RULE under test: a cluster CONFIGURATION change answers the handle of the
-//! cluster operation it filed and no status of the cluster
-//! (`{ClusterArn, ClusterOperationArn}` is the whole output of every `Update*`
-//! operation in the model), so the handle a caller is given back is the unit of
-//! WORK and not a transient status to poll: the change is in effect for that
-//! caller's FIRST read. The cluster reads `ACTIVE` at the new `CurrentVersion`
-//! with no active operation, and the operation the call answered reads back
-//! `UPDATE_COMPLETE` with the instant it ended.
+//! RULE under test: a cluster CONFIGURATION change is an ASYNCHRONOUS cluster
+//! operation (`{ClusterArn, ClusterOperationArn}` is the whole output of every
+//! `Update*` operation in the model, and it carries no attribute of the cluster).
+//! What the accepting call puts in effect at once is the HANDLE and the version it
+//! spent: the cluster reads `UPDATING` with that operation as its
+//! `ActiveOperationArn` at a new `CurrentVersion`, and the operation itself
+//! resolves reporting `UPDATE_IN_PROGRESS`. What it leaves to the CLOCK is the
+//! change: the member the update moves still reads its old value until the
+//! operation comes due, and only then does the cluster read `ACTIVE` with the
+//! change applied and the operation `UPDATE_COMPLETE`.
 //!
 //! The rows differ along WHICH update made the change — eight of the ten
 //! cluster-update operations this crate serves, each writing a different member of
@@ -23,23 +25,26 @@
 //! The CONTRAST row is `RebootBroker`, whose response is the same pair and which
 //! therefore shares the first half of the rule, but which changes no cluster
 //! attribute at all: what it has to be observable AS is a rolling restart of the
-//! nodes, so it keeps a span of its own and its first read reports the cluster
-//! `REBOOTING_BROKER` with the operation `REBOOT_IN_PROGRESS`. Without it the rule
-//! would read as "no cluster operation is ever observable", which is not it.
+//! nodes, so it is reported in its own cluster state and its own pair of operation
+//! states.
 //!
-//! Every read here is the FIRST one taken after the call it is about, so a change
-//! that needed a second probe fails. Nothing sleeps: the only wait is the shared
-//! poll-until-ACTIVE helper for the cluster's own creation span.
+//! Nothing here sleeps for a span or asserts on elapsed time: each clock-owed
+//! instant is decided through the harness's own hold helper, so a read reports the
+//! same value however long the calls before it took, and the only wait is the
+//! shared poll-until-the-condition helper.
+
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::kafka_harness::{
-    pct, poll_until_active, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, poll_until_active, ClusterRequest, Emulator, Owed, Reply, ACCOUNT, REGION,
 };
 
 /// The two states MSK reports a configuration change's operation in, and the two
 /// it reports a node restart's in. Spelled out here rather than imported, so an
 /// assertion cannot agree with a constant that is wrong.
+const UPDATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
 const UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
 const REBOOT_IN_PROGRESS: &str = "REBOOT_IN_PROGRESS";
 
@@ -165,10 +170,11 @@ fn update_rows() -> Vec<UpdateRow> {
     ]
 }
 
-/// RULE: a cluster configuration change is in effect for the caller's FIRST read
-/// of the cluster and of the operation the call answered.
+/// RULE: an accepted cluster configuration change puts its operation handle and the
+/// version it spent in effect for the caller's FIRST read, and leaves the change
+/// itself to the clock that owes the operation its completion.
 #[tokio::test]
-async fn every_cluster_update_is_in_effect_for_the_callers_first_read() {
+async fn every_cluster_update_hands_back_a_handle_and_lands_on_the_clock() {
     let emulator = Emulator::new();
     for row in update_rows() {
         let case = row.case;
@@ -178,7 +184,22 @@ async fn every_cluster_update_is_in_effect_for_the_callers_first_read() {
                 ..ClusterRequest::named(&format!("first-read-{}", case.to_lowercase()))
             })
             .await;
-        let version = poll_until_active(&emulator, &arn, case).await;
+        // The cluster's own activation is decided rather than waited for: this rule
+        // is about the UPDATE's phase, not the create's.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), Duration::ZERO);
+        let created = emulator.describe(&arn).await;
+        assert_eq!(
+            created.at("/clusterInfo/state").as_str(),
+            Some("ACTIVE"),
+            "case {case}: expected the cluster ACTIVE before the update, got {}",
+            created.body
+        );
+        let version = created
+            .at("/clusterInfo/currentVersion")
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: an ACTIVE cluster reported no currentVersion"))
+            .to_string();
+        let before = created.at(row.applied_at).clone();
 
         let accepted = emulator
             .call(
@@ -207,31 +228,62 @@ async fn every_cluster_update_is_in_effect_for_the_callers_first_read() {
             "case {case}: expected a cluster-operation ARN of this endpoint, got {operation_arn:?}"
         );
 
-        // The FIRST read of the operation the call answered: it is complete, and it
-        // reports the instant it ended.
+        // The FIRST read of the cluster: parked under the operation the call filed,
+        // at a new version, with the change not applied yet.
+        let rolling = emulator.describe(&arn).await;
+        assert_eq!(
+            rolling.at("/clusterInfo/state").as_str(),
+            Some("UPDATING"),
+            "case {case}: expected the cluster UPDATING on the first read after the update, \
+             got {}",
+            rolling.body
+        );
+        assert_eq!(
+            rolling.at("/clusterInfo/activeOperationArn").as_str(),
+            Some(operation_arn.as_str()),
+            "case {case}: expected the filed operation to be the cluster's active one, got {}",
+            rolling.body
+        );
+        assert_eq!(
+            rolling.at(row.applied_at),
+            &before,
+            "case {case}: expected {} to still read {before} while the update is in flight, \
+             got {}",
+            row.applied_at,
+            rolling.body
+        );
+        assert_ne!(
+            rolling.at("/clusterInfo/currentVersion").as_str(),
+            Some(version.as_str()),
+            "case {case}: an accepted update generates the cluster's next version, got {}",
+            rolling.body
+        );
+
+        // And the FIRST read of the operation: it resolves, and it is running.
         let operation = describe_operation(&emulator, &operation_arn).await;
         assert_eq!(
             operation
                 .at("/clusterOperationInfo/operationState")
                 .as_str(),
-            Some(UPDATE_COMPLETE),
-            "case {case}: expected {UPDATE_COMPLETE} on the caller's first read of the \
+            Some(UPDATE_IN_PROGRESS),
+            "case {case}: expected {UPDATE_IN_PROGRESS} on the caller's first read of the \
              operation its update answered, got {}",
             operation.body
         );
         assert!(
-            !operation.at("/clusterOperationInfo/endTime").is_null(),
-            "case {case}: a complete operation reports when it ended, got {}",
+            operation.at("/clusterOperationInfo/endTime").is_null(),
+            "case {case}: an operation still running has not ended, got {}",
             operation.body
         );
 
-        // And the FIRST read of the cluster: serving again, at the submitted value
-        // and a new version, with no operation of its own in flight.
+        // The CLOCK is what lands it: with the stored instant due, the next read
+        // reports the cluster serving again at the submitted value.
+        hold_until(&emulator, Owed::ClusterUpdate(&arn), Duration::ZERO);
         let described = emulator.describe(&arn).await;
         assert_eq!(
             described.at("/clusterInfo/state").as_str(),
             Some("ACTIVE"),
-            "case {case}: expected the cluster ACTIVE on the first read after the update, got {}",
+            "case {case}: expected the cluster ACTIVE once its operation came due, got {}",
             described.body
         );
         assert!(
@@ -242,23 +294,31 @@ async fn every_cluster_update_is_in_effect_for_the_callers_first_read() {
         assert_eq!(
             described.at(row.applied_at),
             &row.applied,
-            "case {case}: expected {} to read {} on the first read, got {}",
+            "case {case}: expected {} to read {} once the update landed, got {}",
             row.applied_at,
             row.applied,
             described.body
         );
-        assert_ne!(
-            described.at("/clusterInfo/currentVersion").as_str(),
-            Some(version.as_str()),
-            "case {case}: an accepted update generates the cluster's next version, got {}",
-            described.body
+        let operation = describe_operation(&emulator, &operation_arn).await;
+        assert_eq!(
+            operation
+                .at("/clusterOperationInfo/operationState")
+                .as_str(),
+            Some(UPDATE_COMPLETE),
+            "case {case}: expected {UPDATE_COMPLETE} once the operation came due, got {}",
+            operation.body
+        );
+        assert!(
+            !operation.at("/clusterOperationInfo/endTime").is_null(),
+            "case {case}: a complete operation reports when it ended, got {}",
+            operation.body
         );
     }
 }
 
 /// RULE (the contrast): a node restart answers the same pair and changes no cluster
-/// attribute, so it is NOT a configuration change — it keeps a span of its own, and
-/// the caller's first read reports it still rolling.
+/// attribute, so it is NOT a configuration change — it is reported in its own
+/// cluster state and its own pair of operation states while it rolls.
 #[tokio::test]
 async fn a_node_restart_is_still_observable_while_it_rolls() {
     // Rows: the restart differs along WHICH node it names, so what is asserted is

@@ -6,10 +6,11 @@
 //! The change is recorded as a cluster operation whose ARN this response reports,
 //! and [`crate::state::Cluster::settle`] applies it (and the new `CurrentVersion`
 //! the documentation promises) once the clock owes the operation its completion —
-//! which an update answering no status of the cluster owes no span at all
+//! which is one update span after the accepting call
 //! ([`crate::state::CLUSTER_UPDATE_DELAY`]), so a caller reading the cluster
-//! straight afterwards already sees the new instance type at the new version, and
-//! its first read of that operation reports it complete.
+//! straight afterwards finds it `UPDATING` under that operation and a caller that
+//! tracks the operation to `UPDATE_COMPLETE` finds the new instance type at the
+//! new version.
 //!
 //! The request's `TopicReassignment` ("controls automatic topic reassignment when
 //! entering mixed broker mode … when set to MANUAL (default), customers manage

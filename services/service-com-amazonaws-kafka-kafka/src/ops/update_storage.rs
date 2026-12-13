@@ -4,10 +4,10 @@
 //! Updates the EBS storage of a provisioned cluster's brokers, or its storage mode.
 //!
 //! The call records a cluster operation and hands the cluster the change the
-//! clock applies at [`crate::state::CLUSTER_UPDATE_DELAY`] — no span at all, since
-//! an update answers no status of the cluster, only that operation's handle — so
-//! the caller's first read already carries the change at the new
-//! `CurrentVersion`. The operation this returns is readable through
+//! clock applies at [`crate::state::CLUSTER_UPDATE_DELAY`] — one update span,
+//! since what the caller is handed is that operation's handle to track — so the
+//! cluster reads `UPDATING` until it is due and then carries the change at the
+//! new `CurrentVersion`. The operation this returns is readable through
 //! `DescribeClusterOperation`, and the applied change through `DescribeCluster`.
 //!
 //! A request this region holds no cluster for is a `NotFoundException` whatever its
