@@ -29,7 +29,8 @@ use super::{
 };
 
 /// The resource portion a grant ARN carries before its id, so a generated ARN reads
-/// `arn:aws:license-manager:<home region>:<account>:grant:g-<32 hex>`.
+/// `arn:aws:license-manager::<account>:grant:g-<32 hex>` — the Region field empty,
+/// as [`super::GLOBAL_ARN_REGION`] explains.
 pub const GRANT_ARN_RESOURCE_PREFIX: &str = "grant:";
 
 /// The prefix of a grant id.
@@ -129,13 +130,15 @@ impl StoredGrant {
     }
 }
 
-/// The ARN of the grant `id` in `region`, which for a grant is its home Region: a
-/// grant is a resource OF the Region the create named as its home, like the license
-/// it shares.
-pub fn grant_arn(region: &str, id: &str) -> String {
+/// The ARN of the grant `id`.
+///
+/// A grant is a GLOBAL resource, like the license it shares, so its ARN carries no
+/// Region ([`super::GLOBAL_ARN_REGION`]) and the Region the create named as its home
+/// is reported only as the grant's `HomeRegion`.
+pub fn grant_arn(id: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
-        region,
+        super::GLOBAL_ARN_REGION,
         &format!("{GRANT_ARN_RESOURCE_PREFIX}{id}"),
     )
 }

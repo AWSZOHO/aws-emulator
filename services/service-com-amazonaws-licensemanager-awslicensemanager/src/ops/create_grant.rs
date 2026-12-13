@@ -232,10 +232,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.fresh_grant_id();
-        // A grant belongs to the Region the request named as its home, so that is
-        // the Region segment of its ARN; `HomeRegion` was checked to be a Region
-        // token above, so no caller text beyond one can reach the ARN.
-        let arn = crate::state::grant_arn(&input.home_region, &id);
+        // A grant is a global resource, like the license it shares: its ARN carries
+        // no Region, and the Region the request named as its home is reported on the
+        // grant body instead.
+        let arn = crate::state::grant_arn(&id);
         let grant = crate::state::StoredGrant {
             id,
             arn: arn.clone(),

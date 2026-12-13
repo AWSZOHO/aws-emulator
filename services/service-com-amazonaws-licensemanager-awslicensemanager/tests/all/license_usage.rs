@@ -370,16 +370,20 @@ async fn an_arn_that_names_no_license_is_refused() {
     .await;
 
     // Each row is a well-formed ARN the store holds no license under: another
-    // license id, the same id in another Region, another resource kind of this
-    // service, and another service's resource.
-    let elsewhere = stored.replace("us-east-1", "eu-west-1");
+    // license id, the stored license id written with a Region segment (a license ARN
+    // this service never mints, because a license is global), another resource kind
+    // of this service, and another service's resource.
+    let region_bearing = stored.replace(":license-manager::", ":license-manager:us-east-1:");
     let other_kind = stored.replace(":license:l-", ":license-configuration:lic-");
     let rows: Vec<(&str, &str)> = vec![
         (
             "a license ARN no create minted",
-            "arn:aws:license-manager:us-east-1:000000000000:license:l-00000000000000000000000000000000",
+            "arn:aws:license-manager::000000000000:license:l-00000000000000000000000000000000",
         ),
-        ("the stored license id in another Region", &elsewhere),
+        (
+            "the stored license id with a Region in the Region segment",
+            &region_bearing,
+        ),
         ("a license-configuration ARN", &other_kind),
         (
             "another service's resource",

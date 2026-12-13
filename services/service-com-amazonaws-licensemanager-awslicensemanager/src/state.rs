@@ -94,8 +94,23 @@ pub const CONFIGURATION_ID_PREFIX: &str = "lic-";
 pub const CONFIGURATION_ID_HEX_LEN: usize = 32;
 
 /// The resource portion a license ARN carries before its id, so a generated ARN
-/// reads `arn:aws:license-manager:<home region>:<account>:license:l-<32 hex>`.
+/// reads `arn:aws:license-manager::<account>:license:l-<32 hex>` — the Region field
+/// empty, as [`GLOBAL_ARN_REGION`] explains.
 pub const LICENSE_ARN_RESOURCE_PREFIX: &str = "license:";
+
+/// The Region segment the ARN of a GLOBAL resource of this service carries: NONE.
+///
+/// A license and a grant are global resources of License Manager. The model's own
+/// ARN examples spell them
+/// `arn:aws:license-manager::<account>:license:l-<id>` and
+/// `arn:aws:license-manager::<account>:grant:g-<id>`, with the Region field EMPTY,
+/// while the regional resources beside them — a license configuration, a report
+/// generator — carry their Region in that field
+/// (`smithy_query(query="doc",shape="TagResourceRequest",member="ResourceArn")`).
+/// The Region a license or a grant belongs to is reported on the record itself, as
+/// the `HomeRegion` member the create requires, so it is never also a field of the
+/// identity.
+pub const GLOBAL_ARN_REGION: &str = "";
 
 /// The prefix of a license id.
 pub const LICENSE_ID_PREFIX: &str = "l-";
@@ -1332,10 +1347,10 @@ pub fn license_input_rejection(input: &LicenseInput<'_>) -> Option<String> {
 /// Why a caller-supplied Region is unacceptable, or `None` when it is a Region
 /// token.
 ///
-/// The value lands inside a generated ARN, so anything that is not an AWS Region
-/// token is refused rather than stored: an ARN can never carry arbitrary caller
-/// text. The value itself is not echoed back, because the model bounds it at no
-/// length.
+/// The value is persisted as the record's `HomeRegion` and reported by every read of
+/// it, so anything that is not an AWS Region token is refused rather than stored:
+/// the Region a resource lives in can never be arbitrary caller text. The value
+/// itself is not echoed back, because the model bounds it at no length.
 fn region_rejection(member: &str, region: &str) -> Option<String> {
     (!is_region_token(region)).then(|| {
         format!(
@@ -2104,12 +2119,15 @@ pub fn is_configuration_arn(arn: &str) -> bool {
         })
 }
 
-/// The ARN of the license `id` in `region`, which for a license is its home Region:
-/// a license is a resource OF the Region the create named as its home.
-pub fn license_arn(region: &str, id: &str) -> String {
+/// The ARN of the license `id`.
+///
+/// A license is a GLOBAL resource, so its ARN carries no Region
+/// ([`GLOBAL_ARN_REGION`]) and the Region the create named as its home is reported
+/// only as the license's `HomeRegion`.
+pub fn license_arn(id: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
-        region,
+        GLOBAL_ARN_REGION,
         &format!("{LICENSE_ARN_RESOURCE_PREFIX}{id}"),
     )
 }

@@ -1354,7 +1354,7 @@ async fn a_value_a_modelled_constraint_refuses_is_stated_as_an_invalid_parameter
             "ListLicenseVersions",
             json!({
                 "LicenseArn": format!(
-                    "arn:aws:license-manager:{DEFAULT_REGION}:{ACCOUNT_ID}:license:l-{}",
+                    "arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}",
                     "c".repeat(32)
                 ),
                 "MaxResults": 0
@@ -1367,7 +1367,7 @@ async fn a_value_a_modelled_constraint_refuses_is_stated_as_an_invalid_parameter
             "ListLicenseVersions",
             json!({
                 "LicenseArn": format!(
-                    "arn:aws:license-manager:{DEFAULT_REGION}:{ACCOUNT_ID}:license:l-{}",
+                    "arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}",
                     "c".repeat(32)
                 ),
                 "MaxResults": 101
@@ -2163,7 +2163,7 @@ async fn an_unresolvable_arn_is_refused_in_the_sentence_its_operation_states() {
             "a".repeat(32)
         ),
         format!(
-            "arn:aws:license-manager:{DEFAULT_REGION}:{ACCOUNT_ID}:license:l-{}",
+            "arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}",
             "b".repeat(32)
         ),
     ];

@@ -207,10 +207,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.fresh_license_id();
-        // A license belongs to the Region the request named as its home, so that is
-        // the Region segment of its ARN; `HomeRegion` was checked to be a Region
-        // token above, so no caller text beyond one can reach the ARN.
-        let arn = crate::state::license_arn(&input.home_region, &id);
+        // A license is a global resource: its ARN carries no Region, and the Region
+        // the request named as its home is reported on the license body instead.
+        let arn = crate::state::license_arn(&id);
         let license = crate::state::StoredLicense {
             id,
             arn: arn.clone(),

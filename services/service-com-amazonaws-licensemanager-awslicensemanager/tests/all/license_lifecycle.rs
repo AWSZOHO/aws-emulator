@@ -14,9 +14,11 @@
 //!   reports — whatever its value, size, unit or form. `CreateGrant` and `GetGrant`
 //!   are the same rule over the grant record, as the second half of this file sets
 //!   out.
-//! * the minted identity is a license ARN in the Region the request named as the
-//!   license's home, the license is `AVAILABLE` at once, and its version is the
-//!   first one.
+//! * the minted identity is a license ARN with an EMPTY Region field — a license is
+//!   a global resource and the Region the request named as its home is reported on
+//!   the license body instead, as it is for the grant that shares it, while the
+//!   regional resource beside them (a license configuration) carries its Region in
+//!   the ARN — the license is `AVAILABLE` at once, and its version is the first one.
 //! * `Issuer.KeyFingerprint` is on the READ shape only, so the service derives it:
 //!   it is the colon-delimited text `aws:<account>:<issuer name>:issuer-fingerprint`,
 //!   which a client can construct for itself, so every read of every license of one
@@ -183,10 +185,11 @@ fn error_code(body: &Value) -> String {
         .unwrap_or_else(|| format!("<no __type in {body}>"))
 }
 
-/// Whether `arn` is the ARN of a license whose home Region is `region`:
-/// `arn:aws:license-manager:<region>:<account>:license:l-<32 hex>`.
-fn is_license_arn(arn: &str, region: &str) -> bool {
-    let prefix = format!("arn:aws:license-manager:{region}:{ACCOUNT_ID}:license:");
+/// Whether `arn` is the ARN of a license this service minted:
+/// `arn:aws:license-manager::<account>:license:l-<32 hex>`. A license is a global
+/// resource, so the Region field is empty whatever its home Region.
+fn is_license_arn(arn: &str) -> bool {
+    let prefix = format!("arn:aws:license-manager::{ACCOUNT_ID}:license:");
     arn.strip_prefix(&prefix)
         .and_then(|id| id.strip_prefix("l-"))
         .is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
@@ -206,8 +209,9 @@ async fn create_ok(router: &MultiServiceRouter, case: &str, body: &Value) -> Str
         .to_string();
     let home_region = body["HomeRegion"].as_str().expect("the case names a home Region");
     assert!(
-        is_license_arn(&arn, home_region),
-        "case {case:?}: expected a license ARN in {home_region}, got {arn:?}"
+        is_license_arn(&arn),
+        "case {case:?}: expected a license ARN with an empty Region segment \
+         whatever the home Region ({home_region}), got {arn:?}"
     );
     // A license AWS hands back can be checked out at once, and the create is the
     // first version of it.
@@ -1172,7 +1176,7 @@ async fn a_license_arn_the_store_does_not_hold_is_a_modelled_400() {
         ("an ARN that was never minted", json!({"LicenseArn": format!("{arn}-nope")})),
         (
             "a license ARN with another id",
-            json!({"LicenseArn": format!("arn:aws:license-manager:us-east-1:{ACCOUNT_ID}:license:l-{}", "0".repeat(32))}),
+            json!({"LicenseArn": format!("arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}", "0".repeat(32))}),
         ),
         (
             "a license configuration's ARN",
@@ -1808,10 +1812,12 @@ const GRANT_MEMBERS: &[&str] = &[
     "GrantType",
 ];
 
-/// Whether `arn` is the ARN of a grant whose home Region is `region`:
-/// `arn:aws:license-manager:<region>:<account>:grant:g-<32 hex>`.
-fn is_grant_arn(arn: &str, region: &str) -> bool {
-    let prefix = format!("arn:aws:license-manager:{region}:{ACCOUNT_ID}:grant:");
+/// Whether `arn` is the ARN of a grant this service minted:
+/// `arn:aws:license-manager::<account>:grant:g-<32 hex>`. A grant is a global
+/// resource, like the license it shares, so the Region field is empty whatever its
+/// home Region.
+fn is_grant_arn(arn: &str) -> bool {
+    let prefix = format!("arn:aws:license-manager::{ACCOUNT_ID}:grant:");
     arn.strip_prefix(&prefix)
         .and_then(|id| id.strip_prefix("g-"))
         .is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
@@ -1870,8 +1876,9 @@ async fn create_grant_ok(router: &MultiServiceRouter, case: &str, body: &Value) 
         .as_str()
         .expect("the case names a home Region");
     assert!(
-        is_grant_arn(&arn, home_region),
-        "case {case:?}: expected a grant ARN in {home_region}, got {arn:?}"
+        is_grant_arn(&arn),
+        "case {case:?}: expected a grant ARN with an empty Region segment \
+         whatever the home Region ({home_region}), got {arn:?}"
     );
     assert_eq!(
         response["Status"].as_str(),
@@ -2137,7 +2144,7 @@ fn grant_refusal_rows(license_arn: &str) -> Vec<(&'static str, Value, Option<&'s
             {
                 let mut body = base_grant("token-grant-refused-license", license_arn, "us-east-1");
                 body["LicenseArn"] = json!(format!(
-                    "arn:aws:license-manager:us-east-1:{ACCOUNT_ID}:license:l-{}",
+                    "arn:aws:license-manager::{ACCOUNT_ID}:license:l-{}",
                     "0".repeat(32)
                 ));
                 body
@@ -2150,7 +2157,7 @@ fn grant_refusal_rows(license_arn: &str) -> Vec<(&'static str, Value, Option<&'s
                 let mut body =
                     base_grant("token-grant-refused-grant-arn", license_arn, "us-east-1");
                 body["LicenseArn"] = json!(format!(
-                    "arn:aws:license-manager:us-east-1:{ACCOUNT_ID}:grant:g-{}",
+                    "arn:aws:license-manager::{ACCOUNT_ID}:grant:g-{}",
                     "1".repeat(32)
                 ));
                 body
@@ -2314,7 +2321,7 @@ async fn get_grant_answers_only_from_what_is_stored() {
         (
             "a grant ARN with another id",
             json!({"GrantArn": format!(
-                "arn:aws:license-manager:us-east-1:{ACCOUNT_ID}:grant:g-{}",
+                "arn:aws:license-manager::{ACCOUNT_ID}:grant:g-{}",
                 "0".repeat(32)
             )}),
         ),
@@ -2456,6 +2463,148 @@ async fn a_grant_is_tagged_through_the_same_map_as_every_other_resource() {
     assert!(
         listed_tags_of(&router, &license_arn).await.is_empty(),
         "case {case:?}: tagging a grant must not tag the license it was made on"
+    );
+}
+
+/// The home Regions the global-identity table below spans: the Region the harness
+/// signs for, three Regions in other geographies and one more, so the rule is read
+/// off more than the signing Region. `CreateLicense.HomeRegion` and
+/// `CreateGrant.HomeRegion` are plain `String` members the model bounds at no
+/// catalog (`smithy_query(query="operation",operation="CreateLicense,CreateGrant")`),
+/// so the identity must hold whatever Region token a caller names.
+const HOME_REGIONS: &[&str] = &[
+    "us-east-1",
+    "us-west-2",
+    "eu-central-1",
+    "ap-southeast-2",
+    "il-central-1",
+];
+
+/// Assert `arn` is the six-field ARN of `kind`, with `region` as its Region field —
+/// EMPTY for a global resource — [`ACCOUNT_ID`] as its account field and a resource
+/// field of `resource` followed by an id starting `id_prefix`.
+fn assert_arn_layout(
+    case: &str,
+    kind: &str,
+    arn: &str,
+    region: &str,
+    resource: &str,
+    id_prefix: &str,
+) {
+    // An ARN is `arn:<partition>:<service>:<region>:<account>:<resource…>`, and the
+    // resource part itself holds colons, so the first five fields are split off and
+    // the rest is the resource.
+    let fields: Vec<&str> = arn.splitn(6, ':').collect();
+    assert_eq!(
+        fields.len(),
+        6,
+        "case {case:?}: expected {kind} ARN to carry six colon-delimited fields, got {arn:?}"
+    );
+    assert_eq!(
+        &fields[..5],
+        &["arn", "aws", "license-manager", region, ACCOUNT_ID],
+        "case {case:?}: expected {kind} ARN to carry the Region field {region:?} \
+         and the account field {ACCOUNT_ID:?}, got {arn:?}"
+    );
+    let id = fields[5]
+        .strip_prefix(&format!("{resource}:{id_prefix}"))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected {kind} ARN to carry the resource \
+                 {resource}:{id_prefix}<id>, got {arn:?}"
+            )
+        });
+    assert!(
+        id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()),
+        "case {case:?}: expected {kind} ARN to end in 32 hex characters, got {arn:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_global_resource_s_arn_carries_no_region_and_a_regional_one_s_does() {
+    let router = emulator();
+
+    for region in HOME_REGIONS {
+        let case = format!("home Region {region}");
+
+        let mut body = base_body(&format!("token-global-identity-{region}"));
+        body["LicenseName"] = json!(format!("global-identity-{region}"));
+        body["HomeRegion"] = json!(region);
+        let license = create_ok(&router, &case, &body).await;
+        assert_arn_layout(&case, "a license", &license, "", "license", "l-");
+
+        // The Region the create named is reported on the license BODY, by a later
+        // read of the stored record, and the identity that read reports is the one
+        // the create handed back.
+        let stored = get_ok(&router, &case, &license).await;
+        assert_eq!(
+            stored["HomeRegion"].as_str(),
+            Some(*region),
+            "case {case:?}: expected the stored license to report HomeRegion {region:?}, \
+             got {stored}"
+        );
+        assert_eq!(
+            stored["LicenseArn"].as_str(),
+            Some(license.as_str()),
+            "case {case:?}: expected the stored license to report the minted ARN, got {stored}"
+        );
+
+        // A grant is global for the same reason: it is the shared use of that
+        // license, and its own home Region is a member of its body.
+        let mut grant_body = base_grant(
+            &format!("token-global-identity-grant-{region}"),
+            &license,
+            region,
+        );
+        grant_body["GrantName"] = json!(format!("global-identity-grant-{region}"));
+        let grant = create_grant_ok(&router, &case, &grant_body).await;
+        assert_arn_layout(&case, "a grant", &grant, "", "grant", "g-");
+
+        let stored_grant = get_grant_ok(&router, &case, &grant).await;
+        assert_eq!(
+            stored_grant["HomeRegion"].as_str(),
+            Some(*region),
+            "case {case:?}: expected the stored grant to report HomeRegion {region:?}, \
+             got {stored_grant}"
+        );
+        assert_eq!(
+            stored_grant["GrantArn"].as_str(),
+            Some(grant.as_str()),
+            "case {case:?}: expected the stored grant to report the minted ARN, got {stored_grant}"
+        );
+        assert_eq!(
+            stored_grant["LicenseArn"].as_str(),
+            Some(license.as_str()),
+            "case {case:?}: expected the stored grant to name the license it was made on, \
+             got {stored_grant}"
+        );
+    }
+
+    // The contrast: a license configuration is a REGIONAL resource of the same
+    // service, so its Region field is populated and stays that way.
+    let case = "a license configuration";
+    let (status, configuration) = call(
+        &router,
+        "CreateLicenseConfiguration",
+        &json!({"Name": "regional-identity", "LicenseCountingType": "vCPU"}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateLicenseConfiguration to answer 200, got {status} {configuration}"
+    );
+    let configuration_arn = configuration["LicenseConfigurationArn"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the configuration create answered no ARN: {configuration}")
+        });
+    assert_arn_layout(
+        case,
+        case,
+        configuration_arn,
+        SIGNING_REGION,
+        "license-configuration",
+        "lic-",
     );
 }
 
