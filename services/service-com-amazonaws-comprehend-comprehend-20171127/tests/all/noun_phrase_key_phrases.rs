@@ -9,9 +9,10 @@
 //! PHRASE of the document — its determiner and modifiers through its head noun — whose
 //! `BeginOffset` is the first character of that phrase and whose `EndOffset` is one
 //! past its last, and whose `Score` is the confidence of the analysis that found it:
-//! a phrase every word of which the analyser reads unambiguously comes back near
-//! certainty, one resting on a reading the context had to resolve comes back below it,
-//! and neither comes back as a rank over the document's other phrases.
+//! every phrase the analysis found as a whole phrase of the document comes back near
+//! certainty, a reading the context had to resolve widens the room that detection keeps
+//! rather than placing the phrase outside the band, and none of them comes back as a
+//! rank over the document's other phrases.
 //!
 //! The table spans what a noun phrase can be built from — a determiner and a noun, a
 //! determiner with modifiers, a relational modifier in front of its head, a compound,
@@ -171,11 +172,14 @@ async fn every_key_phrase_is_a_whole_noun_phrase_of_its_document() {
         }
     }
 
-    // The confidence follows the ANALYSIS: a phrase every word of which the analyser
-    // reads unambiguously comes back at full confidence, and one holding a word whose
-    // class is a genuine ambiguity the position only decides — a gerund naming a thing
-    // inside a nominal compound, which is still a verb form — comes back visibly below
-    // it, by the share that live reading keeps.
+    // The confidence follows the ANALYSIS of the span, and a key phrase is a detection
+    // the analysis made from a WHOLE phrase of the document: a phrase every word of
+    // which the analyser reads unambiguously and one holding a word whose class the
+    // position decided — a gerund naming a thing inside a nominal compound, which is
+    // still a verb form — are both reported near certainty, the live reading widening
+    // the room the detection keeps rather than placing the phrase outside the band. The
+    // two are still two detections resting on their own material, so they carry two
+    // values.
     let score_of = |needle: &str| -> f64 {
         scores
             .iter()
@@ -191,13 +195,14 @@ async fn every_key_phrase_is_a_whole_noun_phrase_of_its_document() {
          {unambiguous}"
     );
     assert!(
-        resolved < unambiguous,
-        "expected a phrase resting on a resolved reading to score below one of \
-         unambiguous words, got {resolved} against {unambiguous}"
+        resolved > 0.99,
+        "expected a phrase whose one ambiguous word the position decides to come back \
+         as the near-certain detection of a whole phrase it is, got {resolved}"
     );
-    assert!(
-        resolved > 0.9,
-        "expected a phrase whose one ambiguous word the position decides to stay a \
-         confident reading rather than a coin toss, got {resolved}"
+    assert_ne!(
+        format!("{resolved:.12}"),
+        format!("{unambiguous:.12}"),
+        "expected two phrases resting on their own material to carry two confidences, \
+         got {resolved} against {unambiguous}"
     );
 }

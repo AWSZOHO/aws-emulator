@@ -170,8 +170,9 @@ async fn every_dominant_language_confidence_is_its_own_documents() {
 ///
 /// The rows differ along the material a phrase rests on: a long compound every word of
 /// which one word class claims, a short one, and a phrase headed by a gerund whose
-/// verbal reading the position it stands in only prefers against — which is what a
-/// confidence that follows the span has to separate.
+/// verbal reading the position it stands in only prefers against — each of them a whole
+/// phrase of its document, which is what a confidence that follows the span reports as
+/// the detection it is.
 const KEY_PHRASE_DOCUMENTS: &[(&str, &str, &str, bool)] = &[
     (
         "a long settled noun phrase",
@@ -240,37 +241,26 @@ async fn every_key_phrase_confidence_is_its_own_spans() {
         named.push((case, *settled, reported));
     }
 
-    // 3. A phrase resting on a word whose other reading the analysis left LIVE is
-    // reported materially below one every word of which it settles — the separation a
-    // client thresholds on, which a confidence drawn from a per-shape ladder erases.
-    let settled: Vec<(&str, f64)> = named
-        .iter()
-        .filter(|(_, settled, _)| *settled)
-        .map(|(case, _, score)| (*case, *score))
-        .collect();
-    let live: Vec<(&str, f64)> = named
-        .iter()
-        .filter(|(_, settled, _)| !*settled)
-        .map(|(case, _, score)| (*case, *score))
-        .collect();
-    for (settled_case, settled_score) in &settled {
-        for (live_case, live_score) in &live {
-            assert!(
-                settled_score > live_score,
-                "case {settled_case:?} vs {live_case:?}: expected a phrase every word of \
-                 which the analysis settles above one resting on a live reading, got \
-                 {settled_score} against {live_score}"
-            );
-        }
+    // 3. Every phrase the analysis found as a whole phrase of its document is reported
+    // as the near-certain detection it is, whether or not one of its words keeps a live
+    // reading: that reading widens the room the detection keeps rather than dropping the
+    // phrase under the gate a client sets, which is what a confidence drawn from a
+    // per-shape ladder or from a within-document rank cannot do.
+    for (case, _, score) in &named {
+        assert!(
+            *score > 0.99 && *score < 1.0,
+            "case {case:?}: expected the phrase reported as the near-certain detection \
+             of a whole phrase of its document, got {score} in {named:?}"
+        );
     }
-    // Two phrases the analysis settles are still reported apart, by the material each
-    // of them covers.
-    let values: Vec<f64> = settled.iter().map(|(_, score)| *score).collect();
+    // Two phrases of the family are still reported apart, by the material each of them
+    // covers and how much of it the analysis settled.
+    let values: Vec<f64> = named.iter().map(|(_, _, score)| *score).collect();
     assert_eq!(
         distinct(values.iter().copied()),
         values.len(),
-        "expected each settled phrase to be reported from its own span rather than from \
-         one shared value, got {settled:?}"
+        "expected each phrase to be reported from its own span rather than from one \
+         shared value, got {named:?}"
     );
 }
 

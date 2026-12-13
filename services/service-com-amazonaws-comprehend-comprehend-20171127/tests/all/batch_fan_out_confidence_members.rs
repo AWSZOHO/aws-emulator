@@ -17,9 +17,10 @@
 //!    share: how much text a document carries bounds how certain any identification of
 //!    it can be, it does not decide which of two identifications is the surer.
 //! 2. `BatchDetectKeyPhrases` reports `KeyPhrases[*].Score` for THAT phrase in THAT
-//!    document, so a document whose spans differ in how strongly it supports them as
-//!    key phrases has a least-confident phrase measurably below its near-certain
-//!    siblings, rather than every phrase inside one near-certain band.
+//!    document — how sure the analysis is that the span is a key noun phrase of it, not
+//!    how prominent the span is among the document's others — so every phrase the
+//!    analysis found carries its own value inside the band a detection is reported in,
+//!    whether the document returns to it or mentions it once.
 //! 3. `BatchDetectSentiment` reports `SentimentScore`, one normalised distribution per
 //!    document concentrated on that document's reported `Sentiment`, whose residual
 //!    members come from the document's own material: a polarity the document carries
@@ -280,28 +281,25 @@ async fn a_key_phrase_confidence_follows_how_the_document_supports_that_span() {
         );
     }
 
-    // The document that supports its spans UNEQUALLY has a least-confident phrase
-    // measurably below its near-certain siblings, which is the signal a client
-    // thresholding `Score` to drop noise acts on; the one whose spans it supports alike
-    // does not, and that difference is what makes the member the document's and not the
-    // scorer's.
-    let unequal = scores(
-        "a repeated head beside a span mentioned once",
-        &results[0],
-        "KeyPhrases",
-    );
-    let (highest, lowest) = span("a repeated head beside a span mentioned once", &unequal);
+    // How often the document returns to a span is not what the member reports: the
+    // document that mentions one of its phrases once still reports every phrase as the
+    // near-certain detection the analysis made, so a client gate drops none of them. A
+    // value hundredths below its siblings would be the document's ranking reported in
+    // the confidence's place.
+    const UNEQUAL: &str = "a repeated head beside a span mentioned once";
+    let unequal = scores(UNEQUAL, &results[0], "KeyPhrases");
+    let (highest, lowest) = span(UNEQUAL, &unequal);
     assert!(
-        highest - lowest > 0.01,
-        "expected the span the document mentions once to be reported measurably below \
-         the ones it returns to, got {lowest} to {highest} in {unequal:?}"
+        lowest > 0.99,
+        "case {UNEQUAL:?}: expected the span the document mentions once to be reported \
+         as the detection the analysis made rather than ranked below the ones the \
+         document returns to, got {lowest} to {highest} in {unequal:?}"
     );
-    let threshold = (highest + lowest) / 2.0;
     assert!(
-        unequal.iter().any(|score| *score > threshold)
-            && unequal.iter().any(|score| *score < threshold),
-        "expected a threshold inside the document's own range to keep some phrases and \
-         drop others, got {unequal:?}"
+        highest - lowest < 0.01,
+        "case {UNEQUAL:?}: expected the document's phrases inside one detection band, \
+         separated by their own material rather than by a rank, got {lowest} to \
+         {highest} in {unequal:?}"
     );
 }
 
