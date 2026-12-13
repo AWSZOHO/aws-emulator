@@ -452,33 +452,34 @@ pub fn package_source_refusal<Eng: Send + Sync + 'static>(
 const PACKAGE_FILE_NOT_ACCESSIBLE: &str = "Package file not accessible. Please validate that you \
      have access to the S3 object and S3 bucket is present in the same region.";
 
-/// The `PackageID` a create mints.
+/// The `PackageID` form a package this ACCOUNT created is addressed by, over the
+/// decimal `digits` drawn for it.
 ///
-/// `PackageID` is pattern `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`: the `[FG][0-9]+` form
-/// addresses a package the service itself publishes, so a package a CALLER creates
-/// takes the `pkg-` form, whose body is lowercase hexadecimal. The body is the digest
-/// width this API's ids carry — 40 hex digits, the width every `pkg-` id it answers
-/// with has, including the published ones ([`published_package_id`]) — so an id minted
-/// here is interchangeable with the ones the same API returns and fits a client that
-/// holds the id at that width.
-///
-/// A FRESH value stands behind the digest (a v4 UUID, the same generator as every other
-/// id this service mints, e.g. [`new_reserved_instance_id`]), so no two packages share
-/// an id, and the digest is what renders it at this width rather than arithmetic written
-/// here.
-pub fn new_package_id() -> String {
-    use ::sha2::Digest;
-    let digest = ::sha2::Sha256::digest(::uuid::Uuid::new_v4().as_bytes());
-    let hex = ::hex::encode(digest);
-    format!("pkg-{token}", token = &hex[..PACKAGE_ID_DIGEST_DIGITS])
+/// `PackageID` is pattern `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`, so the model admits two
+/// forms and WHICH of them a value takes is what says which population the package
+/// belongs to: the `pkg-` form, whose body is lowercase hexadecimal, addresses a package
+/// the SERVICE publishes ([`published_package_id`]), while a package the account created
+/// through `CreatePackage` is addressed by the leading-letter form — `F` followed by
+/// decimal digits, which is the form the ids of an account's own packages are answered,
+/// echoed and shown at. A client that validates, stores or routes on the form reads the
+/// two populations apart by it.
+pub fn account_package_id(digits: &str) -> String {
+    format!("F{digits}")
 }
+
+/// How many decimal digits the body of an account package's [`PackageID`] carries.
+///
+/// `PackageID`'s pattern bounds the body's alphabet and not its length, so the width
+/// belongs to the service: nine digits, the width the ids this API answers an account's
+/// own package with carry, so an id minted here is interchangeable with the ones the
+/// same API returns and fits a client that holds the id at that width.
+pub const ACCOUNT_PACKAGE_ID_DIGITS: u32 = 9;
 
 /// How many hex digits the body of a `pkg-` [`PackageID`] carries.
 ///
 /// `PackageID`'s pattern bounds the body's alphabet and not its length, so the width
-/// belongs to the service: 40, which is what the ids this API answers with carry — both
-/// the ones minted for a caller's own packages ([`new_package_id`]) and the published
-/// catalog's ([`published_package_id`]), so one reading states it for both.
+/// belongs to the service: 40, which is what the `pkg-` ids this API answers with carry
+/// — the published catalog's ([`published_package_id`]).
 pub const PACKAGE_ID_DIGEST_DIGITS: usize = 40;
 
 /// How this service states that a request asks for a package to be in a state it is

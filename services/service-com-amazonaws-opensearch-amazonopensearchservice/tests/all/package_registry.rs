@@ -155,13 +155,13 @@ fn member(package: &Value, name: &str, case: &str) -> String {
 }
 
 /// Whether `value` is a `PackageID` of the form a created package takes: the model's
-/// pattern is `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`, whose second alternative is the one
-/// a caller's own package is addressed by.
+/// pattern is `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`, whose FIRST alternative is the one a
+/// caller's own package is addressed by — the `pkg-` form addresses a package the service
+/// publishes.
 fn is_created_package_id(value: &str) -> bool {
     value
-        .strip_prefix("pkg-")
-        .is_some_and(|body| !body.is_empty() && body.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        && value == value.to_ascii_lowercase()
+        .strip_prefix('F')
+        .is_some_and(|body| !body.is_empty() && body.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// One create to make.
@@ -340,7 +340,7 @@ async fn a_create_mints_one_package_the_listing_then_reports() {
         let id = member(&package, "PackageID", &case);
         assert!(
             is_created_package_id(&id),
-            "case {case}: expected a pkg-<hex> PackageID, got {id:?}"
+            "case {case}: expected an F<digits> PackageID, got {id:?}"
         );
         assert_eq!(
             member(&package, "PackageName", &case),

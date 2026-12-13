@@ -20,16 +20,17 @@
 //! * a delete is done when the call returns: it answers the terminal `DELETED` status,
 //!   still names the version the content was last in place at, and the package it
 //!   released — its name included — is the account's no longer;
-//! * every `PackageID` a create mints carries the `pkg-` prefix and the digest width this
-//!   API's ids are written at, is unique, and is the same form the ids of the packages the
-//!   SERVICE publishes take.
+//! * every `PackageID` a create mints is addressed by the form an account's OWN package
+//!   takes and is unique, while the packages the SERVICE publishes are addressed by the
+//!   other form the model's pattern admits — so a client reads the two populations apart
+//!   by the form of the id.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    package_version_label, PACKAGE_ID_DIGEST_DIGITS, PACKAGE_STATUS_AVAILABLE,
-    PACKAGE_STATUS_COPYING, PACKAGE_STATUS_DELETED,
+    package_version_label, ACCOUNT_PACKAGE_ID_DIGITS, PACKAGE_ID_DIGEST_DIGITS,
+    PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING, PACKAGE_STATUS_DELETED,
 };
 
 use super::domain_lifecycle::{poll_until, Answer, Emulator, PREFIX};
@@ -304,10 +305,30 @@ async fn a_delete_answers_the_terminal_status_and_releases_the_package_at_once()
     }
 }
 
-/// Assert `value` is a `PackageID` of the form this API addresses a package by: the
-/// `pkg-` alternative of the model's pattern (`^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`),
-/// followed by [`PACKAGE_ID_DIGEST_DIGITS`] lowercase hex digits.
-fn assert_package_id_shape(value: &str, case: &str) {
+/// Assert `value` is a `PackageID` of the form an account's OWN package is addressed by:
+/// the leading-letter alternative of the model's pattern
+/// (`^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`) — an `F` followed by
+/// [`ACCOUNT_PACKAGE_ID_DIGITS`] decimal digits.
+fn assert_account_package_id_shape(value: &str, case: &str) {
+    let body = value
+        .strip_prefix('F')
+        .unwrap_or_else(|| panic!("case {case}: expected an id behind the F prefix, got {value:?}"));
+    assert_eq!(
+        u32::try_from(body.len()).unwrap_or(u32::MAX),
+        ACCOUNT_PACKAGE_ID_DIGITS,
+        "case {case}: expected {ACCOUNT_PACKAGE_ID_DIGITS} digits behind the prefix, got \
+         {value:?}"
+    );
+    assert!(
+        body.bytes().all(|byte| byte.is_ascii_digit()),
+        "case {case}: expected decimal digits behind the prefix, got {value:?}"
+    );
+}
+
+/// Assert `value` is a `PackageID` of the form a package the SERVICE publishes is
+/// addressed by: the `pkg-` alternative of the model's pattern, followed by
+/// [`PACKAGE_ID_DIGEST_DIGITS`] lowercase hex digits.
+fn assert_published_package_id_shape(value: &str, case: &str) {
     let body = value
         .strip_prefix("pkg-")
         .unwrap_or_else(|| panic!("case {case}: expected an id behind the pkg- prefix, got {value:?}"));
@@ -325,7 +346,7 @@ fn assert_package_id_shape(value: &str, case: &str) {
 }
 
 #[tokio::test]
-async fn every_package_id_this_api_answers_with_carries_the_prefix_and_the_digest_width() {
+async fn every_package_id_this_api_answers_with_carries_its_population_s_form() {
     let emulator = Emulator::new();
 
     // Rows: one create per `PackageType` value, and three more of one type, so the rule is
@@ -342,15 +363,16 @@ async fn every_package_id_this_api_answers_with_carries_the_prefix_and_the_diges
         let name = format!("minted-id-{index}");
         let created = create(&emulator, &name, package_type, &case).await;
         let package_id = member(&created, "PackageID", &case);
-        assert_package_id_shape(&package_id, &case);
+        assert_account_package_id_shape(&package_id, &case);
         assert!(
             minted.insert(package_id.clone()),
             "case {case}: no two packages share an id, got {package_id} twice"
         );
     }
 
-    // The packages the SERVICE publishes are addressed by ids the same API answers with,
-    // so they take the same form: the listing reports them beside the account's own.
+    // The packages the SERVICE publishes are the OTHER population, addressed by the other
+    // form the model's pattern admits: the listing reports them beside the account's own,
+    // and a client tells which is which by the form of the id alone.
     let listing = whole_listing(&emulator, "the whole package listing").await;
     let published: Vec<&Value> = listing
         .iter()
@@ -362,6 +384,6 @@ async fn every_package_id_this_api_answers_with_carries_the_prefix_and_the_diges
     );
     for entry in published {
         let case = format!("a published package's id in {entry:?}");
-        assert_package_id_shape(&member(entry, "PackageID", &case), &case);
+        assert_published_package_id_shape(&member(entry, "PackageID", &case), &case);
     }
 }

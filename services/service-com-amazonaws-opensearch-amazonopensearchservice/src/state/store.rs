@@ -177,6 +177,10 @@ pub(super) const APPLICATION_ID_LEN: u32 = 20;
 /// holds, so one draw renders a whole token up to that width.
 const MAX_TOKEN_LEN: u32 = 24;
 
+/// The widest decimal token [`drawn_digits`] renders: `10^38` is the last power of ten a
+/// `u128` holds, so one draw renders a whole token up to that width.
+const MAX_DIGITS_LEN: u32 = 38;
+
 /// How many times [`drawn_id`] draws again when the id it rendered is one this store
 /// already holds a record under. A draw is over `36^len`, so a collision is already
 /// vanishing; the redraw is what makes the id this store hands out unique rather than
@@ -225,12 +229,47 @@ pub(super) fn drawn_id(
     render: impl Fn(&str) -> String,
     held: impl Fn(&str) -> bool,
 ) -> String {
-    let mut drawn = render(&drawn_token(len));
+    drawn_unique(|| render(&drawn_token(len)), held)
+}
+
+/// ONE freshly drawn DECIMAL token of `len` digits, the leading one never zero.
+///
+/// The same draw as [`drawn_token`] — a version-4 UUID's entropy — folded into the
+/// `9 * 10^(len - 1)` numbers of exactly that many digits, so an id whose body is
+/// decimal is rendered at ONE width rather than at whichever width the draw happened to
+/// land on.
+pub(super) fn drawn_digits(len: u32) -> String {
+    debug_assert!(
+        (1..=MAX_DIGITS_LEN).contains(&len),
+        "a decimal token is drawn at a width one draw renders"
+    );
+    let len = len.clamp(1, MAX_DIGITS_LEN);
+    let smallest = 10u128.pow(len - 1);
+    let span = 10u128.pow(len) - smallest;
+    (smallest + ::uuid::Uuid::new_v4().as_u128() % span).to_string()
+}
+
+/// The identifier a fresh DECIMAL draw of `len` digits renders, drawn again while this
+/// store already holds a record under it — [`drawn_id`]'s rule for an id whose body is
+/// decimal rather than lowercase-alphanumeric ([`drawn_digits`]).
+pub(super) fn drawn_digit_id(
+    len: u32,
+    render: impl Fn(&str) -> String,
+    held: impl Fn(&str) -> bool,
+) -> String {
+    drawn_unique(|| render(&drawn_digits(len)), held)
+}
+
+/// Draw until `draw` renders an id this store holds no record under, at most [`DRAWS`]
+/// times — the ONE redraw rule every minted identity of this service goes through, so
+/// two id forms cannot differ in how uniqueness is reached.
+fn drawn_unique(draw: impl Fn() -> String, held: impl Fn(&str) -> bool) -> String {
+    let mut drawn = draw();
     for _ in 1..DRAWS {
         if !held(&drawn) {
             return drawn;
         }
-        drawn = render(&drawn_token(len));
+        drawn = draw();
     }
     if held(&drawn) {
         ::tracing::warn!(
@@ -1074,6 +1113,18 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
         self.packages
             .values()
             .find(|package| package.package_name == package_name)
+    }
+
+    /// Mint the identifier a package this ACCOUNT creates is addressed by, so two
+    /// packages never share one.
+    ///
+    /// The form is [`account_package_id`]'s; the id is DRAWN for the package rather than
+    /// rendered from how many packages the store holds, and drawn again while this store
+    /// already holds a package under it.
+    pub fn mint_package_id(&self) -> String {
+        drawn_digit_id(ACCOUNT_PACKAGE_ID_DIGITS, account_package_id, |id| {
+            self.packages.contains_key(id)
+        })
     }
 
     /// Store `package` and hand back the stored copy, so a create answers with the

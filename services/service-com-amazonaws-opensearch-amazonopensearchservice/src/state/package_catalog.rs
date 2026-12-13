@@ -191,8 +191,9 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[PublishedPackage {
 /// release it is built for, behind the prefix naming the resource it identifies.
 /// Deriving it from what the package IS — rather than from a counter or a fresh UUID —
 /// is what makes a published package resolvable by the same id in every Region and in
-/// every run, and the width is the one every `pkg-` id this API answers with carries,
-/// the ones [`new_package_id`] mints for a caller's own packages included.
+/// every run, and the width is the one every `pkg-` id this API answers with carries. A
+/// package the ACCOUNT creates belongs to the other population and takes the other form
+/// the pattern admits ([`account_package_id`]).
 pub fn published_package_id(name: &str, engine_version: &str) -> String {
     use ::sha2::Digest;
     let digest = ::sha2::Sha256::digest(format!("{name}/{engine_version}").as_bytes());

@@ -93,8 +93,8 @@ use super::types::*;
 
 use crate::service::types_local::package_records_wire::CreatePackageAnswer;
 use crate::state::{
-    new_package_id, package_name_exists, OwedStatus, Package, PACKAGE_QUOTA,
-    PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN, PROVISIONING,
+    package_name_exists, OwedStatus, Package, PACKAGE_QUOTA, PACKAGE_STATUS_AVAILABLE,
+    PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN, PROVISIONING,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -265,7 +265,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let configuration = input.package_configuration;
 
         let mut package = Package {
-            package_id: new_package_id(),
+            // A package the ACCOUNT creates is addressed by the form the ids of an
+            // account's own packages take, drawn so no two packages of this store share
+            // one ([`crate::state::account_package_id`]).
+            package_id: store.mint_package_id(),
             package_name: input.package_name,
             package_type: input.package_type,
             description: input.package_description,

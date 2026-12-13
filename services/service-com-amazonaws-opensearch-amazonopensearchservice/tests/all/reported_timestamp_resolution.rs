@@ -14,11 +14,13 @@
 //! reports one at — millisecond, the granularity its recorded answers carry — and never
 //! at the finer resolution the host clock reads. Asserted over every epoch-second
 //! number in the whole answer of seven operations spanning the package, the association
-//! and the domain surfaces, because one encoder writes them all.
+//! and the domain surfaces, and of the three the OpenSearch UI application surface
+//! publishes an instant through, because one encoder writes them all.
 
 use serde_json::{json, Value};
 
-use super::domain_lifecycle::{create_baseline, Answer, Emulator, PREFIX};
+use super::application_updates::{create_application, get_application, update_application};
+use super::domain_lifecycle::{create_baseline, string_member, Answer, Emulator, PREFIX};
 use super::package_association_state::{content_in_place, in_place};
 use super::package_associations::{
     create_package, package_key, PACKAGE_BUCKET, PACKAGE_CONTENT, PACKAGE_TYPES,
@@ -172,4 +174,87 @@ async fn every_reported_instant_sits_on_a_whole_millisecond() {
     // And a read of the domain itself, whose own records carry instants of their own.
     let read = emulator.describe(domain).await;
     reports_whole_milliseconds(&read.body, "DescribeDomain");
+}
+
+/// One application to create, so the rule is asserted over answers that differ in what
+/// the create carried beside the instants they publish.
+struct ApplicationRow {
+    /// What the row is, named in every failure it can produce.
+    case: &'static str,
+    /// The `CreateApplication` request body.
+    body: fn() -> Value,
+    /// The `UpdateApplication` request body sent afterwards, which is what moves the
+    /// application's last-updated instant away from the instant it was created at.
+    update: fn() -> Value,
+}
+
+#[tokio::test]
+async fn every_reported_application_instant_sits_on_a_whole_millisecond() {
+    let emulator = Emulator::new();
+
+    // Rows differ along what a create carries — its name alone, a tagged create under a
+    // client token, and one carrying an application configuration — because the rule is
+    // about the resolution of the instants the answer publishes and holds whatever else
+    // the record carries.
+    let rows = [
+        ApplicationRow {
+            case: "an application created with its name alone",
+            body: || json!({ "name": "instant-app-plain" }),
+            update: || json!({}),
+        },
+        ApplicationRow {
+            case: "a tagged application created under a client token",
+            body: || {
+                json!({
+                    "name": "instant-app-tagged",
+                    "clientToken": "instant-app-token",
+                    "tagList": [{ "Key": "team", "Value": "search" }],
+                })
+            },
+            update: || json!({ "dataSources": [{ "dataSourceArn": "arn:aws:s3:::instants" }] }),
+        },
+        ApplicationRow {
+            case: "an application created with a data source",
+            body: || {
+                json!({
+                    "name": "instant-app-sourced",
+                    "dataSources": [{ "dataSourceArn": "arn:aws:s3:::instants-created" }],
+                })
+            },
+            update: || json!({ "dataSources": [] }),
+        },
+    ];
+
+    for row in rows {
+        let created = create_application(&emulator, (row.body)()).await;
+        assert_eq!(
+            created.status, 200,
+            "case {}: expected 200, got {} with {:?}",
+            row.case, created.status, created.body
+        );
+        reports_whole_milliseconds(&created.body, row.case);
+        let id = string_member(&created.body, "id", row.case);
+
+        // The read reports the instant the application was created at AND the instant it
+        // was last changed at, so both go through the rule.
+        let read = get_application(&emulator, &id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {}: expected GetApplication to answer 200, got {} with {:?}",
+            row.case, read.status, read.body
+        );
+        reports_whole_milliseconds(&read.body, row.case);
+
+        // An update moves the last-updated instant to one the create did not publish,
+        // which is the instant a client's change detection compares — so it is asserted
+        // on the update's own answer and on the read that follows it.
+        let updated = update_application(&emulator, &id, (row.update)()).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {}: expected UpdateApplication to answer 200, got {} with {:?}",
+            row.case, updated.status, updated.body
+        );
+        reports_whole_milliseconds(&updated.body, row.case);
+        reports_whole_milliseconds(&get_application(&emulator, &id).await.body, row.case);
+    }
 }
