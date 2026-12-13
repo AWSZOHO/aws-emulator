@@ -15,8 +15,8 @@
 //! `python3.12` handler that builds an OPC spreadsheet package — and already pins that the
 //! stored object opens as a package, carries the OPC parts and holds the source rows, over
 //! signed requests, with the teardown that follows;
-//! [`crate::s3_notification_key_filter_is_literal`] spans what the key-name filter admits and
-//! [`crate::s3_notification_suffix_rule_case_decides_delivery`] spans the case of a rule's own
+//! the Amazon S3 crate's `notification_lambda_handler_run` spans what the key-name filter admits
+//! and its `notification_suffix_rule_case_symmetry` spans the case of a rule's own
 //! value. None of them compares the bytes.
 //!
 //! What only this suite reaches is that comparison, and it is the one thing a reading of the

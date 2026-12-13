@@ -24,8 +24,9 @@
 //! suite has already started. Starting the binary costs what starting the emulator costs, so the
 //! two legs share one start rather than paying it twice, and this one spans only what the other
 //! does not reach — a key-name filter, and the case of its rules' characters. What the rule
-//! generalises over is spanned in process by [`crate::s3_notification_key_filter_is_literal`];
-//! what only the started binary reaches is the chain behind VERIFIED credentials, over TLS, with
+//! generalises over is spanned in process by the Amazon S3 crate's own
+//! `notification_lambda_handler_run` suite; what only the started binary reaches is the chain
+//! behind VERIFIED credentials, over TLS, with
 //! the delivery and the handler's own SDK calls made on the binary's own multi-thread runtime.
 
 use std::time::{Duration, Instant};
@@ -141,8 +142,8 @@ struct Row {
 
 /// The rows the started binary carries: the admitted key, and one per way of failing a rule only
 /// by the CASE of the characters that rule's value spells — the dimension the whole table in
-/// process ([`crate::s3_notification_key_filter_is_literal`]) spans, kept here to the two rows
-/// that need a running emulator to mean anything.
+/// process (the Amazon S3 crate's `notification_lambda_handler_run`) spans, kept here to the two
+/// rows that need a running emulator to mean anything.
 const ROWS: &[Row] = &[
     Row {
         case: "a key both rules admit",

@@ -376,6 +376,11 @@ fn rows() -> Vec<Row> {
             admitted: false,
         },
         Row {
+            case: "a key carrying no prefix at all",
+            key: "orphan.csv",
+            admitted: false,
+        },
+        Row {
             case: "a key failing both rules",
             key: "staging/other.CSV",
             admitted: false,
