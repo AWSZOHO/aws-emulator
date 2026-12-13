@@ -27,6 +27,50 @@
       }
     },
     "com.amazonaws.databasemigrationservice#String": { "type": "string" },
+    "com.amazonaws.databasemigrationservice#Boolean": {
+      "type": "boolean",
+      "traits": { "smithy.api#default": false }
+    },
+    "com.amazonaws.databasemigrationservice#EventSubscription": {
+      "type": "structure",
+      "members": {
+        "CustomerAwsId": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "CustSubscriptionId": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "SnsTopicArn": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "Status": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "SubscriptionCreationTime": {
+          "target": "com.amazonaws.databasemigrationservice#String"
+        },
+        "SourceType": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "SourceIdsList": {
+          "target": "com.amazonaws.databasemigrationservice#SourceIdsList"
+        },
+        "EventCategoriesList": {
+          "target": "com.amazonaws.databasemigrationservice#EventCategoriesList"
+        },
+        "Enabled": {
+          "target": "com.amazonaws.databasemigrationservice#Boolean",
+          "traits": { "smithy.api#default": false }
+        },
+        "EventSubscriptionArn": {
+          "target": "com.amazonaws.databasemigrationservice#String"
+        }
+      }
+    },
+    "com.amazonaws.databasemigrationservice#SourceIdsList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.databasemigrationservice#String",
+        "traits": { "smithy.api#xmlName": "SourceId" }
+      }
+    },
+    "com.amazonaws.databasemigrationservice#EventCategoriesList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.databasemigrationservice#String",
+        "traits": { "smithy.api#xmlName": "EventCategory" }
+      }
+    },
     "com.amazonaws.databasemigrationservice#BooleanOptional": { "type": "boolean" },
     "com.amazonaws.databasemigrationservice#StringList": {
       "type": "list",

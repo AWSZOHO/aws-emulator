@@ -23,31 +23,13 @@
 //! how many rows each holds, and a table the mappings select that the source does not hold at
 //! all.
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every request here is signed for.
-const REGION: &str = "us-east-1";
-
-/// The long-term key every emulator publishes, which is what these calls are signed with.
-/// The signature itself is never checked: this router runs with request authentication off,
-/// as every suite in this crate runs it.
-const AMBIENT_KEY: &str = "AKIAIOSFODNN7EXAMPLE";
-
-/// The `X-Amz-Target` prefix of DMS, which is its Smithy service shape name.
-const DMS_TARGET_PREFIX: &str = "AmazonDMSv20160101";
-
-/// How long one poll of a clock-owed transition waits before asking again.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// How long a poll loop waits for a clock-owed transition before giving up. Far past every
-/// span this emulator gives one, so a slow machine does not fail a case the clock would have
-/// settled.
-const POLL_BUDGET: Duration = Duration::from_secs(120);
+// The router carrying both services, the two wires' request writers, the setup every run
+// starts from and the poll loops that wait for what the clock owes — written once for the
+// suites of this rule rather than copied into each.
+use crate::dms_s3_full_load_harness::*;
 
 /// The `ValidationState` and `ResyncState` of a table whose task enables neither feature, as
 /// both members' docs publish it.
@@ -59,222 +41,6 @@ const PENDING_RECORDS: &str = "Pending records";
 /// The `ValidationState` of a table a validating task holds no record waiting validation
 /// for.
 const PENDING_VALIDATION: &str = "Pending validation";
-
-/// The two services this rule spans, over ONE engine.
-fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(
-        service_com_amazonaws_databasemigrationservice_amazondmsv20160101::EmulatedService::new(
-            engine,
-        ),
-    );
-    router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `signing_name`.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential={AMBIENT_KEY}/20260101/{REGION}/{signing_name}/\
-         aws4_request, SignedHeaders=host, Signature=0000"
-    )
-}
-
-/// What one call answered.
-struct Answer {
-    status: u16,
-    body: Bytes,
-}
-
-impl Answer {
-    /// The body as text.
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).to_string()
-    }
-
-    /// The body as JSON, `Null` when it is neither JSON nor present.
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
-    }
-}
-
-/// Dispatch one request as it arrives on the wire.
-async fn dispatch(
-    router: &MultiServiceRouter,
-    method: &str,
-    host: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: Bytes,
-) -> Answer {
-    let mut builder = http::Request::builder()
-        .method(method)
-        .uri(format!("https://{host}{path}"))
-        .header("host", host);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let response = router
-        .dispatch(builder.body(body).expect("a well-formed request"))
-        .await;
-    let (parts, body) = response.into_parts();
-    Answer {
-        status: parts.status.as_u16(),
-        body,
-    }
-}
-
-/// One DMS call, as an awsJson1_1 client makes it.
-async fn dms(router: &MultiServiceRouter, operation: &str, body: &Value) -> Answer {
-    let target = format!("{DMS_TARGET_PREFIX}.{operation}");
-    dispatch(
-        router,
-        "POST",
-        &format!("dms.{REGION}.amazonaws.com"),
-        "/",
-        &[
-            ("content-type", "application/x-amz-json-1.1"),
-            ("x-amz-target", &target),
-            ("authorization", &authorization("dms")),
-        ],
-        Bytes::from(body.to_string()),
-    )
-    .await
-}
-
-/// One DMS call that has to succeed, answering its body as JSON.
-async fn dms_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
-    let answer = dms(router, operation, body).await;
-    assert_eq!(
-        answer.status, 200,
-        "case {case:?}: expected {operation} to answer 200, got {} with {:?}",
-        answer.status,
-        answer.text()
-    );
-    answer.json()
-}
-
-/// One Amazon S3 REST call, path-style as the emulator serves it.
-async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: Bytes) -> Answer {
-    let credential = authorization("s3");
-    dispatch(
-        router,
-        method,
-        &format!("s3.{REGION}.amazonaws.com"),
-        path,
-        &[("authorization", &credential)],
-        body,
-    )
-    .await
-}
-
-/// Create one bucket, which has to succeed.
-async fn bucket(router: &MultiServiceRouter, case: &str, name: &str) {
-    let created = s3(router, "PUT", &format!("/{name}"), Bytes::new()).await;
-    assert_eq!(
-        created.status, 200,
-        "case {case:?}: CreateBucket({name}) must succeed, got {} with {:?}",
-        created.status,
-        created.text()
-    );
-}
-
-/// Stage one object, which has to succeed.
-async fn stage(router: &MultiServiceRouter, case: &str, name: &str, key: &str, body: &str) {
-    let written = s3(
-        router,
-        "PUT",
-        &format!("/{name}/{key}"),
-        Bytes::from(body.to_string()),
-    )
-    .await;
-    assert_eq!(
-        written.status, 200,
-        "case {case:?}: PutObject({name}/{key}) must succeed, got {} with {:?}",
-        written.status,
-        written.text()
-    );
-}
-
-/// A replication instance that has finished provisioning, and its ARN.
-async fn available_instance(router: &MultiServiceRouter, case: &str, identifier: &str) -> String {
-    let created = dms_ok(
-        router,
-        case,
-        "CreateReplicationInstance",
-        &json!({
-            "ReplicationInstanceIdentifier": identifier,
-            "ReplicationInstanceClass": "dms.t3.medium",
-        }),
-    )
-    .await;
-    let arn = text(&created, "/ReplicationInstance/ReplicationInstanceArn");
-    let deadline = tokio::time::Instant::now() + POLL_BUDGET;
-    loop {
-        let described = dms_ok(
-            router,
-            case,
-            "DescribeReplicationInstances",
-            &json!({
-                "Filters": [{ "Name": "replication-instance-arn", "Values": [arn] }],
-            }),
-        )
-        .await;
-        let status = text(&described, "/ReplicationInstances/0/ReplicationInstanceStatus");
-        if status == "available" {
-            return arn;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "case {case:?}: the replication instance never reached available, last {status:?}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
-/// An s3 endpoint over `name`, and its ARN.
-async fn s3_endpoint(
-    router: &MultiServiceRouter,
-    case: &str,
-    identifier: &str,
-    endpoint_type: &str,
-    name: &str,
-) -> String {
-    let created = dms_ok(
-        router,
-        case,
-        "CreateEndpoint",
-        &json!({
-            "EndpointIdentifier": identifier,
-            "EndpointType": endpoint_type,
-            "EngineName": "s3",
-            "S3Settings": { "BucketName": name },
-        }),
-    )
-    .await;
-    text(&created, "/Endpoint/EndpointArn")
-}
-
-/// One task, as `DescribeReplicationTasks` reports it.
-async fn described_task(router: &MultiServiceRouter, case: &str, task_arn: &str) -> Value {
-    let described = dms_ok(
-        router,
-        case,
-        "DescribeReplicationTasks",
-        &json!({
-            "Filters": [{ "Name": "replication-task-arn", "Values": [task_arn] }],
-        }),
-    )
-    .await;
-    described
-        .pointer("/ReplicationTasks/0")
-        .cloned()
-        .unwrap_or(Value::Null)
-}
 
 /// Poll the task until it reports the `status` it is owed, and answer it.
 async fn task_in_status(
@@ -295,41 +61,6 @@ async fn task_in_status(
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
-}
-
-/// Poll the task until its run's full load reports itself complete.
-async fn loaded_task(router: &MultiServiceRouter, case: &str, task_arn: &str) {
-    let deadline = tokio::time::Instant::now() + POLL_BUDGET;
-    loop {
-        let task = described_task(router, case, task_arn).await;
-        if task
-            .pointer("/ReplicationTaskStats/FullLoadProgressPercent")
-            .and_then(Value::as_i64)
-            == Some(100)
-        {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "case {case:?}: the task's full load never reported itself complete, last {task}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
-/// The string at `pointer` in `value`, or a marker naming its absence.
-fn text(value: &Value, pointer: &str) -> String {
-    value
-        .pointer(pointer)
-        .and_then(Value::as_str)
-        .unwrap_or("<missing>")
-        .to_string()
-}
-
-/// The number at `pointer` in `value` as an integer, or `None` where the member is absent —
-/// the difference this rule is about.
-fn number(value: &Value, pointer: &str) -> Option<i64> {
-    value.pointer(pointer).and_then(Value::as_i64)
 }
 
 /// One selection rule of a table-mappings document.
@@ -569,7 +300,7 @@ async fn a_runs_per_table_accounting_reports_every_member() {
         bucket(&router, case, &target_bucket).await;
         for object in row.staged {
             let key = format!("{}/{}/LOAD00000001.csv", object.schema, object.table);
-            stage(&router, case, &source_bucket, &key, object.body).await;
+            stage(&router, case, &source_bucket, &key, Some("text/csv"), object.body).await;
         }
 
         let source_arn = s3_endpoint(
@@ -578,6 +309,7 @@ async fn a_runs_per_table_accounting_reports_every_member() {
             &format!("accounting-src-{index}"),
             "source",
             &source_bucket,
+            None,
         )
         .await;
         let target_arn = s3_endpoint(
@@ -586,6 +318,7 @@ async fn a_runs_per_table_accounting_reports_every_member() {
             &format!("accounting-tgt-{index}"),
             "target",
             &target_bucket,
+            None,
         )
         .await;
 
@@ -732,6 +465,7 @@ async fn a_task_that_has_never_run_reports_no_entry() {
         case,
         "dms-accounting-idle-source",
         "sales/orders/LOAD00000001.csv",
+        Some("text/csv"),
         "1,alice\n",
     )
     .await;
@@ -741,6 +475,7 @@ async fn a_task_that_has_never_run_reports_no_entry() {
         "accounting-idle-src",
         "source",
         "dms-accounting-idle-source",
+        None,
     )
     .await;
     let target_arn = s3_endpoint(
@@ -749,6 +484,7 @@ async fn a_task_that_has_never_run_reports_no_entry() {
         "accounting-idle-tgt",
         "target",
         "dms-accounting-idle-target",
+        None,
     )
     .await;
     let created = dms_ok(

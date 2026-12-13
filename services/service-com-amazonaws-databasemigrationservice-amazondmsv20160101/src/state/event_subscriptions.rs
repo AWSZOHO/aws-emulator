@@ -216,12 +216,11 @@ pub fn sns_topic_arn_refusal(value: &str) -> Option<String> {
 /// What DMS answers a `SubscriptionName` another event subscription of the account already
 /// holds.
 ///
-/// A name names ONE subscription — it is the handle the modify, the delete and the describe
-/// resolve — so the sentence names the name the request carried and the subscription that
-/// already answers to it, which is also what the fault's own `ResourceArn` member reports.
-pub fn subscription_name_in_use_message(name: &str, existing_arn: &str) -> String {
-    format!("event subscription {name} already exists as {existing_arn}")
-}
+/// Recorded behaviour for the wording: all fixed text with no variable part at all — neither
+/// the name the request carried nor the subscription that already answers to it is quoted
+/// back, since the request names the one subscription this verdict can be about. The ARN of
+/// that subscription is reported, by the fault's own `ResourceArn` member.
+pub const SUBSCRIPTION_NAME_IN_USE_MESSAGE: &str = "Subscription already exists";
 
 /// Why a `SubscriptionName` was refused, as the sentence DMS answers a parameter whose value
 /// it will not accept, or `None` when the name is one the service accepts.
@@ -332,12 +331,16 @@ impl EventSubscriptionRecord {
         ));
     }
 
-    /// This record as the modelled `EventSubscription` shape: every member that shape
-    /// declares, and nothing else.
+    /// This record as the `EventSubscription` shape: every member that shape declares, and
+    /// nothing else.
     ///
     /// Both lists are reported even when the subscription holds none — an empty
     /// `SourceIdsList` is the subscription's answer to "which sources", not the absence of
     /// one — and `SourceType` is reported only where the subscription carries one.
+    ///
+    /// This is the ONE projection of a subscription onto the wire, so the create, the modify,
+    /// the delete and the describe all report the same record the same way — the subscription's
+    /// own ARN included.
     pub fn to_shape(&self) -> EventSubscription {
         EventSubscription {
             // "The Amazon Web Services customer account associated with the DMS event
@@ -351,6 +354,11 @@ impl EventSubscriptionRecord {
             source_ids_list: Some(self.source_ids.clone()),
             event_categories_list: Some(self.event_categories.clone()),
             enabled: self.enabled,
+            // The subscription's own handle: a client stores it, tags at it or hands it to
+            // another service, so every reading of the subscription states it. The member is
+            // the one the published snapshot does not declare — see
+            // `smithy-model/LOCAL-ADDITIONS.md`.
+            event_subscription_arn: Some(self.arn()),
         }
     }
 }

@@ -48,7 +48,7 @@ use service_com_amazonaws_databasemigrationservice_amazondmsv20160101::state::{
     EVENT_CATEGORY_GROUPS, EVENT_SOURCE_TYPES, EVENT_SUBSCRIPTION_ACTIVE,
     EVENT_SUBSCRIPTION_CREATING, EVENT_SUBSCRIPTION_DELETING, EVENT_SUBSCRIPTION_MODIFYING,
     INVALID_EVENT_SOURCE_TYPE_MESSAGE, MAX_REQUEST_LIST_ENTRIES,
-    NO_EVENT_SUBSCRIPTION_MATCHES_MESSAGE,
+    NO_EVENT_SUBSCRIPTION_MATCHES_MESSAGE, SUBSCRIPTION_NAME_IN_USE_MESSAGE,
 };
 
 use crate::migration_task_slice::{error_code, text, Emulator, ACCOUNT, REGION};
@@ -1194,10 +1194,7 @@ async fn a_name_the_account_holds_and_a_topic_that_is_not_one_are_refused() {
         (
             400,
             "ResourceAlreadyExistsFault".to_string(),
-            format!(
-                "event subscription es-taken already exists as {}",
-                subscription_arn("es-taken")
-            ),
+            SUBSCRIPTION_NAME_IN_USE_MESSAGE.to_string(),
             subscription_arn("es-taken"),
         ),
         "case \"a name the account holds\": expected the second create to be refused, got \

@@ -6,7 +6,7 @@ is kept EXACTLY as shipped: it is a third-party artefact consumed at build time
 by `#[smithy_macros::smithy]`, so an edit there would be invisible to a reader of
 the crate's source and lost on the next refresh of the snapshot.
 
-AWS answers one of this service's shapes with a member WIDER than that snapshot
+AWS answers two of this service's shapes with a member WIDER than that snapshot
 declares: a member the recorded response carries is absent from the snapshot's
 member list. Such a shape is declared in this crate's own source instead, from a
 small overlay model beside the snapshot (`local-additions.json`), so the
@@ -47,21 +47,56 @@ serializer. The same mechanism is used by
   (`crate::state::ReplicationSubnetGroupRecord::to_shape`), so the create, a
   describe and the group a replication instance reports all carry the same value.
 
+## `EventSubscription.EventSubscriptionArn`
+
+- **What AWS does**: every answer that carries an event notification subscription
+  carries the subscription's own Amazon Resource Name beside it —
+  `arn:aws:dms:<region>:<account-id>:es:<subscription-name>`. The recorded
+  `CreateEventSubscription`, `DescribeEventSubscriptions`,
+  `ModifyEventSubscription` and `DeleteEventSubscription` responses of the
+  `simparity-wire-aws-v1` corpus all carry
+  `EventSubscription.EventSubscriptionArn`, and a client that tags the
+  subscription, references it by ARN or hands that ARN to another service reads
+  it from there rather than composing one itself.
+- **What the snapshot declares**: `EventSubscription` with `CustomerAwsId`,
+  `CustSubscriptionId`, `SnsTopicArn`, `Status`, `SubscriptionCreationTime`,
+  `SourceType`, `SourceIdsList`, `EventCategoriesList` and `Enabled`, and no
+  member for the subscription's ARN.
+- **Where it is declared**: `src/ops/types/event_subscription_wire.rs`,
+  generated from `local-additions.json`, which restates the shape with that
+  member (a string) beside the nine the snapshot declares, each against the
+  snapshot's own target, so every constraint — the lists' member targets and
+  `xmlName`s, and the boolean's `false` default — is captured exactly as the
+  snapshot spells it. `src/ops/types/shared_types.rs` — which is rendered from
+  the snapshot — therefore declares every other multi-operation shape but not
+  this one, and `types/mod.rs` re-exports the local declaration like any other,
+  so `EventSubscription` resolves unchanged wherever it is named.
+- **What the member carries**: the `es` ARN built from the subscription's own
+  record (`crate::state::EventSubscriptionRecord::arn`, built by
+  `crate::state::dms_arn` from the Region the request was signed for and the name
+  the subscription is stored under), reported by the one serializer every reading
+  of a subscription goes through
+  (`crate::state::EventSubscriptionRecord::to_shape`), so the create, the modify,
+  the delete and a describe all carry the same value.
+
 ## What else is in the overlay
 
-Only the shapes that member list targets, and only as much of each as codegen
-reads: `String` and `BooleanOptional` as the snapshot declares them (no
-constraint traits on either), `StringList` and `SubnetList` as the lists they are
-with the snapshot's own member target and `xmlName`, and `Subnet` — reached only
-as a nested structure, where codegen takes the member list from the nested
-shape's own Rust type, generated from the snapshot in
+Only the shapes those member lists target, and only as much of each as codegen
+reads: `String`, `BooleanOptional` and `Boolean` as the snapshot declares them
+(no constraint traits on the first two, the `false` default on the third),
+`StringList`, `SubnetList`, `SourceIdsList` and `EventCategoriesList` as the
+lists they are with the snapshot's own member target and `xmlName`, and `Subnet`
+— reached only as a nested structure, where codegen takes the member list from
+the nested shape's own Rust type, generated from the snapshot in
 `src/ops/types/shared_types.rs` — declared as the structure it is with no member
 of it restated.
 
-`tests/all/subnet_group_arn.rs` pins the member on the wire over a set of
-identifiers and Regions, and `tests/all/subnet_group_handle.rs` holds every
-reading of a group to the member set including it. If the snapshot is ever
-refreshed WITH `ReplicationSubnetGroupArn` on `ReplicationSubnetGroup`, the local
-declaration should give way to the modelled shape: delete
-`replication_subnet_group_wire.rs` and its overlay entry and let
-`shared_types.rs` declare the shape again.
+`tests/all/subnet_group_arn.rs` pins the subnet group's member on the wire over a
+set of identifiers and Regions, and `tests/all/subnet_group_handle.rs` holds
+every reading of a group to the member set including it;
+`tests/all/event_subscription_arn.rs` does the same for the subscription's
+member, over every operation that reports a subscription, and pins the overlay's
+`EventSubscription` against the snapshot's own declaration. If the snapshot is
+ever refreshed WITH one of these members, that shape's local declaration should
+give way to the modelled shape: delete the local module and its overlay entry and
+let `shared_types.rs` declare the shape again.

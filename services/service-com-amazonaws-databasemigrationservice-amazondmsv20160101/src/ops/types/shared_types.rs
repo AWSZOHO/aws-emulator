@@ -850,19 +850,9 @@ pub struct S3AccessDeniedFault {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.databasemigrationservice#EventSubscription")]
-#[derive(Debug, Clone, Default)]
-pub struct EventSubscription {
-    pub customer_aws_id: Option<String>,
-    pub cust_subscription_id: Option<String>,
-    pub sns_topic_arn: Option<String>,
-    pub status: Option<String>,
-    pub subscription_creation_time: Option<String>,
-    pub source_type: Option<String>,
-    pub source_ids_list: Option<Vec<String>>,
-    pub event_categories_list: Option<Vec<String>>,
-    pub enabled: bool,
-}
+// `EventSubscription` is NOT declared here: AWS answers it with a member the model snapshot
+// does not declare, so it is declared in `event_subscription_wire.rs` from the overlay model
+// `smithy-model/local-additions.json` (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.databasemigrationservice#KMSAccessDeniedFault")]
 #[derive(Debug, Clone, Default)]

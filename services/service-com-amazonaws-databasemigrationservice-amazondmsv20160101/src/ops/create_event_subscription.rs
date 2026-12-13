@@ -279,10 +279,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateEventSubscriptionErrorModeled::ResourceAlreadyExistsFault(
                     ResourceAlreadyExistsFault {
-                        message: Some(crate::state::subscription_name_in_use_message(
-                            &input.subscription_name,
-                            &existing_arn,
-                        )),
+                        message: Some(
+                            crate::state::SUBSCRIPTION_NAME_IN_USE_MESSAGE.to_string(),
+                        ),
                         resource_arn: Some(existing_arn),
                     },
                 )

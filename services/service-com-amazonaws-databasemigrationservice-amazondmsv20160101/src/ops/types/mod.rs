@@ -93,6 +93,10 @@ pub mod describe_replication_tasks_types;
 pub mod describe_replications_types;
 pub mod describe_schemas_types;
 pub mod describe_table_statistics_types;
+// Declared from the overlay model `smithy-model/local-additions.json` rather than from the
+// snapshot, because AWS answers the shape with a member the snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
+pub mod event_subscription_wire;
 pub mod export_metadata_model_assessment_types;
 pub mod get_target_selection_rules_types;
 pub mod import_certificate_types;
@@ -296,6 +300,8 @@ pub use describe_replications_types::*;
 pub use describe_schemas_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_table_statistics_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use event_subscription_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use export_metadata_model_assessment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

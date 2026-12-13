@@ -128,13 +128,14 @@ pub use endpoint_types::{
 pub use event_subscriptions::{
     category_outside_source_type, event_categories_of, event_category_absent_message,
     event_category_groups, sns_topic_arn_refusal, subscription_creation_time,
-    subscription_name_in_use_message, subscription_name_refusal, subscription_not_found_message,
+    subscription_name_refusal, subscription_not_found_message,
     EventSubscriptionRecord,
     DEFAULT_EVENT_SUBSCRIPTION_ENABLED, EVENT_CATEGORY_GROUPS, EVENT_SOURCE_TYPES,
     EVENT_SUBSCRIPTION_ACTIVE, EVENT_SUBSCRIPTION_CREATING, EVENT_SUBSCRIPTION_DELETING,
     EVENT_SUBSCRIPTION_MODIFYING, EVENT_SUBSCRIPTION_RESOURCE_TYPE,
     INVALID_EVENT_SOURCE_TYPE_MESSAGE, MAX_EVENT_SUBSCRIPTIONS,
-    NO_EVENT_SUBSCRIPTION_MATCHES_MESSAGE, SUBSCRIPTION_NAME_MAX_LEN,
+    NO_EVENT_SUBSCRIPTION_MATCHES_MESSAGE, SUBSCRIPTION_NAME_IN_USE_MESSAGE,
+    SUBSCRIPTION_NAME_MAX_LEN,
 };
 pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use instance_profiles::{
