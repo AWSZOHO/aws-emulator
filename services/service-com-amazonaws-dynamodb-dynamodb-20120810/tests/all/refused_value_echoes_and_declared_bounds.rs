@@ -58,13 +58,10 @@ const TABLE: &str = "RefusedValueEchoes";
 /// introduces the text it could not convert.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// That sentence over `text`: the sentence alone where the request carried no characters —
-/// there is no text for the separator to introduce — and the sentence, the separator and the
-/// text otherwise.
+/// That sentence over `text`: the sentence, the separator and the text the request sent — a
+/// request that carried no characters fills the variable half with nothing and the separator
+/// stays, because it is part of the fixed half.
 fn not_numeric(text: &str) -> String {
-    if text.is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {text}")
 }
 

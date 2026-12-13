@@ -8,9 +8,10 @@
 //!
 //! > A text an `N` carries that cannot be read as a number at all is refused with
 //! > `ValidationException` stating "The parameter cannot be converted to a numeric value"
-//! > followed by a `: ` separator and the text the request sent. The separator INTRODUCES that
-//! > text, so a text of NO characters — which names nothing — earns the sentence alone, and
-//! > every other text earns the sentence, the separator and itself.
+//! > followed by a `: ` separator and the text the request sent. The separator belongs to the
+//! > FIXED half of the sentence, so a text of NO characters — which fills the variable half
+//! > with nothing — earns the sentence and a trailing separator, and every other text earns
+//! > the sentence, the separator and itself.
 //!
 //! The rows differ along what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, whitespace, a word, a sign with no digits, two decimal points, a
@@ -38,12 +39,9 @@ const ENVELOPE: &str = "1 validation error detected: ";
 /// The sentence, and the separator that introduces the text it could not convert.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// The clause `text` earns: the sentence alone for a text of no characters, and otherwise the
-/// sentence, the separator and the text as the request sent it.
+/// The clause `text` earns: the sentence, the separator and the text as the request sent it —
+/// a text of no characters fills the variable half with nothing and leaves the separator.
 fn conversion_clause(text: &str) -> String {
-    if text.is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {text}")
 }
 
@@ -146,7 +144,8 @@ fn surfaces() -> Vec<Surface> {
 }
 
 /// RULE: every text that denotes no number earns the one sentence, with the separator and the
-/// text after it — whatever the text is and whichever surface carried it.
+/// text after it — whatever the text is, the empty text included, and whichever surface
+/// carried it.
 #[tokio::test]
 async fn a_text_that_denotes_no_number_is_named_after_the_one_sentence() {
     let router = seeded().await;

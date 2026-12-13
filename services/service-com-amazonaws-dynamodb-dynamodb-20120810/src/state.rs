@@ -274,23 +274,22 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this fixed sentence that names
 /// neither the attribute nor the schema.
 ///
-/// It is a LEAD-IN rather than a whole message: every refusal of a starting key states it
-/// and then the reason clause for the defect class that was found
-/// ([`start_key_invalid_message`] joins the two). A token that is NO KEY of the schema being
-/// paged states the schema's own mismatch clause behind it
-/// ([`KEY_SCHEMA_MISMATCH_MESSAGE`]) — a map carrying an attribute the schema declares no key
-/// for, one carrying a spare attribute beside the key, one that LEAVES OUT a key attribute
-/// the schema declares, one carrying no attribute at all, and one that carries exactly those
-/// key attributes while stating one of them in another TYPE than the schema declares are all
-/// of them tokens that are not this schema's key, so all of them earn that clause, which
-/// reports neither which element it was nor what the schema declares for it.
+/// A token that is NO KEY of the schema being paged earns this sentence ALONE, with nothing
+/// appended: a map carrying an attribute the schema declares no key for, one carrying a spare
+/// attribute beside the key, one that LEAVES OUT a key attribute the schema declares, one
+/// carrying no attribute at all, and one that carries exactly those key attributes while
+/// stating one of them in another TYPE than the schema declares are all of them tokens that
+/// are not this schema's key, so all of them earn the same whole message — which reports
+/// neither which element it was, nor what the schema declares for it, nor that the schema is
+/// what turned the token down.
 ///
-/// A token whose value the request's reader cannot read AT ALL is a different defect — the
-/// value carries no datatype rather than no key — and states that fact behind this sentence
-/// instead (from `crate::service::attribute_value_members`), as a
-/// parallel scan resuming ANOTHER SEGMENT's token states that segment pair
-/// (`crate::ops::scan`). The reason clause is a fixed phrase per defect class and carries
-/// nothing of the request.
+/// Two defects are NOT that one, and state their own fact BEHIND this sentence as a lead-in
+/// ([`start_key_invalid_message`] joins the two halves): a token whose value the request's
+/// reader cannot read AT ALL carries no datatype rather than no key, and states that fact
+/// (from `crate::service::attribute_value_members`), and a parallel scan resuming ANOTHER
+/// SEGMENT's token states that segment pair (`crate::ops::scan`). Each such clause is a fixed
+/// phrase per defect class and carries nothing of the request beyond the segment numbers it
+/// names.
 ///
 /// A cursor read through a secondary INDEX tells the mistyped case further, on the read that
 /// details it: the element is a key of the order that index holds its entries in, so the
@@ -299,8 +298,9 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// which).
 pub const START_KEY_INVALID_MESSAGE: &str = "The provided starting key is invalid";
 
-/// The refusal of such a token: the invalid-token lead-in above, and after it the reason
-/// clause for the defect class that was found.
+/// The refusal of a token whose own DEFECT is stated too: the invalid-token lead-in above,
+/// and after it the fact about that token the defect class states
+/// ([`START_KEY_INVALID_MESSAGE`] says which defects do and which do not).
 ///
 /// The one place the two halves are joined, so every surface that states a reason behind
 /// that sentence states them the same way round.
@@ -390,14 +390,12 @@ impl KeySource {
     /// with, in the terms the member it was read out of is stated in.
     fn mismatch(self) -> RequestError {
         match self {
-            // A token that is no key of the schema being paged is the invalid token it is,
-            // and the reason it is invalid is that mismatch: the lead-in states that the
-            // token was refused and the clause behind it states which defect class refused
-            // it, so a client can tell this refusal from the other reasons a starting key
-            // is turned down ([`start_key_invalid_message`]).
-            Self::StartKey => RequestError::Validation(start_key_invalid_message(
-                KEY_SCHEMA_MISMATCH_MESSAGE,
-            )),
+            // A token that is no key of the schema being paged is the invalid TOKEN and
+            // nothing more: a caller does not compose a resume token, so what it is told is
+            // that the token cannot be resumed from, never which element of its own key
+            // schema the service compared it against
+            // ([`START_KEY_INVALID_MESSAGE`]).
+            Self::StartKey => RequestError::Validation(START_KEY_INVALID_MESSAGE.to_string()),
             Self::Item | Self::StatementItem | Self::BatchItem | Self::TransactItem | Self::Key => {
                 RequestError::Validation(KEY_SCHEMA_MISMATCH_MESSAGE.to_string())
             }
@@ -4133,18 +4131,14 @@ pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
     match fault {
         NumberFault::NotNumeric => {
             // The sentence names the text it could not convert, INTERPOLATED after the one
-            // separator the template carries: the variable half of this sentence is the text
-            // the request sent, whatever that text is. A request that sent NO characters at
-            // all names nothing, so the sentence stands alone: the separator introduces the
-            // text, and there is no text to introduce. A surface that states its clauses with
-            // no dangling separator takes it back off its own clause
+            // separator the template carries: the separator is part of the FIXED half of the
+            // sentence and the text the request sent is the variable half, whatever that text
+            // is — a request that sent NO characters at all fills it with nothing and the
+            // sentence still carries the separator, which is what shows the clause is
+            // structure rather than data. A surface that states its clauses with no dangling
+            // separator takes it back off its own clause
             // (`expressions::check_statement_value`).
-            let named = clipped(text);
-            if named.is_empty() {
-                refused(NOT_NUMERIC_MESSAGE.to_string())
-            } else {
-                refused(format!("{NOT_NUMERIC_MESSAGE}: {named}"))
-            }
+            refused(format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)))
         }
         NumberFault::Precision => refused(format!(
             "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in a Number"

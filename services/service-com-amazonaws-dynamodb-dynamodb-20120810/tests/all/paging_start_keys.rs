@@ -30,16 +30,14 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The refusal AWS states for a starting key that is not a key of the schema being
-/// paged, as this crate records it: the invalid-token lead-in and the key-schema reason clause
-/// behind it, which together are the whole message.
+/// paged, as this crate records it: the invalid-token sentence, which is the whole message —
+/// no reason clause and nothing of the token behind it.
 fn start_key_invalid() -> String {
-    service_com_amazonaws_dynamodb_dynamodb_20120810::state::start_key_invalid_message(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::state::KEY_SCHEMA_MISMATCH_MESSAGE,
-    )
+    service_com_amazonaws_dynamodb_dynamodb_20120810::state::START_KEY_INVALID_MESSAGE.to_string()
 }
 
 /// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which the
-/// paged reads state as the REASON behind their own lead-in rather than on its own.
+/// paged reads do NOT borrow: each member is refused in the terms it is stated in.
 const KEY_SCHEMA_MISMATCH: &str =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::KEY_SCHEMA_MISMATCH_MESSAGE;
 
@@ -176,7 +174,7 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // schema does not declare, an extra attribute beside the key, a declared key attribute
     // left out, a key attribute carrying another TYPE than the schema declares, and a map
     // carrying no attribute at all each leave the token no key of that schema, so each earns
-    // the one invalid-token refusal, the key-schema reason clause behind its lead-in. Each is
+    // the one invalid-token refusal, the invalid-token sentence alone. Each is
     // refused the same way whichever of the two paged reads carries it and whichever key
     // schema the table declares.
     let invalid = start_key_invalid();

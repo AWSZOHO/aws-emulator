@@ -50,10 +50,8 @@ use crate::emulator::{
 };
 
 /// The whole refusal a token that is no key of the schema being paged earns, written out as a
-/// literal so the WORDING is what the rows are held to: the invalid-token lead-in and the
-/// reason clause for that defect class.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// literal so the WORDING is what the rows are held to: the invalid-token sentence alone.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The sibling sentence a token that IS that key but lies outside the comparison the query's
 /// condition draws earns, which RULE A must not borrow.
@@ -61,7 +59,7 @@ const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match th
                                      predicate";
 
 /// The clause the schema states for a `Key` MEMBER that is not the table's primary key, which
-/// a resume token's refusal carries as its REASON behind the invalid-token lead-in.
+/// a resume token's refusal must NOT borrow: a token is refused as the token it is.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table every row of RULE A pages: a composite primary key, a global secondary index of
@@ -224,11 +222,12 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
                 stated, START_KEY_INVALID,
                 "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {stated:?}"
             );
-            // Fixed text: the lead-in, the reason clause for the defect class, and nothing
-            // the token or the request named.
+            // Fixed text: the invalid-token sentence alone, with neither the `Key` member's
+            // own schema-mismatch clause nor anything the token or the request named behind
+            // it.
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the refusal states the key-schema reason, got {stated:?}"
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the refusal must not state the key-schema clause, got {stated:?}"
             );
             for absent in [
                 "pk",

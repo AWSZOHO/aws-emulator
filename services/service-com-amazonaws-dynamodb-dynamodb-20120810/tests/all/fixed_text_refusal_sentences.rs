@@ -52,9 +52,8 @@ const INDEX: &str = "ByGpk";
 
 /// AWS's refusal of a resume token that is no key of the schema being paged — the whole
 /// message, written out here rather than read off the crate under test so the WORDING is what
-/// these rows are held to: the invalid-token lead-in and the reason clause for that class.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// these rows are held to: the invalid-token sentence, with no reason clause behind it.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's fixed sentence for the documented nesting quota ("DynamoDB supports nested
 /// attributes up to 32 levels deep", "Service, Account, and Table Quotas"), whole: the

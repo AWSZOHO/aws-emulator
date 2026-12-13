@@ -6,10 +6,9 @@
 //!
 //! Five rules, each over a TABLE spanning what it generalises over rather than one request:
 //!
-//! 1. a refusal of an `ExclusiveStartKey` states the invalid-token lead-in AND the reason
-//!    clause for the defect class that was found, so a client can tell the reasons a token is
-//!    refused apart: a token that is no key of the schema being paged carries the key-schema
-//!    clause behind the lead-in;
+//! 1. a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
+//!    invalid-token sentence ALONE: the `Key` member's own key-schema clause is not borrowed
+//!    behind it, and nothing of the token is named;
 //! 2. the collection a duplicate-member refusal names is rendered by the SURFACE that admitted
 //!    the set: the batched write names a string collection's members BARE, every other surface
 //!    double-quotes them, and the binary wording is the same on both;
@@ -37,10 +36,11 @@ const TABLE: &str = "RefusalDetail";
 /// That index: `gpk` (S) HASH, `gsk` (N) RANGE.
 const INDEX: &str = "ByGpk";
 
-/// The invalid-token lead-in every refusal of an unusable resume token opens with.
+/// The invalid-token sentence every refusal of an unusable resume token opens with.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The reason clause a token that is no key of the schema being paged carries behind it.
+/// The clause a `Key` MEMBER that is not the table's primary key earns, which a refused token
+/// does NOT carry behind that sentence.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 /// The clause every refusal of a parameter value opens with.
@@ -111,16 +111,17 @@ async fn refusal(
     message(&body)
 }
 
-/// RULE 1: the invalid-token lead-in is followed by the reason clause for the defect class.
+/// RULE 1: the invalid-token sentence is the whole refusal of a token that is no key of the
+/// schema being paged.
 #[tokio::test]
-async fn a_refused_resume_token_states_the_reason_it_was_refused() {
+async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
     let router = seeded().await;
 
     // The rows span HOW the token fails to be a key of the schema being paged — an attribute
     // the schema declares no key for, a spare attribute beside the key, a declared key
     // attribute left out, a key attribute carrying another type, no attribute at all — and
-    // WHICH schema is being paged (the table's own and the index's), because the reason is the
-    // one defect class either way.
+    // WHICH schema is being paged (the table's own and the index's), because the token is the
+    // invalid token it is either way.
     let tokens: Vec<(&str, Option<&str>, Value)> = vec![
         (
             "an attribute the schema declares no key for",
@@ -156,7 +157,7 @@ async fn a_refused_resume_token_states_the_reason_it_was_refused() {
         ),
     ];
 
-    let expected = format!("{START_KEY_INVALID}: {NOT_THE_SCHEMA}");
+    let expected = START_KEY_INVALID.to_string();
     for (case, index, token) in tokens {
         for operation in ["Query", "Scan"] {
             let case = format!("{case} on {operation}");
@@ -176,6 +177,11 @@ async fn a_refused_resume_token_states_the_reason_it_was_refused() {
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            assert!(
+                !stated.contains(NOT_THE_SCHEMA),
+                "case {case:?}: the token's refusal must not borrow the Key member's clause \
+                 {NOT_THE_SCHEMA:?}, got {stated:?}"
             );
         }
     }
