@@ -50,16 +50,20 @@ const BATCHES: usize = ::emulator_server::listener_caps::MAX_HTTP_INFLIGHT + 8;
 const DOCUMENTS_PER_BATCH: usize = 4;
 
 /// One answer read off the wire: its status and its body as JSON.
+///
+/// `pub(crate)` with [`connect`] and [`exchange`] below, because a sibling suite that dials a
+/// published address speaks the same wire and reads it HERE rather than growing a second copy
+/// of the handshake and the exchange.
 #[derive(Debug)]
-struct Wire {
-    status: u16,
-    body: Value,
-    text: String,
+pub(crate) struct Wire {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
+    pub(crate) text: String,
 }
 
 /// The TLS connection a client opens to the published address, trusting the certificate this
 /// emulator serves and nothing else.
-async fn connect(
+pub(crate) async fn connect(
     address: &str,
 ) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
     let (host, port) = address
@@ -107,7 +111,7 @@ async fn connect(
 /// The request is signed the way every data-plane case of this crate signs one — the address
 /// is the host it carries — and asks the connection to be closed after the answer, so the read
 /// ends at the end of the body.
-async fn exchange(
+pub(crate) async fn exchange(
     mut tls: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
     case: &str,
     address: &str,
