@@ -307,13 +307,20 @@ async fn a_summary_reports_the_persisted_service_job() {
             "stoppedAt",
             "isTerminated",
             "latestAttempt",
-            "capacityUsage",
         ] {
             assert!(
                 summary.get(absent).is_none(),
                 "case {case}: {absent} is nothing this service job carries, got {summary}"
             );
         }
+        // `capacityUsage` is a modelled LIST, and these submits state no `ResourceConfig`,
+        // so the summary carries it present and EMPTY — the same capacity
+        // `DescribeServiceJob` reports for the record.
+        assert_eq!(
+            summary["capacityUsage"],
+            json!([]),
+            "case {case}: expected capacityUsage present and empty, got {summary}"
+        );
     }
 }
 

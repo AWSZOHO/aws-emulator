@@ -688,31 +688,37 @@ impl ServiceJob {
 
     /// `attempts`: the attempts this job has had, which is the ONE a dispatch started.
     ///
+    /// A modelled LIST, so a job no dispatch has started an attempt for reports it present
+    /// and EMPTY — the rule every collection of a read of this service answers by
+    /// ([`described_collections`]) — never missing: "nothing has been attempted" and "not
+    /// reported" are different answers to a client counting retries.
+    ///
     /// `startedAt` and `stoppedAt` are the job's own, because the attempt IS the dispatched
     /// work; `statusReason` is what that work reported when it ended, and stays absent while
     /// it is still being done.
-    pub fn attempt_details(&self) -> Option<Vec<ServiceJobAttemptDetail>> {
-        let resource = self.service_resource_id()?;
-        Some(vec![ServiceJobAttemptDetail {
+    pub fn attempt_details(&self) -> Vec<ServiceJobAttemptDetail> {
+        let Some(resource) = self.service_resource_id() else {
+            return Vec::new();
+        };
+        vec![ServiceJobAttemptDetail {
             service_resource_id: Some(resource),
             started_at: self.started_at,
             stopped_at: self.stopped_at,
             status_reason: self.status_reason.clone(),
-        }])
+        }]
     }
 
-    /// How much capacity this job is using, per unit, or `None` while it holds none.
+    /// The capacity this job's own request CONFIGURED, per unit, ordered by unit.
     ///
     /// `ServiceJobCapacityUsageDetail$capacityUnit`: "for service jobs, this is the instance
     /// type", so each entry is one instance type the request asked for and how many instances
     /// of it; a request that names no type is counted in
     /// [`CAPACITY_UNIT_NUM_INSTANCES`], the unit the capacity-limit member documents for
     /// instances whatever their type. The quantities come from the demand derived when the
-    /// submit was accepted ([`requested_capacity`]), so no later call re-reads the payload.
-    pub fn capacity_usage(&self) -> Option<Vec<(String, f64)>> {
-        if !self.holds_capacity() || self.requested_capacity.is_empty() {
-            return None;
-        }
+    /// submit was accepted ([`requested_capacity`]), so no later call re-reads the payload,
+    /// and a request that states no capacity this service can measure configures NONE, which
+    /// is the empty list.
+    pub fn configured_capacity(&self) -> Vec<(String, f64)> {
         let mut per_unit: BTreeMap<String, f64> = BTreeMap::new();
         for demand in &self.requested_capacity {
             let unit = demand
@@ -721,33 +727,49 @@ impl ServiceJob {
                 .unwrap_or_else(|| CAPACITY_UNIT_NUM_INSTANCES.to_string());
             *per_unit.entry(unit).or_insert(0.0) += f64::from(demand.instances);
         }
-        Some(per_unit.into_iter().collect())
+        per_unit.into_iter().collect()
     }
 
-    /// [`Self::capacity_usage`] as `DescribeServiceJob` reports it.
-    pub fn capacity_usage_detail(&self) -> Option<Vec<ServiceJobCapacityUsageDetail>> {
-        Some(
-            self.capacity_usage()?
-                .into_iter()
-                .map(|(capacity_unit, quantity)| ServiceJobCapacityUsageDetail {
-                    capacity_unit: Some(capacity_unit),
-                    quantity: Some(quantity),
-                })
-                .collect(),
-        )
+    /// How much capacity this job is HOLDING right now, per unit, or `None` while it holds
+    /// none ([`Self::holds_capacity`]): what the capacity accounting of this service counts,
+    /// as against the capacity the request configured ([`Self::configured_capacity`]), which
+    /// is what the readers report.
+    pub fn capacity_usage(&self) -> Option<Vec<(String, f64)>> {
+        if !self.holds_capacity() {
+            return None;
+        }
+        let configured = self.configured_capacity();
+        (!configured.is_empty()).then_some(configured)
     }
 
-    /// [`Self::capacity_usage`] as `ListServiceJobs` reports it.
-    pub fn capacity_usage_summary(&self) -> Option<Vec<ServiceJobCapacityUsageSummary>> {
-        Some(
-            self.capacity_usage()?
-                .into_iter()
-                .map(|(capacity_unit, quantity)| ServiceJobCapacityUsageSummary {
-                    capacity_unit: Some(capacity_unit),
-                    quantity: Some(quantity),
-                })
-                .collect(),
-        )
+    /// [`Self::configured_capacity`] as `DescribeServiceJob` reports it.
+    ///
+    /// `DescribeServiceJobResponse$capacityUsage` is "the configured capacity for the service
+    /// job, such as the number of instances. The number of instances should be the same value
+    /// as the `serviceRequestPayload.InstanceCount` field" — the capacity the job's own
+    /// request asked for, so it is reported for every job this service holds, whether or not
+    /// its work has been dispatched yet, and is the EMPTY list for a request that configured
+    /// none.
+    pub fn capacity_usage_detail(&self) -> Vec<ServiceJobCapacityUsageDetail> {
+        self.configured_capacity()
+            .into_iter()
+            .map(|(capacity_unit, quantity)| ServiceJobCapacityUsageDetail {
+                capacity_unit: Some(capacity_unit),
+                quantity: Some(quantity),
+            })
+            .collect()
+    }
+
+    /// [`Self::configured_capacity`] as `ListServiceJobs` reports it, so the two readers of
+    /// one record cannot disagree about the capacity it carries.
+    pub fn capacity_usage_summary(&self) -> Vec<ServiceJobCapacityUsageSummary> {
+        self.configured_capacity()
+            .into_iter()
+            .map(|(capacity_unit, quantity)| ServiceJobCapacityUsageSummary {
+                capacity_unit: Some(capacity_unit),
+                quantity: Some(quantity),
+            })
+            .collect()
     }
 }
 

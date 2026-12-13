@@ -10,7 +10,8 @@
 //!
 //! Every collection of a queue it reports is materialised in one place
 //! ([`crate::state::described_job_queue`]): a modelled list or map the queue holds nothing in
-//! comes back present and EMPTY, never missing.
+//! comes back present and EMPTY, never missing. `statusReason` — the documented companion of
+//! `status` — is reported beside it ([`crate::state::JobQueue::described_status_reason`]).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -215,6 +216,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let details = page
             .into_iter()
             .map(|queue| {
+                // `statusReason` is the documented companion of `status` ("additional
+                // details for the current status of the job queue"), so it is reported
+                // beside it: the reason the record carries, else the one the service
+                // publishes for the status the queue is in
+                // ([`batch::JobQueue::described_status_reason`]).
+                let status_reason = queue.described_status_reason();
                 // Every collection this record carries is materialised in one place
                 // ([`batch::described_job_queue`]): a queue created with no tags is described
                 // with an EMPTY map, and one that orders no service environment and carries
@@ -226,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     state: queue.state,
                     scheduling_policy_arn: queue.scheduling_policy_arn,
                     status: Some(queue.status),
-                    status_reason: queue.status_reason,
+                    status_reason,
                     priority: queue.priority,
                     compute_environment_order: queue.compute_environment_order,
                     service_environment_order: queue.service_environment_order,

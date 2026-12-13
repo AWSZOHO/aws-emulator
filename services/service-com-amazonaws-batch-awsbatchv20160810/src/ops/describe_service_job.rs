@@ -15,6 +15,12 @@
 //! at all, as it reports no `scheduledAt` and no `stoppedAt`, rather than an instant nothing
 //! ran at.
 //!
+//! `attempts` and `capacityUsage` are modelled LISTS, so both are reported PRESENT: the
+//! attempts this job has had, which is the empty list until something has attempted it, and
+//! "the configured capacity for the service job … the same value as the
+//! `serviceRequestPayload.InstanceCount` field" — the capacity the job's own request asked
+//! for, reported whatever its work has got to, and empty for a request that configured none.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -245,12 +251,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             preemption_configuration: job.preemption_configuration.clone(),
             tags: batch::materialized_tags(&job.tags),
             // What the dispatch of this job's work produced, read off the record: the
-            // attempt it started, the resource the downstream service holds it as, and the
-            // capacity the job is using while that work is being done. A job nothing has
-            // been dispatched for has had no attempt, so it reports none.
-            attempts: job.attempt_details(),
+            // attempt it started and the resource the downstream service holds it as. A job
+            // nothing has been dispatched for has had no attempt, so it reports the EMPTY
+            // attempt list rather than none at all.
+            attempts: Some(job.attempt_details()),
             latest_attempt: job.latest_attempt(),
-            capacity_usage: job.capacity_usage_detail(),
+            // "The configured capacity for the service job": what this job's own request
+            // asked for, reported for as long as the service holds the job and whatever its
+            // work has got to ([`batch::ServiceJob::capacity_usage_detail`]).
+            capacity_usage: Some(job.capacity_usage_detail()),
             // "Information about the preemption of the service job": nothing here preempts
             // one, so none is reported.
             preemption_summary: None,

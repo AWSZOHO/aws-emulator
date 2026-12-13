@@ -340,11 +340,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 job_arn: Some(job.job_arn.clone()),
                 // `isTerminated`: "This field is only present when the value is true."
                 is_terminated: job.is_terminated.then_some(true),
-                // What the dispatch of this job's work produced, read off the record — the
-                // same two members `DescribeServiceJob` reports, so the two readers cannot
-                // disagree about one job.
+                // What the dispatch of this job's work produced, and the capacity its own
+                // request configured, read off the record — the same two members
+                // `DescribeServiceJob` reports, so the two readers cannot disagree about one
+                // job.
                 latest_attempt: job.latest_attempt(),
-                capacity_usage: job.capacity_usage_summary(),
+                capacity_usage: Some(job.capacity_usage_summary()),
                 job_id: job.job_id,
                 job_name: job.job_name,
                 service_job_type: job.service_job_type,

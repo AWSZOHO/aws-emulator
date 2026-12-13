@@ -395,15 +395,23 @@ async fn submitting_a_service_job_persists_it_and_describe_reads_it_back() {
             "startedAt",
             "stoppedAt",
             "statusReason",
-            "attempts",
             "latestAttempt",
-            "capacityUsage",
             "preemptionSummary",
         ] {
             assert_eq!(
                 detail[member], Value::Null,
                 "case {case}: nothing dispatched this job, so {member} must be absent, \
                  got {detail}"
+            );
+        }
+        // The two modelled LISTS of the answer are present either way: no attempt has been
+        // started, and these rows state no `ResourceConfig`, so each is the EMPTY list
+        // rather than missing.
+        for member in ["attempts", "capacityUsage"] {
+            assert_eq!(
+                detail[member],
+                json!([]),
+                "case {case}: expected {member} present and empty, got {detail}"
             );
         }
 
@@ -922,14 +930,21 @@ async fn a_submitted_service_job_moves_only_with_the_clock_and_never_because_of_
         "startedAt",
         "stoppedAt",
         "scheduledAt",
-        "attempts",
         "latestAttempt",
-        "capacityUsage",
         "preemptionSummary",
     ] {
         assert_eq!(
             detail[member], Value::Null,
             "case poll to the end: {member} must not be invented, got {detail}"
+        );
+    }
+    // The modelled lists are present either way: no attempt was started and this payload
+    // states no `ResourceConfig`, so each is the EMPTY list.
+    for member in ["attempts", "capacityUsage"] {
+        assert_eq!(
+            detail[member],
+            json!([]),
+            "case poll to the end: expected {member} present and empty, got {detail}"
         );
     }
 

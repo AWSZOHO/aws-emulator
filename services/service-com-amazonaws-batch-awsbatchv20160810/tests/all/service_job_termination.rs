@@ -517,24 +517,32 @@ async fn describe_service_job_reports_the_stored_record_member_for_member() {
                  got {detail}"
             );
         } else {
-            for member in ["attempts", "latestAttempt"] {
-                assert_eq!(
-                    detail[member],
-                    Value::Null,
-                    "case {case}: nothing dispatched this job's work, so {member} is not \
-                     invented, got {detail}"
-                );
-            }
-        }
-        // The seeded payload states no `ResourceConfig`, so the job asks for no capacity
-        // this service can measure and holds none; nothing here preempts a job either.
-        for member in ["capacityUsage", "preemptionSummary"] {
             assert_eq!(
-                detail[member],
+                detail["attempts"],
+                json!([]),
+                "case {case}: nothing dispatched this job's work, so attempts is the EMPTY \
+                 list, got {detail}"
+            );
+            assert_eq!(
+                detail["latestAttempt"],
                 Value::Null,
-                "case {case}: {member} is not invented, got {detail}"
+                "case {case}: nothing dispatched this job's work, so latestAttempt is not \
+                 invented, got {detail}"
             );
         }
+        // The seeded payload states no `ResourceConfig`, so the job's request configured no
+        // capacity this service can measure: the modelled list is present and EMPTY.
+        // Nothing here preempts a job either, so that nested structure stays absent.
+        assert_eq!(
+            detail["capacityUsage"],
+            json!([]),
+            "case {case}: expected capacityUsage present and empty, got {detail}"
+        );
+        assert_eq!(
+            detail["preemptionSummary"],
+            Value::Null,
+            "case {case}: preemptionSummary is not invented, got {detail}"
+        );
 
         match filled {
             Filled::Everything => {

@@ -526,10 +526,12 @@ async fn a_service_jobs_status_is_the_status_of_the_work_it_was_dispatched_as() 
                 "case {case}: work that finished reports no failure reason, got {detail}"
             );
         }
-        // A terminal service job holds no capacity any more.
+        // A terminal service job still reports the capacity its own request CONFIGURED:
+        // the member is "the configured capacity for the service job", not what it holds.
         assert_eq!(
-            detail["capacityUsage"], Value::Null,
-            "case {case}: a job that has finished holds no capacity, got {detail}"
+            detail["capacityUsage"],
+            json!([{"capacityUnit": INSTANCE_TYPE, "quantity": INSTANCE_QUANTITY}]),
+            "case {case}: a finished job still reports its configured capacity, got {detail}"
         );
     }
 }

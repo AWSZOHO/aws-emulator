@@ -8,9 +8,10 @@
 //!   limits the service environments of its queue publish; a job that fits is PLACED, so its
 //!   work is owed to the service it is dispatched to, and one that does NOT fit is never
 //!   placed, so it RESTS in the non-terminal `RUNNABLE` status owing nothing — and either
-//!   way no `statusReason`, `stoppedAt` or attempt is reported, because nothing mounted
-//!   beside this emulator serves that dispatch (`service_job_dispatch` is the suite that
-//!   mounts it);
+//!   way no `statusReason` or `stoppedAt` is reported and its attempt list is empty, because
+//!   nothing mounted beside this emulator serves that dispatch (`service_job_dispatch` is the
+//!   suite that mounts it), while the capacity the request CONFIGURED is reported either way
+//!   (`described_service_job_lists` is the suite that spans it);
 //! * a job resting in `RUNNABLE` stays readable: `DescribeServiceJob` reads every member
 //!   the submit carried back unchanged — the integers as submitted, the payload
 //!   byte-identical — and reports an optional member the submit never carried as ABSENT;
@@ -341,9 +342,7 @@ async fn a_service_job_is_placed_only_within_the_capacity_its_environment_publis
             "statusReason",
             "stoppedAt",
             "scheduledAt",
-            "attempts",
             "latestAttempt",
-            "capacityUsage",
             "preemptionSummary",
         ] {
             assert_eq!(
@@ -351,6 +350,20 @@ async fn a_service_job_is_placed_only_within_the_capacity_its_environment_publis
                 "case {case}: a resting job reports no {member}, got {detail}"
             );
         }
+        assert_eq!(
+            detail["attempts"],
+            json!([]),
+            "case {case}: nothing attempted a resting job, so attempts is the empty list, \
+             got {detail}"
+        );
+        // The capacity the REQUEST configured is reported whatever the job's work has got
+        // to ("the configured capacity for the service job"), and every row that reaches
+        // here states a `ResourceConfig`.
+        let usage = detail["capacityUsage"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !usage.is_empty(),
+            "case {case}: expected the capacity the request configured, got {detail}"
+        );
         assert_eq!(
             detail["isTerminated"].as_bool(),
             Some(false),
