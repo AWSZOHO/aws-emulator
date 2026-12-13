@@ -44,8 +44,8 @@
 //! read and a listing cannot come to disagree about whether a session is free. CREATED,
 //! DEGRADED and FAILED follow from outcomes nothing in this service produces.
 //! [`ACTIVE_SESSION_STATES`] names the four states `ListSessions` documents, because the
-//! filter that listing applies is the documented one rather than a list of what this
-//! projection happens to emit.
+//! roster that listing reports by default is the documented one rather than a list of what
+//! this projection happens to emit.
 //!
 //! WHICH NOTEBOOK a session belongs to is carried by the request that starts it rather than
 //! by the session's own identity. `EngineConfiguration$AdditionalConfigs` documents the
@@ -94,12 +94,13 @@ pub const SESSION_STATE_TERMINATED: &str = "TERMINATED";
 ///
 /// `ListSessions` names them: "Lists the sessions in a workgroup that are in an active state
 /// like CREATING, CREATED, IDLE, or BUSY" — the states a session is RUNNING in, as against
-/// one shutting down, one whose resources are gone, or one that ended badly. (Which sessions
-/// that listing reports is decided by its own opt-in `StateFilter` rather than by this set:
-/// a request naming no state reports the workgroup's sessions whatever state each is in.)
-/// This is what a write THROUGH a session asks about (`UpdateNotebook$SessionId`,
+/// one shutting down, one whose resources are gone, or one that ended badly. So this is the
+/// set that listing reports where the request names no state at all: its opt-in `StateFilter`
+/// narrows to ONE state (and is the only way an ended session is listed), while the default
+/// is the active roster the operation documents.
+/// This is also what a write THROUGH a session asks about (`UpdateNotebook$SessionId`,
 /// `CreatePresignedNotebookUrl`): a session not in one of these states is running nothing for
-/// a caller to work through. A notebook's own listing applies no such filter either; see
+/// a caller to work through. A notebook's own listing applies no such filter; see
 /// [`SessionRegistry::notebook_sessions`].
 pub const ACTIVE_SESSION_STATES: &[&str] = &[
     SESSION_STATE_CREATING,

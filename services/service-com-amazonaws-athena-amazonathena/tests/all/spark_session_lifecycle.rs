@@ -603,8 +603,10 @@ async fn every_session_addressed_operation_refuses_an_unknown_id() {
 
 /// RULE: a terminate asks the session to shut down and reports `TERMINATING` over the span
 /// that teardown is due after; a terminate of a session that is already inactive succeeds
-/// and has no effect; and a terminated session is still read by `GetSession`, still listed by
-/// `ListSessions` under the terminal state it reached, and has no executors to report.
+/// and has no effect; and a terminated session is still read by `GetSession` and still listed
+/// by `ListSessions` under the terminal state it reached — which is the listing that names
+/// that state, the workgroup's active listing having dropped it — and has no executors to
+/// report.
 #[tokio::test]
 async fn a_terminate_is_idempotent_and_leaves_the_session_readable() {
     let router = router();
@@ -669,11 +671,20 @@ async fn a_terminate_is_idempotent_and_leaves_the_session_readable() {
     );
     let (_, sessions) = listed(&router, &json!({ "WorkGroup": SPARK_WORK_GROUP })).await;
     assert!(
-        sessions
+        !sessions.iter().any(|(id, _)| id == &session_id),
+        "a terminated session has left the workgroup's active listing, got {sessions:?}"
+    );
+    let (_, ended) = listed(
+        &router,
+        &json!({ "WorkGroup": SPARK_WORK_GROUP, "StateFilter": SESSION_STATE_TERMINATED }),
+    )
+    .await;
+    assert!(
+        ended
             .iter()
             .any(|(id, state)| id == &session_id && state == SESSION_STATE_TERMINATED),
-        "a terminated session is still listed, under the terminal state it reached, got \
-         {sessions:?}"
+        "a terminated session is still listed by a listing naming the terminal state it \
+         reached, got {ended:?}"
     );
     let (status, executors) = call(
         &router,

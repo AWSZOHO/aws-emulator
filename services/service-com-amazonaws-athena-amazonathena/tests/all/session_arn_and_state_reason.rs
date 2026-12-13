@@ -17,9 +17,10 @@
 //!   workgroup's where the start named none, and managed log persistence where neither named
 //!   any — and the data processing unit time its calculations have really accrued, as a
 //!   structure carrying no duration while nothing has run in it;
-//! * the session listing's `StateFilter` is opt-in, so a listing that names no state reports
-//!   the workgroup's sessions whatever state each has reached (the terminal ones among them),
-//!   and a listing that names one reports the sessions in that state alone.
+//! * the session listing reports "the sessions in a workgroup that are in an active state", so
+//!   a listing that names no state reports the workgroup's ACTIVE sessions alone (an ended one
+//!   is no member of it), and a listing that names one reports the sessions in that state
+//!   alone, which is what reports an ended session.
 //!
 //! Each rule is asserted over a TABLE rather than one request: the rows differ along the
 //! workgroup and the engine line the session runs on, what the start configured, how the
@@ -37,7 +38,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, SessionRecord, APACHE_SPARK_ENGINE_VERSION, PYSPARK_ENGINE_VERSION, SESSION_CREATING_STATE_REASON,
+    self, SessionRecord, ACTIVE_SESSION_STATES, APACHE_SPARK_ENGINE_VERSION, PYSPARK_ENGINE_VERSION, SESSION_CREATING_STATE_REASON,
     SESSION_CREATION, SESSION_IDLE_STATE_REASON, SESSION_IDLE_TIMEOUT_REASON,
     SESSION_MANAGED_LOGGING_ENABLED, SESSION_STATE_CREATING, SESSION_STATE_IDLE,
     SESSION_STATE_TERMINATED, SESSION_TERMINATED_ON_REQUEST_REASON, SESSION_TERMINATION,
@@ -173,6 +174,36 @@ async fn listed_summary(
         .await
         .into_iter()
         .find(|summary| summary["SessionId"].as_str() == Some(session_id))
+}
+
+/// The state `session_id` is in and the summary the workgroup's listing reports for it under
+/// that state.
+///
+/// `ListSessions` reports "the sessions in a workgroup that are in an active state", so a
+/// session that has ended is read back by naming the state it is in. A session whose shutdown
+/// span is still running moves on while it is being read, so the state and the listing are read
+/// again until the listing still holds the session under the state asked for — which the clock
+/// reaches, every shutdown settling in a state it cannot leave.
+async fn listed_under_its_own_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    work_group: &str,
+    session_id: &str,
+) -> (String, Value) {
+    for _ in 0..POLL_LOOKS {
+        let read = read_status(router, case, session_id).await;
+        let state = read["Status"]["State"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a status read reports a state, got {read:?}"))
+            .to_string();
+        if let Some(summary) =
+            listed_summary(router, case, work_group, Some(&state), session_id).await
+        {
+            return (state, summary);
+        }
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: the session {session_id} was never listed under the state it is in");
 }
 
 /// The ARN the session `session_id` of `work_group` is addressed by: the form this service
@@ -425,13 +456,16 @@ async fn the_state_change_reason_follows_the_state_and_what_caused_it() {
             "case {case:?}: expected GetSessionStatus to state {:?}, got {status:?}",
             row.read_reason
         );
-        let summary = listed_summary(&router, case, work_group, None, &session_id)
-            .await
-            .unwrap_or_else(|| panic!("case {case:?}: the session must be listed"));
+        // The workgroup's listing states the same reason, worded as that surface words it. It
+        // is read under the state the session is in, because an active listing reports only the
+        // sessions in an active state and these rows span the ended ones too.
+        let (listed_under, summary) =
+            listed_under_its_own_state(&router, case, work_group, &session_id).await;
         assert_eq!(
             summary["Status"]["StateChangeReason"].as_str(),
             Some(row.listed_reason),
-            "case {case:?}: expected the listing to state {:?}, got {summary:?}",
+            "case {case:?}: expected the listing of the sessions in {listed_under} to state \
+             {:?}, got {summary:?}",
             row.listed_reason
         );
 
@@ -590,11 +624,12 @@ async fn a_session_reports_the_logging_it_runs_under_and_the_dpu_time_it_accrued
     );
 }
 
-/// RULE: the session listing's state filter is opt-in — a listing that names no state reports
-/// the workgroup's sessions whatever state each has reached, the terminal ones included, and a
-/// listing that names a state reports the sessions in that state alone.
+/// RULE: the session listing reports "the sessions in a workgroup that are in an active state",
+/// so a listing that names no state reports the workgroup's ACTIVE sessions and no session that
+/// has ended, while a listing that names a state reports the sessions in that state alone —
+/// which is what reports an ended one.
 #[tokio::test]
-async fn an_unfiltered_listing_reports_the_workgroups_sessions_in_every_state() {
+async fn a_listing_reports_the_active_sessions_and_a_filter_the_state_it_names() {
     let (engine, router) = engine_and_router();
     let work_group = "listed-sessions";
     let elsewhere = "listed-sessions-elsewhere";
@@ -653,46 +688,61 @@ async fn an_unfiltered_listing_reports_the_workgroups_sessions_in_every_state() 
     }
 
     let unfiltered = listed_sessions(&router, "no state filter", work_group, None).await;
+    let active: Vec<&(&str, String, &str)> = seeded
+        .iter()
+        .filter(|(_, _, state)| ACTIVE_SESSION_STATES.contains(state))
+        .collect();
     assert_eq!(
         unfiltered.len(),
-        seeded.len(),
-        "case \"no state filter\": expected every session of {work_group} and no other, got \
-         {unfiltered:?}"
+        active.len(),
+        "case \"no state filter\": expected the {} active sessions of {work_group} and no \
+         other, got {unfiltered:?}",
+        active.len()
     );
     for (case, session_id, expected_state) in &seeded {
+        let is_active = ACTIVE_SESSION_STATES.contains(expected_state);
         let summary = unfiltered
             .iter()
-            .find(|summary| summary["SessionId"].as_str() == Some(session_id.as_str()))
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: an unfiltered listing reports {session_id}, got {unfiltered:?}")
-            });
+            .find(|summary| summary["SessionId"].as_str() == Some(session_id.as_str()));
         assert_eq!(
-            summary["Status"]["State"].as_str(),
-            Some(*expected_state),
-            "case {case:?}: expected the listing to report {expected_state}, got {summary:?}"
+            summary.is_some(),
+            is_active,
+            "case {case:?}: expected a listing naming no state to report {session_id} only \
+             while it is active (active={is_active}), got {unfiltered:?}"
         );
-        // The listing reports the state a read of that session reports, so a client cannot
-        // see one state in the listing and another in the read.
-        let read = read_status(&router, case, session_id).await;
-        assert_eq!(
-            summary["Status"]["State"], read["Status"]["State"],
-            "case {case:?}: the listing and a status read must agree, got {summary:?} against \
-             {read:?}"
-        );
+        if let Some(summary) = summary {
+            assert_eq!(
+                summary["Status"]["State"].as_str(),
+                Some(*expected_state),
+                "case {case:?}: expected the listing to report {expected_state}, got {summary:?}"
+            );
+            // The listing reports the state a read of that session reports, so a client cannot
+            // see one state in the listing and another in the read.
+            let read = read_status(&router, case, session_id).await;
+            assert_eq!(
+                summary["Status"]["State"], read["Status"]["State"],
+                "case {case:?}: the listing and a status read must agree, got {summary:?} \
+                 against {read:?}"
+            );
+        }
 
-        // A listing FILTERED on that state reports the session; one filtered on a state it is
-        // not in does not.
-        assert!(
-            listed_summary(
-                &router,
-                case,
-                work_group,
-                Some(expected_state),
-                session_id
-            )
-            .await
-            .is_some(),
-            "case {case:?}: a listing filtered on {expected_state} must report {session_id}"
+        // A listing FILTERED on that state reports the session whether it is active or ended;
+        // one filtered on a state it is not in does not.
+        let under = listed_summary(
+            &router,
+            case,
+            work_group,
+            Some(expected_state),
+            session_id,
+        )
+        .await;
+        assert_eq!(
+            under
+                .as_ref()
+                .and_then(|summary| summary["Status"]["State"].as_str()),
+            Some(*expected_state),
+            "case {case:?}: a listing filtered on {expected_state} must report {session_id} \
+             under that state, got {under:?}"
         );
         let other_state = if *expected_state == SESSION_STATE_IDLE {
             SESSION_STATE_CREATING

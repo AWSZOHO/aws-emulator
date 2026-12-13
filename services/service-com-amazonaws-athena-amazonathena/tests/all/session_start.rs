@@ -1018,18 +1018,17 @@ async fn a_reused_client_request_token_answers_with_the_session_it_minted() {
         "case \"a repeat after the session ended\": expected the ended session back, got \
          {status} with {after_end:?}"
     );
-    // "A filter for a specific session state" is opt-in: a listing that names no state
-    // reports the workgroup's sessions whatever state each has reached, so the ended session
-    // is still reported — and the repeat started nothing to report beside it. A listing
-    // FILTERED on a state reports the sessions in that state, so the ended session is reported
-    // under the state it ended in and under no other. The rows differ along which state is
-    // named: the one the session is in, the one it passed through, the one it ran in, and none
-    // at all.
+    // `ListSessions` reports "the sessions in a workgroup that are in an active state", so the
+    // ended session the repeat was answered with is no member of a listing that names no state
+    // — and the repeat started nothing to report beside it. A listing FILTERED on a state
+    // reports the sessions in that state, so the ended session is reported under the state it
+    // ended in and under no other. The rows differ along which state is named: the one the
+    // session is in, the one it passed through, the one it ran in, and none at all.
     let filters: [(Option<&str>, Vec<String>); 4] = [
         (Some(SESSION_STATE_TERMINATED), vec![first_id.clone()]),
         (Some(SESSION_STATE_TERMINATING), Vec::new()),
         (Some(SESSION_STATE_IDLE), Vec::new()),
-        (None, vec![first_id.clone()]),
+        (None, Vec::new()),
     ];
     for (state_filter, expected) in &filters {
         let case = format!("a listing after the session ended, filtered on {state_filter:?}");

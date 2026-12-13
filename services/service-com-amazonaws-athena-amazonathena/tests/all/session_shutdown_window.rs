@@ -225,21 +225,26 @@ async fn roster(router: &MultiServiceRouter, case: &str, session_id: &str) -> Ve
         .collect()
 }
 
-/// Whether the workgroup's own listing holds `session_id`.
+/// Whether the workgroup's own listing holds `session_id`, under `state_filter` where the
+/// request names one.
 ///
-/// The listing's `StateFilter` is opt-in, so a request that names no state reports the
-/// workgroup's sessions whatever state each has reached — a session on its way out among
-/// them.
-async fn is_listed(router: &MultiServiceRouter, case: &str, session_id: &str) -> bool {
-    let (status, body) = call(
-        router,
-        "ListSessions",
-        &json!({ "WorkGroup": WORK_GROUP, "MaxResults": 50 }),
-    )
-    .await;
+/// `ListSessions` reports "the sessions in a workgroup that are in an active state", so a
+/// request naming no state reports only those; a session on its way out is read back by
+/// naming the state it is in.
+async fn is_listed(
+    router: &MultiServiceRouter,
+    case: &str,
+    session_id: &str,
+    state_filter: Option<&str>,
+) -> bool {
+    let mut request = json!({ "WorkGroup": WORK_GROUP, "MaxResults": 50 });
+    if let Some(filter) = state_filter {
+        request["StateFilter"] = json!(filter);
+    }
+    let (status, body) = call(router, "ListSessions", &request).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: ListSessions must answer 200, got {status} with {body:?}"
+        "case {case:?}: ListSessions({request}) must answer 200, got {status} with {body:?}"
     );
     body["Sessions"]
         .as_array()
@@ -369,8 +374,20 @@ async fn a_shutdown_completes_inside_the_window_a_teardown_caller_has() {
             "case {case:?}: expected the coordinator {expected_roster:?}, got {reported:?}"
         );
         assert!(
-            is_listed(&router, case, &id).await,
-            "case {case:?}: a session on its way out is still listed, under the state it is in"
+            !is_listed(&router, case, &id, None).await,
+            "case {case:?}: a session on its way out has left the workgroup's active listing"
+        );
+        let shutting_down = [SESSION_STATE_TERMINATING, SESSION_STATE_TERMINATED];
+        let mut under = Vec::new();
+        for state in shutting_down {
+            if is_listed(&router, case, &id, Some(state)).await {
+                under.push(state);
+            }
+        }
+        assert!(
+            !under.is_empty(),
+            "case {case:?}: a listing naming the state the session is in must report it, asked \
+             for {shutting_down:?}"
         );
     }
 }

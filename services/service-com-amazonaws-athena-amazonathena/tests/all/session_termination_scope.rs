@@ -5,8 +5,9 @@
 //! several.
 //!
 //! THE RULE UNDER TEST: a terminate addresses exactly the session its `SessionId` names — it
-//! answers 200 with the state that one session is then in, that session's own reads and the
-//! workgroup's listing report the same shutdown (while `GetSession` still resolves it), and
+//! answers 200 with the state that one session is then in, that session's own reads report the
+//! same shutdown (while `GetSession` still resolves it), the session leaves the workgroup's
+//! ACTIVE listing and is reported by a listing naming the state it is in, and
 //! every OTHER session the account holds keeps the state it had, whether it runs in the same
 //! workgroup or another one, and is shut down only when it is itself asked.
 //!
@@ -164,18 +165,26 @@ async fn settled_in(router: &MultiServiceRouter, case: &str, session_id: &str, w
     panic!("case {case:?}: the session {session_id} never reached {wanted}");
 }
 
-/// The session ids `ListSessions` reports for `work_group` — every session it holds, the
-/// listing's `StateFilter` being opt-in — each with the state the listing reports it under.
-async fn listed(router: &MultiServiceRouter, case: &str, work_group: &str) -> Vec<(String, String)> {
-    let (status, body) = call(
-        router,
-        "ListSessions",
-        &json!({ "WorkGroup": work_group, "MaxResults": 100 }),
-    )
-    .await;
+/// The session ids `ListSessions` reports for `work_group` under `state_filter`, each with the
+/// state the listing reports it under.
+///
+/// A request naming no state reports the workgroup's ACTIVE sessions — "the sessions in a
+/// workgroup that are in an active state" — so a session on its way out is read back by naming
+/// the state it is in.
+async fn listed(
+    router: &MultiServiceRouter,
+    case: &str,
+    work_group: &str,
+    state_filter: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut request = json!({ "WorkGroup": work_group, "MaxResults": 100 });
+    if let Some(filter) = state_filter {
+        request["StateFilter"] = json!(filter);
+    }
+    let (status, body) = call(router, "ListSessions", &request).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: ListSessions({work_group}) must answer 200, got {status} with {body:?}"
+        "case {case:?}: ListSessions({request}) must answer 200, got {status} with {body:?}"
     );
     body["Sessions"]
         .as_array()
@@ -289,15 +298,26 @@ async fn a_terminate_shuts_down_only_the_session_it_names() {
             }
         }
 
-        // The listing of the workgroup's sessions follows: it reports the addressed session
-        // under the shutdown it is in, those beside it under an active state, and the second
-        // workgroup's listing is untouched. A read of the addressed session still resolves it.
-        let here = listed(&router, case, ADDRESSED_WORK_GROUP).await;
-        let listed_shutdown = listed_state(&here, &addressed);
+        // The listing of the workgroup's sessions follows: the addressed session has left the
+        // workgroup's ACTIVE listing — "the sessions in a workgroup that are in an active
+        // state" — and is reported by a listing naming the state its shutdown put it in, while
+        // those beside it are still listed under an active state and the second workgroup's
+        // listing is untouched. A read of the addressed session still resolves it.
+        let here = listed(&router, case, ADDRESSED_WORK_GROUP, None).await;
         assert!(
-            listed_shutdown.as_deref().is_some_and(is_shutting_down),
-            "case {case:?}: the listing must report the terminated session {addressed} under \
-             its shutdown, got {listed_shutdown:?} in {here:?}"
+            listed_state(&here, &addressed).is_none(),
+            "case {case:?}: the active listing must drop the terminated session {addressed}, \
+             got {here:?}"
+        );
+        let mut shutting_down = Vec::new();
+        for state in [SESSION_STATE_TERMINATING, SESSION_STATE_TERMINATED] {
+            let under = listed(&router, case, ADDRESSED_WORK_GROUP, Some(state)).await;
+            shutting_down.extend(listed_state(&under, &addressed));
+        }
+        assert!(
+            shutting_down.iter().any(|state| is_shutting_down(state)),
+            "case {case:?}: a listing naming the state the terminated session {addressed} is in \
+             must report it, got {shutting_down:?}"
         );
         for sibling in &siblings {
             let state = listed_state(&here, sibling);
@@ -307,7 +327,7 @@ async fn a_terminate_shuts_down_only_the_session_it_names() {
                  active, got {state:?} in {here:?}"
             );
         }
-        let elsewhere_listed = listed(&router, case, OTHER_WORK_GROUP).await;
+        let elsewhere_listed = listed(&router, case, OTHER_WORK_GROUP, None).await;
         for other in &others {
             let state = listed_state(&elsewhere_listed, other);
             assert!(
@@ -341,13 +361,11 @@ async fn a_terminate_shuts_down_only_the_session_it_names() {
             );
         }
         for work_group in [ADDRESSED_WORK_GROUP, OTHER_WORK_GROUP] {
-            let still_listed = listed(&router, case, work_group).await;
+            let still_listed = listed(&router, case, work_group, None).await;
             assert!(
-                still_listed
-                    .iter()
-                    .all(|(_, state)| is_shutting_down(state)),
-                "case {case:?}: every session of {work_group} was asked to shut down, so none \
-                 is listed as active, got {still_listed:?}"
+                still_listed.is_empty(),
+                "case {case:?}: every session of {work_group} was asked to shut down, so its \
+                 active listing reports none, got {still_listed:?}"
             );
         }
     }

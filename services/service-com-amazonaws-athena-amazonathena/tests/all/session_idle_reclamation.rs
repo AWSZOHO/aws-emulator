@@ -125,9 +125,9 @@ async fn session_status(router: &MultiServiceRouter, session_id: &str) -> Value 
 /// Whether the workgroup's own listing holds `session_id`, under `state_filter` where the
 /// request names one.
 ///
-/// `ListSessionsInput$StateFilter` is opt-in, so a request naming no state reports the
-/// workgroup's sessions whatever state each is in; a request naming one reports the sessions
-/// in that state alone.
+/// `ListSessions` reports "the sessions in a workgroup that are in an active state", so a
+/// request naming no state reports only the active ones; a request naming one reports the
+/// sessions in that state alone, an ended state among them.
 async fn is_listed(
     router: &MultiServiceRouter,
     session_id: &str,
@@ -205,9 +205,9 @@ async fn a_session_left_idle_its_whole_window_is_reclaimed() {
                 "case {case:?} {point:?}: GetSession and GetSessionStatus must agree"
             );
             // A reclaimed session reports when it ended and the reason the clock reclaimed
-            // it, and it stays listed: the listing's state filter is opt-in, so an unfiltered
-            // listing reports the session whatever state it has reached, and a filtered one
-            // reports it under exactly the state it is in.
+            // it, and it leaves the workgroup's ACTIVE listing: an unfiltered listing reports
+            // the sessions in an active state, so a session the clock has moved out of one is
+            // no member of it, while a listing naming the state it reached reports it.
             let status = session_status(&router, &id).await;
             if expected == SESSION_STATE_TERMINATED {
                 assert!(
@@ -224,10 +224,11 @@ async fn a_session_left_idle_its_whole_window_is_reclaimed() {
                      reason, got {status:?}"
                 );
             }
-            assert!(
+            assert_eq!(
                 is_listed(&router, &id, None).await,
-                "case {case:?} {point:?}: an unfiltered listing reports the session whatever \
-                 state it has reached"
+                expected == SESSION_STATE_IDLE,
+                "case {case:?} {point:?}: an unfiltered listing reports the session only while \
+                 it is in an active state"
             );
             assert!(
                 is_listed(&router, &id, Some(expected)).await,

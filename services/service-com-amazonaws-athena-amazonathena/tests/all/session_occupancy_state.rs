@@ -10,7 +10,8 @@
 //! such calculation is left, "IDLE - The session is able to accept a calculation"
 //! (`SessionStatus$State`). That one state is what EVERY read of the session reports:
 //! `GetSession`, `GetSessionStatus` and the `SessionSummary` of `ListSessions`, which also
-//! filters on it (`ListSessionsInput$StateFilter`); and a session whose resources are not up —
+//! filters on it (`ListSessionsInput$StateFilter`) and lists the sessions in an active state
+//! where the request names none; and a session whose resources are not up —
 //! acquiring them, shutting down, gone — keeps the state its own lifecycle puts it in, because
 //! nothing is processing on a session that is not running. The work of ONE session decides
 //! only that session's state.
@@ -31,10 +32,10 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, CalculationOutcome, CalculationRecord, SessionRecord, CALCULATION_STATE_CANCELED,
-    CALCULATION_STATE_COMPLETED, CALCULATION_STATE_FAILED, CALCULATION_STATE_RUNNING,
-    PYSPARK_ENGINE_VERSION, SESSION_STATE_BUSY, SESSION_STATE_CREATING, SESSION_STATE_IDLE,
-    SESSION_STATE_TERMINATED, SESSION_STATE_TERMINATING,
+    self, CalculationOutcome, CalculationRecord, SessionRecord, ACTIVE_SESSION_STATES,
+    CALCULATION_STATE_CANCELED, CALCULATION_STATE_COMPLETED, CALCULATION_STATE_FAILED,
+    CALCULATION_STATE_RUNNING, PYSPARK_ENGINE_VERSION, SESSION_STATE_BUSY, SESSION_STATE_CREATING,
+    SESSION_STATE_IDLE, SESSION_STATE_TERMINATED, SESSION_STATE_TERMINATING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -409,7 +410,7 @@ async fn a_session_reports_busy_exactly_while_a_calculation_of_it_is_in_flight()
 
 /// RULE: a session whose resources are not up reports the state its own lifecycle puts it in,
 /// whatever was submitted into it — nothing is processing on a session that is not running —
-/// and an unfiltered listing reports it under that same state.
+/// and the workgroup's listing reports it under that same state.
 #[tokio::test]
 async fn work_on_a_session_does_not_override_its_own_lifecycle() {
     let (engine, router) = engine_and_router();
@@ -433,14 +434,23 @@ async fn work_on_a_session_does_not_override_its_own_lifecycle() {
             read, seeded,
             "case {case:?}: a session that is not running must report {seeded:?}, got {read:?}"
         );
-        // The listing's state filter is opt-in, so a listing that names no state reports the
-        // session whatever state its own lifecycle put it in.
-        let listed = listed_sessions(&router, case, None).await;
+        // The listing reports the session under that same state: a listing naming the state
+        // reports it whether that state is an active one or one the session ended in, while
+        // the listing that names none reports "the sessions in a workgroup that are in an
+        // active state" and so holds only the session whose state is one of those.
+        let listed = listed_sessions(&router, case, Some(seeded)).await;
         assert_eq!(
             listed_state(&listed, &session_id).as_deref(),
             Some(seeded),
-            "case {case:?}: an unfiltered listing must report {seeded:?} for this session, got \
+            "case {case:?}: a listing filtered on {seeded:?} must report this session, got \
              {listed:?}"
+        );
+        let unfiltered = listed_sessions(&router, case, None).await;
+        assert_eq!(
+            listed_state(&unfiltered, &session_id).is_some(),
+            ACTIVE_SESSION_STATES.contains(&seeded),
+            "case {case:?}: expected a listing naming no state to report this session only \
+             while {seeded:?} is an active state, got {unfiltered:?}"
         );
     }
 }

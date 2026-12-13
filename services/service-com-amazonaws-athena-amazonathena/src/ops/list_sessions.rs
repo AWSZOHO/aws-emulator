@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSessions
-//! IMPLEMENTED: reports the sessions of the workgroup the request names — or, where the
-//! request filters on a state, the sessions in THAT state — newest first, one page at a
-//! time, each summary projected from the record `StartSession` persisted. The state filter
-//! is opt-in, so a request that names none reports the workgroup's sessions whatever state
-//! each has reached, the states a session ends in among them. A workgroup that does not run
-//! Spark hosts no interactive session, so a listing addressed to one is refused about its
-//! engine version ([`crate::state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK`]) rather than
-//! answered empty.
+//! IMPLEMENTED: reports the ACTIVE sessions of the workgroup the request names — or, where
+//! the request filters on a state, the sessions in THAT state — newest first, one page at a
+//! time, each summary projected from the record `StartSession` persisted. The operation
+//! "lists the sessions in a workgroup that are in an active state", so a request that names
+//! no state reports only the sessions in one of those states
+//! ([`crate::state::ACTIVE_SESSION_STATES`]) and a session that has ended, is ending or is
+//! unhealthy leaves that listing; naming a state is what reports such a session. A workgroup
+//! that does not run Spark hosts no interactive session, so a listing addressed to one is
+//! refused about its engine version
+//! ([`crate::state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK`]) rather than answered empty.
 //!
 //! ## Shape of an operation
 //!
@@ -234,24 +236,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // "A filter for a specific session state" is OPT-IN, so a request that names none
-        // reports the workgroup's sessions whatever state each is in — including the ones a
-        // session ENDS in, which is what lets a client that terminated a session confirm the
-        // terminal state instead of watching the session vanish from the listing. A request
-        // that DOES name a state reports the workgroup's sessions in that state alone. The
-        // registry walks them newest first ("Newer sessions are listed first; older sessions
-        // are listed later"). The state each session is weighed by is the one the store
-        // composes for it
+        // "Lists the sessions in a workgroup that are in an ACTIVE state like CREATING,
+        // CREATED, IDLE, or BUSY": the set a request naming no state reports is the active
+        // states ([`crate::state::ACTIVE_SESSION_STATES`]), not every state — a session that
+        // is shutting down, whose resources are gone or that is unhealthy has left the
+        // workgroup's live roster, so polling this listing is what lets a client watch a
+        // teardown converge and count what a workgroup is really running. "A filter for a
+        // specific session state" is how such a session is seen: a request that DOES name a
+        // state reports the workgroup's sessions in that state alone, the ended states among
+        // them. The registry walks them newest first ("Newer sessions are listed first; older
+        // sessions are listed later"). The state each session is weighed by is the one the
+        // store composes for it
         // (`crate::state::ComAmazonawsAthenaAmazonathenaState::session_state_at`), which is
-        // the state the entries themselves carry, so a filter cannot select on one state
-        // while the listing reports another.
+        // the state the entries themselves carry, so neither the filter nor this default can
+        // select on one state while the listing reports another. The page and its token are
+        // cut from this already selected set, so a page size and the position a token names
+        // count the sessions the listing reports and no others.
         let summaries: Vec<SessionSummary> = store
             .sessions
             .sessions_in(&input.work_group)
             .into_iter()
-            .filter(|record| match input.state_filter.as_deref() {
-                Some(state) => state == store.session_state_at(record, now),
-                None => true,
+            .filter(|record| {
+                let state = store.session_state_at(record, now);
+                match input.state_filter.as_deref() {
+                    Some(named) => named == state,
+                    None => crate::state::ACTIVE_SESSION_STATES.contains(&state),
+                }
             })
             .map(|record| store.session_summary_at(record, now))
             .collect();
