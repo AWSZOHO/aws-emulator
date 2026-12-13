@@ -30,6 +30,15 @@
 //!   where they bounded it on every side and most of it is that ground
 //!   ([`sheet_of_its_own_tone`]).
 //!
+//! Both are MEASUREMENTS of one boundary, so where the first of them cannot place it the second
+//! still can: a sheet standing a few grey levels from the mount around it is swallowed by a
+//! margin wide enough for a scan's noise, and what then tells the two grounds apart is the STEP
+//! between them ([`Band::steps_from`]). Two grounds of one raster are two grounds when that
+//! step is wider than either of them spreads, and the margin that reads each as one ground is
+//! held to half of it ([`Band::held_to`]) — the level the boundary between them crosses — so a
+//! sheet is measured wherever a step was measured, and the two tones that step apart by no more
+//! than their own pixels vary are the one ground they are.
+//!
 //! The extent is therefore never the extent of the page's INK, which is the extent of the
 //! blocks the page was read into rather than of the page they were detected on.
 //!
@@ -192,12 +201,50 @@ pub(super) struct DetectedPage {
 struct Band {
     tone: f32,
     tolerance: f32,
+    /// How far the band's OWN pixels lie from its tone — the median of those distances, which
+    /// is what [`BAND_SPREAD`] scales into the margin above.
+    ///
+    /// Held beside the margin because it says how EVEN the band really is, which is what tells
+    /// one ground of the raster from another standing a step away from it
+    /// ([`Band::steps_from`]).
+    spread: f32,
 }
 
 impl Band {
+    /// The band at `tone` whose own pixels lie `spread` from it, with the margin that reads
+    /// that tone as one tone ([`BAND_SPREAD`], [`SAME_TONE`]).
+    fn measured(tone: f32, spread: f32) -> Self {
+        Self {
+            tone,
+            tolerance: (BAND_SPREAD * spread).max(SAME_TONE),
+            spread,
+        }
+    }
+
     /// Whether a pixel at grey `level` carries this band's tone.
     fn carries(&self, level: f32) -> bool {
         (level - self.tone).abs() <= self.tolerance
+    }
+
+    /// How far `other`'s tone stands from this band's, where the two are measurably different
+    /// grounds of the same raster, and `None` where they are ONE ground.
+    ///
+    /// Two grounds measured on one raster are two grounds when the step between their tones is
+    /// wider than EITHER of them spreads: grounds whose own pixels sit level say a tone a few
+    /// levels away is not theirs, while a ground whose pixels spread across that much — one lit
+    /// across the raster, one a lossy coding left ringing — says nothing of the kind, and the
+    /// two tones are then the one ground it carries at two levels.
+    fn steps_from(&self, other: &Self) -> Option<f32> {
+        let step = (self.tone - other.tone).abs();
+        let spread = BAND_SPREAD * self.spread.max(other.spread);
+        (step > spread && step > 0.0).then_some(step)
+    }
+
+    /// This band with its margin held to `bound`, never widened: the margin that reads one
+    /// ground as one ground, bounded by what it must not reach as far as.
+    fn held_to(mut self, bound: f32) -> Self {
+        self.tolerance = self.tolerance.min(bound);
+        self
     }
 }
 
@@ -274,19 +321,24 @@ pub(super) fn detected_page(gray: &GrayImage) -> DetectedPage {
 ///
 /// The frame's own tone is asked for first, because it is the measurement that reads the
 /// boundary off the frame itself: where the ground around a sheet is one tone, taking that
-/// tone in says where the sheet ends without anything being assumed about the sheet — and
-/// where taking it in ESTABLISHED that the band is the page's own margins ([`Framed::Margins`])
-/// that is the answer, since a page's margins are its own ground whichever side they are
-/// measured from.
+/// tone in says where the sheet ends without anything being assumed about the sheet.
+///
+/// Where taking it in left what that same tone covers ([`Framed::Margins`]), the band is the
+/// page's own margins and the page covers the whole raster — UNLESS the ground the page's own
+/// marks stand on stands a measurable STEP from the band's tone. Both are grounds of the one
+/// raster, so the margin that reads either of them as one tone must not reach as far as the
+/// other: a sheet standing a few levels from the mount around it is swallowed by a margin wide
+/// enough for a scan's noise, and what tells the two apart is that step. The sheet is then
+/// measured by its own tone with the margin held to half of it, which is the level the
+/// boundary between the two grounds crosses.
 fn page_inside(gray: &GrayImage, everything: &Bounds) -> Option<(Bounds, Bounded)> {
-    match framed_page(gray, everything) {
-        Framed::Page(page, frame) => Some((page, Bounded::ByItsFrame(frame))),
-        Framed::Margins => None,
-        Framed::Nothing => {
-            let (page, sheet) = sheet_of_its_own_tone(gray, everything)?;
-            Some((page, Bounded::ByItsOwnTone(sheet)))
-        }
-    }
+    let band = match framed_page(gray, everything) {
+        Framed::Page(page, frame) => return Some((page, Bounded::ByItsFrame(frame))),
+        Framed::Margins(band) => Some(band),
+        Framed::Nothing => None,
+    };
+    let (page, sheet) = sheet_of_its_own_tone(gray, everything, band.as_ref())?;
+    Some((page, Bounded::ByItsOwnTone(sheet)))
 }
 
 /// The sheet inside `page`, as the box around it and the OUTLINE of its own corners.
@@ -344,19 +396,20 @@ fn sheet_marks(
 /// What taking the one tone the raster's BORDER carries in from its edges established.
 ///
 /// Three outcomes, because two of them say different things about the same `None`: a band that
-/// was taken in and left the page's own ground behind has ESTABLISHED that the page covers the
-/// whole raster, while a border that carries no one tone — or one whose tone nothing could be
-/// told apart by — has established nothing, and the sheet is then measured by its own tone
+/// was taken in and left its own tone behind has established that the band covers the page's
+/// own ground as well, while a border that carries no one tone — or one whose tone nothing could
+/// be told apart by — has established nothing, and the sheet is then measured by its own tone
 /// instead ([`page_inside`]).
 enum Framed {
     /// The frame left a sheet standing on a ground of its own: the page is the bounds, and the
     /// band is what tells a pixel of that sheet from the frame reaching into the box around it
     /// ([`sheet_marks`]).
     Page(Bounds, Band),
-    /// The band was taken in and what it left carries that same tone: the band is the page's
-    /// own MARGINS, which lie between its marks as well as around them, so the page covers the
-    /// whole raster.
-    Margins,
+    /// The band was taken in and what it left carries that same tone: the band covers the
+    /// page's own ground, which lies between its marks as well as around them, so the page
+    /// covers the whole raster unless the sheet's own ground stands a step from this band
+    /// ([`page_inside`]).
+    Margins(Band),
     /// Nothing was told apart: the raster's border carries no one tone, or its corners do not
     /// agree on one, or the margin that reads that tone as one tone reads the whole raster as
     /// it, or not one row or column of the border could be taken in.
@@ -412,10 +465,10 @@ fn framed_page(gray: &GrayImage, whole: &Bounds) -> Framed {
     if page.x0 == whole.x0 && page.x1 == whole.x1 && page.y0 == whole.y0 && page.y1 == whole.y1 {
         return Framed::Nothing;
     }
-    // What the band left is a page only if it stands on a ground of its own: a band of the
-    // page's own tone is that page's margins (see [`SHEET_CARRIES_BAND`]).
+    // What the band left is a page only if it stands on a ground of its own: a band that
+    // covers the page's own tone as well is its margins (see [`SHEET_CARRIES_BAND`]).
     if band_share(gray, &page, &band) > SHEET_CARRIES_BAND {
-        return Framed::Margins;
+        return Framed::Margins(band);
     }
     Framed::Page(page, band)
 }
@@ -443,8 +496,22 @@ fn framed_page(gray: &GrayImage, whole: &Bounds) -> Framed {
 ///   ([`SHEET_IS_ITS_OWN_GROUND`]), bar the marks standing on it, so a leftover that is mostly
 ///   something else — a part of the ground that carries the tone in a patch of its own — is no
 ///   sheet.
-fn sheet_of_its_own_tone(gray: &GrayImage, whole: &Bounds) -> Option<(Bounds, Band)> {
-    let sheet = middle_tone(gray, whole)?;
+///
+/// `around` is the one tone the raster's BORDER carries, where that tone was measured and
+/// covers the sheet's own ground as well ([`Framed::Margins`]): it is another ground of this
+/// same raster, so the margin that reads the sheet's ground as one ground is held to half the
+/// step between the two, and where there is no such step the two are ONE ground and nothing
+/// inside the raster is measured as a page.
+fn sheet_of_its_own_tone(
+    gray: &GrayImage,
+    whole: &Bounds,
+    around: Option<&Band>,
+) -> Option<(Bounds, Band)> {
+    let mut sheet = middle_tone(gray, whole)?;
+    if let Some(around) = around {
+        let step = sheet.steps_from(around)?;
+        sheet = sheet.held_to(step / 2.0);
+    }
     // Take the frame in from each edge: a row or a column carrying next to none of the
     // sheet's own ground is no part of the sheet.
     let row_is_frame = |y: usize| {
@@ -517,10 +584,7 @@ fn middle_tone(gray: &GrayImage, whole: &Bounds) -> Option<Band> {
     let tone = median(&mut levels)?;
     let mut spreads: Vec<f32> = levels.iter().map(|level| (level - tone).abs()).collect();
     let spread = median(&mut spreads).unwrap_or(0.0);
-    Some(Band {
-        tone,
-        tolerance: (BAND_SPREAD * spread).max(SAME_TONE),
-    })
+    Some(Band::measured(tone, spread))
 }
 
 /// How much of `page` carries `band`'s own tone, as a share of it.
@@ -575,7 +639,11 @@ fn border_band(gray: &GrayImage, whole: &Bounds) -> Option<Band> {
     // tone it is. What that margin leaves is checked against it below, which is what bounds
     // it (see [`BAND_SPREAD`]).
     let tolerance = (BAND_SPREAD * spread).max(SAME_TONE);
-    let band = Band { tone, tolerance };
+    let band = Band {
+        tone,
+        tolerance,
+        spread,
+    };
     let carried = levels.iter().filter(|level| band.carries(**level)).count();
     if (carried as f32 / levels.len() as f32) < BORDER_IS_ONE_TONE {
         return None;
@@ -635,4 +703,129 @@ fn median(levels: &mut [f32]) -> Option<f32> {
     }
     levels.sort_by(f32::total_cmp);
     Some(levels[levels.len() / 2])
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Luma;
+
+    use super::*;
+
+    /// The raster every row below is measured on, in pixels: large enough that the mount, the
+    /// sheet and the marks on it are each many pixels, and small enough that a row costs a
+    /// scan of tens of thousands of pixels.
+    const WIDTH: u32 = 200;
+    const HEIGHT: u32 = 120;
+
+    /// How far inside the raster each row's sheet sits, in pixels.
+    const INSET: u32 = 12;
+
+    /// A raster carrying a sheet of tone `sheet`, [`INSET`] pixels inside a mount of tone
+    /// `frame`, with three bars of ink drawn across part of that sheet.
+    ///
+    /// The bars stand for the page's marks: they cover a sixth of the sheet and none of the
+    /// mount, so the ground the sheet carries is the ground its own marks stand on.
+    fn mounted(sheet: u8, frame: u8) -> GrayImage {
+        let mut raster = GrayImage::from_pixel(WIDTH, HEIGHT, Luma([frame]));
+        for y in INSET..HEIGHT - INSET {
+            for x in INSET..WIDTH - INSET {
+                raster.put_pixel(x, y, Luma([sheet]));
+            }
+        }
+        for bar in 0..3u32 {
+            for y in INSET + 8 + bar * 16..INSET + 14 + bar * 16 {
+                for x in INSET + 10..WIDTH - INSET - 10 {
+                    raster.put_pixel(x, y, Luma([0]));
+                }
+            }
+        }
+        raster
+    }
+
+    /// A raster of ONE ground, carrying the same bars of ink: a page submitted as a page,
+    /// whose margins are its own ground and whose mount there is none of.
+    fn unmounted(ground: u8) -> GrayImage {
+        mounted(ground, ground)
+    }
+
+    /// The same page on a ground that RAMPS across the raster, from `from` at its left edge to
+    /// `to` at its right one: one ground lit unevenly, which carries its tone at every level
+    /// between the two and is no mount around anything.
+    fn ramped(from: u8, to: u8) -> GrayImage {
+        let mut raster = unmounted(from);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                if raster.get_pixel(x, y).0[0] == 0 {
+                    continue;
+                }
+                let share = f32::from(x as u16) / f32::from(WIDTH as u16 - 1);
+                let level = f32::from(from) + (f32::from(to) - f32::from(from)) * share;
+                raster.put_pixel(x, y, Luma([level.round() as u8]));
+            }
+        }
+        raster
+    }
+
+    /// The sheet [`mounted`] drew, as the fractions a `PAGE` block reports it in.
+    fn sheet_rect() -> Rect {
+        Rect {
+            left: INSET as f32 / WIDTH as f32,
+            top: INSET as f32 / HEIGHT as f32,
+            width: (WIDTH - 2 * INSET) as f32 / WIDTH as f32,
+            height: (HEIGHT - 2 * INSET) as f32 / HEIGHT as f32,
+        }
+    }
+
+    /// Assert the page measured on `raster` covers `expected`, to within a pixel each way.
+    fn assert_measured(case: &str, raster: &GrayImage, expected: &Rect) {
+        let measured = detected_page(raster).marks.rect;
+        let within = |measured: f32, expected: f32, side: u32| {
+            (measured - expected).abs() <= 1.0 / side as f32
+        };
+        assert!(
+            within(measured.left, expected.left, WIDTH)
+                && within(measured.width, expected.width, WIDTH)
+                && within(measured.top, expected.top, HEIGHT)
+                && within(measured.height, expected.height, HEIGHT),
+            "case {case:?}: the page is measured over {expected:?}, got {measured:?}"
+        );
+    }
+
+    /// RULE: the page detected on a raster is the sheet its marks stand on, and two grounds of
+    /// one raster are two grounds whenever the step between their tones is wider than either of
+    /// them spreads — so a sheet standing a FEW LEVELS from the mount around it is measured
+    /// over that sheet, not over the whole raster.
+    ///
+    /// The rows differ along what the rule generalises over: how wide the step between the two
+    /// grounds is (from a step of one level to one of tens), which way round the two stand
+    /// (a light sheet on a darker mount and a dark sheet on a lighter one), and how light the
+    /// pair is.
+    #[test]
+    fn a_sheet_a_step_from_its_mount_is_measured_over_that_sheet() {
+        for (case, sheet, frame) in [
+            ("a white sheet on a mount tens of levels darker", 255u8, 200u8),
+            ("a white sheet on a mount a few levels darker", 255, 248),
+            ("a sheet a few levels darker than its lighter mount", 232, 240),
+            ("a sheet one level from its mount", 255, 254),
+            ("a mid-grey sheet a few levels from its mount", 150, 143),
+        ] {
+            assert_measured(case, &mounted(sheet, frame), &sheet_rect());
+        }
+    }
+
+    /// The other half of the rule: two tones that step apart by no more than their own pixels
+    /// vary are the ONE ground they are, so a page whose margins are its own ground is detected
+    /// over the whole of what was submitted — never over the extent of its ink.
+    #[test]
+    fn a_page_whose_margins_are_its_own_ground_is_measured_over_the_whole_raster() {
+        let whole = Rect::whole_page();
+        for (case, raster) in [
+            ("a page submitted as a page, with no mount around it", unmounted(255)),
+            ("the same page on a darker ground", unmounted(96)),
+            ("a page whose one ground is lit across the raster", ramped(230, 255)),
+            ("the same page lit the other way", ramped(255, 230)),
+        ] {
+            assert_measured(case, &raster, &whole);
+        }
+    }
 }
