@@ -38,13 +38,12 @@ const GHOST_CLUSTER_ID: &str = "11111111-2222-4333-8444-555555555555-1";
 const ABSENT_MESSAGE: &str =
     "The replication info specified with the kafka cluster aliases does not exist.";
 
-/// The message a replicator operation refuses an ARN it cannot resolve with: the
-/// service's fixed not-found sentence (whose apostrophe is U+2019) behind the
-/// `Invalid parameter <member>: ` framing this surface puts in front of every refusal
-/// about a parameter it could not act on, with that member travelling in
-/// `invalidParameter` as well.
-const NOT_FOUND_MESSAGE: &str =
-    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+/// The message `UpdateReplicationInfo` refuses a replicator-and-version pair it
+/// cannot match with — a version the replicator is not at, or an ARN this endpoint
+/// resolves no replicator under, which leaves the quoted version naming no version
+/// of anything: the member whose value it would not read, with the replicator it
+/// addressed travelling in `invalidParameter`.
+const UNREADABLE_CURRENT_VERSION_MESSAGE: &str = "Invalid parameter currentVersion.";
 
 /// Sleep past the emulator's own span into `RUNNING`, so a later read sees a
 /// settled replicator. `std::thread::sleep` because the workspace's tokio carries
@@ -884,11 +883,13 @@ async fn a_stale_current_version_is_refused() {
     );
 }
 
-/// RULE: `UpdateReplicationInfo` resolves its replicator exactly as every other
-/// replicator operation does — HTTP 400 `BadRequestException` for a value that is
-/// not shaped like a replicator ARN, and HTTP 404 `NotFoundException`, naming the
-/// input member that resolved to nothing, for a well-formed ARN this region holds
-/// no replicator for.
+/// RULE: `UpdateReplicationInfo` refuses a value that is not shaped like a
+/// replicator ARN with HTTP 400 `BadRequestException`, as every other replicator
+/// operation does — and a well-formed ARN this region holds no replicator for with
+/// the same 400 it answers a version it cannot read: the pair this operation
+/// addresses is the replicator AND the version quoted over it, so an ARN that
+/// resolves to nothing leaves that version naming no version of anything, and the
+/// refusal names the replicator it addressed in `invalidParameter`.
 #[tokio::test]
 async fn an_unknown_or_malformed_replicator_arn_is_refused() {
     let emulator = Emulator::new();
@@ -912,12 +913,14 @@ async fn an_unknown_or_malformed_replicator_arn_is_refused() {
 
     // `(arn, expected status, expected error code)`. Rows: well-formed but absent,
     // then one per way the ARN grammar can fail — not an ARN at all, the wrong
-    // service, the wrong resource type, and a missing resource segment.
+    // service, the wrong resource type, and a missing resource segment. Every one
+    // of them is the same 400, and the first is the one that carries the version
+    // sentence.
     let rows: Vec<(String, u16, &str)> = vec![
         (
             format!("arn:aws:kafka:{REGION}:{ACCOUNT}:replicator/absent/{GHOST_CLUSTER_ID}"),
-            404,
-            "NotFoundException",
+            400,
+            "BadRequestException",
         ),
         ("not-an-arn".to_string(), 400, "BadRequestException"),
         (
@@ -946,14 +949,6 @@ async fn an_unknown_or_malformed_replicator_arn_is_refused() {
             reply.status,
             reply.body
         );
-        if *status == 404 {
-            assert_eq!(
-                reply.error_message(),
-                NOT_FOUND_MESSAGE,
-                "case arn={arn:?}: the not-found refusal carries the service's one fixed \
-                 sentence behind this surface's framing of the parameter at fault"
-            );
-        }
     }
 
     // A replicator is regional, so an endpoint elsewhere cannot update it and
@@ -965,7 +960,11 @@ async fn an_unknown_or_malformed_replicator_arn_is_refused() {
             elsewhere.error_code(),
             elsewhere.error_message()
         ),
-        (404, "NotFoundException", NOT_FOUND_MESSAGE),
+        (
+            400,
+            "BadRequestException",
+            UNREADABLE_CURRENT_VERSION_MESSAGE
+        ),
         "a replicator must be invisible to an update outside its region, got {} {}",
         elsewhere.status,
         elsewhere.body

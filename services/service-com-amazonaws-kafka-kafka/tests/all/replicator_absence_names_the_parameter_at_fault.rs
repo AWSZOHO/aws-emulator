@@ -35,6 +35,9 @@ const ABSENT_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
 /// `GET|DELETE /replication/v1/replicators/{ReplicatorArn}`).
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
+/// The wire name of the member a replicator call quotes the version it is changing from in.
+const CURRENT_VERSION_MEMBER: &str = "currentVersion";
+
 /// The wire name of the member a cluster-scoped call carries its target's ARN in.
 const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 
@@ -69,20 +72,32 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     kafka_arn(region, account, &format!("replicator/{name}/{identifier}"))
 }
 
-/// The whole message the Replicator APIs state that condition with: the member at fault
-/// behind their own framing, then the same fixed sentence.
+/// The whole message the Replicator APIs state a parameter they could not act on with: the
+/// member at fault behind their own framing, then the detail. A reference that resolves to no
+/// resource is NOT one of those — the resource is missing rather than the parameter
+/// unreadable, so every family of this service states that in the one fixed sentence
+/// ([`ABSENT_SENTENCE`]).
 fn parameter_fault(member: &str) -> String {
-    format!("Invalid parameter {member}: {ABSENT_SENTENCE}")
+    format!("Invalid parameter {member}.")
 }
 
-/// Assert `reply` is the 404 the rule calls for: `expected` as the WHOLE
+/// Assert `reply` is the refusal the rule calls for: `status` and `code`, `expected` as the
+/// WHOLE
 /// message, `member` in `invalidParameter`, and nothing of `reference`, the Region or the
 /// account in the text.
-fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str, expected: &str) {
+fn assert_refused(
+    reply: &Reply,
+    case: &str,
+    status: u16,
+    code: &str,
+    member: &str,
+    reference: &str,
+    expected: &str,
+) {
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (404, "NotFoundException", expected),
-        "case {case:?}: expected 404 NotFoundException {expected:?}, got {} {}",
+        (status, code, expected),
+        "case {case:?}: expected {status} {code} {expected:?}, got {} {}",
         reply.status,
         reply.body
     );
@@ -101,23 +116,50 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str, expec
     }
 }
 
-/// The three operations that resolve a replicator by the ARN on their own path, as
-/// `(operation, method, path suffix, body)`.
-fn replicator_calls(
-    region: &str,
-    account: &str,
-) -> Vec<(&'static str, &'static str, &'static str, Option<Value>)> {
+/// One of the three operations that resolve a replicator by the ARN on their own path,
+/// with the answer an ARN this endpoint resolves no replicator under earns from it.
+struct ReplicatorCall {
+    operation: &'static str,
+    method: &'static str,
+    suffix: &'static str,
+    body: Option<Value>,
+    status: u16,
+    code: &'static str,
+    message: String,
+}
+
+/// All three of them.
+fn replicator_calls(region: &str, account: &str) -> Vec<ReplicatorCall> {
     vec![
-        ("DescribeReplicator", "GET", "", None),
-        ("DeleteReplicator", "DELETE", "", None),
-        (
+        ReplicatorCall {
+            operation: "DescribeReplicator",
+            method: "GET",
+            suffix: "",
+            body: None,
+            status: 404,
+            code: "NotFoundException",
+            message: ABSENT_SENTENCE.to_string(),
+        },
+        ReplicatorCall {
+            operation: "DeleteReplicator",
+            method: "DELETE",
+            suffix: "",
+            body: None,
+            status: 404,
+            code: "NotFoundException",
+            message: ABSENT_SENTENCE.to_string(),
+        },
+        ReplicatorCall {
             // Both ends of the replication are named and the quoted version is of the
             // shape the service mints, so the request passes its own body rules and is
-            // answered about the replicator its path names.
-            "UpdateReplicationInfo",
-            "PUT",
-            "/replication-info",
-            Some(json!({
+            // answered about the replicator its path names — which this operation
+            // addresses TOGETHER with that version, so an ARN resolving to nothing
+            // leaves the version naming no version of anything and the parameter at
+            // fault is the version.
+            operation: "UpdateReplicationInfo",
+            method: "PUT",
+            suffix: "/replication-info",
+            body: Some(json!({
                 "currentVersion": VERSION_TOKEN,
                 "sourceKafkaClusterArn": kafka_arn(
                     region,
@@ -130,12 +172,15 @@ fn replicator_calls(
                     &format!("cluster/framing-target/{ISSUED_IDENTIFIER}"),
                 ),
             })),
-        ),
+            status: 400,
+            code: "BadRequestException",
+            message: parameter_fault(CURRENT_VERSION_MEMBER),
+        },
     ]
 }
 
 /// Address `arn` through every operation that resolves a replicator on its own path, from an
-/// endpoint serving `region`, and assert every answer carries the one framed sentence.
+/// endpoint serving `region`, and assert each answers it as its own contract states.
 async fn assert_every_replicator_path(
     emulator: &Emulator,
     case: &str,
@@ -143,29 +188,34 @@ async fn assert_every_replicator_path(
     account: &str,
     arn: &str,
 ) {
-    for (operation, method, suffix, body) in replicator_calls(region, account) {
+    for call in replicator_calls(region, account) {
         let reply = emulator
             .call_in(
                 region,
-                method,
-                &format!("/replication/v1/replicators/{}{suffix}", pct(arn)),
-                body,
+                call.method,
+                &format!("/replication/v1/replicators/{}{}", pct(arn), call.suffix),
+                call.body,
             )
             .await;
-        assert_absent(
+        assert_refused(
             &reply,
-            &format!("{operation}: {case}"),
+            &format!("{}: {case}", call.operation),
+            call.status,
+            call.code,
             REPLICATOR_ARN_MEMBER,
             arn,
-            &parameter_fault(REPLICATOR_ARN_MEMBER),
+            &call.message,
         );
     }
 }
 
 /// RULE, on the replicator surface: whatever a well-formed replicator ARN
 /// spells, and whichever of its operations is called, a reference this endpoint resolves no
-/// replicator for carries the one fixed sentence behind this surface's framing of the
-/// parameter at fault, with that member named in `invalidParameter` too.
+/// replicator for is answered in the service's own fixed words for what that operation
+/// could not do — the one not-found sentence from the two READERS of a replicator, and the
+/// version parameter from the update, which addresses the replicator together with the
+/// version quoted over it — with the replicator the call addressed named in
+/// `invalidParameter` either way.
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_names_the_parameter_in_the_attribution() {
     let emulator = Emulator::new();
@@ -369,6 +419,14 @@ async fn every_other_family_answers_the_same_sentence() {
 
     for (case, method, uri, member, reference) in &rows {
         let reply = emulator.call(method, uri, None).await;
-        assert_absent(&reply, case, member, reference, ABSENT_SENTENCE);
+        assert_refused(
+            &reply,
+            case,
+            404,
+            "NotFoundException",
+            member,
+            reference,
+            ABSENT_SENTENCE,
+        );
     }
 }

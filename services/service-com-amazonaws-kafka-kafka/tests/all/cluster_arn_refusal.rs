@@ -130,6 +130,15 @@ impl Operation {
         CLUSTER_POLICY_ACTIONS.contains(&self.name)
     }
 
+    /// Whether a target this endpoint resolves NO cluster under reaches no grant for
+    /// this operation — the calls over the surface CLIENTS REACH a cluster through,
+    /// whose grant rests on the document attached to that cluster, which an absent one
+    /// carries none of. For the cluster-policy actions above a well-formed reference
+    /// still names a resource, so those pass the gate and report the absence.
+    fn an_unresolvable_target_reaches_no_grant(&self) -> bool {
+        CLIENT_CONNECTIVITY_ACTIONS.contains(&self.name)
+    }
+
     /// The request URI for `arn`, with the ARN percent-encoded wherever the
     /// model puts it.
     fn uri(&self, arn: &str) -> String {
@@ -165,6 +174,15 @@ const CLUSTER_POLICY_ACTIONS: [&str; 4] = [
     "DescribeCluster",
     "DescribeClusterV2",
 ];
+
+/// The operations that act on the surface CLIENTS REACH a cluster through — its
+/// public access and its multi-VPC private connectivity. The document that grants
+/// such a call is the one attached to the cluster, so a target this endpoint resolves
+/// no cluster under carries none and the call reaches no grant; which actions a
+/// RESOLVED cluster's policy is evaluated for is the separate question
+/// [`CLUSTER_POLICY_ACTIONS`] answers.
+const CLIENT_CONNECTIVITY_ACTIONS: [&str; 2] =
+    ["UpdateConnectivity", "RejectClientVpcConnection"];
 
 /// Every operation of this service that resolves a cluster, or one cluster
 /// operation, by ARN — with the route the model binds it to
@@ -858,16 +876,29 @@ async fn the_gates_are_ordered_and_each_answers_its_own_values() {
         // A well-formed cluster ARN of this account passes the gate and is
         // answered by the operation: the grant for a call on the caller's own
         // resource rests on that caller's own documents, which hold whether or not
-        // the cluster is there.
-        assert_ne!(
-            served.error_code(),
-            "AccessDeniedException",
-            "case \"a well-formed absent cluster\"/{}: a cluster ARN of this account must \
-             pass the gate, got {} {}",
-            operation.name,
-            served.status,
-            served.body
-        );
+        // the cluster is there — except where the only document that could grant
+        // the call lives ON the target, which an absent one carries none of.
+        if operation.an_unresolvable_target_reaches_no_grant() {
+            assert_eq!(
+                (served.status, served.error_code()),
+                (403, "AccessDeniedException"),
+                "case \"a well-formed absent cluster\"/{}: expected the authorization \
+                 refusal, got {} {}",
+                operation.name,
+                served.status,
+                served.body
+            );
+        } else {
+            assert_ne!(
+                served.error_code(),
+                "AccessDeniedException",
+                "case \"a well-formed absent cluster\"/{}: a cluster ARN of this account must \
+                 pass the gate, got {} {}",
+                operation.name,
+                served.status,
+                served.body
+            );
+        }
 
         let denied = emulator
             .call(

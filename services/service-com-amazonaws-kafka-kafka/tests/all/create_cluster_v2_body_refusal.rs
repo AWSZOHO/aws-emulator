@@ -35,7 +35,6 @@
 use serde_json::{json, Value};
 
 use crate::kafka_harness::{assert_name_already_exists, Emulator, Reply};
-use crate::refusal_wording::PARAMETERS_NOT_VALID;
 
 /// MSK's sentence for a create whose body names both cluster types with two blocks the service
 /// would each have built a cluster from, written out here rather than read from the service's
@@ -245,16 +244,16 @@ async fn a_body_naming_both_cluster_types_is_refused_on_the_selection() {
     );
 
     // A body the MODEL does not admit never reaches the decision above: a `numberOfBrokerNodes`
-    // outside the range the model declares is refused by the input-constraint layer, in this
-    // service's own sentence for a parameter it will not accept.
+    // outside the range the model declares is refused as a BODY this service could not read as
+    // the operation's shape, in the service's own sentence for that.
     let reply = emulator
         .create_cluster_v2(both_kinds_outside_a_modelled_bound("both-kinds-unbounded"))
         .await;
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (400, "BadRequestException", PARAMETERS_NOT_VALID),
+        (400, "BadRequestException", INVALID_REQUEST_BODY_MESSAGE),
         "case a body naming both kinds outside a modelled bound: expected a 400 \
-         BadRequestException {PARAMETERS_NOT_VALID:?}, got {} {}",
+         BadRequestException {INVALID_REQUEST_BODY_MESSAGE:?}, got {} {}",
         reply.status,
         reply.body
     );

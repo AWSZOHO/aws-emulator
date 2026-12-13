@@ -28,8 +28,8 @@ use service_com_amazonaws_kafka_kafka::state::CLUSTER_ARN_MEMBER;
 use service_com_amazonaws_kafka_kafka::state::{
     BROKER_REBOOT_DELAY, CHANNEL_ACTIVATION_DELAY, CLUSTER_ACTIVATION_DELAY,
     CLUSTER_UPDATE_DELAY, CONFIGURATION_ARN_NOT_FOUND_MESSAGE, CONFIGURATION_DELETION_DELAY,
-    CONFIGURATION_STATES_A_CHANGE_IS_ACCEPTED_FROM, VPC_CONNECTION_ACTIVATION_DELAY,
-    VPC_CONNECTION_REJECTION_DELAY,
+    CONFIGURATION_STATES_A_CHANGE_IS_ACCEPTED_FROM, DEFAULT_NETWORK_TYPE, NETWORK_TYPE_MEMBER,
+    VPC_CONNECTION_ACTIVATION_DELAY, VPC_CONNECTION_REJECTION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -467,6 +467,16 @@ impl Emulator {
 
     /// The same create, signed for `region`, which is the region the cluster and
     /// everything addressed under it then live in.
+    ///
+    /// A request asking for a network type a CREATE does not bring a cluster up on
+    /// is created on the one it does and then MOVED to the one it asked for, which
+    /// is the only sequence that reaches such a cluster: Amazon MSK refuses the
+    /// network type outright at create time
+    /// (`state::CREATE_NETWORK_TYPE_MESSAGE`) and `UpdateConnectivity` is what
+    /// changes it afterwards. The cluster is waited past its `CREATING` span so
+    /// the update is accepted, and the span THAT update starts is left to the
+    /// caller's own wait, so a suite that creates several clusters and then waits
+    /// once still waits once.
     pub async fn create_ok_in(&self, region: &str, request: &ClusterRequest) -> String {
         let reply = self
             .call_in(region, "POST", "/v1/clusters", Some(request.to_json()))
@@ -476,10 +486,55 @@ impl Emulator {
             "case {request:?}: expected CreateCluster in {region} to return 200, got {} {}",
             reply.status, reply.body
         );
-        reply.body["clusterArn"]
+        let arn = reply.body["clusterArn"]
             .as_str()
             .unwrap_or_else(|| panic!("case {request:?}: CreateCluster returned no clusterArn"))
-            .to_string()
+            .to_string();
+        if request.asks_for_a_network_type_a_create_refuses() {
+            sleep_past_activation();
+            self.move_to_requested_network_type(region, &arn, request)
+                .await;
+        }
+        arn
+    }
+
+    /// Move the cluster `arn` to the network type `request` asked for, through the
+    /// operation that changes it.
+    ///
+    /// The whole broker-access configuration the request described is submitted,
+    /// because an update REPLACES it: the cluster keeps the public access and the
+    /// multi-VPC connectivity the row asked for, with the network type it could
+    /// not be created on. The version the update quotes is read back off the
+    /// cluster, as a caller must read it.
+    async fn move_to_requested_network_type(
+        &self,
+        region: &str,
+        arn: &str,
+        request: &ClusterRequest,
+    ) {
+        let described = self.call_in(region, "GET", &format!("/v1/clusters/{}", pct(arn)), None).await;
+        let current_version = described.body["clusterInfo"]["currentVersion"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {request:?}: DescribeCluster reported no currentVersion: {}", described.body)
+            })
+            .to_string();
+        let updated = self
+            .call_in(
+                region,
+                "PUT",
+                &format!("/v1/clusters/{}/connectivity", pct(arn)),
+                Some(json!({
+                    "currentVersion": current_version,
+                    "connectivityInfo": request.connectivity_json(),
+                })),
+            )
+            .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {request:?}: expected UpdateConnectivity to return 200, got {} {}",
+            updated.status, updated.body
+        );
     }
 
     /// A cluster Amazon MSK would admit a VPC connection to, settled: the target
@@ -1235,18 +1290,16 @@ impl ClusterRequest {
         }
     }
 
-    pub fn to_json(&self) -> Value {
-        let mut broker_group = json!({
-            "instanceType": self.instance_type,
-            "clientSubnets": self.subnets,
-        });
-
+    /// The broker-access configuration this row describes, member by member, as the
+    /// wire spells them — the block both the create and the connectivity update
+    /// submit, so the two cannot describe different access.
+    fn connectivity_members(&self) -> Map<String, Value> {
         let mut connectivity = Map::new();
         if let Some(access) = self.public_access {
             connectivity.insert("publicAccess".to_string(), json!({ "type": access }));
         }
         if let Some(network) = self.network_type {
-            connectivity.insert("networkType".to_string(), json!(network));
+            connectivity.insert(NETWORK_TYPE_MEMBER.to_string(), json!(network));
         }
         let mut vpc_auth = Map::new();
         if let Some(enabled) = self.vpc_tls {
@@ -1267,6 +1320,39 @@ impl ClusterRequest {
                 "vpcConnectivity".to_string(),
                 json!({ "clientAuthentication": Value::Object(vpc_auth) }),
             );
+        }
+        connectivity
+    }
+
+    /// The same block as a JSON value, which is what an `UpdateConnectivity` body
+    /// carries.
+    pub fn connectivity_json(&self) -> Value {
+        Value::Object(self.connectivity_members())
+    }
+
+    /// Whether this row asks for a network type a CREATE does not bring a cluster
+    /// up on, so the cluster has to be created and then moved to it
+    /// ([`Emulator::create_ok_in`]).
+    ///
+    /// The one network type a create supports is the default the member documents
+    /// (`state::DEFAULT_NETWORK_TYPE`), which is what a row naming none asks for.
+    pub fn asks_for_a_network_type_a_create_refuses(&self) -> bool {
+        self.network_type
+            .is_some_and(|network| network != DEFAULT_NETWORK_TYPE)
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut broker_group = json!({
+            "instanceType": self.instance_type,
+            "clientSubnets": self.subnets,
+        });
+
+        // The network type a create does not bring a cluster up on is left OUT of
+        // the create and asked for by the update `Emulator::create_ok_in` then
+        // makes: the request this builds has to be one the service serves.
+        let mut connectivity = self.connectivity_members();
+        if self.asks_for_a_network_type_a_create_refuses() {
+            let _ = connectivity.remove(NETWORK_TYPE_MEMBER);
         }
         if !connectivity.is_empty() {
             broker_group["connectivityInfo"] = Value::Object(connectivity);

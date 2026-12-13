@@ -168,9 +168,8 @@ fn provisioned_rows() -> Vec<ClusterRequest> {
             kafka_version: "3.9.x",
             client_broker: Some("TLS_PLAINTEXT"),
             public_access: Some("SERVICE_PROVIDED_EIPS"),
-            network_type: Some("DUAL"),
             vpc_tls: Some(true),
-            ..ClusterRequest::named("v2-public-dual")
+            ..ClusterRequest::named("v2-public-vpc")
         },
     ]
 }

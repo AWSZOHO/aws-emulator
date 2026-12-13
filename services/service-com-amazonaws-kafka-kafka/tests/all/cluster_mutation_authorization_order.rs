@@ -143,8 +143,8 @@ fn mutations() -> Vec<Mutation> {
             members: json!({ "enhancedMonitoring": "PER_BROKER" }),
         },
         // The call that CONFIGURES the surface clients REACH the cluster over rests on
-        // the caller's own documents as the others do, those being in force whether or
-        // not the cluster is there, so a permitted caller is told about the target.
+        // the document attached to that cluster instead, so a permitted caller is told
+        // nothing about whether the target is there.
         Mutation {
             operation: "UpdateConnectivity",
             method: "PUT",
@@ -284,18 +284,28 @@ async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
             }
         }
 
-        // A caller the decision PERMITS is the one told about the target: the grant
-        // for a cluster mutation of the caller's own account rests on that caller's
-        // own documents, which hold whether or not the cluster is there, so a
-        // well-formed ARN this endpoint holds no cluster for is answered as the
-        // absence it is.
+        // A caller the decision PERMITS is the one told about the target — for a
+        // mutation of the cluster's BROKERS, whose grant rests on that caller's own
+        // documents, which hold whether or not the cluster is there, so a well-formed
+        // ARN this endpoint holds no cluster for is answered as the absence it is. The
+        // call over the surface clients REACH the cluster over rests on the document
+        // attached to that cluster, which an absent one carries none of, so that one
+        // reaches no grant even for a permitted caller.
         given_role_inline_policy(&emulator.engine, ROLE, Some(&document("Allow", &action)));
         let missed = call_as(&emulator, SESSION_KEY_ID, &mutation, &absent, &version).await;
-        let expected: (u16, &str, String) = (
-            NOT_FOUND_STATUS,
-            NOT_FOUND_CODE,
-            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-        );
+        let expected: (u16, &str, String) = if mutation.operation == "UpdateConnectivity" {
+            (
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_CODE,
+                no_resource_policy_message(&principal, &action, &absent),
+            )
+        } else {
+            (
+                NOT_FOUND_STATUS,
+                NOT_FOUND_CODE,
+                RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            )
+        };
         assert_eq!(
             (missed.status, missed.error_code(), missed.error_message()),
             (expected.0, expected.1, expected.2.as_str()),

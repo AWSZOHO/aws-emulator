@@ -150,6 +150,26 @@ fn unnamed_end_refusal(end: crate::state::ReplicationEnd) -> UpdateReplicationIn
     .into()
 }
 
+/// The refusal this operation answers a `CurrentVersion` it will not read with:
+/// HTTP 400 `BadRequestException` stating the member whose value it could not act
+/// on, and naming the replicator the call ADDRESSED as the parameter at fault.
+///
+/// One answer for the one condition, so the two ways a quoted version can name no
+/// version of anything cannot be worded two ways: a token outside the shape the
+/// service mints, and a token quoted against an ARN this endpoint resolves no
+/// replicator under. Fixed text apart from the member it names, which is read off
+/// this service's own vocabulary rather than from the request, so neither the
+/// quoted token nor the ARN reaches the caller.
+fn unreadable_current_version() -> UpdateReplicationInfoError {
+    UpdateReplicationInfoErrorModeled::BadRequestException(BadRequestException {
+        invalid_parameter: Some(crate::state::REPLICATOR_ARN_MEMBER.to_string()),
+        message: Some(crate::state::invalid_parameter_message(
+            crate::state::CURRENT_VERSION_MEMBER,
+        )),
+    })
+    .into()
+}
+
 /// The `UpdateReplicationInfo` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -255,6 +275,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+        // A flow selects the consumer groups it replicates the same way, so its
+        // two group lists are admitted by the same rule and refused in the same
+        // words — by the SAME check the create admits its own lists by.
+        if let Some(update) = input.consumer_group_replication.as_ref() {
+            if let Some(reason) = crate::state::consumer_group_patterns_violation(
+                &update.consumer_groups_to_replicate,
+                &update.consumer_groups_to_exclude,
+            ) {
+                return Err(UpdateReplicationInfoErrorModeled::BadRequestException(
+                    BadRequestException {
+                        invalid_parameter: Some(reason.member.to_string()),
+                        message: Some(reason.message),
+                    },
+                )
+                .into());
+            }
+        }
 
         // `CurrentVersion` is a token the SERVICE mints and the caller quotes
         // back, so a value outside that shape is not a version of any replicator:
@@ -264,18 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // well-formed token the replicator is not at is a different refusal, made
         // against the stored record below.
         if !crate::state::is_current_version_token(&input.current_version) {
-            return Err(
-                UpdateReplicationInfoErrorModeled::BadRequestException(BadRequestException {
-                    // The refusal is about the replicator this call addresses, and
-                    // the member whose value it will not read is named in the
-                    // message.
-                    invalid_parameter: Some(crate::state::REPLICATOR_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::invalid_parameter_message(
-                        crate::state::CURRENT_VERSION_MEMBER,
-                    )),
-                })
-                .into(),
-            );
+            return Err(unreadable_current_version());
         }
 
         let now = std::time::SystemTime::now();
@@ -287,15 +313,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(replicator) =
             state.settled_replicator_in(&region, &input.replicator_arn, now)
         else {
-            // A reference this endpoint resolves nothing for is reported as the
-            // absence it is, worded as this surface words every refusal about a
-            // parameter it could not act on: the member at fault in front of the
-            // service's one fixed not-found sentence, and named in
-            // `invalidParameter` as well.
-            return Err(UpdateReplicationInfoErrorModeled::NotFoundException(
-                crate::state::replicator_resolves_to_nothing(),
-            )
-            .into());
+            // This operation changes a replication configuration under the version
+            // the caller quotes, so what it addresses is the replicator AND that
+            // version together — and an ARN this endpoint resolves no replicator
+            // under leaves the quoted token naming no version of anything this
+            // service minted. It is therefore answered as the version parameter
+            // being the one this call will not read, exactly as a token outside the
+            // shape is above: this operation reports no absence of its own, which
+            // is why its target is named in `invalidParameter` rather than
+            // described. The READERS of a replicator do report that absence
+            // ([`crate::state::replicator_resolves_to_nothing`]).
+            return Err(unreadable_current_version());
         };
         // A quoted version must be the one the replicator is actually at; a stale
         // one means the caller is changing a configuration it has not seen the

@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! How this service answers a request the MODEL refuses, before any handler ran:
-//! the error code MSK declares for bad client input, and the ONE fixed sentence
-//! it words such a refusal in.
+//! the error code MSK declares for bad client input, and WHICH of its two fixed
+//! sentences it words such a refusal in.
 //!
 //! The rule under test is service-wide, so the table below spans the violation
 //! classes the model can produce (a value above a `range` maximum, one below its
 //! minimum, a string shorter and longer than a `length` bound, an absent
 //! required scalar and an absent required structure, and two constraint
 //! violations in one request) ACROSS operations (`ListConfigurations`,
-//! `ListClusters`, `CreateConfiguration`, `CreateCluster`) — every one of them is
-//! answered with the same text, which is what makes it the service's sentence
-//! rather than a report of the request. Every bound and member path is taken
-//! from the model, cited on the constant that states it.
+//! `ListClusters`, `CreateConfiguration`, `CreateCluster`) — each answered with
+//! the sentence for the place the request carried the refused value, which is
+//! what makes the two the service's own sentences rather than a report of the
+//! request. Every bound and member path is taken from the model, cited on the
+//! constant that states it.
 
 use serde_json::{json, Value};
 
@@ -33,11 +34,16 @@ const BROKER_NODES_MAX: i64 = 15;
 
 /// The sentence Amazon MSK refuses a parameter it will not accept with: fixed
 /// text end to end, naming neither the member at fault, nor the bound it broke,
-/// nor the value submitted.
+/// nor the value submitted. What a value the request carried OUTSIDE its body — a
+/// query-string parameter — is refused with.
 ///
 /// Shared with the other suites of this binary, so one wording serves every
 /// operation's pre-handler refusal rather than one copy per suite.
 pub(crate) const PARAMETERS_NOT_VALID: &str = "One or more of the parameters are not valid.";
+
+/// The sentence it refuses a BODY it could not read as the operation's shape
+/// with — equally fixed, and naming no member either. Shared for the same reason.
+pub(crate) const INVALID_REQUEST_BODY: &str = "Invalid request body";
 
 /// What a row submitted: the member paths and the values, so an assertion can
 /// check the refusal states NONE of them.
@@ -52,23 +58,28 @@ fn valid_cluster_body(name: &str) -> Value {
     ClusterRequest::named(name).to_json()
 }
 
-/// One row of the table: a request the model refuses, plus the member paths and
-/// submitted values its refusal must state NOTHING of.
+/// One row of the table: a request the model refuses, the sentence its refusal
+/// carries, and the member paths and submitted values that refusal must state
+/// NOTHING of.
 struct Row {
     case: &'static str,
     method: &'static str,
     uri: String,
     body: Option<Value>,
+    expected: &'static str,
     submitted: Submitted,
 }
 
 /// RULE: a request the model refuses before any handler runs is answered with
 /// HTTP 400 and `BadRequestException` — the client-input error every MSK
 /// operation declares, MSK's model declaring no `ValidationException` anywhere —
-/// and with the service's ONE fixed sentence for a parameter it will not accept
-/// ([`PARAMETERS_NOT_VALID`]): the same text for every violation class, naming
-/// neither the member at fault nor the bound it broke nor the value submitted,
-/// however many constraints one request breaks.
+/// and with the fixed sentence for WHERE the request carried the value it
+/// refused: the service's invalid-body sentence ([`INVALID_REQUEST_BODY`]) for a
+/// value in the request body, whatever rule of the model that value broke, and
+/// its generic parameter sentence ([`PARAMETERS_NOT_VALID`]) for one carried
+/// outside the body, in the query string. Neither names the member at fault, the
+/// bound it broke or the value submitted, however many constraints one request
+/// breaks.
 #[tokio::test]
 async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence() {
     let emulator = Emulator::new();
@@ -87,7 +98,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
         .as_object_mut()
         .expect("the CreateCluster body is a JSON object")
         .remove("brokerNodeGroupInfo");
-    // Two constraint violations in ONE request: the answer is still the one
+    // Two constraint violations in ONE request: the answer is still one fixed
     // sentence, so a refusal cannot be read as a count of what went wrong.
     let mut two_violations = valid_cluster_body("placeholder");
     two_violations["clusterName"] = json!(too_long_name);
@@ -99,6 +110,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "GET",
             uri: format!("/v1/configurations?maxResults={}", MAX_RESULTS_MAX + 1),
             body: None,
+            expected: PARAMETERS_NOT_VALID,
             submitted: Submitted {
                 paths: vec!["maxResults"],
                 values: vec![(MAX_RESULTS_MAX + 1).to_string()],
@@ -109,6 +121,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "GET",
             uri: format!("/v1/configurations?maxResults={}", MAX_RESULTS_MIN - 1),
             body: None,
+            expected: PARAMETERS_NOT_VALID,
             submitted: Submitted {
                 paths: vec!["maxResults"],
                 values: vec![(MAX_RESULTS_MIN - 1).to_string()],
@@ -121,6 +134,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "GET",
             uri: format!("/v1/clusters?maxResults={}", MAX_RESULTS_MAX + 1),
             body: None,
+            expected: PARAMETERS_NOT_VALID,
             submitted: Submitted {
                 paths: vec!["maxResults"],
                 values: vec![(MAX_RESULTS_MAX + 1).to_string()],
@@ -131,6 +145,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "GET",
             uri: "/v1/clusters?maxResults=-7".to_string(),
             body: None,
+            expected: PARAMETERS_NOT_VALID,
             submitted: Submitted {
                 paths: vec!["maxResults"],
                 values: vec!["-7".to_string()],
@@ -141,6 +156,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "POST",
             uri: "/v1/configurations".to_string(),
             body: Some(json!({ "serverProperties": "" })),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["name"],
                 values: Vec::new(),
@@ -151,6 +167,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "POST",
             uri: "/v1/configurations".to_string(),
             body: Some(json!({ "name": "no-properties" })),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["serverProperties"],
                 values: Vec::new(),
@@ -163,17 +180,19 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "POST",
             uri: "/v1/clusters".to_string(),
             body: Some(no_broker_group),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["brokerNodeGroupInfo"],
                 values: Vec::new(),
             },
         },
         Row {
-            // Two violations in one request: still the one sentence.
+            // Two violations in one request: still one fixed sentence.
             case: "CreateCluster violating two modelled constraints at once",
             method: "POST",
             uri: "/v1/clusters".to_string(),
             body: Some(two_violations),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["clusterName", "numberOfBrokerNodes"],
                 values: vec![too_long_name.clone(), (BROKER_NODES_MAX + 1).to_string()],
@@ -184,6 +203,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "POST",
             uri: "/v1/clusters".to_string(),
             body: Some(short_name_body),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["clusterName"],
                 // The submitted value is the empty string, which every text
@@ -196,6 +216,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "POST",
             uri: "/v1/clusters".to_string(),
             body: Some(long_name_body),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["clusterName"],
                 values: vec![too_long_name.clone()],
@@ -206,6 +227,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "POST",
             uri: "/v1/clusters".to_string(),
             body: Some(too_many_brokers),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["numberOfBrokerNodes"],
                 values: vec![(BROKER_NODES_MAX + 1).to_string()],
@@ -216,6 +238,7 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
             method: "POST",
             uri: "/v1/clusters".to_string(),
             body: Some(too_few_brokers),
+            expected: INVALID_REQUEST_BODY,
             submitted: Submitted {
                 paths: vec!["numberOfBrokerNodes"],
                 values: vec![(BROKER_NODES_MIN - 1).to_string()],
@@ -239,9 +262,9 @@ async fn a_refused_request_is_answered_with_the_services_one_parameter_sentence(
         );
         let message = reply.body["message"].as_str().unwrap_or_default();
         assert_eq!(
-            message, PARAMETERS_NOT_VALID,
-            "case {}: expected the refusal message {PARAMETERS_NOT_VALID:?}, got {message:?}",
-            row.case
+            message, row.expected,
+            "case {}: expected the refusal message {:?}, got {message:?}",
+            row.case, row.expected
         );
         for path in &row.submitted.paths {
             assert!(

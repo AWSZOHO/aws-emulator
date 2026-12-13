@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
-    MAX_TOPIC_NAME_LENGTH, MAX_TOPIC_PATTERNS_PER_FLOW, MAX_TOPIC_PATTERN_LENGTH,
+    MAX_SELECTION_PATTERN_LENGTH, MAX_TOPIC_NAME_LENGTH, MAX_TOPIC_PATTERNS_PER_FLOW,
     REPLICATOR_ACTIVATION_DELAY, TOPIC_ACTIVATION_DELAY, TOPIC_DELETION_DELAY,
 };
 
@@ -973,10 +973,10 @@ async fn a_pattern_list_that_selects_no_topics_is_refused() {
         .map(|index| format!("topic-{index}"))
         .collect();
     // One character past the length the model's `__stringMax249` member allows:
-    // that bound belongs to the member, so the request never reaches the handler
-    // — the boundary validator refuses it with the service's own ONE sentence
-    // for a parameter it will not accept, which names no input member.
-    let too_long = "o".repeat(MAX_TOPIC_PATTERN_LENGTH + 1);
+    // that bound belongs to the member, so the request never reaches the handler —
+    // the boundary refuses the BODY it could not read as the operation's shape,
+    // which names no input member.
+    let too_long = "o".repeat(MAX_SELECTION_PATTERN_LENGTH + 1);
     // Each row is a pattern list the service could not select topics by: an
     // unparsable regular expression in either member, a pattern longer than the
     // model's member allows, or more patterns than one flow may carry. `member` is
@@ -1043,8 +1043,8 @@ async fn a_pattern_list_that_selects_no_topics_is_refused() {
             }
             None => assert_eq!(
                 reply.error_message(),
-                super::refusal_wording::PARAMETERS_NOT_VALID,
-                "case {case}: expected the service's parameter refusal, got {}",
+                super::refusal_wording::INVALID_REQUEST_BODY,
+                "case {case}: expected the service's invalid-body refusal, got {}",
                 reply.body
             ),
         }
@@ -1103,7 +1103,7 @@ async fn a_flow_at_both_published_pattern_bounds_is_accepted_and_replicates() {
     let source = cluster(&emulator, "boundsource", 3).await;
     let target = cluster(&emulator, "boundtarget", 3).await;
     // Exactly at both bounds: `MAX_TOPIC_PATTERNS_PER_FLOW` patterns, each
-    // `MAX_TOPIC_PATTERN_LENGTH` characters (the model's `__stringMax249`). The
+    // `MAX_SELECTION_PATTERN_LENGTH` characters (the model's `__stringMax249`). The
     // last of them is the one that selects the source topic, so the row proves the
     // whole list is compiled and matched rather than refused or truncated.
     let mut patterns: Vec<String> = (0..MAX_TOPIC_PATTERNS_PER_FLOW - 1)
@@ -1111,16 +1111,16 @@ async fn a_flow_at_both_published_pattern_bounds_is_accepted_and_replicates() {
             let tail = format!("-{index}");
             format!(
                 "{}{tail}",
-                "n".repeat(MAX_TOPIC_PATTERN_LENGTH - tail.len())
+                "n".repeat(MAX_SELECTION_PATTERN_LENGTH - tail.len())
             )
         })
         .collect();
-    let selecting = format!("orders{}", ".".repeat(MAX_TOPIC_PATTERN_LENGTH - "orders".len()));
+    let selecting = format!("orders{}", ".".repeat(MAX_SELECTION_PATTERN_LENGTH - "orders".len()));
     patterns.push(selecting);
     for pattern in &patterns {
         assert_eq!(
             pattern.chars().count(),
-            MAX_TOPIC_PATTERN_LENGTH,
+            MAX_SELECTION_PATTERN_LENGTH,
             "case {case}: every row pattern is at the model's length bound"
         );
     }
@@ -1143,19 +1143,19 @@ async fn a_flow_at_both_published_pattern_bounds_is_accepted_and_replicates() {
         case,
     )
     .await;
-    // The selecting pattern is `orders` followed by `MAX_TOPIC_PATTERN_LENGTH - 6`
+    // The selecting pattern is `orders` followed by `MAX_SELECTION_PATTERN_LENGTH - 6`
     // single-character wildcards, so the topic it selects is `orders` plus that
     // many characters.
     let topic = format!(
         "orders{}",
-        "x".repeat(MAX_TOPIC_PATTERN_LENGTH - "orders".len())
+        "x".repeat(MAX_SELECTION_PATTERN_LENGTH - "orders".len())
     );
     create_topic_ok(&emulator, &source, &topic, 1, 2, None, case).await;
     // A topic one character shorter cannot match a pattern that fixes the length,
     // and no other pattern of the list describes it.
     let unselected = format!(
         "orders{}",
-        "x".repeat(MAX_TOPIC_PATTERN_LENGTH - "orders".len() - 1)
+        "x".repeat(MAX_SELECTION_PATTERN_LENGTH - "orders".len() - 1)
     );
     create_topic_ok(&emulator, &source, &unselected, 1, 2, None, case).await;
     sleep_past_replication();

@@ -42,13 +42,12 @@ const SOURCE_UNNAMED_MESSAGE: &str =
 const TARGET_UNNAMED_MESSAGE: &str =
     "Must specify either targetKafkaClusterArn or targetKafkaClusterId for the target cluster.";
 
-/// The message this service's replicator APIs refuse an ARN they cannot resolve
-/// with: the service's fixed not-found sentence (whose apostrophe is U+2019,
-/// as the service writes it) behind the `Invalid parameter <member>: ` framing those
-/// APIs put in front of every refusal about a parameter they could not act on — the
-/// member travelling in `invalidParameter` as well.
-const NOT_FOUND_MESSAGE: &str =
-    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+/// The message `UpdateReplicationInfo` refuses a replicator-and-version pair it
+/// cannot match with: the member whose value it would not read. An ARN this
+/// endpoint resolves no replicator under leaves the quoted version naming no
+/// version of anything, which is the same condition as a version the replicator is
+/// not at.
+const UNREADABLE_CURRENT_VERSION_MESSAGE: &str = "Invalid parameter currentVersion.";
 
 /// A well-formed Amazon MSK cluster ARN in the signing region that no cluster
 /// holds — enough for a request that is refused on its BODY, which never resolves
@@ -340,10 +339,9 @@ async fn an_unnamed_replication_end_is_refused_before_the_replicator_is_resolved
 
 /// RULE: only a request that names both its ends reaches the replicator the path
 /// addresses, and a well-formed replicator ARN this region holds nothing for is
-/// then refused HTTP 404 `NotFoundException` with the refusal every replicator
-/// operation answers an ARN it cannot resolve with — the input member at fault,
-/// then the service's fixed not-found sentence — and reports that member in
-/// `InvalidParameter`.
+/// then refused HTTP 400 `BadRequestException` naming the version it quoted — the
+/// pair this operation addresses being the replicator AND that version — and
+/// reports the replicator it addressed in `InvalidParameter`.
 #[tokio::test]
 async fn a_complete_request_against_an_unknown_replicator_is_not_found() {
     let emulator = Emulator::new();
@@ -380,15 +378,20 @@ async fn a_complete_request_against_an_unknown_replicator_is_not_found() {
         let reply = update(&emulator, &arn, update_body(ends, "K0000000000000")).await;
         assert_eq!(
             (reply.status, reply.error_code(), reply.error_message()),
-            (404, "NotFoundException", NOT_FOUND_MESSAGE),
-            "case {case}: expected 404 NotFoundException {NOT_FOUND_MESSAGE:?}, got {} {}",
+            (
+                400,
+                "BadRequestException",
+                UNREADABLE_CURRENT_VERSION_MESSAGE
+            ),
+            "case {case}: expected 400 BadRequestException \
+             {UNREADABLE_CURRENT_VERSION_MESSAGE:?}, got {} {}",
             reply.status,
             reply.body
         );
         assert_eq!(
             reply.at("/invalidParameter").as_str(),
             Some("replicatorArn"),
-            "case {case}: the refusal must report the member that resolved to nothing, got {}",
+            "case {case}: the refusal must report the replicator it addressed, got {}",
             reply.body
         );
     }

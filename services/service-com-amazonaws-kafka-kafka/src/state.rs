@@ -244,6 +244,18 @@ mod cluster;
 /// The same for one replicator record.
 mod replicator;
 
+/// Which CONSUMER GROUPS one replication flow replicates, and the refusal a
+/// pattern list this service could not select groups by earns. A function of the
+/// submitted lists alone, so it sits beside this module rather than in it.
+mod consumer_group_selection;
+pub use consumer_group_selection::*;
+
+/// What a CREATE admits as the network type of the cluster it brings up. A
+/// function of the submitted configuration alone, so it sits beside this module
+/// too.
+mod create_connectivity;
+pub use create_connectivity::*;
+
 /// The same for one channel record: how it is minted, how its status settles, and
 /// the destination change an update applies to it.
 mod channel;
@@ -889,6 +901,21 @@ pub const KAFKA_CLUSTER_COUNT_MESSAGE: &str = "Too many or too few kafka cluster
 pub const DUPLICATE_KAFKA_CLUSTERS_MESSAGE: &str = "Kafka cluster list contains duplicate cluster \
      ARNs. Please ensure all the cluster ARNs are unique.";
 
+/// What MSK answers a replication flow whose two ends come out under the SAME
+/// alias: fixed text end to end, carrying neither the alias nor the clusters it
+/// was derived from.
+///
+/// A flow replicates FROM one cluster TO another, and each end is reported and
+/// its replicated topics prefixed under the alias MSK derives for the cluster
+/// there ([`flow_cluster_alias`]) — so two ends under one alias describe no
+/// replication the service could run, whichever members named them. A different
+/// condition from a `KafkaClusters` list that repeats a cluster
+/// ([`DUPLICATE_KAFKA_CLUSTERS_MESSAGE`]), which is about the LIST rather than
+/// about the flow, and worded differently by the service.
+pub const CONFLICTING_CLUSTER_ALIASES_MESSAGE: &str =
+    "The aliases generated for the Kafka Clusters conflict with each other. Please use a \
+     different cluster or contact support.";
+
 /// The fewest subnets ONE Kafka cluster's client VPC configuration may name
 /// (`KafkaClusterClientVpcConfig$SubnetIds`, "The list of subnets in the client VPC
 /// to connect to").
@@ -930,14 +957,20 @@ pub const SUBNET_COUNT_MESSAGE: &str = "Too many or too few subnet ids specified
 /// replication configuration names.
 pub const MAX_TOPIC_PATTERNS_PER_FLOW: usize = 100;
 
-/// The longest one topic-selection pattern may be: the `length` the model puts on
-/// the member of `TopicsToReplicate` / `TopicsToExclude`
-/// (`__listOf__stringMax249`, whose member is `__stringMax249`, 0..249).
+/// The longest one SELECTION pattern may be — a flow's topic patterns, a flow's
+/// consumer-group patterns and a reassignment's topic patterns alike.
 ///
-/// The framework's boundary validator refuses a longer value off the wire, with
-/// the service's own constraint wording; this module checks it as well, so no
-/// caller of it can hand a pattern of unbounded length to the regex compiler.
-pub const MAX_TOPIC_PATTERN_LENGTH: usize = 249;
+/// The service reads one pattern length for all of them, and it is the one the
+/// model puts on a topic-selection pattern (`TopicsToReplicate` /
+/// `TopicsToExclude` target `__listOf__stringMax249`, whose member is
+/// `__stringMax249`, 0..249). A consumer-group pattern's own modelled bound is
+/// looser (`__listOf__stringMax256`), so a value between the two is admitted off
+/// the wire and refused by this rule as the pattern it is not
+/// ([`topic_pattern_error`]) — which is what the behavioural corpus records the
+/// real service answering such a pattern.
+///
+/// It is also what keeps a caller-sized string from reaching the regex compiler.
+pub const MAX_SELECTION_PATTERN_LENGTH: usize = 249;
 
 /// The most memory the matcher compiled from ONE of a flow's pattern lists may
 /// take.
@@ -945,7 +978,7 @@ pub const MAX_TOPIC_PATTERN_LENGTH: usize = 249;
 /// CHOSEN as a process-safety bound, not an AWS quota: the patterns come from a
 /// request and the matcher compiled from them is kept on the stored flow, so this
 /// is what bounds the memory one create can leave behind. A list is at most
-/// [`MAX_TOPIC_PATTERNS_PER_FLOW`] patterns of [`MAX_TOPIC_PATTERN_LENGTH`]
+/// [`MAX_TOPIC_PATTERNS_PER_FLOW`] patterns of [`MAX_SELECTION_PATTERN_LENGTH`]
 /// characters — about 25 KiB of pattern text — and a matcher that would not fit
 /// here makes the request a `BadRequestException` instead of a large allocation.
 /// A tenth of the regex crate's own default, and far above what a real
@@ -1025,6 +1058,22 @@ const PORT_ZOOKEEPER_TLS: u16 = 2182;
 /// ([`CLUSTER_ARN_NOT_VALID_MESSAGE`]).
 pub const BAD_REQUEST_MESSAGE: &str = "One or more of the parameters are not valid.";
 
+/// The message Amazon MSK answers a request whose BODY it refused: one fixed,
+/// request-independent sentence, with no `invalidParameter` beside it.
+///
+/// The service reads a request's body against the shape the operation declares,
+/// and a body that breaks one of the model's own rules — a value outside an
+/// enum's value set, a string past a `length` bound or outside a `pattern`, a
+/// number outside a `range`, a member the shape requires and the body does not
+/// carry — is a body it could not read as that shape at all, so it reports the
+/// BODY rather than describing the value. The service's other fixed sentence
+/// ([`BAD_REQUEST_MESSAGE`]) answers a parameter the request carried OUTSIDE its
+/// body, which is read by the service itself rather than by that reading.
+///
+/// Also what a body the service CAN read but would build nothing from is
+/// reported with, for the same reason.
+pub const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
+
 /// The default for `EncryptionInTransit$ClientBroker`, per that member's model
 /// documentation ("The default value is TLS_PLAINTEXT").
 pub const DEFAULT_CLIENT_BROKER: &str = "TLS_PLAINTEXT";
@@ -1045,13 +1094,11 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// `NotFoundException$InvalidParameter`, not by the sentence, so a reader that
 /// knows which member it was still says the same thing about the resource.
 ///
-/// It is the WHOLE message of every refusal of this condition on the resource
-/// families whose refusals carry no framing of their own — a cluster, a topic, a
-/// channel, a VPC connection, a cluster policy. The REPLICATOR surface states every
-/// refusal about the parameter it could not act on behind its own
-/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]), so there
-/// this sentence is what that framing introduces
-/// ([`replicator_resolves_to_nothing`]).
+/// It is the WHOLE message of every refusal of this condition, on every resource
+/// family of this service — a cluster, a topic, a channel, a VPC connection, a
+/// cluster policy, a replicator ([`replicator_resolves_to_nothing`]): the
+/// resource is missing, which is not a statement about a parameter, so no
+/// framing of a member introduces it.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1103,9 +1150,7 @@ pub const CURRENT_VERSION_MEMBER: &str = "currentVersion";
 /// (`NotFoundException$InvalidParameter`, "The parameter that caused the error")
 /// rather than in the sentence. So the attribution is read the same way whichever
 /// reference missed, and a client matching the service's one not-found sentence
-/// matches it for all of them. The REPLICATOR surface answers the same CONDITION
-/// behind its own framing of the parameter at fault
-/// ([`replicator_resolves_to_nothing`]).
+/// matches it for all of them.
 ///
 /// Built here because an operation whose own model does not DECLARE the shape
 /// still answers it for a reference it cannot resolve — the service answers the
@@ -1119,34 +1164,20 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
     }
 }
 
-/// The same refusal for a REPLICATOR reference: the same CONDITION as every other
-/// resource family's ([`resource_not_found`]), worded as the REPLICATOR surface of
-/// Amazon MSK words every refusal it states about a parameter it could not act on.
+/// The same refusal for a REPLICATOR reference, named so the three operations that
+/// resolve a replicator by ARN cannot word it three ways and so the member they
+/// name is spelled once.
 ///
-/// That surface puts the member at fault IN FRONT of the sentence
-/// ([`parameter_fault_sentence`]), which is the form its other recorded refusals
-/// over the same path label carry — the stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in
-/// ([`replicator_not_in_accepted_state`]) — so a `ReplicatorArn` that resolves to
-/// nothing is
-/// stated the same way: the framing, then the service's single fixed not-found
-/// sentence ([`RESOURCE_NOT_FOUND_MESSAGE`]) and nothing else. No ARN, id or other
-/// value of the request reaches the text, and the member also travels where the
-/// model puts that attribution (`NotFoundException$InvalidParameter`). The families
-/// whose refusals carry no framing of their own answer the sentence bare
-/// ([`resource_not_found`]).
-///
-/// Kept as the replicator surface's own name for that condition so the three
-/// operations that resolve a replicator by ARN cannot word it three ways, and so
-/// the member they name is spelled once.
+/// The SAME condition as every other resource family's, and so the same answer:
+/// the service's one fixed not-found sentence ([`RESOURCE_NOT_FOUND_MESSAGE`]) as
+/// the whole message, with the member that carried the reference travelling where
+/// the model puts that attribution (`NotFoundException$InvalidParameter`). A
+/// missing resource is not a statement about a parameter, so the
+/// `Invalid parameter <member>: ` framing this surface puts in FRONT of what it
+/// says about a parameter it could not act on ([`parameter_fault_sentence`]) is
+/// not part of it, and no ARN, id or other value of the request reaches the text.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    crate::ops::types::NotFoundException {
-        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
-        message: Some(parameter_fault_sentence(
-            REPLICATOR_ARN_MEMBER,
-            RESOURCE_NOT_FOUND_MESSAGE,
-        )),
-    }
+    resource_not_found(REPLICATOR_ARN_MEMBER)
 }
 
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR
@@ -1159,10 +1190,11 @@ pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException 
 ///
 /// It frames every refusal that surface states about a parameter it could not act on —
 /// the stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the state a replicator is in, and a
-/// `ReplicatorArn` that resolves to no replicator at all
-/// ([`replicator_resolves_to_nothing`]). The families that state their refusals
-/// without such framing answer the sentence bare ([`resource_not_found`]).
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in. A
+/// reference that resolves to no resource at all is not one of them: that is the
+/// resource being missing rather than a parameter being unreadable, and every
+/// family of this service answers it in the one fixed sentence
+/// ([`resource_not_found`]).
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }
@@ -1229,7 +1261,7 @@ pub const CLUSTER_TYPE_SERVERLESS: &str = "SERVERLESS";
 /// cluster, so each refuses a serverless one — and they refuse it in the same
 /// words, so the service says one thing about one condition.
 pub const PROVISIONED_ONLY_MESSAGE: &str =
-    "The cluster is a serverless cluster; this operation applies to provisioned clusters only.";
+    "This operation cannot be performed on serverless clusters.";
 
 /// The wire error code Amazon MSK answers a Topic Management call against a cluster
 /// whose `ClusterType` is [`CLUSTER_TYPE_SERVERLESS`] with. The surface is not
@@ -2827,37 +2859,43 @@ pub fn invalid_regex_message(pattern: &str) -> String {
     format!("The regex \"{pattern}\" is invalid.")
 }
 
-/// Why `pattern` cannot be used to select topics, or `None` when it compiles.
+/// Why `pattern` cannot be used to select names, or `None` when it can.
 ///
-/// The one rule a flow's patterns are admitted by, so `CreateReplicator` and
-/// `UpdateReplicationInfo` refuse the same values — and a stored configuration
-/// holds only patterns the readers can actually match topics against, rather than
-/// quietly replicating nothing. A pattern longer than
-/// [`MAX_TOPIC_PATTERN_LENGTH`] is refused before it is compiled, so no
-/// caller-sized string reaches the regex compiler — a backstop behind the
-/// boundary validator, which refuses that length off the wire.
+/// The ONE reading this service has of a selection pattern, so every member
+/// documented as "a list of regular expression patterns" — a flow's topics, a
+/// flow's consumer groups ([`consumer_group_patterns_violation`]), a
+/// reassignment's topics — admits the same values and refuses the same ones in
+/// the same words ([`invalid_regex_message`]).
+///
+/// A pattern selects names, so it has to BE a pattern of names: text the regex
+/// compiler will not read is not one, the empty string selects no name at all
+/// and names nothing, and one longer than [`MAX_SELECTION_PATTERN_LENGTH`] is
+/// past the longest the service reads. All three are the one condition — this is
+/// not a regular expression this service can select by — and carry the one
+/// sentence, whose only variable part is the offending pattern itself. The length
+/// is also what keeps a caller-sized string from reaching the regex compiler.
 pub fn topic_pattern_error(pattern: &str) -> Option<String> {
-    let length = pattern.chars().count();
-    if length > MAX_TOPIC_PATTERN_LENGTH {
-        return Some(format!(
-            "A topic pattern is at most {MAX_TOPIC_PATTERN_LENGTH} characters long, but this one \
-             is {length}."
-        ));
+    if pattern.is_empty()
+        || pattern.chars().count() > MAX_SELECTION_PATTERN_LENGTH
+        || ::regex::Regex::new(&anchored_topic_pattern(pattern)).is_err()
+    {
+        return Some(invalid_regex_message(pattern));
     }
-    ::regex::Regex::new(&anchored_topic_pattern(pattern))
-        .err()
-        .map(|_| invalid_regex_message(pattern))
+    None
 }
 
-/// Why a replication flow's topic-selection pattern lists cannot be stored:
-/// WHICH `TopicReplication` member is at fault and why.
+/// Why a flow's or a reassignment's SELECTION pattern lists cannot be used: WHICH
+/// member is at fault and why.
 ///
-/// Named so `CreateReplicator` and `UpdateReplicationInfo` admit the same values
-/// and name the same member, each under its own request path — a create reports
-/// the member inside the `ReplicationInfoList` entry it came in, an update
-/// reports it under the update shape.
+/// One type for every member documented as a list of selection patterns — a
+/// flow's topics, a flow's consumer groups
+/// ([`consumer_group_patterns_violation`]), a reassignment's topics — so the
+/// operations that admit them name the same member in the same spelling, each
+/// under its own request path: a create reports the member inside the
+/// `ReplicationInfoList` entry it came in, an update reports it under the update
+/// shape.
 #[derive(Debug, Clone)]
-pub struct TopicPatternsViolation {
+pub struct SelectionPatternsViolation {
     /// The member at fault, spelled as the wire carries it (its `jsonName`),
     /// which is how every refusal of this service names a parameter.
     pub member: &'static str,
@@ -2866,26 +2904,25 @@ pub struct TopicPatternsViolation {
 }
 
 /// Check both pattern lists of one replication flow: no more patterns than
-/// [`MAX_TOPIC_PATTERNS_PER_FLOW`], none longer than
-/// [`MAX_TOPIC_PATTERN_LENGTH`], every one of them a regular expression topics
-/// can be selected by, and the list usable — within
+/// [`MAX_TOPIC_PATTERNS_PER_FLOW`], every one of them a regular expression topics
+/// can be selected by ([`topic_pattern_error`]), and the list usable — within
 /// [`TOPIC_MATCHER_SIZE_LIMIT`] — as the matcher a reader will build from it.
 /// `None` when the lists are admissible.
 ///
 /// Together those bound the work and the memory a stored flow can cost: the
 /// patterns of one list are at most `MAX_TOPIC_PATTERNS_PER_FLOW` strings of
-/// `MAX_TOPIC_PATTERN_LENGTH` characters, and the matcher compiled from them at
-/// most `TOPIC_MATCHER_SIZE_LIMIT` bytes, whatever the request asked for.
+/// [`MAX_SELECTION_PATTERN_LENGTH`] characters, and the matcher compiled from them
+/// at most `TOPIC_MATCHER_SIZE_LIMIT` bytes, whatever the request asked for.
 pub fn topic_patterns_violation(
     topics_to_replicate: &[String],
     topics_to_exclude: &[String],
-) -> Option<TopicPatternsViolation> {
+) -> Option<SelectionPatternsViolation> {
     for (member, patterns) in [
         ("topicsToReplicate", topics_to_replicate),
         ("topicsToExclude", topics_to_exclude),
     ] {
         if patterns.len() > MAX_TOPIC_PATTERNS_PER_FLOW {
-            return Some(TopicPatternsViolation {
+            return Some(SelectionPatternsViolation {
                 member,
                 message: format!(
                     "{member} may hold at most {MAX_TOPIC_PATTERNS_PER_FLOW} patterns, not {}.",
@@ -2894,14 +2931,14 @@ pub fn topic_patterns_violation(
             });
         }
         if let Some(message) = patterns.iter().find_map(|pattern| topic_pattern_error(pattern)) {
-            return Some(TopicPatternsViolation { member, message });
+            return Some(SelectionPatternsViolation { member, message });
         }
         // Admitted through the SAME construction the readers match topics with, so
         // a list this service could not turn into a matcher — including one whose
         // compiled program would pass `TOPIC_MATCHER_SIZE_LIMIT` — is refused here
         // rather than stored and selecting nothing.
         if topic_matcher(patterns).is_none() {
-            return Some(TopicPatternsViolation {
+            return Some(SelectionPatternsViolation {
                 member,
                 message: format!(
                     "{member} holds patterns too large to be used together as a topic filter."

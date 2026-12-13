@@ -35,12 +35,6 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
-/// The whole message the REPLICATOR surface states the condition with: the member at fault
-/// behind that surface's own framing, then the same fixed sentence.
-fn parameter_fault(member: &str) -> String {
-    format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
-}
-
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
 const ISSUED_IDENTIFIER: &str = "7f1a9c2e-8d3b-4f6a-9e0c-1b2d3e4f5a6b-1";
@@ -48,6 +42,7 @@ const ISSUED_IDENTIFIER: &str = "7f1a9c2e-8d3b-4f6a-9e0c-1b2d3e4f5a6b-1";
 /// A `CurrentVersion` of the shape this service mints (`K` and thirteen characters of its
 /// token alphabet), so a request carrying one is refused on the resource it names rather
 /// than on the member's own form.
+#[allow(dead_code)]
 const VERSION_TOKEN: &str = "K3AEGXETSR30VB";
 
 /// A well-formed ARN of `region` naming `resource_type`/`name`/[`ISSUED_IDENTIFIER`] — the
@@ -100,7 +95,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: parameter_fault(REPLICATOR_ARN_MEMBER),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -109,27 +104,13 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: parameter_fault(REPLICATOR_ARN_MEMBER),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
-        rows.push(Row {
-            // Both ends of the replication are named and the quoted version is of the
-            // shape the service mints, so the request passes its own body rules and is
-            // answered about the replicator its path names.
-            case: format!("UpdateReplicationInfo on a replicator ARN of {region}"),
-            method: "PUT",
-            uri: format!(
-                "/replication/v1/replicators/{}/replication-info",
-                pct(&replicator)
-            ),
-            body: Some(json!({
-                "currentVersion": VERSION_TOKEN,
-                "sourceKafkaClusterArn": never_minted_arn(region, "cluster", "source"),
-                "targetKafkaClusterArn": never_minted_arn(region, "cluster", "target"),
-            })),
-            member: REPLICATOR_ARN_MEMBER,
-            reference: replicator.clone(),
-            message: parameter_fault(REPLICATOR_ARN_MEMBER),
-        });
+        // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
+        // with the version quoted over it, so an ARN it resolves nothing under leaves
+        // that version naming no version of anything and the call is answered about the
+        // version parameter rather than about the resource. Its own rule is the subject
+        // of `replication_info_update`.
     }
     rows
 }
@@ -256,6 +237,6 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        &parameter_fault(REPLICATOR_ARN_MEMBER),
+        RESOURCE_NOT_FOUND,
     );
 }

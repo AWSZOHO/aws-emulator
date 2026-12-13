@@ -28,31 +28,27 @@
 //! submitted, before anything is resolved ([`crate::state::authorization`]).
 //!
 //! Which refusal a `ClusterArn` this endpoint's Region holds no cluster for draws
-//! follows WHAT could grant the call. An ARN of the CALLER'S OWN account is a call
-//! on the caller's own resource, and the grant for it rests on that caller's own
-//! identity-based documents, which are in force whether or not the cluster is
-//! there — so nothing about the decision waits on the target's existence, and the
-//! absence is reported as the absence it is: the modelled `NotFoundException` with
-//! this service's one fixed sentence and the member that carried the reference in
-//! `invalidParameter` ([`crate::state::resource_not_found`]), which is the refusal
-//! this operation's own modelled error set declares for the condition and the
-//! answer every other mutation and read of a cluster gives for the same ARN. A
-//! cluster of another REGION is the same absence, this endpoint holding no record
-//! of it either.
+//! follows WHAT could grant the call. This one reconfigures how CLIENTS REACH a
+//! cluster — its public access and its multi-VPC private connectivity — and that
+//! surface is the one a cluster's own resource-based policy governs, so the
+//! document that can grant such a call lives ON the cluster. An ARN this endpoint
+//! resolves no cluster under therefore carries no document for the call to rest
+//! on, reaches no grant, and is refused as unauthorized — HTTP 403
+//! `AccessDeniedException` in the sentence AWS words a decision no resource-based
+//! policy allowed ([`crate::state::authorization::no_resource_policy_for_cluster`])
+//! — rather than being told whether the cluster is there. A cluster of another
+//! REGION is the same answer, this endpoint holding no record of it either, and so
+//! is an ARN of another ACCOUNT, which the gate below refuses before anything is
+//! resolved ([`crate::state::authorization`]).
 //!
-//! An ARN of ANOTHER ACCOUNT is the different question: no document this endpoint
-//! holds can grant a call over another account's cluster, and only a document
-//! attached to THAT cluster could, so such a request is refused as unauthorized —
-//! HTTP 403 `AccessDeniedException` in the sentence AWS words a decision no
-//! resource-based policy allowed — by the gate below, before anything is resolved
-//! ([`crate::state::authorization`]). The MANAGEMENT of a client connection made
-//! over the multi-VPC surface (`RejectClientVpcConnection`) models no not-found
-//! refusal at all, so reporting an absence is not an answer within its contract and
-//! it keeps that same authorization refusal for a target it can hold no document on
-//! ([`crate::state::authorization::no_resource_policy_for_cluster`]); which actions
-//! a RESOLVED cluster's stored document is evaluated for is the separate question
-//! [`crate::state::authorization::CLUSTER_POLICY_ACTIONS`] answers, and this
-//! operation is not on that list.
+//! The MANAGEMENT of a client connection made over that same multi-VPC surface
+//! (`RejectClientVpcConnection`) answers an unresolvable target the same way, for
+//! the same reason. The updates that reshape a cluster's BROKERS instead rest on
+//! the caller's own identity-based documents, which are in force whether or not
+//! the cluster is there, so those report the absence as the absence it is
+//! ([`crate::state::resource_not_found`]). Which actions a RESOLVED cluster's
+//! stored document is evaluated for is the separate question
+//! [`crate::state::authorization::CLUSTER_POLICY_ACTIONS`] answers.
 //!
 //! The authorization decision over the target still comes before any member of the
 //! BODY is read, as every authorization decision of this service does.
@@ -246,18 +242,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settling lookup every other operation uses, so the transitions the clock
         // already owed this cluster are materialised before its state and version
         // are judged. An ARN this endpoint's Region holds no cluster for — absent,
-        // or belonging to another Region — resolves to nothing, and the grant for a
-        // call on the caller's own account rests on that caller's own
-        // identity-based documents, which hold whether or not the cluster is there:
-        // nothing about the decision waits on existence, so the absence is reported
-        // as the absence it is, naming the member that carried the reference. An ARN
-        // of another ACCOUNT never reaches here — the gate above refuses it as
-        // unauthorized, nothing this endpoint holds being able to grant such a call.
+        // or belonging to another Region — resolves to nothing, and this call is one
+        // a cluster's OWN document grants, so there is then nothing a grant could
+        // rest on: refused as unauthorized rather than told whether the cluster is
+        // there.
         let Some(cluster) = state.settled_cluster_in_mut(&region, &input.cluster_arn, now) else {
-            return Err(UpdateConnectivityErrorModeled::NotFoundException(
-                crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
-            )
-            .into());
+            return Err(crate::state::authorization::no_resource_policy_for_cluster(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &input.cluster_arn,
+            ));
         };
 
         // Both members the operation can change are optional in the model, so a

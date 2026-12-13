@@ -9,21 +9,23 @@
 //! nothing about the decision waits on its existence and an operation that models the
 //! not-found refusal reports a well-formed reference this endpoint holds no resource
 //! under as the absence it is: HTTP 404 `NotFoundException`, the service's one fixed
-//! sentence, and the input member that carried the reference in `invalidParameter`.
-//! Which PART of the resource the call acts on does not change that — the surface
-//! clients reach a cluster's brokers over is configured by such a call like any other.
-//! The authorization refusal is for a target nothing this endpoint holds can grant: an
+//! sentence, and the input member that carried the reference in `invalidParameter`. The
+//! authorization refusal is for a target nothing this endpoint holds can grant: an
 //! ARN of ANOTHER account, which only a document attached to that account's own resource
-//! could allow.
+//! could allow — and a call over the surface CLIENTS REACH the cluster through, which
+//! rests on that same kind of document and so is not among rule 1's operations
+//! (`connectivity_absent_cluster_refusal` owns it).
 //!
 //! RULE 2 — the REPLICATOR surface states every refusal about a parameter it could not
-//! act on behind the `Invalid parameter <member>: ` framing, and a `ReplicatorArn` that
-//! resolves to no replicator is one of those refusals: that framing, then the same fixed
-//! sentence, with the member named in `invalidParameter` as well. The families that state
-//! their refusals without a framing of their own answer the sentence bare.
+//! act on behind the `Invalid parameter <member>: ` framing: a `CurrentVersion` the
+//! replicator has moved past, and the one an unresolvable `ReplicatorArn` leaves naming
+//! no version of anything. A reference that resolves to no replicator AT ALL is not one
+//! of those — the resource is missing rather than a parameter unreadable — so the
+//! surface's two READERS answer it in the service's one bare sentence, as every other
+//! family does.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the OPERATION that
-//! resolves the cluster (both readers, every update including the connectivity one, the
+//! resolves the cluster (both readers, the updates that reshape the brokers, the
 //! delete, the two listings and the bootstrap reader) crossed with the way this endpoint
 //! comes to hold no cluster under the ARN (a name never created, another identifier
 //! ordinal, a cluster created and then deleted, and a live cluster's own ARN seen from
@@ -81,9 +83,20 @@ fn kafka_arn(region: &str, account: &str, resource: &str) -> String {
     format!("arn:aws:kafka:{region}:{account}:{resource}")
 }
 
+/// The wire name of the member a replicator call quotes the version it is changing from
+/// in — the parameter rule 2's two framed refusals are about.
+const CURRENT_VERSION_MEMBER: &str = "currentVersion";
+
 /// The message the framing of rule 2 states `sentence` about `member` with.
+#[allow(dead_code)]
 fn parameter_fault(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
+}
+
+/// The same framing with nothing after the member, which is how that surface states a
+/// parameter whose value it would not read at all.
+fn parameter_fault_only(member: &str) -> String {
+    format!("Invalid parameter {member}.")
 }
 
 /// Assert `reply` reported an absence: `expected` as the WHOLE message, `member` named in
@@ -154,15 +167,6 @@ fn cluster_calls() -> Vec<ClusterCall> {
             method: "GET",
             uri: |arn| format!("/v1/clusters/{}/scram-secrets", pct(arn)),
             body: None,
-        },
-        ClusterCall {
-            operation: "UpdateConnectivity",
-            method: "PUT",
-            uri: |arn| format!("/v1/clusters/{}/connectivity", pct(arn)),
-            body: Some(json!({
-                "currentVersion": VERSION_TOKEN,
-                "connectivityInfo": { "publicAccess": { "type": "SERVICE_PROVIDED_EIPS" } },
-            })),
         },
         ClusterCall {
             operation: "UpdateStorage",
@@ -418,47 +422,42 @@ fn create_replicator_body(name: &str, source: &str, target: &str) -> Value {
     })
 }
 
-/// The three operations that resolve a replicator by the ARN on their own path, as
-/// `(operation, method, path suffix, body)` — the update naming both ends of the
-/// replication and quoting a version of the minted shape, so it passes its own body
-/// rules and is answered about the replicator its path names.
-fn replicator_calls(
-    region: &str,
-    account: &str,
-) -> Vec<(&'static str, &'static str, &'static str, Option<Value>)> {
-    vec![
-        ("DescribeReplicator", "GET", "", None),
-        ("DeleteReplicator", "DELETE", "", None),
-        (
-            "UpdateReplicationInfo",
-            "PUT",
-            "/replication-info",
-            Some(json!({
-                "currentVersion": VERSION_TOKEN,
-                "sourceKafkaClusterArn": kafka_arn(
-                    region,
-                    account,
-                    &format!("cluster/framing-source/{ISSUED_IDENTIFIER}"),
-                ),
-                "targetKafkaClusterArn": kafka_arn(
-                    region,
-                    account,
-                    &format!("cluster/framing-target/{ISSUED_IDENTIFIER}"),
-                ),
-            })),
-        ),
-    ]
+/// The two READERS that resolve a replicator by the ARN on their own path, as
+/// `(operation, method)` — the operations that answer such a reference as the absence it
+/// is.
+fn replicator_readers() -> Vec<(&'static str, &'static str)> {
+    vec![("DescribeReplicator", "GET"), ("DeleteReplicator", "DELETE")]
 }
 
-/// RULE 2: the replicator surface states a `ReplicatorArn` that resolves to nothing
-/// behind its framing of the parameter at fault — on every path that resolves one,
-/// whatever the ARN spells and whether or not this endpoint ever held the replicator —
-/// and so it states the other refusal it makes about a parameter it could not act on,
-/// while the other families answer the same condition bare.
+/// The body `UpdateReplicationInfo` carries in the rows below: both ends of the
+/// replication named and a version of the minted shape quoted, so it passes its own body
+/// rules and is answered about the pair its path and that version address.
+fn replication_update_body(region: &str, account: &str) -> Value {
+    json!({
+        "currentVersion": VERSION_TOKEN,
+        "sourceKafkaClusterArn": kafka_arn(
+            region,
+            account,
+            &format!("cluster/framing-source/{ISSUED_IDENTIFIER}"),
+        ),
+        "targetKafkaClusterArn": kafka_arn(
+            region,
+            account,
+            &format!("cluster/framing-target/{ISSUED_IDENTIFIER}"),
+        ),
+    })
+}
+
+/// RULE 2: the replicator surface states behind its framing of the parameter at fault
+/// every refusal it makes about one — the version an unresolvable `ReplicatorArn` leaves
+/// naming nothing, and the version a replicator has moved past — while a reference it
+/// resolves no replicator for is reported by its READERS as the absence it is, in the
+/// same bare sentence every other family answers, whatever the ARN spells and whether or
+/// not this endpoint ever held the replicator.
 #[tokio::test]
 async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     let emulator = Emulator::new();
-    let framed = parameter_fault(REPLICATOR_ARN_MEMBER, RESOURCE_NOT_FOUND);
+    let unreadable_version = parameter_fault_only(CURRENT_VERSION_MEMBER);
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
     // asked, as `(case, ARN, the endpoint's Region, the account the ARN names)`.
@@ -502,13 +501,13 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     ];
 
     for (reference_case, reference, region, account) in &references {
-        for (operation, method, suffix, body) in replicator_calls(region, account) {
+        for (operation, method) in replicator_readers() {
             let reply = emulator
                 .call_in(
                     region,
                     method,
-                    &format!("/replication/v1/replicators/{}{suffix}", pct(reference)),
-                    body,
+                    &format!("/replication/v1/replicators/{}", pct(reference)),
+                    None,
                 )
                 .await;
             assert_reported_absent(
@@ -516,9 +515,31 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                &framed,
+                RESOURCE_NOT_FOUND,
             );
         }
+        // The update addresses the replicator together with the version quoted over it,
+        // so the same reference leaves that version naming no version of anything and is
+        // answered behind this surface's framing of the parameter at fault.
+        let updated = emulator
+            .call_in(
+                region,
+                "PUT",
+                &format!(
+                    "/replication/v1/replicators/{}/replication-info",
+                    pct(reference)
+                ),
+                Some(replication_update_body(region, account)),
+            )
+            .await;
+        assert_eq!(
+            (updated.status, updated.error_code(), updated.error_message()),
+            (400, "BadRequestException", unreadable_version.as_str()),
+            "case {reference_case:?}/UpdateReplicationInfo: expected 400 BadRequestException \
+             {unreadable_version:?}, got {} {}",
+            updated.status,
+            updated.body
+        );
     }
 
     // A replicator this endpoint really MINTED: its own paths answer it, and once it is
@@ -579,8 +600,9 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
          replicator is not at, got {version:?}"
     );
 
-    // Released: every path that resolves the ARN now states the framed refusal, the
-    // repeated delete included — which is how a caller tearing one down sees it.
+    // Released: the READERS of the ARN now report the absence, the repeated delete
+    // included — which is how a caller tearing one down sees it — and the update answers
+    // the version that now names nothing.
     let deleted = emulator
         .call(
             "DELETE",
@@ -593,12 +615,12 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
         "case \"release the replicator\": expected 200, got {} {}",
         deleted.status, deleted.body
     );
-    for (operation, method, suffix, body) in replicator_calls(REGION, ACCOUNT) {
+    for (operation, method) in replicator_readers() {
         let reply = emulator
             .call(
                 method,
-                &format!("/replication/v1/replicators/{}{suffix}", pct(&held)),
-                body,
+                &format!("/replication/v1/replicators/{}", pct(&held)),
+                None,
             )
             .await;
         assert_reported_absent(
@@ -606,13 +628,30 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
             &format!("a replicator this endpoint released/{operation}"),
             REPLICATOR_ARN_MEMBER,
             &held,
-            &framed,
+            RESOURCE_NOT_FOUND,
         );
     }
+    let updated = emulator
+        .call(
+            "PUT",
+            &format!(
+                "/replication/v1/replicators/{}/replication-info",
+                pct(&held)
+            ),
+            Some(replication_update_body(REGION, ACCOUNT)),
+        )
+        .await;
+    assert_eq!(
+        (updated.status, updated.error_code(), updated.error_message()),
+        (400, "BadRequestException", unreadable_version.as_str()),
+        "case \"a replicator this endpoint released\"/UpdateReplicationInfo: expected 400 \
+         BadRequestException {unreadable_version:?}, got {} {}",
+        updated.status,
+        updated.body
+    );
 
-    // The other end of the generalisation: the families that state their refusals with no
-    // framing of their own answer the same condition in the bare sentence, so the framing
-    // above is the replicator surface's and the sentence is the condition's.
+    // The other end of the generalisation: the other families answer the same condition
+    // in the same bare sentence, so the sentence is the condition's.
     let cluster = kafka_arn(
         REGION,
         ACCOUNT,

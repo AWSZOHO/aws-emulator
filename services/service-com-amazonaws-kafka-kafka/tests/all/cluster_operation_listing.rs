@@ -40,8 +40,7 @@ use crate::kafka_harness::{
 /// GENERIC parameter sentence — it has none of its own for a token.
 const OPERATION_STATE_COMPLETE: &str = "UPDATE_COMPLETE";
 const NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
-const PROVISIONED_ONLY_MESSAGE: &str =
-    "The cluster is a serverless cluster; this operation applies to provisioned clusters only.";
+const PROVISIONED_ONLY_MESSAGE: &str = "This operation cannot be performed on serverless clusters.";
 const INVALID_TOKEN_MESSAGE: &str = "One or more of the parameters are not valid.";
 
 /// One update a row files: the route under the cluster its `http` binding

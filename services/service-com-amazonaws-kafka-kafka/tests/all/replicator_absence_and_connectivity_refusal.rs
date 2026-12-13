@@ -9,24 +9,20 @@
 //! single fixed sentence about the resource, with the input member that
 //! carried the
 //! reference reported in `invalidParameter`, the member the model declares for that
-//! attribution, and nothing of the request's own value in the text. The REPLICATOR
-//! surface states it behind the `Invalid parameter <member>: ` framing it puts in front
-//! of every refusal about a parameter it could not act on; every other family answers
-//! the sentence bare.
+//! attribution, and nothing of the request's own value in the text — the replicator
+//! surface included, a missing resource being no statement about a parameter.
 //!
-//! RULE 2 — which refusal an absent cluster draws follows WHAT could grant the call. A call
-//! on a cluster of the caller's OWN account — the CONFIGURATION of the surface clients
-//! reach the brokers over (`UpdateConnectivity`) as much as a mutation of any other part
-//! of it — rests on the CALLER's own identity-based documents, which hold whether or not
-//! the cluster exists, so it reports the absence by rule 1's answer. The MANAGEMENT of a
-//! client connection made over the multi-VPC surface (`RejectClientVpcConnection`) can be
-//! granted only by a document attached to the TARGET cluster, which a cluster this
-//! endpoint holds no record of carries none of, and its own modelled error set declares no
-//! not-found refusal: that call reaches no grant and is refused as unauthorized (HTTP 403
-//! `AccessDeniedException`, the IAM sentence naming the calling principal, the action and
-//! the ARN as submitted, closing on the clause for a decision no resource-based policy
-//! allowed), as is any call over an ARN of ANOTHER account — the contrast that
-//! makes rule 2 about WHAT could grant the call.
+//! RULE 2 — which refusal an absent cluster draws follows WHAT could grant the call. A
+//! mutation of the cluster's BROKERS rests on the CALLER's own identity-based documents,
+//! which hold whether or not the cluster exists, so it reports the absence by rule 1's
+//! answer. A call over the surface CLIENTS REACH the cluster through — the configuration of
+//! that surface (`UpdateConnectivity`) and the management of a client connection made over
+//! it (`RejectClientVpcConnection`) — is granted by a document attached to the TARGET
+//! cluster, which a cluster this endpoint holds no record of carries none of: such a call
+//! reaches no grant and is refused as unauthorized (HTTP 403 `AccessDeniedException`, the
+//! IAM sentence naming the calling principal, the action and the ARN as submitted, closing
+//! on the clause for a decision no resource-based policy allowed), as is any call over an
+//! ARN of ANOTHER account — the contrast that makes rule 2 about WHAT could grant the call.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the replicator
 //! operation that resolves the ARN (its reader's own route and its delete), the HTTP method
@@ -49,13 +45,6 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 /// The whole message it carries: the service's one fixed sentence (the apostrophe is the
 /// TYPOGRAPHIC one, U+2019, as the service writes it).
 const NOT_FOUND_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
-
-/// The whole message the REPLICATOR surface states that condition with: the member at
-/// fault behind the framing that surface puts in front of every refusal about a parameter
-/// it could not act on, then the same fixed sentence.
-fn parameter_fault(member: &str) -> String {
-    format!("Invalid parameter {member}: {NOT_FOUND_SENTENCE}")
-}
 
 /// The status and wire code of the authorization refusal rule 2 calls for.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -153,8 +142,7 @@ fn the_service_states_the_one_sentence_this_suite_pins() {
 }
 
 /// RULE 1: every replicator operation that resolves its target by ARN answers a reference it
-/// resolves no replicator for with the member at fault in front of the service's one
-/// not-found sentence — whatever the ARN
+/// resolves no replicator for with the service's one not-found sentence — whatever the ARN
 /// spells, whichever Region and account it names, and whichever operation was called.
 #[tokio::test]
 async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
@@ -217,14 +205,14 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                &parameter_fault(REPLICATOR_ARN_MEMBER),
+                NOT_FOUND_SENTENCE,
             );
         }
     }
 
     // The CONTRAST that makes rule 1 one condition for every family: a cluster reference this
     // endpoint resolves nothing for carries the same sentence about the resource, naming its
-    // own member — bare, that family stating its refusals without a framing of its own.
+    // own member.
     let absent_cluster = cluster_arn("never-created", ISSUED_IDENTIFIER);
     let reply = emulator
         .call(
@@ -242,12 +230,13 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
     );
 }
 
-/// RULE 2: a mutation of a cluster's CONNECTIVITY surface handed a cluster ARN of the
-/// caller's own account that this endpoint holds no cluster for reports the absence,
-/// whatever the body carries — the caller's own documents are what grant such a call, and
-/// they hold whether or not the cluster is there — as does a mutation of any other part of
-/// the same cluster. The contrasts: the same ARN in ANOTHER account, and the management of
-/// a client VPC connection made over the multi-VPC surface, each reach no grant.
+/// RULE 2: a call over the surface CLIENTS REACH a cluster through, handed a cluster ARN
+/// this endpoint holds no cluster for, reaches no grant and is refused as unauthorized —
+/// whatever the body carries — because the document that grants such a call lives ON the
+/// cluster. It holds for the configuration of that surface and for the management of a
+/// client connection made over it alike, and for an ARN of ANOTHER account. The contrast: a
+/// mutation of the cluster's BROKERS rests on the caller's own documents, which hold whether
+/// or not the cluster is there, so that one reports the absence.
 #[tokio::test]
 async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
     let emulator = Emulator::new();
@@ -310,12 +299,11 @@ async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
                     Some(body.clone()),
                 )
                 .await;
-            assert_reported_absent(
+            assert_reaches_no_grant(
                 &reply,
                 &format!("{target_case}/{body_case}"),
-                CLUSTER_ARN_MEMBER,
+                "kafka:UpdateConnectivity",
                 target,
-                NOT_FOUND_SENTENCE,
             );
         }
 
@@ -333,9 +321,9 @@ async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
         let case = format!("{target_case}/another-account");
         assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", &foreign);
 
-        // The other contrast: the MANAGEMENT of a client connection made over that
-        // surface IS one of the actions a cluster's own policy governs, so an absent
-        // target carries no document for it and that call reaches no grant either.
+        // The other contrast: the MANAGEMENT of a client connection made over that same
+        // surface is granted by the same document, so an absent target carries none for it
+        // either and that call reaches no grant too.
         for (body_case, body) in &connections {
             let reply = emulator
                 .call(
@@ -348,9 +336,8 @@ async fn an_absent_clusters_refusal_follows_what_could_grant_the_call() {
             assert_reaches_no_grant(&reply, &case, "kafka:RejectClientVpcConnection", target);
         }
 
-        // The other end of the generalisation: a mutation of any other part of the same
-        // cluster rests on the same documents, so the same absent target is reported
-        // absent there in the same words.
+        // The other end of the generalisation: a mutation of the cluster's BROKERS rests on
+        // the caller's own documents, so the same absent target is reported absent there.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",

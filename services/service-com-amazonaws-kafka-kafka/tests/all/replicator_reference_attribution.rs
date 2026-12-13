@@ -61,6 +61,15 @@ const VERSION_NOT_CURRENT: &str = "Invalid parameter currentVersion: The version
                                    connector isn\u{2019}t current. Check the current version \
                                    and try again.";
 
+/// What the service answers a resource reference it resolves nothing for: one fixed
+/// sentence (the apostrophe is U+2019, as the service writes it).
+const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
+
+/// And what the update answers a `currentVersion` it would not read \u2014 a version the
+/// replicator is not at, or one quoted over a reference that resolves to no
+/// replicator, which leaves it naming no version of anything.
+const UNREADABLE_CURRENT_VERSION: &str = "Invalid parameter currentVersion.";
+
 /// An id segment shaped like the ones this service mints, for the well-formed
 /// ARNs the rows build.
 const GHOST_ID: &str = "11111111-2222-4333-8444-555555555555-1";
@@ -144,6 +153,21 @@ impl Call {
         match self.version {
             VersionBinding::Absent => vec![None],
             _ => vec![None, Some(A_VERSION_TOKEN), Some("K0000000000000")],
+        }
+    }
+
+    /// What a reference this surface CAN read but holds no replicator for earns from
+    /// this operation: `(status, code, whole message)`.
+    ///
+    /// The two READERS report the absence as the absence it is. The UPDATE addresses
+    /// the replicator together with the version quoted over it, so a reference that
+    /// resolves to nothing leaves that version naming no version of anything, and the
+    /// parameter it would not read is what the refusal states — still blaming the
+    /// replicator the call addressed.
+    fn absent_reference_answer(&self) -> (u16, &'static str, &'static str) {
+        match self.version {
+            VersionBinding::Body => (400, "BadRequestException", UNREADABLE_CURRENT_VERSION),
+            _ => (404, "NotFoundException", RESOURCE_NOT_FOUND),
         }
     }
 }
@@ -274,10 +298,10 @@ async fn an_unreadable_replicator_reference_is_blamed_on_the_member_that_carried
 }
 
 /// RULE: a reference this surface CAN read but holds no replicator for is
-/// answered on the RESOURCE — HTTP 404 `NotFoundException` naming the same
-/// member — whichever operation was called and whatever version the request
-/// quoted: the version is never what a reference that resolves to nothing is
-/// blamed on.
+/// answered on the RESOURCE by the two READERS — HTTP 404 `NotFoundException` naming
+/// the same member — and by the UPDATE on the version the pair it addresses leaves
+/// naming nothing, whatever version the request quoted: the version a row quotes is
+/// never what the answer turns on.
 #[tokio::test]
 async fn a_readable_reference_that_holds_no_replicator_is_the_not_found_naming_it() {
     let emulator = Emulator::new();
@@ -300,15 +324,16 @@ async fn a_readable_reference_that_holds_no_replicator_is_the_not_found_naming_i
     ];
 
     for call in calls() {
+        let (status, code, message) = call.absent_reference_answer();
         for (where_from, arn) in &absent {
             for quoted in call.resolvable_probes() {
                 let case = format!("{}/{where_from}/{CURRENT_VERSION}={quoted:?}", call.name);
                 let (uri, body) = call.request(arn, quoted);
                 let reply = emulator.call(call.method, &uri, body).await;
                 assert_eq!(
-                    (reply.status, reply.error_code()),
-                    (404, "NotFoundException"),
-                    "case {case}: expected 404 NotFoundException, got {} {}",
+                    (reply.status, reply.error_code(), reply.error_message()),
+                    (status, code, message),
+                    "case {case}: expected {status} {code} {message:?}, got {} {}",
                     reply.status,
                     reply.body
                 );

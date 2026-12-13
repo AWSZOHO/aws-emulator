@@ -49,16 +49,11 @@ use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The WHOLE message a refusal that resolved nothing carries: the service's one fixed
-/// sentence about the resource — which the REPLICATOR surface states behind the
-/// `Invalid parameter <member>: ` framing it puts in front of every refusal about a
-/// parameter it could not act on, and every other family states bare — with the member
-/// at fault reported in `invalidParameter` either way. Stated
+/// sentence about the resource, for every family of it — with the member at fault reported
+/// in `invalidParameter` rather than in the text. Stated
 /// here rather than read from the code under test.
-fn not_found_message(member: &str) -> String {
-    match member {
-        "replicatorArn" => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
-        _ => RESOURCE_NOT_FOUND.to_string(),
-    }
+fn not_found_message(_member: &str) -> String {
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
@@ -73,6 +68,12 @@ const INVALID_TAG_RESOURCE_ARN_SYNTAX: &str = "Invalid input resource arn: bad s
 /// cluster twice with.
 const DUPLICATE_KAFKA_CLUSTERS: &str = "Kafka cluster list contains duplicate cluster ARNs. \
                                         Please ensure all the cluster ARNs are unique.";
+
+/// And the whole message it answers a FLOW whose two ends come out under one alias with:
+/// the flow's own condition, which the service words differently from the list's.
+const CONFLICTING_CLUSTER_ALIASES: &str = "The aliases generated for the Kafka Clusters \
+                                           conflict with each other. Please use a different \
+                                           cluster or contact support.";
 
 /// The service-execution role a `CreateReplicator` request passes.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/msk-replicator";
@@ -319,25 +320,34 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
         deleted.status, deleted.body
     );
 
-    // The one fixed refusal the replicator APIs answer for every reference they
-    // resolve nothing for, with no part of the ARN in it.
+    // The one fixed refusal the replicator READERS answer for every reference they
+    // resolve nothing for, with no part of the ARN in it — and the version refusal the
+    // UPDATE answers for one, which addresses the replicator together with the version
+    // quoted over it.
     let released_message = not_found_message("replicatorArn");
+    let unreadable_version = "Invalid parameter currentVersion.";
 
     // The rows differ along which operation addresses the released replicator —
     // its reader, its delete and the replication update, which is every operation
     // that resolves a replicator by ARN.
-    for (case, method, uri, body) in [
+    for (case, method, uri, body, status, code, expected) in [
         (
             "DescribeReplicator",
             "GET",
             format!("/replication/v1/replicators/{}", pct(&held)),
             None,
+            404,
+            "NotFoundException",
+            released_message.as_str(),
         ),
         (
             "DeleteReplicator",
             "DELETE",
             format!("/replication/v1/replicators/{}", pct(&held)),
             None,
+            404,
+            "NotFoundException",
+            released_message.as_str(),
         ),
         (
             "UpdateReplicationInfo",
@@ -358,12 +368,15 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
                     "copyAccessControlListsForTopics": false,
                 },
             })),
+            400,
+            "BadRequestException",
+            unreadable_version,
         ),
     ] {
         let reply = emulator.call(method, &uri, body).await;
         assert_eq!(
             (reply.status, reply.error_code(), reply.error_message()),
-            (404, "NotFoundException", released_message.as_str()),
+            (status, code, expected),
             "case {case} on a released replicator: expected the service's one fixed refusal, \
              got {} {}",
             reply.status,
@@ -631,7 +644,8 @@ async fn the_tagging_operations_refuse_an_arn_of_a_kind_they_do_not_tag() {
 
 /// RULE 4: the Kafka clusters a replicator spans are a SET, so a `KafkaClusters`
 /// list naming one cluster twice is refused on that member, in the service's fixed
-/// sentence for it, and registers nothing.
+/// sentence for it, and registers nothing — and a FLOW whose two ends come out under one
+/// alias is refused on the same member in the service's fixed sentence for THAT condition.
 #[tokio::test]
 async fn a_cluster_list_that_names_one_cluster_twice_is_refused_on_that_member() {
     let emulator = Emulator::new();
@@ -656,9 +670,9 @@ async fn a_cluster_list_that_names_one_cluster_twice_is_refused_on_that_member()
 
     // The rows differ along HOW the list repeats a cluster: the same MSK ARN
     // twice, the same self-managed Apache Kafka cluster twice, and a flow whose
-    // two ends name one of the clusters — the one condition, stated about the one
-    // member.
-    let rows: Vec<(&str, Vec<Value>, Value)> = vec![
+    // two ends name one of the clusters — the LIST's condition for the first two,
+    // and the FLOW's own for the third, each stated about the one member.
+    let rows: Vec<(&str, Vec<Value>, Value, &str)> = vec![
         (
             "the same MSK cluster twice",
             vec![msk_cluster(&one), msk_cluster(&one)],
@@ -669,6 +683,7 @@ async fn a_cluster_list_that_names_one_cluster_twice_is_refused_on_that_member()
                 "consumerGroupReplication": { "consumerGroupsToReplicate": [".*"] },
                 "topicReplication": { "topicsToReplicate": [".*"] },
             }),
+            DUPLICATE_KAFKA_CLUSTERS,
         ),
         (
             "the same Apache Kafka cluster twice",
@@ -680,6 +695,7 @@ async fn a_cluster_list_that_names_one_cluster_twice_is_refused_on_that_member()
                 "consumerGroupReplication": { "consumerGroupsToReplicate": [".*"] },
                 "topicReplication": { "topicsToReplicate": [".*"] },
             }),
+            DUPLICATE_KAFKA_CLUSTERS,
         ),
         (
             "a flow between one of two distinct clusters",
@@ -691,10 +707,11 @@ async fn a_cluster_list_that_names_one_cluster_twice_is_refused_on_that_member()
                 "consumerGroupReplication": { "consumerGroupsToReplicate": [".*"] },
                 "topicReplication": { "topicsToReplicate": [".*"] },
             }),
+            CONFLICTING_CLUSTER_ALIASES,
         ),
     ];
 
-    for (index, (case, clusters, flow)) in rows.into_iter().enumerate() {
+    for (index, (case, clusters, flow, expected)) in rows.into_iter().enumerate() {
         let reply = emulator
             .call(
                 "POST",
@@ -709,8 +726,8 @@ async fn a_cluster_list_that_names_one_cluster_twice_is_refused_on_that_member()
             .await;
         assert_eq!(
             (reply.status, reply.error_code(), reply.error_message()),
-            (400, "BadRequestException", DUPLICATE_KAFKA_CLUSTERS),
-            "case {case}: expected the fixed duplicate-cluster refusal, got {} {}",
+            (400, "BadRequestException", expected),
+            "case {case}: expected the fixed refusal {expected:?}, got {} {}",
             reply.status,
             reply.body
         );

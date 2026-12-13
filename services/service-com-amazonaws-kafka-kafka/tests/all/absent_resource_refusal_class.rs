@@ -7,29 +7,26 @@
 //! Two rules, one question — what a caller is told about a resource that is not
 //! there — asserted over tables rather than over one request:
 //!
-//! 1. The refusal CLASS follows what could GRANT the call. The MANAGEMENT of a
-//!    client connection made over a cluster's multi-VPC private connectivity — the
-//!    surface a cluster's own resource-based policy is attached for — can rest on a
-//!    document that lives ON the target cluster, and a cluster this endpoint holds no
-//!    record of carries no document at all: such a call reaches no grant and is
-//!    refused by the IAM layer (HTTP 403, `AccessDeniedException`, the sentence naming
-//!    the calling principal, the action and the ARN as submitted, closing on the
-//!    clause for a decision no resource-based policy allowed), its own modelled error
-//!    set declaring no not-found refusal to report an absence with. Every other
-//!    cluster-scoped call of the caller's OWN account — the connectivity a cluster's
-//!    clients reach it over included — rests on the caller's own identity-based
-//!    documents, which are in force whether or not the cluster exists, so it reports
-//!    the absence as the absence it is.
+//! 1. The refusal CLASS follows what could GRANT the call. A call over the surface
+//!    CLIENTS REACH a cluster through — its multi-VPC private connectivity and public
+//!    access, the surface a cluster's own resource-based policy is attached for —
+//!    rests on a document that lives ON the target cluster, and a cluster this
+//!    endpoint holds no record of carries no document at all: such a call reaches no
+//!    grant and is refused by the IAM layer (HTTP 403, `AccessDeniedException`, the
+//!    sentence naming the calling principal, the action and the ARN as submitted,
+//!    closing on the clause for a decision no resource-based policy allowed). It holds
+//!    for CONFIGURING that surface and for MANAGING a client connection made over it
+//!    alike. Every other cluster-scoped call of the caller's OWN account rests on the
+//!    caller's own identity-based documents, which are in force whether or not the
+//!    cluster exists, so it reports the absence as the absence it is.
 //! 2. That report is ONE answer for every resource family of this service whose
 //!    reader models it: HTTP 404 `NotFoundException` whose message is the
 //!    service's single fixed sentence, with the input
 //!    member that carried the
 //!    reference named in `invalidParameter`, the member the model declares for that
 //!    attribution ("The parameter that caused the error"), and no part of the
-//!    request's own value in the text. The REPLICATOR surface states that same
-//!    condition behind the `Invalid parameter <member>: ` framing it states every
-//!    refusal about a parameter it could not act on with, so there the sentence
-//!    follows the framing. (The
+//!    request's own value in the text — the REPLICATOR family included, a missing
+//!    resource being no statement about a parameter. (The
 //!    CONFIGURATION family is the one this does not cover: its readers answer that
 //!    surface's own recorded parameter refusal, which `configuration_*` suites
 //!    pin.)
@@ -95,13 +92,6 @@ fn kafka_arn(region: &str, account: &str, resource_type: &str, name: &str, ident
     format!("arn:aws:kafka:{region}:{account}:{resource_type}/{name}/{identifier}")
 }
 
-/// The whole message the REPLICATOR surface states that condition with: the member
-/// at fault behind the framing that surface puts in front of every refusal about a
-/// parameter it could not act on, then the same fixed sentence.
-fn parameter_fault(member: &str) -> String {
-    format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
-}
-
 /// Assert `reply` reported an absence: `expected` as the WHOLE
 /// message, `member` named in `invalidParameter`, and nothing of `reference` in the text.
 fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str, expected: &str) {
@@ -164,10 +154,9 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            // CONFIGURING a cluster of the caller's own account rests on that
-            // caller's own identity-based documents, which hold whether or not the
-            // cluster is there, so this one reports the absence it found.
-            grant_can_rest_on_the_targets_own_policy: false,
+            // CONFIGURING the surface a cluster's clients reach it over rests on the
+            // document attached to that cluster, which an absent one carries none of.
+            grant_can_rest_on_the_targets_own_policy: true,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",
@@ -348,7 +337,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: parameter_fault("replicatorArn"),
+                    message: RESOURCE_NOT_FOUND.to_string(),
                 });
                 rows.push(Reference {
                     case: format!("DeleteReplicator, {identifier_case}, {region}/{account}"),
@@ -357,31 +346,13 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: parameter_fault("replicatorArn"),
+                    message: RESOURCE_NOT_FOUND.to_string(),
                 });
-                rows.push(Reference {
-                    // Both ends of the replication are named and the quoted version
-                    // is of the shape the service mints, so the request passes its
-                    // own body rules and is answered about its path's replicator.
-                    case: format!("UpdateReplicationInfo, {identifier_case}, {region}/{account}"),
-                    method: "PUT",
-                    uri: format!(
-                        "/replication/v1/replicators/{}/replication-info",
-                        pct(&arn)
-                    ),
-                    body: Some(json!({
-                        "currentVersion": VERSION_TOKEN,
-                        "sourceKafkaClusterArn": kafka_arn(
-                            region, account, "cluster", "source", ISSUED_IDENTIFIER,
-                        ),
-                        "targetKafkaClusterArn": kafka_arn(
-                            region, account, "cluster", "target", ISSUED_IDENTIFIER,
-                        ),
-                    })),
-                    member: "replicatorArn",
-                    reference: arn,
-                    message: parameter_fault("replicatorArn"),
-                });
+                // `UpdateReplicationInfo` is NOT a row of rule 2: it addresses the
+                // replicator together with the version quoted over it, so an ARN it
+                // resolves nothing under leaves that version naming no version of
+                // anything and the call is answered about the version parameter
+                // instead. `replication_info_update` owns that rule.
             }
         }
     }

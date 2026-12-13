@@ -176,7 +176,7 @@ const ONE_CLUSTER_TYPE_MESSAGE: &str =
 /// parameter the request left unset ([`NO_CLUSTER_TYPE_MESSAGE`]). The three answers differ in
 /// message, and the third also in `invalidParameter`, so a client can tell the input errors
 /// apart.
-const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
+const INVALID_REQUEST_BODY_MESSAGE: &str = crate::state::INVALID_REQUEST_BODY_MESSAGE;
 
 /// The member a serverless body carries its VPC configurations — and so the
 /// subnets each one is reached through — in, as the wire spells it.
@@ -562,6 +562,17 @@ impl ClusterBody {
     fn violation(&self) -> Option<(&'static str, String)> {
         match self {
             Self::Provisioned(request) => {
+                // The cluster is brought up on the network type the broker-access
+                // configuration asks for, and a create brings one up on exactly
+                // one of them: a body asking for the other describes a cluster
+                // this create does not build. Answered from the request alone,
+                // ahead of the rest of the block, since it is the network the
+                // brokers would be reached over at all.
+                if let Some(violation) = crate::state::create_connectivity_violation(
+                    request.broker_node_group_info.connectivity_info.as_ref(),
+                ) {
+                    return Some(violation);
+                }
                 // The Apache Kafka version is the broker software the cluster
                 // would run, so a version the service does not offer a new cluster
                 // of this broker category describes no cluster it would build.
@@ -773,4 +784,17 @@ fn invalid_request_body() -> CreateClusterV2Error {
         message: Some(INVALID_REQUEST_BODY_MESSAGE.to_string()),
     })
     .into()
+}
+
+/// This operation's own `BadRequestException`, type-erased so the endpoint that
+/// reads the network type a body asks for AHEAD of the modelled request walk
+/// (`crate::service`) can render it in the protocol the request is served in.
+///
+/// The refusal is this operation's, built here from the one helper every other
+/// refusal of it is built from, so the endpoint adds no second spelling of it.
+pub(crate) fn erased_bad_request(
+    parameter: &str,
+    message: String,
+) -> Box<dyn smithy_server_runtime::OperationError> {
+    Box::new(bad_request(parameter, message))
 }

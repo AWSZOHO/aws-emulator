@@ -456,11 +456,18 @@ async fn create_replicator(emulator: &Emulator, body: Value) -> Reply {
         .await
 }
 
+/// And what it answers a FLOW whose two ends come out under one alias: the flow's own
+/// condition, which the service words differently from the list's.
+const CONFLICTING_ALIASES: &str = "The aliases generated for the Kafka Clusters conflict with \
+     each other. Please use a different cluster or contact support.";
+
 /// RULE: the Kafka clusters a replicator names are a SET — it replicates between
 /// distinct clusters — so a request naming one cluster twice is refused with HTTP
-/// 400 `BadRequestException` carrying [`DUPLICATE_CLUSTERS`] as its whole
-/// message, registering nothing, however the repeated cluster is identified and
-/// whether the repetition is in the cluster list or in a flow's two ends.
+/// 400 `BadRequestException` carrying one of the service's two fixed sentences for
+/// that as its whole message, registering nothing, however the repeated cluster is
+/// identified: the LIST's sentence ([`DUPLICATE_CLUSTERS`]) where the cluster list
+/// repeats one, and the FLOW's ([`CONFLICTING_ALIASES`]) where a flow's two ends come
+/// out under one alias.
 #[tokio::test]
 async fn a_replicator_naming_one_kafka_cluster_twice_is_refused_in_the_services_fixed_words() {
     let emulator = Emulator::new();
@@ -473,10 +480,11 @@ async fn a_replicator_naming_one_kafka_cluster_twice_is_refused_in_the_services_
     // Rows: the same MSK cluster in both list entries, the same Apache cluster in
     // both, and a list of two DISTINCT clusters whose flow names one of them at
     // both ends — the same condition reached from the other member.
-    let refused: Vec<(&str, Value)> = vec![
+    let refused: Vec<(&str, Value, &str)> = vec![
         (
             "the same msk cluster twice in the list",
             replicator_body("fidelity-dup-msk", &[msk_one, msk_one], msk_one, msk_one),
+            DUPLICATE_CLUSTERS,
         ),
         (
             "the same apache cluster twice in the list",
@@ -486,10 +494,12 @@ async fn a_replicator_naming_one_kafka_cluster_twice_is_refused_in_the_services_
                 apache_one,
                 apache_one,
             ),
+            DUPLICATE_CLUSTERS,
         ),
         (
             "a flow whose two ends are one msk cluster",
             replicator_body("fidelity-dup-flow", &[msk_one, msk_two], msk_one, msk_one),
+            CONFLICTING_ALIASES,
         ),
         (
             "a flow whose two ends are one apache cluster",
@@ -499,10 +509,11 @@ async fn a_replicator_naming_one_kafka_cluster_twice_is_refused_in_the_services_
                 apache_two,
                 apache_two,
             ),
+            CONFLICTING_ALIASES,
         ),
     ];
 
-    for (case, body) in refused {
+    for (case, body, expected) in refused {
         let name = body["replicatorName"].as_str().unwrap_or_default().to_string();
         let reply = create_replicator(&emulator, body).await;
         assert_eq!(
@@ -514,7 +525,7 @@ async fn a_replicator_naming_one_kafka_cluster_twice_is_refused_in_the_services_
         );
         assert_eq!(
             reply.error_message(),
-            DUPLICATE_CLUSTERS,
+            expected,
             "case {case}: expected the whole fixed sentence, got {:?}",
             reply.error_message()
         );

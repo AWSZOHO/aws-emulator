@@ -314,13 +314,13 @@ impl TopicReassignment {
 pub fn reassignment_patterns_violation(
     topics_to_include: &[String],
     topics_to_exclude: &[String],
-) -> Option<TopicPatternsViolation> {
+) -> Option<SelectionPatternsViolation> {
     for (member, patterns) in [
         ("topicsToInclude", topics_to_include),
         ("topicsToExclude", topics_to_exclude),
     ] {
         if patterns.len() > MAX_TOPIC_REASSIGNMENT_PATTERNS {
-            return Some(TopicPatternsViolation {
+            return Some(SelectionPatternsViolation {
                 member,
                 message: format!(
                     "{member} may hold at most {MAX_TOPIC_REASSIGNMENT_PATTERNS} patterns, not \
@@ -330,10 +330,10 @@ pub fn reassignment_patterns_violation(
             });
         }
         if let Some(message) = patterns.iter().find_map(|pattern| topic_pattern_error(pattern)) {
-            return Some(TopicPatternsViolation { member, message });
+            return Some(SelectionPatternsViolation { member, message });
         }
         if topic_matcher(patterns).is_none() {
-            return Some(TopicPatternsViolation {
+            return Some(SelectionPatternsViolation {
                 member,
                 message: format!(
                     "{member} holds patterns too large to be used together as a topic filter."

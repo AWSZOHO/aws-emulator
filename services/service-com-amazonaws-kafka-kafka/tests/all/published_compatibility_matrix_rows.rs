@@ -59,10 +59,6 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const ACCESS_DENIED_STATUS: u16 = 403;
 const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
-/// A `CurrentVersion` of the shape this service mints, so a request quoting one is
-/// answered about the resource it names rather than about the member's own form.
-const VERSION_TOKEN: &str = "K3AEGXETSR30VB";
-
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
 const ISSUED_IDENTIFIER: &str = "11111111-2222-4333-8444-555555555555-1";
@@ -320,13 +316,6 @@ fn assert_reaches_no_grant(reply: &Reply, case: &str, action: &str, target: &str
     );
 }
 
-/// The whole message the REPLICATOR surface states that condition with: the member at
-/// fault behind the framing that surface puts in front of every refusal about a
-/// parameter it could not act on, then the same fixed sentence.
-fn replicator_parameter_fault() -> String {
-    format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}")
-}
-
 /// Assert `reply` reported the absence of the resource `member` carried: `expected` as
 /// the whole message, that member in `invalidParameter`, and no
 /// part of `reference` in the text.
@@ -351,12 +340,12 @@ fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &s
     );
 }
 
-/// RULE 2: a mutation of a cluster's connectivity surface reports the absence of a
-/// well-formed cluster ARN of the caller's own account that this endpoint holds no
-/// cluster for — whichever way it comes to hold none and whatever the body carries,
-/// and in the same words as a mutation of any other part of the same cluster — while
-/// the same ARN in another account reaches no grant, and the cluster this endpoint
-/// DOES hold has the same call accepted.
+/// RULE 2: a mutation of a cluster's client-connectivity surface reaches no grant for a
+/// well-formed cluster ARN this endpoint holds no cluster for — whichever way it comes to
+/// hold none and whatever the body carries, the document that grants such a call living
+/// ON the cluster — while a mutation of the cluster's BROKERS, which rests on the
+/// caller's own documents, reports the same target as the absence it is, and the cluster
+/// this endpoint DOES hold has the same call accepted.
 #[tokio::test]
 async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
     let emulator = Emulator::new();
@@ -457,19 +446,12 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
         for (body_case, body) in &bodies {
             let reply = update_connectivity_in(&emulator, region, target, body).await;
             let case = format!("{target_case}/{body_case}");
-            // An ARN of another ACCOUNT is allowed by nothing this account holds, and
-            // only a document attached to that account's own cluster could allow it, so
-            // that row reaches no grant instead.
-            if *target_case == "another-account" {
-                assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
-            } else {
-                assert_reported_absent(&reply, &case, "clusterArn", target, RESOURCE_NOT_FOUND);
-            }
+            assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
         }
 
-        // The other end of the generalisation: a call on any other part of the same
-        // cluster rests on the same documents, so the same target is reported absent
-        // there in the same words.
+        // The other end of the generalisation: a call on the cluster's BROKERS rests on
+        // the caller's own documents, which hold whether or not the cluster is there, so
+        // the same target is reported absent there.
         for (operation, suffix, body) in [
             (
                 "UpdateStorage",
@@ -543,9 +525,11 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
 }
 
 /// RULE 3: every replicator operation that resolves its target by ARN answers a
-/// reference it resolves no replicator for with the member at fault in front of the
-/// service's one fixed sentence — whatever the ARN spells, whichever Region and account
-/// it names — while every other resource family answers that sentence bare.
+/// reference it resolves no replicator for in the service's one fixed sentence — whatever
+/// the ARN spells, whichever Region and account it names — as every other resource family
+/// does. The UPDATE is not among them: it addresses the replicator together with the
+/// version quoted over it, so it answers that version instead
+/// (`replication_info_update` owns that rule).
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_sentence() {
     let emulator = Emulator::new();
@@ -586,27 +570,10 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
     };
 
     for (reference_case, reference, region) in &references {
-        // Every operation that resolves a replicator on its own path.
+        // Every operation that reports such a reference as the absence it is.
         let calls: Vec<(&str, &str, &str, Option<Value>)> = vec![
             ("DescribeReplicator", "GET", "", None),
             ("DeleteReplicator", "DELETE", "", None),
-            (
-                // Both ends of the replication are named and the quoted version is of
-                // the shape the service mints, so the request passes its own body
-                // rules and is answered about the replicator its path names.
-                "UpdateReplicationInfo",
-                "PUT",
-                "/replication-info",
-                Some(json!({
-                    "currentVersion": VERSION_TOKEN,
-                    "sourceKafkaClusterArn": format!(
-                        "arn:aws:kafka:{region}:{ACCOUNT}:cluster/source/{ISSUED_IDENTIFIER}"
-                    ),
-                    "targetKafkaClusterArn": format!(
-                        "arn:aws:kafka:{region}:{ACCOUNT}:cluster/target/{ISSUED_IDENTIFIER}"
-                    ),
-                })),
-            ),
         ];
         for (operation, method, suffix, body) in calls {
             let reply = emulator
@@ -622,14 +589,13 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
                 &format!("{reference_case}/{operation}"),
                 "replicatorArn",
                 reference,
-                &replicator_parameter_fault(),
+                RESOURCE_NOT_FOUND,
             );
         }
     }
 
     // The other end of the generalisation: the other resource families answer the
-    // same condition in the service's bare sentence, so the framing above is the
-    // replicator surface's own and the sentence is the condition's.
+    // same condition in the same sentence, so the sentence is the condition's.
     let cluster = format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/never-minted/{ISSUED_IDENTIFIER}");
     let connection = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:vpc-connection/{ACCOUNT}/never-minted/\

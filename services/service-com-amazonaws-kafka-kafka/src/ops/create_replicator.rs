@@ -332,11 +332,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A replicator replicates BETWEEN clusters, so the clusters it names are
-        // a set: one Kafka cluster named twice — as both the source and the
-        // target of its flow, or simply repeated in the list — describes no
-        // replication the service can set up. Tested on the identifier each
-        // entry names its cluster by, after every entry has been found to name
-        // one, and before any ARN is minted.
+        // a set: a Kafka cluster repeated in the LIST describes no replication the
+        // service can set up. Tested on the identifier each entry names its
+        // cluster by, after every entry has been found to name one, and before any
+        // ARN is minted. A FLOW whose two ends come out under one alias is the
+        // flow's own condition, answered below.
         if crate::state::names_a_kafka_cluster_twice(&input.kafka_clusters) {
             return Err(
                 CreateReplicatorErrorModeled::BadRequestException(BadRequestException {
@@ -401,16 +401,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(alias) => alias,
                 Err(message) => return Err(unnamed_end_refusal(message)),
             };
-            // The two ends of a flow are two clusters, so a flow whose ends
-            // resolve to one cluster names it twice — the same condition the
-            // cluster list is tested for above, answered in the same fixed
-            // words.
+            // The two ends of a flow are two clusters, and each is reported — and
+            // its replicated topics prefixed — under the alias derived for it, so
+            // two ends that come out under ONE alias describe no replication this
+            // service could run. The flow's own condition, worded as the service
+            // words it: a `KafkaClusters` list that repeats a cluster is the
+            // list's condition and reads the other sentence above.
             if source == target {
                 return Err(CreateReplicatorErrorModeled::BadRequestException(
                     BadRequestException {
                         invalid_parameter: Some("kafkaClusters".to_string()),
                         message: Some(
-                            crate::state::DUPLICATE_KAFKA_CLUSTERS_MESSAGE.to_string(),
+                            crate::state::CONFLICTING_CLUSTER_ALIASES_MESSAGE.to_string(),
                         ),
                     },
                 )
@@ -432,6 +434,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // The member at fault, by its wire name: the pattern
                         // list is what the service could not read, and the
                         // refusal names it as the API spells it.
+                        invalid_parameter: Some(reason.member.to_string()),
+                        message: Some(reason.message),
+                    },
+                )
+                .into());
+            }
+            // A flow selects the consumer groups it replicates the same way, so
+            // its two group lists are admitted by the same rule and refused in the
+            // same words — a pattern this service could not select groups by is
+            // not one a stored flow may hold either.
+            if let Some(reason) = crate::state::consumer_group_patterns_violation(
+                &info.consumer_group_replication.consumer_groups_to_replicate,
+                info.consumer_group_replication
+                    .consumer_groups_to_exclude
+                    .as_deref()
+                    .unwrap_or(&[]),
+            ) {
+                return Err(CreateReplicatorErrorModeled::BadRequestException(
+                    BadRequestException {
                         invalid_parameter: Some(reason.member.to_string()),
                         message: Some(reason.message),
                     },

@@ -218,6 +218,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // The cluster is brought up on the network type the broker-access
+        // configuration asks for, and a create brings one up on exactly one of
+        // them: a body asking for the other describes a cluster this create does
+        // not build, whatever else the request says. Answered from the request
+        // alone, by the rule `CreateClusterV2`'s provisioned body is held to as
+        // well.
+        if let Some((parameter, reason)) = crate::state::create_connectivity_violation(
+            input.broker_node_group_info.connectivity_info.as_ref(),
+        ) {
+            return Err(bad_request(parameter, reason));
+        }
+
         // A broker count outside the modelled range must never reach the
         // registry: a request value is what sizes the broker list, so the
         // ceiling is checked here as well as by the boundary validator. Checked
@@ -453,4 +465,17 @@ fn bad_request(parameter: &str, message: String) -> CreateClusterError {
         message: Some(message),
     })
     .into()
+}
+
+/// This operation's own `BadRequestException`, type-erased so the endpoint that
+/// reads the network type a body asks for AHEAD of the modelled request walk
+/// (`crate::service`) can render it in the protocol the request is served in.
+///
+/// The refusal is this operation's, built here from the one helper every other
+/// refusal of it is built from, so the endpoint adds no second spelling of it.
+pub(crate) fn erased_bad_request(
+    parameter: &str,
+    message: String,
+) -> Box<dyn smithy_server_runtime::OperationError> {
+    Box::new(bad_request(parameter, message))
 }

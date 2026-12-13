@@ -22,8 +22,8 @@
 //! client authentication, whether the name is one the account already holds and which region
 //! the call is signed for — and each row asserts the answer echoes none of the values it
 //! submitted. One name PAST the model's length bound is
-//! driven too, because that request never reaches the decision: the input-constraint layer
-//! answers it in this service's own sentence for a parameter it will not accept.
+//! driven too, because that request never reaches the decision: the body is refused as one the
+//! service could not read as the operation's shape, in the service's own sentence for that.
 
 use serde_json::{json, Value};
 
@@ -32,7 +32,6 @@ use crate::create_cluster_v2_body_refusal::{
     INVALID_REQUEST_BODY_MESSAGE, ONE_CLUSTER_TYPE_MESSAGE,
 };
 use crate::kafka_harness::{Emulator, REGION};
-use crate::refusal_wording::PARAMETERS_NOT_VALID;
 
 /// The bounds `CreateClusterV2Request$ClusterName` declares, from
 /// `smithy_query(query="operation",operation="CreateClusterV2")` on this crate's
@@ -228,8 +227,10 @@ async fn the_body_refusal_sentence_is_fixed_whatever_the_request_says() {
     }
 
     // One character PAST the model's length bound for the cluster name: that request never
-    // reaches the decision above, because the input-constraint layer refuses it first, in this
-    // service's own sentence for a parameter it will not accept.
+    // reaches the decision above, because the body is refused first — as a body this service
+    // could not read as the operation's shape, in its own sentence for that, which is the
+    // same sentence one of the rows above reads for a body it CAN read but would build no
+    // cluster from.
     let reply = emulator
         .create_cluster_v2(json!({
             "clusterName": "w".repeat(CLUSTER_NAME_MAX_LENGTH + 1),
@@ -239,9 +240,9 @@ async fn the_body_refusal_sentence_is_fixed_whatever_the_request_says() {
         .await;
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (400, "BadRequestException", PARAMETERS_NOT_VALID),
+        (400, "BadRequestException", INVALID_REQUEST_BODY_MESSAGE),
         "case a cluster name past the model's length bound: expected a 400 BadRequestException \
-         {PARAMETERS_NOT_VALID:?}, got {} {}",
+         {INVALID_REQUEST_BODY_MESSAGE:?}, got {} {}",
         reply.status,
         reply.body
     );
