@@ -39,10 +39,12 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_batch_awsbatchv20160810::state as batch_state;
+
 // The awsQuery form encoder and the XML readers this crate writes ONCE
 // (`tests/all/query_wire.rs`, `tests/all/cloudformation_provisions_stack_resources.rs`).
 use super::cloudformation_provisions_stack_resources::{outputs_of, xml_text};
-use super::query_wire::form_encode;
+use super::query_wire::{elements, form_encode, is_minted_uuid, members_of};
 
 /// How long a settled stack, and a Batch read that has to agree with it, is waited for: a
 /// generous deadline the polls below give up at, not a sleep. What a case waits for is the
@@ -663,4 +665,344 @@ async fn an_updated_total_quantity_reaches_the_resource_in_place() {
             "case {case:?}/{step}: expected the total quantity to be {total}, got {summary}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// What a resource AWS Batch REFUSED reports on its own `*_FAILED` stack event
+// ---------------------------------------------------------------------------
+
+/// The SDK's own name for AWS Batch, as the exception its SDK raises states it: that model's
+/// `sdkId`, which is also its `awsService.cloudFormationName`
+/// (`smithy_query(query="service_info")` on that service's model).
+const BATCH_SDK_NAME: &str = "Batch";
+
+/// The status AWS Batch answers a call whose request it refuses: the `httpError` of the
+/// `ClientException` every one of these calls declares.
+const REFUSED_REQUEST_STATUS: u16 = 400;
+
+/// The `HandlerErrorCode` class such a refusal falls in — the owning service refused what the
+/// declaration asked for. One of the CloudFormation model's own `HandlerErrorCode` values.
+const INVALID_REQUEST: &str = "InvalidRequest";
+
+/// The resource statuses a refused create and a refused update are recorded under.
+const CREATE_FAILED: &str = "CREATE_FAILED";
+const UPDATE_FAILED: &str = "UPDATE_FAILED";
+
+/// The `ResourceStatusReason` of the event `logical_id` reached `reported` in, or `None` where
+/// the stack has recorded no such event.
+///
+/// Read from the `<member>` that carries the logical id, the status and the reason together, so
+/// a reason is never read off another resource's — or another transition's — event.
+async fn recorded_reason(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    stack: &str,
+    logical_id: &str,
+    reported: &str,
+) -> Option<String> {
+    let (status, body) =
+        cloudformation(router, region, "DescribeStackEvents", &[("StackName", stack)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeStackEvents, got {status} with body {body}"
+    );
+    members_of(&body).into_iter().find_map(|member| {
+        let named = elements(member, "LogicalResourceId")
+            .into_iter()
+            .next()
+            .is_some_and(|named| named == logical_id);
+        let failed = elements(member, "ResourceStatus")
+            .into_iter()
+            .next()
+            .is_some_and(|status| status == reported);
+        (named && failed)
+            .then(|| elements(member, "ResourceStatusReason").into_iter().next())
+            .flatten()
+            .filter(|reason| !reason.is_empty())
+    })
+}
+
+/// The same reason, looked for again until the stack's own clock has recorded it or
+/// [`SETTLED_DEADLINE`] passes. The wait is on that CONDITION, never on a fixed span.
+async fn failure_reason(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    stack: &str,
+    logical_id: &str,
+    reported: &str,
+) -> String {
+    let deadline = Instant::now() + SETTLED_DEADLINE;
+    loop {
+        if let Some(reason) =
+            recorded_reason(router, region, case, stack, logical_id, reported).await
+        {
+            return reason;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {logical_id} recorded no {reported} reason before the deadline"
+        );
+        tokio::time::sleep(SETTLED_POLL_INTERVAL).await;
+    }
+}
+
+/// The provider exception a `ResourceStatusReason` quotes, and the `HandlerErrorCode` class it
+/// reports beside it.
+fn quoted_and_class(case: &str, reason: &str) -> (String, String) {
+    const OPENS: &str = "Resource handler returned message: \"";
+    const TOKEN: &str = "\" (RequestToken: ";
+    const CLASS: &str = "HandlerErrorCode: ";
+    let rest = reason.strip_prefix(OPENS).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the reason to open with {OPENS:?}, got {reason:?}")
+    });
+    let (quoted, tail) = rest.split_once(TOKEN).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a quoted exception and a RequestToken, got {reason:?}")
+    });
+    let class = tail
+        .split_once(CLASS)
+        .and_then(|(_, class)| class.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("case {case:?}: expected a HandlerErrorCode, got {reason:?}"));
+    (quoted.to_string(), class.to_string())
+}
+
+/// Hold one quoted exception to the shape an AWS Batch SDK raises: that service's own sentence,
+/// then the diagnostic of the refused call — the SDK's name for the service, the HTTP status it
+/// answered, the id of the call and how many attempts the SDK made at it. Answers the sentence.
+fn asserted_sentence(case: &str, quoted: &str, status: u16) -> String {
+    const DIAGNOSTIC: &str = " (Service: ";
+    const ATTEMPTS: &str = ") (SDK Attempt Count: ";
+    let (envelope, attempts) = quoted.split_once(ATTEMPTS).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the attempts the SDK made, got {quoted:?}")
+    });
+    let attempts = attempts.strip_suffix(')').unwrap_or_else(|| {
+        panic!("case {case:?}: expected the diagnostic to close, got {quoted:?}")
+    });
+    assert!(
+        attempts.parse::<u32>().is_ok_and(|made| made >= 1),
+        "case {case:?}: expected the attempts the SDK made, got {attempts:?}"
+    );
+    let (sentence, diagnostic) = envelope.rsplit_once(DIAGNOSTIC).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the SDK diagnostic inside the quoted exception, after the \
+             service's own sentence, got {quoted:?}"
+        )
+    });
+    assert!(
+        !sentence.trim().is_empty(),
+        "case {case:?}: expected the service's own sentence ahead of the diagnostic, got \
+         {quoted:?}"
+    );
+    let fields: Vec<&str> = diagnostic.split(", ").collect();
+    assert_eq!(
+        fields.len(),
+        3,
+        "case {case:?}: expected the service, the status and the call's id and nothing else, got \
+         {diagnostic:?}"
+    );
+    assert_eq!(
+        fields[0], BATCH_SDK_NAME,
+        "case {case:?}: expected the SDK's own name for the service, got {:?}",
+        fields[0]
+    );
+    assert_eq!(
+        fields[1],
+        format!("Status Code: {status}"),
+        "case {case:?}: expected the status the owning service answered, got {:?}",
+        fields[1]
+    );
+    let request_id = fields[2]
+        .strip_prefix("Request ID: ")
+        .unwrap_or_else(|| panic!("case {case:?}: expected a Request ID, got {:?}", fields[2]));
+    assert!(
+        is_minted_uuid(request_id),
+        "case {case:?}: expected the id of the call in the form that service's answers carry, \
+         got {request_id:?}"
+    );
+    sentence.to_string()
+}
+
+/// Hold the sentence AWS Batch itself worded to the envelope its frontend wraps a validation
+/// refusal in: the fixed text stating `detail`, then the id that service gave the refused call.
+fn assert_batch_sentence(case: &str, sentence: &str, detail: &str) {
+    let opens = batch_state::client_exception_message(detail, "");
+    let stated = sentence.strip_prefix(&opens).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the sentence {opens:?}…, got {sentence:?}")
+    });
+    assert!(
+        is_minted_uuid(stated),
+        "case {case:?}: expected the refused call's own id, got {stated:?} in {sentence:?}"
+    );
+}
+
+/// RULE: a CloudFormation resource provider words no diagnosis of its own for a call the
+/// owning service refused — what the failed resource's `ResourceStatusReason` quotes is the
+/// exception that provider's SDK raised: the service's own sentence followed by that SDK's
+/// diagnostic of the call, naming the service as its own SDK names it, the HTTP status that
+/// service answered, the id of the call and the attempts the SDK made at it, ahead of the
+/// `RequestToken` and `HandlerErrorCode` suffix CloudFormation adds.
+///
+/// The rows differ along what the rule generalises over: WHICH member of the owning call AWS
+/// Batch refused and therefore WHICH sentence it worded (a negative `totalQuantity`, and a
+/// `resourceType` outside the documented pair), each stated by that service rather than by the
+/// provider. The sibling test below carries the same rule onto the UPDATE call.
+#[tokio::test]
+async fn a_refused_consumable_resource_reports_the_batch_sdk_exception() {
+    let region = "us-west-2";
+    // (case, the stack's name, the declared properties, the sentence Batch words)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a declared quantity below zero",
+            "batch-cr-diag-negative",
+            json!({"ConsumableResourceName": "diag-negative-cr", "TotalQuantity": -5}),
+            batch_state::negative_quantity_message(batch_state::CREATE_NEGATIVE_QUANTITY_MEMBER),
+        ),
+        (
+            "a declared resource type outside the documented pair",
+            "batch-cr-diag-type",
+            json!({
+                "ConsumableResourceName": "diag-type-cr",
+                "ResourceType": "RECYCLABLE",
+                "TotalQuantity": 1,
+            }),
+            batch_state::closed_set_detail(
+                "resourceType",
+                &batch_state::CONSUMABLE_RESOURCE_TYPES,
+            ),
+        ),
+    ];
+
+    for (case, stack, properties, detail) in rows {
+        let router = build_router();
+        let template = json!({
+            "Resources": {
+                "CR": {"Type": "AWS::Batch::ConsumableResource", "Properties": properties},
+            },
+        })
+        .to_string();
+        let (status, body) = cloudformation(
+            &router,
+            region,
+            "CreateStack",
+            &[("StackName", stack), ("TemplateBody", &template)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+        );
+        let described = settled(&router, region, case, stack).await;
+        let reported = xml_text(&described, "StackStatus").unwrap_or_default();
+        assert_eq!(
+            reported, ROLLBACK_COMPLETE,
+            "case {case:?}: expected the refused create to be rolled back, got {reported:?}"
+        );
+
+        let reason = failure_reason(&router, region, case, stack, "CR", CREATE_FAILED).await;
+        let (quoted, class) = quoted_and_class(case, &reason);
+        let sentence = asserted_sentence(case, &quoted, REFUSED_REQUEST_STATUS);
+        assert_batch_sentence(case, &sentence, &detail);
+        assert_eq!(
+            class, INVALID_REQUEST,
+            "case {case:?}: expected the class a refusal of the request falls in, got {class:?} \
+             in {reason:?}"
+        );
+    }
+}
+
+/// The same rule on the UPDATE call: the quoted exception does not depend on which call of the
+/// provider ran into the refusal, and the sentence is the one the UPDATED operation words —
+/// which names its OWN quantity member, not the create's.
+#[tokio::test]
+async fn a_refused_consumable_resource_update_reports_the_update_calls_exception() {
+    let router = build_router();
+    let case = "a stack that lowers its resource's quantity below zero";
+    let region = "eu-west-1";
+    let stack = "batch-cr-diag-update";
+
+    let template = |total: i64| {
+        json!({
+            "Resources": {
+                "CR": {
+                    "Type": "AWS::Batch::ConsumableResource",
+                    "Properties": {
+                        "ConsumableResourceName": "diag-update-cr",
+                        "ResourceType": "REPLENISHABLE",
+                        "TotalQuantity": total,
+                    },
+                },
+            },
+        })
+        .to_string()
+    };
+
+    let (status, body) = cloudformation(
+        &router,
+        region,
+        "CreateStack",
+        &[("StackName", stack), ("TemplateBody", &template(3))],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+    );
+    let described = settled(&router, region, case, stack).await;
+    let reported = xml_text(&described, "StackStatus").unwrap_or_default();
+    assert_eq!(
+        reported, CREATE_COMPLETE,
+        "case {case:?}: expected the resource to be created, got {reported:?} in {described}"
+    );
+
+    // The failed state is kept, so what the refused update recorded is read rather than what a
+    // rollback replaced it with.
+    let (status, body) = cloudformation(
+        &router,
+        region,
+        "UpdateStack",
+        &[
+            ("StackName", stack),
+            ("TemplateBody", &template(-2)),
+            ("DisableRollback", "true"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {body}"
+    );
+    let described = settled(&router, region, case, stack).await;
+    let reported = xml_text(&described, "StackStatus").unwrap_or_default();
+    assert_eq!(
+        reported, "UPDATE_FAILED",
+        "case {case:?}: expected the refused update to leave the stack UPDATE_FAILED, got \
+         {reported:?} in {described}"
+    );
+
+    let reason = failure_reason(&router, region, case, stack, "CR", UPDATE_FAILED).await;
+    let (quoted, class) = quoted_and_class(case, &reason);
+    let sentence = asserted_sentence(case, &quoted, REFUSED_REQUEST_STATUS);
+    assert_batch_sentence(
+        case,
+        &sentence,
+        &batch_state::negative_quantity_message(batch_state::UPDATE_NEGATIVE_QUANTITY_MEMBER),
+    );
+    assert_eq!(
+        class, INVALID_REQUEST,
+        "case {case:?}: expected the class a refusal of the request falls in, got {class:?} in \
+         {reason:?}"
+    );
+
+    // And the resource AWS Batch holds still carries the quantity that was in force: a refused
+    // update applied nothing.
+    let arn = consumable_resource_arn(region, "diag-update-cr");
+    let summary = listed(&router, region, case, &arn)
+        .await
+        .unwrap_or_else(|| panic!("case {case:?}: expected {arn} to still be held"));
+    assert_eq!(
+        summary["totalQuantity"],
+        json!(3),
+        "case {case:?}: expected the quantity in force to be unchanged, got {summary}"
+    );
 }

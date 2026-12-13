@@ -173,8 +173,32 @@ pub fn serialized_byte_length(
     Some(serializer.into_string().len())
 }
 
-/// What the consumable-resource surface answers for a quantity below zero: the fixed
-/// sentence for the rule both of its quantity members publish ("Must be a non-negative
-/// value." / "Must be non-negative."), which states the rule and does NOT echo the value it
-/// refused.
-pub const NEGATIVE_QUANTITY: &str = "Quantity cannot be a negative number.";
+/// What the consumable-resource surface answers for a quantity below zero: the QUANTITY the
+/// refused operation takes, then the fixed sentence for the rule both of its quantity members
+/// publish ("Must be a non-negative value." / "Must be non-negative."), which states the rule
+/// and does NOT echo the value it refused.
+///
+/// `quantity` is how the operation being validated names the member that was negative, which
+/// each of them words for ITSELF rather than sharing one label for the service: the two
+/// operations that take a quantity take different members
+/// (`smithy_query(query="operation", operation="CreateConsumableResource,\
+/// UpdateConsumableResource")`: `totalQuantity` and `quantity`), so the handler applying the
+/// rule passes its own ([`CREATE_NEGATIVE_QUANTITY_MEMBER`],
+/// [`UPDATE_NEGATIVE_QUANTITY_MEMBER`]) and a caller reading the refusal is told which
+/// declared property to correct.
+pub fn negative_quantity_message(quantity: &str) -> String {
+    format!("{quantity} cannot be a negative number.")
+}
+
+/// How `CreateConsumableResource`'s refusal names the quantity it refused: that operation's
+/// own member, exactly as its input shape spells it (`totalQuantity`,
+/// `smithy_query(query="operation", operation="CreateConsumableResource")`) — which is also
+/// the member a `AWS::Batch::ConsumableResource` declaration's `TotalQuantity` reaches.
+pub const CREATE_NEGATIVE_QUANTITY_MEMBER: &str = "totalQuantity";
+
+/// How `UpdateConsumableResource`'s refusal names the quantity it refused: the NOUN that
+/// operation's own refusal states for its `quantity` member (recorded for
+/// `UpdateConsumableResource` with a negative quantity), which is that member capitalised and
+/// not its model spelling — the reason the token is per operation rather than derived from
+/// the member name.
+pub const UPDATE_NEGATIVE_QUANTITY_MEMBER: &str = "Quantity";

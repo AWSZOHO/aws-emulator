@@ -387,6 +387,11 @@ async fn a_create_the_service_cannot_accept_is_refused_and_stores_nothing() {
     .await;
     assert_eq!(status, 200, "the resource the duplicate rows collide with is created");
 
+    // What a negative `totalQuantity` is refused with: this operation's own quantity member,
+    // which is not the token its `UpdateConsumableResource` sibling words.
+    let negative_quantity =
+        state::negative_quantity_message(state::CREATE_NEGATIVE_QUANTITY_MEMBER);
+
     // (case, request body, the member the refusal must name, the status it answers)
     let refusals: Vec<(&str, Value, &str, u16)> = vec![
         (
@@ -413,13 +418,13 @@ async fn a_create_the_service_cannot_accept_is_refused_and_stores_nothing() {
         (
             "totalQuantity one past its lower bound",
             json!({"consumableResourceName": "negative-1", "totalQuantity": -1}),
-            state::NEGATIVE_QUANTITY,
+            negative_quantity.as_str(),
             400,
         ),
         (
             "totalQuantity at the smallest Long",
             json!({"consumableResourceName": "negative-min", "totalQuantity": i64::MIN}),
-            state::NEGATIVE_QUANTITY,
+            negative_quantity.as_str(),
             400,
         ),
         (

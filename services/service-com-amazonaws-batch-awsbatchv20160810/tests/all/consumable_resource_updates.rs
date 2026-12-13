@@ -372,17 +372,17 @@ async fn an_update_the_service_cannot_apply_is_refused_and_changes_nothing() {
         (
             "quantity one past its lower bound",
             json!({"consumableResource": "guarded", "operation": "SET", "quantity": -1}),
-            state::NEGATIVE_QUANTITY.to_string(),
+            state::negative_quantity_message(state::UPDATE_NEGATIVE_QUANTITY_MEMBER),
         ),
         (
             "quantity at the smallest Long",
             json!({"consumableResource": "guarded", "operation": "ADD", "quantity": i64::MIN}),
-            state::NEGATIVE_QUANTITY.to_string(),
+            state::negative_quantity_message(state::UPDATE_NEGATIVE_QUANTITY_MEMBER),
         ),
         (
             "a negative quantity with no operation",
             json!({"consumableResource": "guarded", "quantity": -5}),
-            state::NEGATIVE_QUANTITY.to_string(),
+            state::negative_quantity_message(state::UPDATE_NEGATIVE_QUANTITY_MEMBER),
         ),
         (
             "ADD past the largest Long",

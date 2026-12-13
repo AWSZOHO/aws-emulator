@@ -172,12 +172,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // `totalQuantity`: "Must be non-negative." The model types it as a plain `Long`,
         // so the framework admits a negative one and the rule is applied here — stated as
-        // the rule ([`batch::NEGATIVE_QUANTITY`]), echoing nothing of the value, in the
-        // envelope every pre-lookup refusal of this service carries.
+        // the rule ([`batch::negative_quantity_message`]) over THIS operation's own quantity
+        // member, echoing nothing of the value, in the envelope every pre-lookup refusal of
+        // this service carries.
         let total_quantity = input.total_quantity.unwrap_or_default();
         if total_quantity < 0 {
             return Err(CreateConsumableResourceErrorModeled::ClientException(
-                batch::client_exception_enveloped(batch::NEGATIVE_QUANTITY),
+                batch::client_exception_enveloped(batch::negative_quantity_message(
+                    batch::CREATE_NEGATIVE_QUANTITY_MEMBER,
+                )),
             )
             .into());
         }

@@ -202,11 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // `quantity`: "Must be a non-negative value." Also a plain `Long`, so the
         // framework admits a negative one and the rule is applied here — stated as the rule
-        // ([`batch::NEGATIVE_QUANTITY`]), echoing nothing of the value, inside the same
-        // envelope the sibling `operation` check above answers in.
+        // ([`batch::negative_quantity_message`]) over THIS operation's own quantity member,
+        // echoing nothing of the value, inside the same envelope the sibling `operation`
+        // check above answers in.
         if input.quantity.is_some_and(|quantity| quantity < 0) {
             return Err(UpdateConsumableResourceErrorModeled::ClientException(
-                batch::client_exception_enveloped(batch::NEGATIVE_QUANTITY),
+                batch::client_exception_enveloped(batch::negative_quantity_message(
+                    batch::UPDATE_NEGATIVE_QUANTITY_MEMBER,
+                )),
             )
             .into());
         }

@@ -238,6 +238,26 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // over this signing name are all that service's (the vault, the plan and the selection,
     // [`crate::state::provisioner::create_backup_vault`] and the arms beside it).
     ("backup", "Backup", SdkDiagnostic::Attempts),
+    // AWS Batch's SDK names it `Batch` — that model's own `sdkId`, which is also the
+    // `cloudFormationName` the type names of its resources carry
+    // (`smithy_query(query="service_info")` on that service's model: `sdkId: "Batch"`,
+    // `cloudFormationName: Batch`) and its signing name initial-capped. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::Batch::ConsumableResource` whose declared `TotalQuantity` is negative carries it
+    // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `batch__cloudformation.deploy-consumable-resource-rejects-negative-quantity`, whose
+    // reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // Batch, Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)`). Every resource type this emulator provisions over
+    // this signing name is that service's — the consumable resource
+    // ([`crate::state::provisioner::create_batch_consumable_resource`]), the job definition,
+    // the sharing plane, and the compute environment, job queue and service environment
+    // beside them.
+    (
+        crate::state::provisioner::BATCH_SIGNING_NAME,
+        "Batch",
+        SdkDiagnostic::Attempts,
+    ),
     // The Amazon Bedrock AgentCore control plane's SDK names it `BedrockAgentCoreControl` —
     // that model's own `sdkId` (`Bedrock AgentCore Control`,
     // `smithy_query(query="service_info")` on that service's model) with its spaces closed

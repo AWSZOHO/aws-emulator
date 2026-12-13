@@ -432,6 +432,15 @@ async fn a_consumable_resource_value_refusal_states_the_rule_it_broke() {
         "Update operation",
         &state::CONSUMABLE_RESOURCE_UPDATE_OPERATIONS,
     );
+    // Each operation's negative-quantity refusal names ITS OWN quantity, so the two sentences
+    // differ in that one token and nothing else.
+    let update_negative = state::negative_quantity_message(state::UPDATE_NEGATIVE_QUANTITY_MEMBER);
+    let create_negative = state::negative_quantity_message(state::CREATE_NEGATIVE_QUANTITY_MEMBER);
+    assert_ne!(
+        update_negative, create_negative,
+        "case the two sentences: each operation names its own quantity member, got \
+         {update_negative:?} for both"
+    );
     // (case, the URI, the request, the detail it must state, the text it must NOT echo)
     let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
         (
@@ -459,28 +468,28 @@ async fn a_consumable_resource_value_refusal_states_the_rule_it_broke() {
             "a quantity one past its lower bound",
             "/v1/updateconsumableresource",
             json!({"consumableResource": "cr-rules", "operation": "ADD", "quantity": -1}),
-            state::NEGATIVE_QUANTITY,
+            &update_negative,
             "-1",
         ),
         (
             "a quantity at the smallest Long",
             "/v1/updateconsumableresource",
             json!({"consumableResource": "cr-rules", "operation": "SET", "quantity": i64::MIN}),
-            state::NEGATIVE_QUANTITY,
+            &update_negative,
             "9223372036854775808",
         ),
         (
             "a negative quantity with no operation",
             "/v1/updateconsumableresource",
             json!({"consumableResource": "cr-rules", "quantity": -5}),
-            state::NEGATIVE_QUANTITY,
+            &update_negative,
             "-5",
         ),
         (
             "a create whose totalQuantity is negative",
             "/v1/createconsumableresource",
             json!({"consumableResourceName": "cr-negative", "totalQuantity": -1}),
-            state::NEGATIVE_QUANTITY,
+            &create_negative,
             "-1",
         ),
     ];
@@ -515,4 +524,123 @@ async fn a_consumable_resource_value_refusal_states_the_rule_it_broke() {
         status, 400,
         "case the refused create: nothing was stored under its name, got {status} {missing}"
     );
+}
+
+/// The two operations that take a quantity, and the token each of them names that quantity by
+/// in its own refusal.
+const NEGATIVE_QUANTITY_SURFACES: [(&str, &str); 2] = [
+    (
+        "/v1/createconsumableresource",
+        state::CREATE_NEGATIVE_QUANTITY_MEMBER,
+    ),
+    (
+        "/v1/updateconsumableresource",
+        state::UPDATE_NEGATIVE_QUANTITY_MEMBER,
+    ),
+];
+
+/// RULE: a quantity below zero is refused with the sentence that names the quantity of the
+/// operation BEING VALIDATED — each operation words its own, so the two that take a quantity
+/// do not share one label — stating the rule and nothing of the refused value.
+///
+/// The rows span what the rule generalises over: WHICH operation was called (the create,
+/// whose quantity is its `totalQuantity` member, and the update, whose refusal words
+/// `Quantity`) and the MAGNITUDE of the negative value (one past the bound, a large negative,
+/// and the smallest value the members' `Long` target admits). The non-negative quantities each
+/// operation serves are the controls that show only the sign decides, and a name a refused
+/// create used holds nothing afterwards.
+#[tokio::test]
+async fn a_negative_quantity_refusal_names_the_called_operations_own_quantity() {
+    let batch = Batch::new();
+    batch
+        .ok(
+            "/v1/createconsumableresource",
+            json!({"consumableResourceName": "cr-quantities", "totalQuantity": 7}),
+        )
+        .await;
+
+    let sentences: Vec<String> = NEGATIVE_QUANTITY_SURFACES
+        .iter()
+        .map(|(_, quantity)| state::negative_quantity_message(quantity))
+        .collect();
+    assert_ne!(
+        sentences[0], sentences[1],
+        "case the two sentences: each operation names its own quantity, got {:?} for both",
+        sentences[0]
+    );
+
+    let negatives = [-1_i64, -4096, i64::MIN];
+    for value in negatives {
+        for ((uri, quantity), detail) in NEGATIVE_QUANTITY_SURFACES.iter().zip(&sentences) {
+            let case = format!("{uri} with a quantity of {value}");
+            let body = if *uri == NEGATIVE_QUANTITY_SURFACES[0].0 {
+                json!({
+                    "consumableResourceName": format!("cr-negative-{value}"),
+                    "totalQuantity": value,
+                })
+            } else {
+                json!({
+                    "consumableResource": "cr-quantities",
+                    "operation": "SET",
+                    "quantity": value,
+                })
+            };
+            refused_detail(&batch, &case, uri, body, detail).await;
+            assert!(
+                detail.starts_with(quantity),
+                "case {case}: the refusal must name {quantity:?}, got {detail:?}"
+            );
+            assert!(
+                !detail.contains(&value.unsigned_abs().to_string()),
+                "case {case}: the refusal must not echo the value it refused, got {detail:?}"
+            );
+        }
+    }
+
+    // Only the SIGN decides: a zero and a positive quantity are served by both operations.
+    for value in [0_i64, 11] {
+        let name = format!("cr-served-{value}");
+        let created = batch
+            .ok(
+                "/v1/createconsumableresource",
+                json!({"consumableResourceName": name, "totalQuantity": value}),
+            )
+            .await;
+        assert_eq!(
+            created["consumableResourceName"],
+            json!(name),
+            "case a create of {value}: expected the resource to be created, got {created}"
+        );
+        let updated = batch
+            .ok(
+                "/v1/updateconsumableresource",
+                json!({
+                    "consumableResource": "cr-quantities",
+                    "operation": "SET",
+                    "quantity": value,
+                }),
+            )
+            .await;
+        assert_eq!(
+            updated["totalQuantity"].as_i64(),
+            Some(value),
+            "case an update to {value}: expected the total to be set, got {updated}"
+        );
+    }
+
+    // And a refused create stored nothing under the name it named.
+    for value in negatives {
+        let name = format!("cr-negative-{value}");
+        let (status, missing) = batch
+            .call(
+                "/v1/describeconsumableresource",
+                json!({"consumableResource": name}),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case a refused create of {value}: nothing is stored under {name:?}, got {status} \
+             {missing}"
+        );
+    }
 }
