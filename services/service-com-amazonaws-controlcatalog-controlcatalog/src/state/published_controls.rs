@@ -458,6 +458,12 @@ mod config_rule_controls;
 /// it. One concern per file, read through [`published_controls`] like every other table.
 mod data_protection_config_rule_controls;
 
+/// The controls the catalog publishes over the AWS Config managed rules that govern a
+/// workload's load balancers: which network one answers on, the TLS policy it terminates
+/// a connection with, and how it treats an ambiguous request. One concern per file, read
+/// through [`published_controls`] like every other table of rows.
+mod load_balancer_config_rule_controls;
+
 /// The controls the catalog publishes over the AWS Config managed rules that govern what
 /// an account can see: log delivery, threat detection, monitoring and inventory.
 mod observability_config_rule_controls;
@@ -475,6 +481,7 @@ pub(super) fn published_controls() -> impl Iterator<Item = &'static ControlSeed>
         .chain(access_exposure_config_rule_controls::PUBLISHED_ACCESS_EXPOSURE_CONTROLS)
         .chain(config_rule_controls::PUBLISHED_CONFIG_RULE_CONTROLS)
         .chain(data_protection_config_rule_controls::PUBLISHED_DATA_PROTECTION_CONTROLS)
+        .chain(load_balancer_config_rule_controls::PUBLISHED_LOAD_BALANCER_CONTROLS)
         .chain(observability_config_rule_controls::PUBLISHED_OBSERVABILITY_CONTROLS)
 }
 
@@ -3071,6 +3078,7 @@ pub(super) fn published_catalog_records() -> impl Iterator<Item = &'static Publi
         .chain(access_exposure_config_rule_controls::PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS)
         .chain(config_rule_controls::PUBLISHED_CONFIG_RULE_CATALOG_RECORDS)
         .chain(data_protection_config_rule_controls::PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS)
+        .chain(load_balancer_config_rule_controls::PUBLISHED_LOAD_BALANCER_CATALOG_RECORDS)
         .chain(observability_config_rule_controls::PUBLISHED_OBSERVABILITY_CATALOG_RECORDS)
 }
 
@@ -3331,6 +3339,22 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
             ("daysHighSev", OPTIONAL),
         ],
     ),
+    // The TLS policy a load balancer's listeners have to terminate a connection with,
+    // which the rule compares the listener against and has no default for, so the caller
+    // supplies it: a predefined policy by name, or the protocols and ciphers of a custom
+    // one.
+    (
+        "ELB_PREDEFINED_SECURITY_POLICY_SSL_CHECK",
+        &[("predefinedPolicyName", REQUIRED)],
+    ),
+    (
+        "ELB_CUSTOM_SECURITY_POLICY_SSL_CHECK",
+        &[("sslProtocolsAndCiphers", REQUIRED)],
+    ),
+    // The desync mitigation mode a load balancer has to be configured with, which the
+    // rule compares the load balancer against and has no default for.
+    ("ALB_DESYNC_MODE_CHECK", &[("desyncMode", REQUIRED)]),
+    ("CLB_DESYNC_MODE_CHECK", &[("desyncMode", REQUIRED)]),
 ];
 
 /// The control parameters a published control supports.
