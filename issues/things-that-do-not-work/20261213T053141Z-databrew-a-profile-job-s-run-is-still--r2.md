@@ -1,0 +1,64 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: databrew.profile-job-run-statistics-land-in-s3-and-stop-after-finish-is-a-no-op
+Issue-Shape-Id: com.amazonaws.databrew#AWSGlueDataBrew
+Issue-Key: databrew.profile-job-run-statistics-land-in-s3-and-stop-after-finish-is-a-no-op|_until_terminal#30|AssertionError|raise AssertionError(
+Issue-Finder-Service: com.amazonaws.databrew#AWSGlueDataBrew
+Issue-Trace-Services: com.amazonaws.databrew#AWSGlueDataBrew
+Issue-Commit: 05a0a53c3ce5d8d4ebf912623d3d5acfd563452c
+
+# databrew: a profile job's run is STILL only ever observable as STARTING — no terminal state, no Outputs entry and no profile document in S3 are served inside a polling client's window
+
+> _Note: this issue was identified against the code base at commit `05a0a53c3ce5d8d4ebf912623d3d5acfd563452c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartJobRun
+
+## Description
+One root cause, grounded in one failing behavioral check.
+
+Cause 1 of 1: the PROFILE-job data-plane round trip is still not demonstrable against this emulator. A client starts a profile job run and polls DescribeJobRun for a terminal state; the only state it ever observes is State='STARTING', and no terminal state, no Outputs entry and no profile document under the job's output prefix in Amazon S3 are ever served inside the window the client has. Failing check id: databrew.profile-job-run-statistics-land-in-s3-and-stop-after-finish-is-a-no-op.
+
+Not a new area, and NOT a refusal: DescribeJobRun answers HTTP 200 throughout, so this is filed as a divergence rather than as a reopened refusal. Two resolved issues already claimed exactly this check — 20261207T231539Z-databrew-a-profile-job-s-run-is-never.md and 20261212T030713Z-databrew-a-profile-job-s-run-is-still.md — and after both fixes the replay reproduces the identical symptom, verbatim down to the assertion text. The open issue 20261212T220802Z-databrew-startjobrun-still-never-refuses-a-concurrent-second.md covers the ADJACENT concurrency defect (the missing 409 ConflictException) and does not cover this one: the three StartJobRun concurrency checks it names now pass, this check does not.
+
+AWS: Smithy (services/service-com-amazonaws-databrew-awsgluedatabrew/smithy-model/com-amazonaws-databrew-awsgluedatabrew.json), restJson1. StartJobRun — "Runs a DataBrew job", POST /jobs/{Name}/startJobRun, input Name (JobName, len 1..240, required), output RunId (JobRunId, len 1..255, required), success 200, errors ConflictException (409) / ResourceNotFoundException (404) / ServiceQuotaExceededException (402) / ValidationException (400). DescribeJobRun — "Represents one run of a DataBrew job", GET /jobs/{Name}/jobRun/{RunId}, success 200. The start ADMITS the run and answers the RunId promptly; the run itself proceeds out-of-band through the modelled JobRunState values (STARTING, RUNNING, STOPPING, STOPPED, SUCCEEDED, FAILED, TIMEOUT). A client that polls DescribeJobRun(Name, RunId) reaches a TERMINAL state for a small CSV input within seconds-to-minutes, and that terminal response carries RunId echoing the started id, JobName/DatasetName naming the job and its dataset, CompletedOn ("The date and time when the job completed processing") and exactly one Outputs entry ("One or more output artifacts from a job run") whose Location.Bucket is the job's output bucket and whose Location.Key is a .json object under the job's configured output prefix; s3 GetObject of that key returns the profile document. Recorded behaviour only for the profile document's field names and per-column statistics the check reads (jobName, jobRunId, sampleSize, duplicateRowsCount, and per column type/min/max/sum/missingValuesCount/distinctValuesCount/uniqueValuesCount), and for StopJobRun on a finished run being a 200 no-op that echoes the RunId and does not move CompletedOn.
+
+Emulator: DescribeJobRun immediately after StartJobRun answers 200 with State='STARTING' — correct in itself as a non-terminal state — and the replay never obtains any later observation: the assertion fires as `run of <job> still 'STARTING' after 0s`, i.e. the polling window available to the client had already collapsed to zero before the first poll, because every call preceding it had consumed the client's whole wall clock. Everything past that point is therefore unserved in any observable way: the terminal SUCCEEDED, CompletedOn, the single Outputs entry in the job's bucket, the .json key under the output prefix, the profile document and its statistics, StopJobRun on a finished run being a no-op that does not move CompletedOn, and StopJobRun echoing an unknown run id while adding no run.
+
+Hypothesis (neither the model nor the recording states this; read off the checkout at the cloned branch): the run LIFECYCLE itself now looks sound — services/service-com-amazonaws-databrew-awsgluedatabrew/src/ops/start_job_run.rs no longer awaits the work on the request path (it records the admitted run as STARTING, hands the work to perform_on_its_own_task and returns the RunId), and src/state.rs defers the visible transition by RUN_RUNNING_DUE_AFTER = 300 ms / RUN_COMPLETION_DUE_AFTER = 3 s, materialised lazily by JobRunRecord::advance_to on a later read, with JobRunRecord::advance_to giving a never-finished run up after RUN_ATTEMPT_DURATION = 2 min. So a client with ANY polling budget left should reach a terminal state. What remains divergent is therefore the LATENCY of the calls that precede the poll: the SETUP path is slow enough to exhaust the client's budget before the run can be polled even once. The candidate consumer is the role resolution performed on the request path of the job create (src/ops/create_profile_job.rs line 202, `crate::state::role_is_unassumable(ctx, &region, &input.role_arn).await`, mirrored in create_recipe_job.rs): when that resolution refuses a freshly created role, a client retrying the documented IAM-propagation refusals ("is not a trusted entity" / AccessDeniedException) with backoff — which is exactly what this check does, bounded at 10 attempts — burns tens of seconds before CreateProfileJob is accepted, leaving nothing for the poll loop.
+
+Why: a client that starts a profile job and polls DescribeJobRun to decide it is done — the normal DataBrew data-plane pattern, and precisely what an SDK waiter does — never observes a terminal state here, so it never learns where the profile document was written and never reads the statistics. The entire purpose of a profile run (the artifact in S3 and the Outputs that point at it) is unreachable, and a StopJobRun the client issues believing the run is still in flight is sent against a run whose observable state never moved. Any downstream automation keyed on SUCCEEDED plus Outputs[0].Location hangs.
+
+Fix: the StartJobRun handler together with the DataBrew run lifecycle in the service state (services/service-com-amazonaws-databrew-awsgluedatabrew/src/ops/start_job_run.rs and src/state.rs: RUN_RUNNING_DUE_AFTER, RUN_COMPLETION_DUE_AFTER, JobRunRecord::advance_to / finish / complete), and the role resolution on the job-create request path (src/ops/create_profile_job.rs, src/state.rs role_is_unassumable). A profile job's run must reach a terminal state, with CompletedOn and the written Outputs, inside a bound a polling client can actually meet from a cold start of the whole sequence (bucket + object, role + inline policy, dataset, profile job, start, poll) — which requires both that the transition not depend on an extra read to be materialised AND that no preceding call on that sequence force a client into IAM-propagation backoff.
+
+Traces: databrew.profile-job-run-statistics-land-in-s3-and-stop-after-finish-is-a-no-op. The generated job/dataset/bucket names, the minted RunId and the dates in the replay output are per-run values and are not part of the requirement.
+
+## Evidence
+Suite: 18/26 passed (69.2%). Per-service: databrew 18/19 (95%), 1 failed — this one; cloudformation__databrew 0/7, all 7 marked OWNED by existing open issues and skipped.
+
+databrew.profile-job-run-statistics-land-in-s3-and-stop-after-finish-is-a-no-op [mismatch]:
+  File "check_databrew_profile_job_run_statistics_land_in_s3_and_stop_after_finish_is_a_no_op.py", line 182, in run
+    finished = _until_terminal(ctx, db, job, run_id, _RUN_BUDGET_S)
+  File "check_databrew_profile_job_run_statistics_land_in_s3_and_stop_after_finish_is_a_no_op.py", line 58, in _until_terminal
+    raise AssertionError(
+  AssertionError: run of sim2real-behav-dbprofile-job-778592989c35 still 'STARTING' after 0s
+
+Expected (AWS): StartJobRun(Name=<profile job>) -> 200 with a RunId matching db_[0-9a-f]{64}; polling DescribeJobRun(Name=<job>, RunId=<id>) reaches State='SUCCEEDED' with RunId=<id>, JobName=<job>, DatasetName=<dataset>, CompletedOn set and exactly one Outputs entry whose Location.Bucket is the job's bucket and whose Location.Key is a .json object under the job's output prefix; s3 GetObject of that key returns the profile document (jobName, jobRunId, sampleSize=4, duplicateRowsCount=0, and per-column statistics for sku/qty/colour).
+
+Actual (emulator): DescribeJobRun answers 200 with State='STARTING' and no terminal state is ever observed. The job name in the assertion line is this run's generated name and is not part of the requirement; the requirement at issue is that the run is observed ONLY in 'STARTING' and that no terminal state, no Outputs entry and no profile object are ever served. No HTTP status, error code or error message diverges here — every call in the sequence answers 2xx; the divergence is the state progression and the artifact, plus the fact that the client's polling window (its remaining wall clock less a 60 s reserve) had already collapsed to 0 s by the time the poll loop was entered, i.e. the preceding calls consumed the whole budget.
+
+Prior claims on this same check (both resolved, symptom reproduces verbatim): 20261207T231539Z-databrew-a-profile-job-s-run-is-never.md and 20261212T030713Z-databrew-a-profile-job-s-run-is-still.md.
+
+Checkout references (current branch): services/service-com-amazonaws-databrew-awsgluedatabrew/src/ops/start_job_run.rs lines 200-252 (run admitted and recorded STARTING, work handed to its own task via perform_on_its_own_task, RunId returned without awaiting it); src/state.rs lines 654-700 (RUN_RUNNING_DUE_AFTER = 300 ms, RUN_COMPLETION_DUE_AFTER = 3 s, RUN_ATTEMPT_DURATION = 2 min) and lines 1944-2056 (JobRunRecord::finish / completion_due / advance_to / complete — the transition is materialised lazily by whoever next reads the run); src/ops/create_profile_job.rs line 202 (role assumability resolved and awaited on the create's request path).
+
+## Steps to Reproduce
+1. s3 CreateBucket, then PutObject a 4-row CSV at incoming/inventory.csv with columns sku,qty,colour, one empty qty cell and one empty colour cell.
+2. iam CreateRole trusting databrew.amazonaws.com (sts:AssumeRole) and PutRolePolicy granting s3 Get/Put/DeleteObject, ListBucket and GetBucketLocation on that bucket.
+3. databrew CreateDataset(Name=<ds>, Format='CSV', FormatOptions={Csv:{Delimiter:',',HeaderRow:true}}, Input={S3InputDefinition:{Bucket:<bucket>,Key:'incoming/inventory.csv'}}).
+4. databrew CreateProfileJob(Name=<job>, DatasetName=<ds>, RoleArn=<role>, LogSubscription='DISABLE', OutputLocation={Bucket:<bucket>,Key:'profiles/'}). Record how long this call takes to answer and whether it first refuses with ValidationException "DataBrew is not a trusted entity for the data access role <arn>." or AccessDeniedException, forcing a propagation retry/backoff.
+5. run_id = databrew StartJobRun(Name=<job>)['RunId'] -> 200, id matching db_[0-9a-f]{64}.
+6. Poll databrew DescribeJobRun(Name=<job>, RunId=run_id) every 2 s and record when State first becomes one of SUCCEEDED/FAILED/TIMEOUT/STOPPED and whether CompletedOn and exactly one Outputs entry (Location.Bucket=<bucket>, Location.Key a .json object under 'profiles/') are then populated. Observed: only 'STARTING' is ever observed inside the client's budget; expected: a terminal 'SUCCEEDED' with the output artifact.
+7. s3 GetObject that reported key and parse it: expected a profile document with jobName=<job>, jobRunId=run_id, sampleSize=4, duplicateRowsCount=0 and per-column statistics; observed: no key is ever reported, so there is nothing to read.
+8. databrew StopJobRun(Name=<job>, RunId=run_id) on the finished run: expected 200 echoing run_id with the run still SUCCEEDED and CompletedOn unchanged; unreachable today.
+9. Replay databrew.profile-job-run-statistics-land-in-s3-and-stop-after-finish-is-a-no-op to confirm. Measure the wall clock consumed by steps 1-5 so the collapsed polling window is visible.
