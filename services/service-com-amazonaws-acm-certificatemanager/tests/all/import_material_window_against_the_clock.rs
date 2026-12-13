@@ -4,17 +4,18 @@
 //! is placed AGAINST THE CLOCK — relative to the instant the suite runs at rather than in
 //! whole calendar years — and over RSA key material beside the elliptic curves.
 //!
-//! RULE under test: an import is admitted only while the serving instant falls INSIDE the
-//! validity window the material states — "the current time must be between the Not Before
-//! and Not After certificate fields" — for the certificate being imported and for every
-//! certificate the `CertificateChain` body frames alike; material outside its window on
-//! either side is refused with `ValidationException` (HTTP 400) under the fixed sentence
-//! naming the defect, storing nothing. Admitted material reports the window its own DER
-//! carries as `NotBefore`/`NotAfter` and is stored `ISSUED`. What the `CertificateChain`
-//! body is held to beside those windows is being a PEM encoding of certificates ("the
-//! certificate, private key, and certificate chain must be PEM-encoded") — each defect under
-//! its own fixed sentence — while the path its members describe bounds nothing: a chain that
-//! is not the certificate's own path is material stored and served back as it was sent.
+//! RULE under test: where the serving instant falls relative to the validity window the
+//! material states decides the `CertificateStatus` the stored record is reported in — `ISSUED`
+//! while the window is open, `EXPIRED` once its `NotAfter` has passed — and refuses the import
+//! only on the side no status of a stored certificate describes, a window that has not OPENED
+//! yet (`ValidationException`, HTTP 400, under its fixed sentence, storing nothing). Admitted
+//! material reports the window its own DER carries as `NotBefore`/`NotAfter`. What the
+//! `CertificateChain` body is held to is being a PEM encoding of certificates ("the
+//! certificate, private key, and certificate chain must be PEM-encoded") the serving instant
+//! falls inside the window of — a chain member becomes no resource and is reported by no
+//! status, so each defect keeps its own fixed sentence — while the path its members describe
+//! bounds nothing: a chain that is not the certificate's own path is material stored and
+//! served back as it was sent.
 //!
 //! What this suite adds to [`crate::imported_certificate_validity_window`], which places its
 //! windows in whole calendar years and mints only elliptic-curve material: a window is placed
@@ -50,10 +51,6 @@ pub(crate) const CHAIN_WRONG_PEM: &str = "Passed PEM is not a certificate chain.
 pub(crate) const CERTIFICATE_NOT_YET_VALID: &str = "The certificate is not valid yet. You can \
                                                     Import a certificate only during its \
                                                     validity period.";
-
-/// The sentence for a certificate being imported whose own window has already CLOSED.
-pub(crate) const CERTIFICATE_EXPIRED: &str = "The certificate is expired. You can Import a \
-                                              certificate only during its validity period.";
 
 /// The sentence for a certificate the CHAIN frames that the serving instant falls outside the
 /// window of, on either side of it.
@@ -322,33 +319,34 @@ type WindowRow = (&'static str, Key, (i64, i64), Answer);
 /// (before it, inside it, after it), how far outside it that instant is (an hour, a day, a
 /// month, a decade), how long the window is (two days, a month, two years) and which key
 /// family carries it — so a rule that read neither side of the window against the clock
-/// could not pass the table. Every margin is an hour or more, so no row's verdict turns on
-/// how fast the host runs.
+/// could not pass the table: a row past its `NotAfter` is stored `EXPIRED` where a row inside
+/// its window is stored `ISSUED`, and a row before its `NotBefore` is refused. Every margin
+/// is an hour or more, so no row's verdict turns on how fast the host runs.
 fn window_rows() -> Vec<WindowRow> {
     vec![
         (
             "an RSA-2048 certificate whose window closed a month ago",
             Key::Rsa2048,
             (-400 * DAY, -30 * DAY),
-            Answer::Refused(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a certificate whose window closed yesterday",
             Key::Rsa2048,
             (-3 * DAY, -DAY),
-            Answer::Refused(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a certificate whose window closed an hour ago",
             Key::EcP384,
             (-30 * DAY, -HOUR),
-            Answer::Refused(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a P-256 certificate whose window closed a decade ago",
             Key::EcP256,
             (-4_000 * DAY, -3_650 * DAY),
-            Answer::Refused(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "an RSA-2048 certificate whose window opens in a month",
@@ -389,11 +387,11 @@ fn window_rows() -> Vec<WindowRow> {
     ]
 }
 
-/// RULE: where the serving instant falls relative to the certificate's own window decides
-/// whether the material is admitted at all — material inside the window is stored `ISSUED`
-/// and reports the window its DER carries, whatever key family carries it, while material
-/// past its `NotAfter` or before its `NotBefore` is refused under the sentence naming that
-/// side, storing nothing.
+/// RULE: where the serving instant falls relative to the certificate's own window decides the
+/// STATUS its stored record is reported in — material inside the window is stored `ISSUED` and
+/// material past its `NotAfter` is stored `EXPIRED`, each reporting the window its DER
+/// carries, whatever key family carries it — while material before its `NotBefore` is refused
+/// under the sentence naming that side, storing nothing.
 #[tokio::test]
 async fn a_window_placed_against_the_clock_decides_whether_the_material_is_admitted() {
     let router = router();

@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for what an imported certificate's VALIDITY WINDOW decides: whether the
-//! material is ADMITTED at all, and — for material that is — the pair the record REPORTS,
-//! read out of the certificate's own DER.
+//! End-to-end tests for what an imported certificate's VALIDITY WINDOW decides: the pair the
+//! record REPORTS, read out of the certificate's own DER, and the `CertificateStatus` those
+//! bounds place the stored resource in.
 //!
-//! RULE under test: the serving instant must fall inside the window the material states —
-//! "the current time must be between the Not Before and Not After certificate fields" — for
-//! the certificate being imported and for every certificate the chain offered with it
-//! frames; material outside its window on either side is refused (`ValidationException`,
-//! HTTP 400) under the fixed sentence naming that side, with nothing stored. Material inside
-//! its window is stored `ISSUED` and reports that window as `NotBefore`/`NotAfter`, which is
-//! where a caller reads how much of it is left.
+//! RULE under test: the window the imported material states decides the status its record is
+//! reported in — `ISSUED` while the serving instant is inside it, `EXPIRED` once its
+//! `NotAfter` has passed — and refuses the import only where no status of a stored
+//! certificate describes the placement, a window that has not OPENED yet
+//! (`ValidationException`, HTTP 400, with nothing stored). The chain offered with a
+//! certificate becomes no resource and is reported by no status, so a member of it the
+//! serving instant falls outside the window of stays refused under its own fixed sentence.
+//! Either way the record reports the window as `NotBefore`/`NotAfter`, which is where a
+//! caller reads how much of it is left.
 //!
 //! Every certificate here is built by `rcgen` — something other than the code under
 //! test — and every call goes through the same router the emulator serves production
@@ -25,7 +27,7 @@ use serde_json::{json, Value};
 use crate::certificate_import::{blob, generate, import, import_body, Authority, Blueprint};
 use crate::certificate_lifecycle::{call, describe, error_code, error_message, list_all_arns, router};
 use crate::import_material_window_against_the_clock::{
-    Answer, CERTIFICATE_EXPIRED, CERTIFICATE_NOT_YET_VALID, CHAIN_OUTSIDE_WINDOW, STORED_ISSUED,
+    Answer, CERTIFICATE_NOT_YET_VALID, CHAIN_OUTSIDE_WINDOW, STORED_EXPIRED, STORED_ISSUED,
 };
 
 /// The sentence for a `PrivateKey` that is well-formed but belongs to another key pair.
@@ -52,7 +54,8 @@ type WindowCase<'a> = (
 /// suite runs: 1998-1999, 2000-2001 and 2015-2016 have closed, 2020-2100 and 2024-2099 are
 /// open, and 2990-2999 has not opened. The closed rows differ by up to seventeen years and
 /// by curve, and the open rows by window length, so a rule that read neither side of the
-/// window against the clock cannot pass the table.
+/// window against the clock cannot pass the table: the closed rows are stored `EXPIRED` and
+/// the open ones `ISSUED`, and only the row that has not opened is refused.
 fn window_cases() -> Vec<WindowCase<'static>> {
     vec![
         (
@@ -60,21 +63,21 @@ fn window_cases() -> Vec<WindowCase<'static>> {
             (2000, 2001),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "long-closed.import.example.com",
-            Answer::Refused(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a window that closed more recently, on another curve",
             (2015, 2016),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "recently-closed.import.example.com",
-            Answer::Refused(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a single-year window far in the past",
             (1998, 1999),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "oldest.import.example.com",
-            Answer::Refused(CERTIFICATE_EXPIRED),
+            Answer::Stored(STORED_EXPIRED),
         ),
         (
             "a window that has not opened yet",
@@ -136,10 +139,10 @@ async fn refused(
     );
 }
 
-/// RULE: the window its own material carries decides whether the material is ADMITTED — a
-/// row inside its window is stored `ISSUED` and reports the bounds its DER carries, while a
-/// row whose window has closed or has not opened is refused under the sentence naming that
-/// side and stores nothing.
+/// RULE: the window its own material carries decides the STATUS the stored record is reported
+/// in — a row inside its window is stored `ISSUED` and a row whose window has closed is
+/// stored `EXPIRED`, each reporting the bounds its own DER carries — while a row whose window
+/// has not opened is refused under the sentence naming that side and stores nothing.
 #[tokio::test]
 async fn an_import_reports_the_window_its_own_material_carries() {
     let router = router();

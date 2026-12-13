@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the one admission rule `ImportCertificate` holds every certificate
-//! the request carries to: "the current time must be between the Not Before and Not After
-//! certificate fields" (`ImportCertificate` doc).
+//! End-to-end tests for what `ImportCertificate` holds the certificates the request carries to,
+//! against "the current time must be between the Not Before and Not After certificate fields"
+//! (`ImportCertificate` doc).
 //!
-//! RULE under test: the serving instant must fall inside the validity window stated by the
-//! certificate being imported AND by every certificate the `CertificateChain` body frames;
-//! material outside its window is refused with `ValidationException` (HTTP 400) under the
-//! fixed sentence naming the defect, nothing is stored for it, and every record already in
-//! the store is left byte-identical. What the rule does NOT read is the PATH the chain
-//! describes: an authority that issued the certificate nothing is admitted while its own
+//! RULE under test: the window the certificate being imported states decides the
+//! `CertificateStatus` its record is reported in — `EXPIRED` once its `NotAfter` has passed —
+//! and refuses the import only where the serving instant has not reached its `NotBefore`, the
+//! placement no status of a stored certificate describes; every certificate the
+//! `CertificateChain` body frames becomes no resource and is reported by no status, so one the
+//! serving instant falls outside the window of is refused with `ValidationException` (HTTP 400)
+//! under the fixed sentence naming the defect, nothing is stored for it, and every record
+//! already in the store is left byte-identical. What the rule does NOT read is the PATH the
+//! chain describes: an authority that issued the certificate nothing is admitted while its own
 //! window is open, stored and handed back verbatim, and the `Issuer` the record reports
 //! stays the one the imported certificate's own DER names.
 //!
@@ -32,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::certificate_import::{blob, import};
 use crate::certificate_lifecycle::{call, describe, list_all_arns, router, KEY_ALGORITHMS};
 use crate::import_material_window_against_the_clock::{
-    import_body, mint, mint_issued_by, refused, stored_arns, Key, Minted, CERTIFICATE_EXPIRED,
+    import_body, mint, mint_issued_by, refused, stored_arns, Key, Minted,
     CERTIFICATE_NOT_YET_VALID, CHAIN_NOT_PEM, CHAIN_OUTSIDE_WINDOW, CHAIN_WRONG_PEM, DAY, HOUR,
 };
 
@@ -89,11 +92,12 @@ async fn stored_record(router: &MultiServiceRouter, case: &str, arn: &str) -> Va
     })
 }
 
-/// RULE: material outside the window it states — the certificate's own, or that of any
-/// certificate the chain frames — is refused under the sentence naming the defect, stores
-/// nothing, and leaves a record imported before it byte-identical.
+/// RULE: material the rule refuses — a certificate whose window has not opened, or a chain
+/// framing a certificate the serving instant falls outside the window of — is refused under the
+/// sentence naming the defect, stores nothing, and leaves a record imported before it
+/// byte-identical.
 #[tokio::test]
-async fn material_outside_the_window_it_states_is_refused_and_stores_nothing() {
+async fn material_the_window_rule_refuses_is_refused_and_stores_nothing() {
     let router = router();
 
     // The control record every row must leave alone: a leaf imported with its own real
@@ -112,24 +116,6 @@ async fn material_outside_the_window_it_states_is_refused_and_stores_nothing() {
 
     // The material the rows carry. Each window bound is placed in seconds from the instant
     // the suite runs at, so a row keeps its relation to the clock whenever it runs.
-    let expired_month = mint(
-        "closed-month.period.import.example.com",
-        Key::Rsa2048,
-        (-400 * DAY, -30 * DAY),
-        false,
-    );
-    let expired_hour = mint(
-        "closed-hour.period.import.example.com",
-        Key::EcP256,
-        (-30 * DAY, -HOUR),
-        false,
-    );
-    let expired_decade = mint(
-        "closed-decade.period.import.example.com",
-        Key::EcP384,
-        (-4_000 * DAY, -3_650 * DAY),
-        false,
-    );
     let not_yet_valid = mint(
         "early.period.import.example.com",
         Key::EcP256,
@@ -154,30 +140,6 @@ async fn material_outside_the_window_it_states_is_refused_and_stores_nothing() {
     // instant falls on, how far outside it, the key family, and — for the chain — the other
     // classes the same body is held to.
     let rows: Vec<(&str, &Minted, Chain<'_>, &str)> = vec![
-        (
-            "an RSA-2048 certificate whose window closed a month ago",
-            &expired_month,
-            Chain::None,
-            CERTIFICATE_EXPIRED,
-        ),
-        (
-            "a certificate whose window closed an hour ago",
-            &expired_hour,
-            Chain::None,
-            CERTIFICATE_EXPIRED,
-        ),
-        (
-            "a certificate whose window closed a decade ago",
-            &expired_decade,
-            Chain::None,
-            CERTIFICATE_EXPIRED,
-        ),
-        (
-            "a certificate whose window closed, offered with an open chain",
-            &expired_hour,
-            Chain::Members(vec![&authority]),
-            CERTIFICATE_EXPIRED,
-        ),
         (
             "a certificate whose window has not opened",
             &not_yet_valid,

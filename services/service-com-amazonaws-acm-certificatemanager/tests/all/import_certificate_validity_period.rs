@@ -3,19 +3,21 @@
 //! End-to-end tests for what the VALIDITY PERIOD of the material an `ImportCertificate` call
 //! carries decides.
 //!
-//! RULE under test: an import is admitted only while the serving instant falls inside the
-//! validity window the material states — the certificate's own and that of every certificate
-//! the `CertificateChain` body frames — so material outside it on either side is refused
-//! (`ValidationException`, HTTP 400, under the fixed sentence naming the defect) and leaves
-//! the store exactly as it was, while admitted material reports the window its own DER carries
-//! as `NotBefore`/`NotAfter` and is stored `ISSUED`.
+//! RULE under test: the validity window the material states — the certificate's own — decides
+//! the `CertificateStatus` the stored record is reported in (`ISSUED` inside it, `EXPIRED` past
+//! its `NotAfter`) rather than whether the import is admitted, while material before its
+//! `NotBefore` and a chain framing a certificate the serving instant falls outside the window
+//! of are refused (`ValidationException`, HTTP 400, under the fixed sentence naming the defect)
+//! and leave the store exactly as it was. Stored material reports the window its own DER
+//! carries as `NotBefore`/`NotAfter`.
 //!
 //! What this suite pins beyond the window table of
 //! [`crate::import_material_window_against_the_clock`]:
 //!
 //! 1. the reading holds on the REIMPORT path as well — the call that names `CertificateArn` to
 //!    "replace a previously imported certificate" — so a refused reimport leaves the record
-//!    stored under the ARN it named untouched, while material inside its window replaces it;
+//!    stored under the ARN it named untouched, while material whose window states another
+//!    status replaces it and is reported in that status;
 //! 2. a chain member outside its own window is refused whatever POSITION it holds in the
 //!    body, from the immediate issuer up to the root of a path three links deep.
 //!
@@ -29,8 +31,8 @@ use serde_json::{json, Value};
 use crate::certificate_import::{blob, import};
 use crate::certificate_lifecycle::{call, describe, router};
 use crate::import_material_window_against_the_clock::{
-    import_body, mint, mint_issued_by, refused, stored_arns, Key, Minted, CERTIFICATE_EXPIRED,
-    CERTIFICATE_NOT_YET_VALID, CHAIN_OUTSIDE_WINDOW, DAY, HOUR, STORED_ISSUED,
+    import_body, mint, mint_issued_by, refused, stored_arns, Key, Minted, CERTIFICATE_NOT_YET_VALID,
+    CHAIN_OUTSIDE_WINDOW, DAY, HOUR, STORED_EXPIRED, STORED_ISSUED,
 };
 
 /// A window the serving instant falls well inside, whenever the suite runs.
@@ -69,10 +71,10 @@ fn reimport_body(material: &Minted, arn: &str, chain: Option<&str>) -> Value {
     body
 }
 
-/// RULE: a reimport is held to the window of the material it carries exactly as a first import
-/// is — material inside its window replaces the record and reports its own window, while
-/// material outside it, or a chain carrying a member outside its own, is refused and leaves the
-/// record stored under the ARN it named exactly as it was.
+/// RULE: a reimport is held to the material it carries exactly as a first import is — material
+/// whose window has not opened, or a chain carrying a member outside its own window, is refused
+/// and leaves the record stored under the ARN it named exactly as it was, while admitted
+/// material replaces it and is reported in the status its own window places it in.
 #[tokio::test]
 async fn a_reimport_is_held_to_the_window_of_the_material_it_carries() {
     let router = router();
@@ -131,12 +133,6 @@ async fn a_reimport_is_held_to_the_window_of_the_material_it_carries() {
             &future_leaf,
             None,
             CERTIFICATE_NOT_YET_VALID,
-        ),
-        (
-            "a reimport of material whose window closed",
-            &expired_leaf,
-            None,
-            CERTIFICATE_EXPIRED,
         ),
         (
             "a reimport whose chain carries an authority outside its window",
@@ -206,6 +202,37 @@ async fn a_reimport_is_held_to_the_window_of_the_material_it_carries() {
         served["Certificate"].as_str(),
         Some(leaf_of_open.certificate.as_str()),
         "case {case:?}: expected the replacement body back byte for byte, got {served}"
+    );
+    let stored = stored_arns(&router).await;
+    assert_eq!(
+        stored,
+        vec![arn.clone()],
+        "case {case:?}: a reimport mints no second ARN, got {stored:?}"
+    );
+
+    // And material whose own window has CLOSED replaces the record just the same, reported in
+    // the status that window places it in rather than refused.
+    let case = "a reimport of material whose window closed";
+    let body = reimport_body(&expired_leaf, &arn, None);
+    let replaced = import(&router, case, &body).await;
+    assert_eq!(
+        &replaced, &arn,
+        "case {case:?}: a reimport replaces the certificate stored under the ARN it names, got \
+         {replaced:?}"
+    );
+    let (not_before, not_after, _serial, reported) = stored_facts(&router, &arn).await;
+    assert_eq!(
+        (not_before, not_after),
+        (Some(expired_leaf.not_before), Some(expired_leaf.not_after)),
+        "case {case:?}: expected the replacement's own window {:?}, got {:?}",
+        (expired_leaf.not_before, expired_leaf.not_after),
+        (not_before, not_after)
+    );
+    assert_eq!(
+        reported.as_deref(),
+        Some(STORED_EXPIRED),
+        "case {case:?}: expected the status the replacement's own window places it in, got \
+         {reported:?}"
     );
     let stored = stored_arns(&router).await;
     assert_eq!(
