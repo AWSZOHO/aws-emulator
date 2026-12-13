@@ -10,8 +10,11 @@
 //!   field name/field value pair — "All fields are retrieved, even if the original query that
 //!   produced the logRecordPointer retrieved only a subset of fields" — with "the full
 //!   unparsed log event […] returned within @message";
-//! * the fields reported are the ones CloudWatch Logs generates for an event plus the fields
-//!   the event's own message names, and nothing else;
+//! * the fields reported are the ones CloudWatch Logs generates for an event, the fields
+//!   the event's own message names, and the SYSTEM fields that address the record itself —
+//!   the format it arrived in, the data source it came from, the log group and log stream
+//!   holding it, the account and Region it was ingested in, and the positions a reader pages
+//!   forward and backward from it by — and nothing else;
 //! * a field the query's row carried and the same field of the retrieved record carry one
 //!   value, whichever subset the query projected — and for the two fields whose value is an
 //!   INSTANT, one instant: a record states it in the epoch MILLISECONDS the event is stored
@@ -38,12 +41,12 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
-    encode_token, insights::parse_timestamp, insights::GENERATED_FIELDS, log_record_pointer,
-    log_record_pointer_parts, resource_not_found_message, QUERY_COMPLETION_DELAY_MS,
-    QUERY_RUNNING_DELAY_MS,
+    encode_token, insights::parse_timestamp, insights::GENERATED_FIELDS, log_group_arn,
+    log_record_pointer, log_record_pointer_parts, log_stream_arn, resource_not_found_message,
+    QUERY_COMPLETION_DELAY_MS, QUERY_RUNNING_DELAY_MS,
 };
 
-use crate::harness::{base_ms, batch, messages, now_ms, Logs};
+use crate::harness::{base_ms, batch, messages, now_ms, Logs, REGION};
 
 /// The operations under test.
 const RECORD: &str = "GetLogRecord";
@@ -227,6 +230,22 @@ fn record_instant(fields: &BTreeMap<String, String>, field: &str) -> Option<i64>
     value(fields, field).parse::<i64>().ok()
 }
 
+/// The SYSTEM fields every retrieved record carries beside the event's own: the dimensions
+/// CloudWatch Logs addresses one stored record by, and the two positions a reader pages from
+/// it by. Source: the same dimension fields the sibling field discovery reports for a data
+/// source with no published schema (`GetLogFields`), plus the record's paging entries.
+const SYSTEM_FIELDS: [&str; 9] = [
+    "@aws.account",
+    "@aws.region",
+    "@data_format",
+    "@data_source_name",
+    "@data_source_type",
+    "@logGroupId",
+    "@logStreamId",
+    "backwardToken",
+    "forwardToken",
+];
+
 /// Every field of the addressed event is retrieved, whatever form its message takes and
 /// however narrow the projection of the query that produced the pointer was.
 #[tokio::test]
@@ -290,16 +309,41 @@ async fn every_field_of_the_event_a_pointer_addresses_is_retrieved() {
             );
         }
 
-        // The generated fields, as `insights::GENERATED_FIELDS` names them, plus the fields
-        // this message names — and no field nothing in the event produced.
+        // The record's own system fields: the format it arrived in and the data source it
+        // came from (neither of which an ingested event has one of its own), the log group and
+        // log stream holding it, the account and Region it was ingested in, and the position a
+        // reader pages from it by in each direction.
+        for (field, expected) in [
+            ("@data_format", "Default".to_string()),
+            ("@data_source_name", "Unknown".to_string()),
+            ("@data_source_type", "Unknown".to_string()),
+            ("@logGroupId", log_group_arn(REGION, GROUP, false)),
+            ("@logStreamId", log_stream_arn(REGION, GROUP, stream)),
+            ("@aws.account", account.to_string()),
+            ("@aws.region", REGION.to_string()),
+            ("forwardToken", format!("f/{pointer}/s")),
+            ("backwardToken", format!("b/{pointer}/s")),
+        ] {
+            assert_eq!(
+                value(&got, field),
+                expected,
+                "case {case:?}: {field} is the record's own {field} ({expected}), got {got:?}"
+            );
+        }
+
+        // The generated fields, as `insights::GENERATED_FIELDS` names them, the record's own
+        // system fields, and the fields this message names — and no field nothing in the
+        // event or the record produced.
         let mut expected: Vec<String> = GENERATED_FIELDS.iter().map(|f| (*f).to_string()).collect();
+        expected.extend(SYSTEM_FIELDS.iter().map(|f| (*f).to_string()));
         expected.extend(discovered.iter().map(|(field, _)| (*field).to_string()));
         expected.sort();
         let mut reported: Vec<String> = got.keys().cloned().collect();
         reported.sort();
         assert_eq!(
             reported, expected,
-            "case {case:?}: expected exactly the event's own fields, got {got:?}"
+            "case {case:?}: expected exactly the event's own fields and the record's system \
+             fields, got {got:?}"
         );
         retrieved_messages.push(message);
     }

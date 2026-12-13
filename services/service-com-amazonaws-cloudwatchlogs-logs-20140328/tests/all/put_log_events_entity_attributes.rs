@@ -8,16 +8,20 @@
 //! response that is not computed from the shared store cannot pass.
 //!
 //! The rule under test: `Entity$attributes` are "additional attributes of the entity that are
-//! not used to specify the identity of the entity", and which names may be filled in there is
-//! published outside the model (the guide the member links to) — so a name that guide does not
-//! publish is no attribute of an entity, and a name it publishes a set of values for states one
-//! of those values. Anything else cannot be read as an attribute, which the call reports as
+//! not used to specify the identity of the entity" — each one a COORDINATE its producer states
+//! about itself, named the way the guide the member links to names them: one of the names that
+//! guide publishes, or a producer's own in the same `<Namespace>.<Name>` form. A word that
+//! names no coordinate of anything is no attribute of an entity, which the call reports as
 //! `rejectedEntityInfo.errorType` `InvalidAttributes` while still ingesting the batch and
-//! reporting no `rejectedLogEventsInfo`.
+//! reporting no `rejectedLogEventsInfo`. What a name STATES is the producer's own observation:
+//! text held to the length its shape declares (`EntityAttributesValue`, 1..512) and to nothing
+//! else, so an entity carrying attribute names is read whatever they say.
 //!
-//! The table spans what the rule generalises over: which catalogued name the value is stated
-//! under, whether the value is published for it, a value published for the OTHER catalogued
-//! name, a name the catalogue does not carry at all, and how many attributes the map holds.
+//! The table spans what the rule generalises over: which name the value is stated under (the
+//! guide's own names and a producer's namespaced ones), a value the guide documents for that
+//! name, one it documents for ANOTHER name, text no guide documents, names that name no
+//! attribute at all, and how many attributes the map holds — up to the whole count the member
+//! admits (`EntityAttributes`, map length 0..10).
 
 use serde_json::{json, Value};
 
@@ -29,35 +33,33 @@ const GROUP: &str = "/entity/attributes";
 /// The log stream every case below ingests into.
 const STREAM: &str = "stream";
 
-/// The `attributes` names whose values are drawn from a published set, each with that set.
-/// Source: the CloudWatch User Guide table of entity attributes that `Entity$attributes` links
-/// to (`smithy_query(query="doc", shape="Entity", member="attributes")` — "For details about
-/// how to use the attributes, see How to add related information to telemetry"). Every other
-/// name in that table — the Kubernetes, EC2 and host coordinates — carries free text.
-const PUBLISHED_ATTRIBUTE_VALUES: [(&str, &[&str]); 2] = [
-    (
-        "PlatformType",
-        &[
-            "AWS::EC2",
-            "AWS::ECS",
-            "AWS::EKS",
-            "AWS::Lambda",
-            "K8s",
-            "Generic",
-        ],
-    ),
-    (
-        "AWS.ServiceNameSource",
-        &[
-            "Instrumentation",
-            "UserConfiguration",
-            "ClientIamRole",
-            "K8sWorkload",
-            "RdsDbInstance",
-            "CloudFormationStack",
-        ],
-    ),
+/// The `attributes` names the guide publishes, in the order it lists them. Source: the
+/// CloudWatch User Guide table of entity attributes that `Entity$attributes` links to
+/// (`smithy_query(query="doc", shape="Entity", member="attributes")` — "For details about how to
+/// use the attributes, see How to add related information to telemetry").
+const PUBLISHED_ATTRIBUTE_NAMES: [&str; 16] = [
+    "AWS.Application",
+    "AWS.Application.ARN",
+    "AWS.ServiceNameSource",
+    "EC2.AutoScalingGroup",
+    "EC2.InstanceId",
+    "EKS.Cluster",
+    "Host",
+    "K8s.Cluster",
+    "K8s.Namespace",
+    "K8s.Node",
+    "K8s.Pod",
+    "K8s.Workload",
+    "PlatformType",
+    "Telemetry.Agent",
+    "Telemetry.SDK",
+    "Telemetry.Source",
 ];
+
+/// Values the guide DOCUMENTS for one name each, which any name takes: the platform an entity
+/// runs on and where a service entity's name came from are the two the table documents values
+/// for.
+const DOCUMENTED_VALUES: [&str; 4] = ["AWS::EC2", "Generic", "Instrumentation", "RdsDbInstance"];
 
 /// A group and a stream to ingest into.
 async fn ingesting_logs() -> Logs {
@@ -113,39 +115,37 @@ async fn stored_messages(logs: &Logs) -> Vec<String> {
 /// What one case asserts: the attributes the entity carries and whether they can be read.
 fn rows() -> Vec<(String, Value, bool)> {
     let mut rows: Vec<(String, Value, bool)> = Vec::new();
-    for (name, published) in PUBLISHED_ATTRIBUTE_VALUES {
-        for value in published {
+    let named = PUBLISHED_ATTRIBUTE_NAMES.iter().copied().chain([
+        // A producer's own coordinates, in the same namespaced form the guide's names take.
+        "Producer.OwnAttribute",
+        "K8s.Deployment",
+        "Service.Mesh.Name",
+    ]);
+    for name in named {
+        // A name that names an attribute is read whatever it states: a value the guide
+        // documents for it, one it documents for another name, and text no guide documents.
+        for value in DOCUMENTED_VALUES
+            .iter()
+            .copied()
+            .chain(["i-0123456789abcdef0", "a value a producer chose", "aws::ec2"])
+        {
             rows.push((
-                format!("{name}={value}, a published value"),
+                format!("{name}={value:?}, the producer's own text"),
                 json!({name: value}),
                 true,
             ));
         }
-        // A value published for the OTHER catalogued name is no value of this one, and
-        // neither is text nothing publishes or a published value in another case.
-        let elsewhere = PUBLISHED_ATTRIBUTE_VALUES
-            .iter()
-            .filter(|(other, _)| *other != name)
-            .flat_map(|(_, values)| values.iter().copied());
-        for value in elsewhere.chain(["not-a-published-value", "aws::ec2", " "]) {
-            if published.contains(&value) {
-                continue;
-            }
-            rows.push((
-                format!("{name}={value:?}, not a published value"),
-                json!({name: value}),
-                false,
-            ));
-        }
-        // A name the catalogue does not carry at all is no attribute of an entity, whatever
-        // text it states.
+    }
+    // A bare word the guide does not publish names no coordinate of anything, so it is no
+    // attribute of an entity, whatever text it states and however long the name is.
+    for name in ["a", "OwnAttribute", "platformtype", "Producer.", ".OwnAttribute"] {
         rows.push((
-            format!("a producer's own name carrying what {name} would refuse"),
-            json!({"Producer.OwnAttribute": "not-a-published-value"}),
+            format!("{name:?}, a name that names no attribute"),
+            json!({name: "AWS::EC2"}),
             false,
         ));
     }
-    // How many attributes the map holds, and a catalogued name beside free-text ones.
+    // How many attributes the map holds, and a published name beside free-text ones.
     rows.push((
         "no attributes at all".to_string(),
         json!({}),
@@ -162,31 +162,47 @@ fn rows() -> Vec<(String, Value, bool)> {
         true,
     ));
     rows.push((
-        "free-text coordinates beside an unpublished platform".to_string(),
+        "free-text coordinates beside a platform the guide documents no value for".to_string(),
         json!({
             "PlatformType": "ManagedMainframe",
             "EKS.Cluster": "orders-cluster",
             "K8s.Namespace": "orders",
             "K8s.Workload": "orders-api",
         }),
-        false,
+        true,
     ));
+    // The WHOLE map the member admits — "attributes: EntityAttributes map length 0..10" — is
+    // read, the guide's own names and a producer's namespaced ones alike.
+    let mut filled = serde_json::Map::new();
+    for (at, name) in PUBLISHED_ATTRIBUTE_NAMES.iter().take(9).enumerate() {
+        filled.insert((*name).to_string(), json!(format!("value-{at}")));
+    }
+    filled.insert("Producer.OwnAttribute".to_string(), json!("value-9"));
     rows.push((
-        "two catalogued names, one of them unpublished".to_string(),
-        json!({
-            "PlatformType": "AWS::EC2",
-            "AWS.ServiceNameSource": "GuessedByHand",
-        }),
+        "as many attributes as the map admits".to_string(),
+        Value::Object(filled.clone()),
+        true,
+    ));
+    // One name that names no attribute, beside nine that do, is still the entity's unreadable
+    // attribute.
+    let mut with_unreadable = filled;
+    with_unreadable.remove("Producer.OwnAttribute");
+    with_unreadable.insert("OwnAttribute".to_string(), json!("value-9"));
+    rows.push((
+        "one name that names no attribute among the attributes the map admits".to_string(),
+        Value::Object(with_unreadable),
         false,
     ));
     rows
 }
 
-/// RULE: an additional attribute is read only when the catalogue publishes its NAME and — for
-/// a name whose values are published — it states one of them; otherwise the entity is rejected
-/// `InvalidAttributes` — and the batch is ingested either way, with no `rejectedLogEventsInfo`.
+/// RULE: an additional attribute is read when its NAME names an attribute — one the guide
+/// publishes, or a producer's own in the same namespaced form — whatever that name states; a
+/// word that names no coordinate of anything is no attribute of an entity, which the response
+/// reports as `InvalidAttributes` — and the batch is ingested either way, with no
+/// `rejectedLogEventsInfo`.
 #[tokio::test]
-async fn an_additional_attribute_is_held_to_the_values_published_for_it() {
+async fn an_additional_attribute_is_read_by_the_name_it_states() {
     for (case, attributes, readable) in rows() {
         let logs = ingesting_logs().await;
         let answer = put_with_attributes(&logs, &case, attributes).await;

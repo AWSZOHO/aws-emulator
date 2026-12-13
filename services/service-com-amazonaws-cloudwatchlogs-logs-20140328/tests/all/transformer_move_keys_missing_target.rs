@@ -333,9 +333,14 @@ async fn stored_records(
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case}: a record carries @message, got {held:?}"))
             .to_string();
+        // The fields the TRANSFORMATION produced: the ones CloudWatch Logs generates for an
+        // event are named with the `@` sigil, and the two entries carrying the positions a
+        // reader pages from the record by belong to the RECORD rather than to the event.
         let fields = held
             .iter()
-            .filter(|(field, _)| !field.starts_with('@'))
+            .filter(|(field, _)| {
+                !field.starts_with('@') && !["forwardToken", "backwardToken"].contains(&field.as_str())
+            })
             .map(|(field, value)| {
                 (
                     field.clone(),

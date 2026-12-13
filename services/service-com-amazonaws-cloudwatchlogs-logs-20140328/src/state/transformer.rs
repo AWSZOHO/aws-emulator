@@ -30,15 +30,17 @@
 //! `parseKeyValue`, `csv`, and `grok`, whose match pattern is read against the published grok
 //! pattern library in [`super::grok_patterns`]), the vended parsers whose log type's record
 //! layout is PUBLISHED (`parseVPC` and `parseWAF`, which read the VPC flow log record and the
-//! WAF vended record held in [`super::log_transformer`]), and the mutate processors that move,
+//! WAF vended record held in [`super::log_transformer`]), `parseToOCSF` for the event sources
+//! whose records this crate can read as the OCSF event class they map onto ([`super::ocsf`]),
+//! and the mutate processors that move,
 //! rewrite and retype the fields a parser produced — `dateTimeConverter` among them, whose
 //! patterns are read as the letter notation they are written in
 //! ([`super::date_time_patterns`]). The remaining kinds each need a published catalogue that is
 //! not in this model and is not written down beside it — the per-source record layout of the
 //! other AWS-vended log types for `parseCloudfront` / `parseRoute53` / `parsePostgres`, and the
-//! OCSF event mapping for `parseToOCSF` — so they leave the event as they found it rather than
-//! inventing fields nothing derived. They are still ACCEPTED by `PutTransformer`, which is what
-//! a client observes of them.
+//! OCSF mapping of the other event sources — so they leave the event as they found it rather
+//! than inventing fields nothing derived. They are still ACCEPTED by `PutTransformer`, which is
+//! what a client observes of them.
 //!
 //! A processor works on the fields the event carries, so a processor whose configuration names a
 //! field the event does NOT carry cannot be applied to that event: the pipeline stops there and
@@ -92,13 +94,16 @@ const MAX_EVENT_BYTES: usize = crate::state::MAX_LOG_EVENT_BYTES as usize;
 ///
 /// The two ceilings above bound what an event HOLDS; this one bounds the WORK of getting
 /// there, because a value already in the event is walked once more whenever a write replaces
-/// it ([`Event::write`] refunds what it replaces) or a removal takes it out. Both the number
-/// of writes a processor makes and the size of what sits at the path it writes come from the
+/// it ([`Event::write`] refunds what it replaces) or a removal takes it out, and a parser
+/// LOOKS at one piece of its source text per piece it could write. Both the number of
+/// writes a processor makes and the size of what sits at the path it writes come from the
 /// same ingested message, so without this a single message could be shaped to multiply them
-/// against each other. Each walk is charged here, and a transformation that has spent the
-/// budget writes nothing further: the event keeps what it has, and the pipeline costs a
-/// bounded number of visits however the message is shaped. Generous for any transformation
-/// of an event inside [`MAX_EVENT_FIELDS`] names — two orders of magnitude above it.
+/// against each other. Each walk and each piece considered is charged here, and a
+/// transformation that has spent the budget neither writes nor considers anything further:
+/// the event keeps what it has, and the pipeline costs a bounded number of visits however the
+/// message is shaped — including a source text an earlier processor expanded, since no parser
+/// looks at more pieces of one than an event may hold names ([`MAX_EVENT_FIELDS`]). Generous
+/// for any transformation of an event inside that ceiling — two orders of magnitude above it.
 const MAX_EVENT_WORK: usize = 100_000;
 
 /// The largest compiled program one caller-supplied regular expression may occupy, the same
@@ -537,6 +542,29 @@ impl<'a> Event<'a> {
             }
         }
     }
+
+    /// Replace every field of the event with `members`, answering whether the replacement
+    /// happened: what a processor CONVERTS the event into stands in place of what it read,
+    /// rather than being merged with it.
+    ///
+    /// Charged against the same ceilings a write is ([`Event::write`]): a conversion larger
+    /// than an event may hold does not happen, and the walk over what it replaces and what it
+    /// writes is charged against the event's visit budget.
+    fn replace(&mut self, members: Map<String, Value>) -> bool {
+        if self.exhausted() {
+            return false;
+        }
+        let names = count_members(&members);
+        let bytes = member_bytes(&members);
+        self.charge(self.names.saturating_add(names));
+        if self.exhausted() || names > MAX_EVENT_FIELDS || bytes > MAX_EVENT_BYTES {
+            return false;
+        }
+        self.fields = members;
+        self.names = names;
+        self.bytes = bytes;
+        true
+    }
 }
 
 /// How many names one value occupies: itself, plus the names nested under it — one per member
@@ -661,7 +689,9 @@ fn apply(
         parse_json,
         parse_key_value,
         parse_route53: _,
-        parse_to_ocsf: _,
+        // `parseToOCSF` converts a record of the event source it names into the OCSF event
+        // class that source maps onto ([`super::ocsf`]).
+        parse_to_ocsf,
         parse_postgres: _,
         parse_vpc,
         parse_waf,
@@ -681,6 +711,22 @@ fn apply(
     if parse_vpc.is_some() {
         for (name, value) in super::log_transformer::vpc_flow_log_fields(event.message) {
             event.write(name, value, true);
+        }
+    }
+
+    // `parseToOCSF` "converts logs into Open Cybersecurity Schema Framework (OCSF) events":
+    // the record it reads is the text at its `source` ("If you omit this value, the whole log
+    // message is parsed"), and what it produces is the OCSF EVENT that record states
+    // ([`super::ocsf`]) — so the transformed event IS that event, in place of the fields the
+    // record arrived as. A record the mapping of its event source cannot read, and an event
+    // source whose record layout is not published beside this model, convert to nothing and
+    // leave the event as the pipeline found it.
+    if let Some(parse_to_ocsf) = parse_to_ocsf {
+        if let Some(converted) = event
+            .source_text(parse_to_ocsf.source.as_deref())
+            .and_then(|record| super::ocsf::event(parse_to_ocsf, &record))
+        {
+            event.replace(converted);
         }
     }
 
@@ -729,7 +775,15 @@ fn apply(
                         event.write(destination, parsed, true);
                     }
                     (None, Value::Object(members)) => {
-                        for (key, value) in members {
+                        // One member CONSIDERED is work the transformation pays for, and no more
+                        // of them are looked at than an event may hold — so a document another
+                        // processor expanded cannot drive iterations the ceilings do not cover
+                        // ([`MAX_EVENT_WORK`], [`MAX_EVENT_FIELDS`]).
+                        for (key, value) in members.into_iter().take(MAX_EVENT_FIELDS) {
+                            event.charge(1);
+                            if event.exhausted() {
+                                break;
+                            }
                             event.write(&key, value, true);
                         }
                     }
@@ -758,7 +812,15 @@ fn apply(
                 parse_key_value.key_value_delimiter.as_deref(),
                 DEFAULT_KEY_VALUE_DELIMITER,
             );
-            for pair in text.split(field_delimiter) {
+            // One pair CONSIDERED is work the transformation pays for, and no more pairs are
+            // looked at than an event may hold — so a source text another processor expanded to
+            // the event ceiling cannot drive iterations the budget does not cover
+            // ([`MAX_EVENT_WORK`], [`MAX_EVENT_FIELDS`]).
+            for pair in text.split(field_delimiter).take(MAX_EVENT_FIELDS) {
+                event.charge(1);
+                if event.exhausted() {
+                    break;
+                }
                 // "A value to insert into the value field in the result, when a key-value
                 // pair is not successfully split": a pair carrying no delimiter has a value
                 // only where the processor names one.
@@ -803,7 +865,14 @@ fn apply(
                 .flexible(true)
                 .from_reader(text.as_bytes());
             if let Some(Ok(record)) = reader.records().next() {
-                for (index, column) in record.iter().enumerate() {
+                // One column CONSIDERED is work the transformation pays for, and no more columns
+                // are looked at than an event may hold ([`MAX_EVENT_WORK`],
+                // [`MAX_EVENT_FIELDS`]).
+                for (index, column) in record.iter().enumerate().take(MAX_EVENT_FIELDS) {
+                    event.charge(1);
+                    if event.exhausted() {
+                        break;
+                    }
                     let name = csv
                         .columns
                         .as_ref()

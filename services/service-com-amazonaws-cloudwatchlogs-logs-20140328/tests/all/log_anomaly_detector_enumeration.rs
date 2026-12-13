@@ -7,8 +7,9 @@
 //!
 //! * the enumeration is of the detectors the STORE holds, each reported through the one
 //!   projection every reader of a detector shares — so a listed row carries exactly what
-//!   `GetLogAnomalyDetector` reports for the same ARN — in one total order, and it follows
-//!   every create, update and delete the account makes;
+//!   `GetLogAnomalyDetector` reports for the same ARN — in one total order, the account's
+//!   NEWEST created detector first, and it follows every create, update and delete the
+//!   account makes;
 //! * `filterLogGroupArn` is used "to optionally filter the results to only include anomaly
 //!   detectors that are associated with the specified log group", so it selects the detectors
 //!   whose watch list names that LOG GROUP, while a request naming no filter enumerates the
@@ -262,6 +263,87 @@ fn rows() -> Vec<Row> {
     rows
 }
 
+/// RULE: the enumeration reports the account's detectors NEWEST CREATED FIRST, whatever they
+/// are named and whatever log group each watches — so the first page of any `limit` carries
+/// the detector created last, and paging walks back towards the oldest.
+///
+/// The table spans what the rule generalises over: detector names created in the reverse of
+/// their alphabetical order, so a listing by name would differ from one by creation; several
+/// watched log groups; a page of one, of two and of the whole set; and a detector created
+/// LAST that sorts first by name, which is the row an insertion- or name-ordered listing gets
+/// wrong.
+#[tokio::test]
+async fn the_newest_detector_is_listed_first() {
+    let logs = Logs::new();
+    // (the log group the detector watches, the name it carries) in CREATION order, with the
+    // names descending so creation order and name order disagree at every step.
+    let created_in_order = [
+        ("enumeration/order-c", "detector-c"),
+        ("enumeration/order-b", "detector-b"),
+        ("enumeration/order-a", "detector-a"),
+    ];
+    let mut arns_in_creation_order: Vec<String> = Vec::new();
+    for (group, name) in created_in_order {
+        create_group(&logs, group).await;
+        arns_in_creation_order
+            .push(create_detector(&logs, group, &json!({"detectorName": name})).await);
+    }
+    // Newest first is the reverse of the order they were created in.
+    let newest_first: Vec<String> = arns_in_creation_order.iter().rev().cloned().collect();
+
+    for limit in [None, Some(1i64), Some(2), Some(LARGEST_PAGE)] {
+        let case = format!("a page of {limit:?}");
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut request = json!({});
+            if let Some(limit) = limit {
+                request = with(&request, &json!({"limit": limit}));
+            }
+            if let Some(token) = &token {
+                request = with(&request, &json!({"nextToken": token}));
+            }
+            let (listed, next) = page(&logs, &request).await;
+            if let Some(limit) = limit {
+                assert!(
+                    i64::try_from(listed.len()).unwrap_or(i64::MAX) <= limit,
+                    "case {case}: a page carries at most the limit, got {} rows",
+                    listed.len()
+                );
+            }
+            walked.extend(arns(&listed));
+            token = next;
+            if token.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            walked, newest_first,
+            "case {case}: expected the detectors newest first ({newest_first:?}), got {walked:?}"
+        );
+    }
+
+    // The FIRST page of a limit of one is the detector created last, whose name sorts first
+    // of the three: an enumeration in insertion or name order would report another detector.
+    let (first_page, _) = page(&logs, &json!({"limit": SMALLEST_PAGE})).await;
+    let first = arns(&first_page);
+    assert_eq!(
+        first,
+        newest_first[..1].to_vec(),
+        "case the first page of one: expected the newest detector {:?}, got {first:?}",
+        newest_first.first()
+    );
+    let name = first_page
+        .first()
+        .and_then(|detector| detector.get("detectorName"))
+        .and_then(Value::as_str);
+    assert_eq!(
+        name,
+        Some("detector-a"),
+        "case the first page of one: expected the detector created last, got {first_page:?}"
+    );
+}
+
 /// Every detector the account holds is listed, in one total order, each carrying exactly
 /// what `GetLogAnomalyDetector` reports for the same ARN.
 #[tokio::test]
@@ -301,11 +383,14 @@ async fn every_stored_detector_is_listed_as_the_shared_projection() {
         rows.len()
     );
     let listed_arns = arns(&listed);
+    // The enumeration reports the account's NEWEST detector first; the ARNs are minted in
+    // creation order, so that order is the reverse of the ARNs' own.
     let mut expected_arns: Vec<String> = created.iter().map(|(_, arn)| arn.clone()).collect();
     expected_arns.sort();
+    expected_arns.reverse();
     assert_eq!(
         listed_arns, expected_arns,
-        "case the whole account: every detector is listed once, in one total order, got \
+        "case the whole account: every detector is listed once, newest first, got \
          {listed_arns:?}"
     );
 
@@ -383,7 +468,10 @@ async fn the_filter_selects_the_detectors_of_one_log_group() {
                     .await,
             );
         }
+        // Newest first: the ARNs are minted in creation order, so the enumeration walks
+        // them in the reverse of their own order.
         arns.sort();
+        arns.reverse();
         by_group.push((group, arns));
     }
     let mut whole_account: Vec<String> = by_group
@@ -391,6 +479,7 @@ async fn the_filter_selects_the_detectors_of_one_log_group() {
         .flat_map(|(_, arns)| arns.clone())
         .collect();
     whole_account.sort();
+    whole_account.reverse();
 
     // (case, the filter the request names, the detectors it selects)
     let mut cases: Vec<(String, Value, Vec<String>)> = vec![(
@@ -626,11 +715,14 @@ async fn paging_walks_every_selected_detector_exactly_once() {
             "case {case}: the unpaged read holds every selected detector, got {token:?}"
         );
         let expected = arns(&unpaged);
-        let mut sorted = expected.clone();
-        sorted.sort();
+        // One total order, the account's newest detector first: the ARNs are minted in
+        // creation order, so the enumeration walks them in the reverse of their own order.
+        let mut newest_first = expected.clone();
+        newest_first.sort();
+        newest_first.reverse();
         assert_eq!(
-            expected, sorted,
-            "case {case}: the detectors are reported in one total order, got {expected:?}"
+            expected, newest_first,
+            "case {case}: the detectors are reported newest first, got {expected:?}"
         );
 
         for limit in [

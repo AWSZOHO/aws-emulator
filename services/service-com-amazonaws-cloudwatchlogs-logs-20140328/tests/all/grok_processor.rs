@@ -289,7 +289,12 @@ async fn ingested_fields(
         "case {case}: the record is the ingested event's, got {held:?}"
     );
     held.iter()
-        .filter(|(field, _)| !field.starts_with('@'))
+        // The fields the event itself names: the ones CloudWatch Logs generates carry the `@`
+        // sigil, and the two entries carrying the positions a reader pages from the record by
+        // belong to the RECORD rather than to the event.
+        .filter(|(field, _)| {
+            !field.starts_with('@') && !["forwardToken", "backwardToken"].contains(&field.as_str())
+        })
         .map(|(field, value)| {
             (
                 field.clone(),

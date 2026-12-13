@@ -251,6 +251,10 @@ pub mod syslog_vpc_endpoint;
 /// The AWS-vended log record formats a log group's transformer parses.
 pub mod log_transformer;
 
+/// The OCSF event one AWS-vended log record converts to, which is what a transformer's
+/// `parseToOCSF` processor produces.
+pub mod ocsf;
+
 /// The transformation a log group's transformer applies to an ingested log event.
 pub mod transformer;
 

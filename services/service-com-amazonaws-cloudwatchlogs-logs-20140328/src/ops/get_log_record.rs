@@ -2,9 +2,12 @@
 
 //! @op GetLogRecord
 //! Implemented: resolves the `@ptr` of one log event to the event this store holds and
-//! reports EVERY field of it — the fields CloudWatch Logs generates for an event and the
-//! fields its message names — as field name/field value pairs. This is the ONLY file to
-//! touch for this operation.
+//! reports EVERY field of it — the fields CloudWatch Logs generates for an event, the fields
+//! its message names, and the SYSTEM fields that address the record itself (the format it
+//! arrived in, the data source it came from, the log group and log stream holding it, the
+//! account and Region it was ingested in, and the positions a reader pages forward and
+//! backward from it by, [`system_fields`]) — as field name/field value pairs. This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -167,8 +170,108 @@ const INSTANT_FIELDS: [&str; 2] = [
     crate::state::insights::FIELD_INGESTION_TIME,
 ];
 
-/// `record` with every instant field it carries stated in epoch milliseconds, and its message
-/// as `unmask` asks for it.
+/// The field naming the FORMAT one retrieved record arrived in, and the value it carries for an
+/// event a caller ingested: a record this service holds no other reading of than the log event
+/// it is, which is the DEFAULT format rather than a vended data source's own.
+///
+/// Source: the dimension fields CloudWatch Logs addresses a stored record by, which the sibling
+/// field discovery reports for a data source it publishes no schema of
+/// (`crate::ops::get_log_fields`, `GENERIC_DATA_SOURCE_FIELDS`).
+const FIELD_DATA_FORMAT: &str = "@data_format";
+const DEFAULT_DATA_FORMAT: &str = "Default";
+
+/// The fields naming the DATA SOURCE one retrieved record came from, and the value each carries
+/// for an event a caller ingested through `PutLogEvents`: such an event is the caller's own log
+/// data, named by no AWS data source, so neither the source's name nor its type is known.
+const FIELD_DATA_SOURCE_NAME: &str = "@data_source_name";
+const FIELD_DATA_SOURCE_TYPE: &str = "@data_source_type";
+const UNKNOWN_DATA_SOURCE: &str = "Unknown";
+
+/// The fields naming the log group and the log stream HOLDING the retrieved record, which is
+/// what lets a reader that reached a record by its pointer alone identify where it is stored.
+const FIELD_LOG_GROUP_ID: &str = "@logGroupId";
+const FIELD_LOG_STREAM_ID: &str = "@logStreamId";
+
+/// The fields naming the ACCOUNT and the REGION the retrieved record was ingested in.
+const FIELD_AWS_ACCOUNT: &str = "@aws.account";
+const FIELD_AWS_REGION: &str = "@aws.region";
+
+/// The entries a retrieved record carries the positions a reader PAGES from it by: the record's
+/// own position, written once for each direction a page is taken in.
+const FIELD_FORWARD_TOKEN: &str = "forwardToken";
+const FIELD_BACKWARD_TOKEN: &str = "backwardToken";
+
+/// The direction prefix one of those tokens is written under — forward and backward — and the
+/// suffix every one of them ends in.
+///
+/// A token is `<direction>/<the record's own pointer>/<suffix>`: the pointer is the one this
+/// service minted for the record ("the value of the @ptr field for a log event"), so a token
+/// addresses the position the page is taken from and nothing else, and the direction says which
+/// way the page runs.
+const FORWARD_TOKEN_PREFIX: &str = "f/";
+const BACKWARD_TOKEN_PREFIX: &str = "b/";
+const PAGE_TOKEN_SUFFIX: &str = "/s";
+
+/// The token a reader takes the page in one direction from `pointer` by.
+fn page_token(direction: &str, pointer: &str) -> String {
+    format!("{direction}{pointer}{PAGE_TOKEN_SUFFIX}")
+}
+
+/// The SYSTEM fields one retrieved record carries beside the event's own: the format it arrived
+/// in, the data source it came from, the log group and log stream holding it, the account and
+/// Region it was ingested in, and the positions a reader pages forward and backward from it by.
+///
+/// "All fields are retrieved, even if the original query that produced the logRecordPointer
+/// retrieved only a subset of fields" (`GetLogRecord`), and these are fields of the record
+/// rather than of the message: they are what addresses one record inside CloudWatch Logs — the
+/// same dimensions the field discovery of a data source with no published schema reports
+/// ([`FIELD_DATA_FORMAT`]) — so a reader that reached a record by its pointer alone can tell
+/// where the record is stored, how to decode it and where to page from it.
+///
+/// Every value is read off the addressed record and the Region the request reached: the ids are
+/// the ARNs that name the log group and the log stream this store holds the event in, since
+/// the model publishes no other identifier for either, and the two tokens are the record's own
+/// pointer under each direction ([`page_token`]).
+fn system_fields(
+    pointer: &crate::state::insights::LogRecordPointer,
+    record_pointer: &str,
+    region: &str,
+) -> [(&'static str, String); 9] {
+    [
+        (FIELD_DATA_FORMAT, DEFAULT_DATA_FORMAT.to_string()),
+        (FIELD_DATA_SOURCE_NAME, UNKNOWN_DATA_SOURCE.to_string()),
+        (FIELD_DATA_SOURCE_TYPE, UNKNOWN_DATA_SOURCE.to_string()),
+        (
+            FIELD_LOG_GROUP_ID,
+            crate::state::log_group_arn(region, &pointer.log_group_name, false),
+        ),
+        (
+            FIELD_LOG_STREAM_ID,
+            crate::state::log_stream_arn(
+                region,
+                &pointer.log_group_name,
+                &pointer.log_stream_name,
+            ),
+        ),
+        (
+            FIELD_AWS_ACCOUNT,
+            ::engine::emulator_account_id().to_string(),
+        ),
+        (FIELD_AWS_REGION, region.to_string()),
+        (
+            FIELD_FORWARD_TOKEN,
+            page_token(FORWARD_TOKEN_PREFIX, record_pointer),
+        ),
+        (
+            FIELD_BACKWARD_TOKEN,
+            page_token(BACKWARD_TOKEN_PREFIX, record_pointer),
+        ),
+    ]
+}
+
+/// `record` with every instant field it carries stated in epoch milliseconds, its message as
+/// `unmask` asks for it, and the record's own system fields beside the event's
+/// ([`system_fields`]).
 ///
 /// The instant is the one the rendering stands for, read back through the reading that undoes
 /// it (`crate::state::insights::parse_timestamp`), so the record reports the event's own
@@ -183,8 +286,16 @@ const INSTANT_FIELDS: [&str; 2] = [
 fn reported_fields(
     record: crate::state::insights::Record,
     unmask: bool,
+    pointer: &crate::state::insights::LogRecordPointer,
+    region: &str,
 ) -> ::std::collections::HashMap<String, String> {
     let original = record.unmasked_message.clone();
+    // The record's own pointer, which the projection minted for it, is what the paging tokens
+    // address the record by; a record that carries none is addressed by the pointer the request
+    // was answered from.
+    let record_pointer = record
+        .get(crate::state::insights::FIELD_PTR)
+        .map(ToString::to_string);
     let mut fields = record.values;
     for field in INSTANT_FIELDS {
         let Some(value) = fields.get_mut(field) else {
@@ -198,6 +309,17 @@ fn reported_fields(
         if let Some(original) = original {
             fields.insert(crate::state::insights::FIELD_MESSAGE.to_string(), original);
         }
+    }
+    let record_pointer = record_pointer.unwrap_or_else(|| {
+        crate::state::insights::log_record_pointer(
+            &pointer.log_group_name,
+            &pointer.log_stream_name,
+            pointer.timestamp_ms,
+            pointer.seq,
+        )
+    });
+    for (field, value) in system_fields(pointer, &record_pointer, region) {
+        fields.insert(field.to_string(), value);
     }
     fields.into_iter().collect()
 }
@@ -246,10 +368,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries only request metadata: the record is named by the pointer and by
-        // nothing about the request. `unmask` selects which version of the event's message the
-        // record reports ([`reported_fields`]), the way it does on the event reads.
-        let _ = ctx;
+        // `ctx` carries the Region the request was signed for, which the record's own
+        // `@aws.region` dimension reports ([`system_fields`]); the record itself is named by the
+        // pointer and by nothing else about the request. `unmask` selects which version of the
+        // event's message the record reports ([`reported_fields`]), the way it does on the
+        // event reads.
+        let region = crate::state::request_region(ctx.parts());
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetLogRecordError::from(GetLogRecordErrorModeled::ServiceUnavailableException(
@@ -287,9 +411,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Fields are returned as field name/field value pairs", one pair per field of the
         // record the addressed event is — each instant of it stated in the epoch milliseconds
-        // the event is stored under ([`INSTANT_FIELDS`]).
+        // the event is stored under ([`INSTANT_FIELDS`]), beside the record's own system
+        // fields and paging positions ([`system_fields`]).
         Ok(GetLogRecordOutput {
-            log_record: Some(reported_fields(record, input.unmask)),
+            log_record: Some(reported_fields(record, input.unmask, &pointer, &region)),
         })
     }
 }

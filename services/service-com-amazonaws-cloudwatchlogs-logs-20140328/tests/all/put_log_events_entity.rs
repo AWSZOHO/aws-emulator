@@ -159,10 +159,10 @@ async fn a_malformed_entity_is_rejected_while_its_events_are_kept() {
             Some("MissingRequiredFields"),
         ),
         (
-            "an attribute the entity catalogue does not publish",
+            "an attribute whose name names no coordinate of anything",
             json!({
                 "keyAttributes": {"Type": "Service", "Name": "orders"},
-                "attributes": {"Producer.OwnAttribute": "whatever"},
+                "attributes": {"OwnAttribute": "whatever"},
             }),
             Some("InvalidAttributes"),
         ),

@@ -34,7 +34,7 @@
 //! ## What bounds one run
 //!
 //! The query string is `@length(0..10000)` (`QueryString`), and the records one run reads
-//! are capped at [`MAX_SCANNED_EVENTS`] events and [`MAX_SCANNED_BYTES`] message bytes, the
+//! are capped at [`MAX_SCANNED_EVENTS`] events and [`MAX_SCANNED_BYTES`] event bytes, the
 //! newest of the window first — and at [`MAX_MATERIALISED_BYTES`] of the fields those
 //! messages expand into, since what one message names as fields is a factor of its own.
 //! Every stage then works over that bounded set, and the rows a run answers are capped at
@@ -100,8 +100,8 @@ pub const DEFAULT_COLUMNS: [&str; 2] = [FIELD_TIMESTAMP, FIELD_MESSAGE];
 /// NEWEST events of the window are read, so the cut falls on the oldest.
 pub const MAX_SCANNED_EVENTS: usize = 10_000;
 
-/// THE EMULATOR'S OWN CEILING on how many message BYTES one run reads, the second factor of
-/// the same product.
+/// THE EMULATOR'S OWN CEILING on how many event BYTES one run reads ([`scanned_event_bytes`]),
+/// the second factor of the same product.
 pub const MAX_SCANNED_BYTES: usize = 4 * 1024 * 1024;
 
 /// How many rows one query answers in all: "You can retrieve up to 100,000 log event results
@@ -637,7 +637,8 @@ pub struct Scan {
     pub records: Vec<Record>,
     /// How many events were read.
     pub scanned: usize,
-    /// How many message bytes those events carry.
+    /// How many bytes those events OCCUPY, which is what "the total number of bytes in the log
+    /// events scanned" counts ([`scanned_event_bytes`]).
     pub bytes: usize,
     /// How many log groups were read.
     pub groups: usize,
@@ -779,7 +780,7 @@ pub fn scan(store: &State, groups: &[String], query: &QueryRecord, budget: &Budg
             break;
         }
         scan.scanned = scan.scanned.saturating_add(1);
-        scan.bytes = scan.bytes.saturating_add(candidate.event.message.len());
+        scan.bytes = scan.bytes.saturating_add(scanned_event_bytes(candidate.event));
         let record = record_of(
             candidate.group,
             candidate.stream,
@@ -792,6 +793,19 @@ pub fn scan(store: &State, groups: &[String], query: &QueryRecord, budget: &Budg
         scan.records.push(record);
     }
     scan
+}
+
+/// What ONE scanned log event contributes to `QueryStatistics$bytesScanned`, "the total number
+/// of bytes in the log events scanned during the query": the bytes the EVENT occupies, which is
+/// the same volume CloudWatch Logs accounts a stored log event at everywhere else — "the sum of
+/// the data in log event messages in UTF-8, plus 26 bytes for each log event"
+/// ([`super::StoredEvent::stored_bytes`], [`EVENT_OVERHEAD_BYTES`](super::EVENT_OVERHEAD_BYTES)) — and not
+/// the message payload alone.
+///
+/// So a scan of a given set of events reports more than the sum of their message lengths, by
+/// the per-event overhead the service charges for each of them.
+fn scanned_event_bytes(event: &super::StoredEvent) -> usize {
+    usize::try_from(event.stored_bytes()).unwrap_or(usize::MAX)
 }
 
 /// The record one stored log event becomes: the generated fields, plus the fields the version a

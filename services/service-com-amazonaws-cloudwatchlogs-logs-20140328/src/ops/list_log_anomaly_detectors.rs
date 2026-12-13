@@ -2,9 +2,9 @@
 
 //! @op ListLogAnomalyDetectors
 //! Implemented: enumerates the log anomaly detectors the account holds — optionally only
-//! those watching one log group — a page at a time, each reported as the model's
-//! `AnomalyDetector` shape in the status the CLOCK has made due. This is the ONLY file to
-//! touch for this operation.
+//! those watching one log group — a page at a time, NEWEST detector first
+//! ([`in_enumeration_order`]), each reported as the model's `AnomalyDetector` shape in the
+//! status the CLOCK has made due. This is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`ListLogAnomalyDetectors::handle`] with real behaviour and
@@ -124,13 +124,18 @@ const CURSOR_KIND: &str = "ListLogAnomalyDetectors";
 /// items is used." (`ListLogAnomalyDetectorsInput$limit`)
 const DEFAULT_LIMIT: i32 = 50;
 
-/// Where the next page resumes: the ARN of the last detector this page reported, plus the
+/// Where the next page resumes: the position of the last detector this page reported in the
+/// enumeration's order — its creation instant and its ARN ([`in_enumeration_order`]) — plus the
 /// filter of the enumeration it belongs to. A continuation that changes the filter is
 /// refused, because the token is only a position within ONE filtered enumeration.
+///
+/// The POSITION rather than the detector: a continuation resumes where the page ended even
+/// when the detector that ended it has since been deleted.
 #[derive(Debug, Clone)]
 struct Cursor {
     filter_log_group: Option<String>,
     after_detector: String,
+    after_created_ms: i64,
 }
 
 impl Cursor {
@@ -139,6 +144,7 @@ impl Cursor {
             "kind": CURSOR_KIND,
             "filterLogGroup": self.filter_log_group,
             "afterDetector": self.after_detector,
+            "afterCreated": self.after_created_ms,
         }))
     }
 
@@ -154,8 +160,34 @@ impl Cursor {
         Some(Self {
             filter_log_group,
             after_detector: value.get("afterDetector")?.as_str()?.to_string(),
+            after_created_ms: value.get("afterCreated")?.as_i64()?,
         })
     }
+
+    /// This position in the enumeration's order, as [`in_enumeration_order`] states one.
+    fn position(&self) -> (::std::cmp::Reverse<i64>, ::std::cmp::Reverse<&str>) {
+        (
+            ::std::cmp::Reverse(self.after_created_ms),
+            ::std::cmp::Reverse(self.after_detector.as_str()),
+        )
+    }
+}
+
+/// The position one detector holds in the order this operation enumerates them in: the MOST
+/// RECENTLY CREATED detector of the account first, and among detectors created at one instant
+/// the one whose ARN sorts last — so the order is total and a page boundary is a position in it.
+///
+/// The model declares no order for `anomalyDetectors`, and what CloudWatch Logs hands back is
+/// its newest detector first; a caller paging with any `limit` therefore walks the account's
+/// detectors from the newest to the oldest, and the first page of a `limit` of one carries the
+/// detector created last.
+fn in_enumeration_order(
+    detector: &crate::state::AnomalyDetectorRecord,
+) -> (::std::cmp::Reverse<i64>, ::std::cmp::Reverse<&str>) {
+    (
+        ::std::cmp::Reverse(detector.creation_time_ms),
+        ::std::cmp::Reverse(detector.arn.as_str()),
+    )
 }
 
 /// The log group the request's `filterLogGroupArn` narrows the enumeration to, as the
@@ -287,11 +319,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // The store is an ordered map keyed by detector ARN, so one pass is already in the
-        // total order a page boundary is a position in. A detector is selected by the log
+        // The store is an ordered map keyed by detector ARN; the ENUMERATION's own order is
+        // the newest detector of the account first ([`in_enumeration_order`]), so the pass is
+        // ordered that way before a page is cut out of it. A detector is selected by the log
         // GROUP its watch list names rather than by the ARN string, so either ARN form of
         // that group selects it.
-        let matching: Vec<&crate::state::AnomalyDetectorRecord> = store
+        let mut matching: Vec<&crate::state::AnomalyDetectorRecord> = store
             .anomaly_detectors
             .values()
             .filter(|detector| {
@@ -303,11 +336,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })
             .collect();
+        matching.sort_by(|one, two| in_enumeration_order(one).cmp(&in_enumeration_order(two)));
 
         let first = match &cursor {
-            Some(cursor) => {
-                matching.partition_point(|detector| detector.arn <= cursor.after_detector)
-            }
+            Some(cursor) => matching
+                .partition_point(|detector| in_enumeration_order(detector) <= cursor.position()),
             None => 0,
         };
         // `limit` is modelled `range 1..50`, so the boundary validator has already refused a
@@ -324,6 +357,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Cursor {
                 filter_log_group: wanted_group.map(ToString::to_string),
                 after_detector: detector.arn.clone(),
+                after_created_ms: detector.creation_time_ms,
             }
             .encode()
         });

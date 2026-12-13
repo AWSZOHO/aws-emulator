@@ -19,10 +19,12 @@
 //!   attribute that states ANOTHER kind's identity does not belong beside it, and a key name
 //!   outside those five is not an attribute of an entity at all;
 //! * `Entity$attributes`, "additional attributes of the entity that are not used to specify
-//!   the identity of the entity", which identify nothing: which names may be filled in there
-//!   is published outside this model (the guide that member links to), so a name that guide
-//!   does not publish is not an attribute of an entity either, and a name it publishes a set
-//!   of values for states one of those values and nothing else ([`ATTRIBUTE_CATALOGUE`]).
+//!   the identity of the entity", which identify nothing: an attribute of one is a COORDINATE
+//!   its producer states about itself, named the way the guide that member links to names them
+//!   — one of the names that guide publishes, or a producer's own in the same namespaced form
+//!   ([`names_an_attribute`]) — so a word that names no coordinate of anything is not an
+//!   attribute of an entity, while what is STATED under a name that does is the producer's own
+//!   text, held to the length its shape declares and to nothing else.
 //!
 //! The SIZE of the whole entity is read before any of it ([`MAX_ENTITY_BYTES`]): an entity
 //! that spends more than that on its two maps together is too large to read, whatever it
@@ -85,9 +87,8 @@ const INVALID_TYPE_VALUE: &str = "InvalidTypeValue";
 /// The error type for an entity that leaves out an attribute its own type is identified by.
 const MISSING_REQUIRED_FIELDS: &str = "MissingRequiredFields";
 
-/// The error type for an entity whose `attributes` carry a name the attribute catalogue does
-/// not publish, or state under a published name a value outside the set published for it
-/// ([`ATTRIBUTE_CATALOGUE`]).
+/// The error type for an entity whose `attributes` carry a name that names no attribute of an
+/// entity at all ([`names_an_attribute`]).
 const INVALID_ATTRIBUTES: &str = "InvalidAttributes";
 
 /// The error type for an entity that is too large to be read at all
@@ -107,59 +108,68 @@ const ENTITY_SIZE_TOO_LARGE: &str = "EntitySizeTooLarge";
 /// exactly on.
 const MAX_ENTITY_BYTES: usize = 512;
 
-/// The `attributes` names the entity catalogue PUBLISHES, each with the set of values
-/// published for it — empty for a name whose value is free text.
+/// The `attributes` names the telemetry guide PUBLISHES.
 ///
 /// `Entity$attributes` links its names to "How to add related information to telemetry" in the
 /// CloudWatch User Guide
 /// (`smithy_query(query="doc",shape="Entity",member="attributes")`), whose table of attributes
-/// is this list: the platform an entity runs on and where the name of a service entity came
-/// from are the two the table gives a value set for, and the Kubernetes, EC2, host and
-/// telemetry coordinates beside them each carry free text.
+/// is this list: the platform an entity runs on, where the name of a service entity came from,
+/// and the Kubernetes, EC2, host and telemetry coordinates beside them.
 ///
-/// The name set is CLOSED, which is RECORDED rather than inferred: a one-character name the
-/// table does not carry is answered `InvalidAttributes` while the table's own names are read,
-/// and only a closed set answers that — a name read as a producer's own would carry whatever
-/// text it liked and be read. So a name the table does not publish is no attribute of an entity
-/// at all ([`states_unreadable_attribute`]).
-const ATTRIBUTE_CATALOGUE: [(&str, &[&str]); 16] = [
-    ("AWS.Application", &[]),
-    ("AWS.Application.ARN", &[]),
-    (
-        "AWS.ServiceNameSource",
-        &[
-            "Instrumentation",
-            "UserConfiguration",
-            "ClientIamRole",
-            "K8sWorkload",
-            "RdsDbInstance",
-            "CloudFormationStack",
-        ],
-    ),
-    ("EC2.AutoScalingGroup", &[]),
-    ("EC2.InstanceId", &[]),
-    ("EKS.Cluster", &[]),
-    ("Host", &[]),
-    ("K8s.Cluster", &[]),
-    ("K8s.Namespace", &[]),
-    ("K8s.Node", &[]),
-    ("K8s.Pod", &[]),
-    ("K8s.Workload", &[]),
-    (
-        "PlatformType",
-        &[
-            "AWS::EC2",
-            "AWS::ECS",
-            "AWS::EKS",
-            "AWS::Lambda",
-            "K8s",
-            "Generic",
-        ],
-    ),
-    ("Telemetry.Agent", &[]),
-    ("Telemetry.SDK", &[]),
-    ("Telemetry.Source", &[]),
+/// The guide's own names are the ones a producer does not have to NAMESPACE: two of them are a
+/// bare word (`Host`, `PlatformType`), and every other attribute name is read by its FORM
+/// instead ([`names_an_attribute`]). So this list is what admits those two rather than a closed
+/// set of everything an entity may carry.
+///
+/// The NAME is the whole of it: an attribute "not used to specify the identity of the entity"
+/// states what the producer observed of itself under that name, so its VALUE is text held to
+/// the `@length` its shape declares (`EntityAttributesValue`, 1..512) and to nothing else —
+/// a name whose documented values are a list of examples still reads an entity that states
+/// another, the way a free-text name does. RECORDED: an entity filling the whole map the
+/// member admits is read, and the response carries no `rejectedEntityInfo` at all.
+const ATTRIBUTE_CATALOGUE: [&str; 16] = [
+    "AWS.Application",
+    "AWS.Application.ARN",
+    "AWS.ServiceNameSource",
+    "EC2.AutoScalingGroup",
+    "EC2.InstanceId",
+    "EKS.Cluster",
+    "Host",
+    "K8s.Cluster",
+    "K8s.Namespace",
+    "K8s.Node",
+    "K8s.Pod",
+    "K8s.Workload",
+    "PlatformType",
+    "Telemetry.Agent",
+    "Telemetry.SDK",
+    "Telemetry.Source",
 ];
+
+/// The separator between the segments of a NAMESPACED attribute name: every attribute name the
+/// guide publishes past its two bare words is `<Namespace>.<Name>` — the producer that observed
+/// the coordinate, then the coordinate (`K8s.Namespace`, `EC2.InstanceId`,
+/// `Telemetry.Source`) — and that is the form a producer names an attribute of its own by.
+const ATTRIBUTE_NAMESPACE_SEPARATOR: char = '.';
+
+/// Whether `name` names an additional attribute of an entity at all: one of the names the guide
+/// publishes ([`ATTRIBUTE_CATALOGUE`]), or a name in the NAMESPACED form those names take — a
+/// producer's namespace and the coordinate it states, each segment carrying text.
+///
+/// RECORDED, both halves: an entity whose attributes map is at the count the member admits and
+/// names namespaced coordinates the guide's own table does not carry is READ, and the response
+/// says nothing about its entity — so the names are not a closed set; while a bare one-character
+/// name is answered `InvalidAttributes` — so a word that names no coordinate of anything is no
+/// attribute name either.
+fn names_an_attribute(name: &str) -> bool {
+    if ATTRIBUTE_CATALOGUE.contains(&name) {
+        return true;
+    }
+    name.contains(ATTRIBUTE_NAMESPACE_SEPARATOR)
+        && name
+            .split(ATTRIBUTE_NAMESPACE_SEPARATOR)
+            .all(|segment| !segment.trim().is_empty())
+}
 
 /// Why `entity` was rejected, or `None` for a request that carried no entity or carried one
 /// this service can read — in which case the response reports no `rejectedEntityInfo` at all
@@ -242,20 +252,15 @@ fn entity_bytes(entity: &Entity) -> usize {
 }
 
 /// Whether `attributes` carries an entry that cannot be read as an additional attribute of an
-/// entity: a name the catalogue does not publish, or a value outside the set published for the
-/// name it is stated under ([`ATTRIBUTE_CATALOGUE`]).
+/// entity: a name that names no attribute at all ([`names_an_attribute`]). What is stated under
+/// such a name is the producer's own text, and is read whatever it says.
 fn states_unreadable_attribute(attributes: Option<&HashMap<String, String>>) -> bool {
     let Some(attributes) = attributes else {
         return false;
     };
-    attributes.iter().any(|(name, value)| {
-        ATTRIBUTE_CATALOGUE
-            .iter()
-            .find(|(attribute, _)| *attribute == name.as_str())
-            .is_none_or(|(_, published)| {
-                !published.is_empty() && !published.contains(&value.as_str())
-            })
-    })
+    attributes
+        .keys()
+        .any(|name| !names_an_attribute(name.as_str()))
 }
 
 /// Whether `attributes` states nothing under `attribute`: an attribute present with no text
@@ -482,17 +487,18 @@ mod tests {
         }
     }
 
-    /// RULE: an additional attribute states a name the catalogue publishes, and — where that
-    /// name publishes a set of values — one of those values; anything else cannot be read as
-    /// an attribute of an entity.
+    /// RULE: an additional attribute is read by its NAME — one the guide publishes, or a
+    /// producer's own in the same namespaced form — and what it states under that name is the
+    /// producer's own text, read whatever it says; a word that names no coordinate of anything
+    /// is no attribute of an entity at all.
     ///
-    /// Every published value of every catalogued name is admitted, every catalogued name is
-    /// also given a value outside its set — including one that belongs to ANOTHER catalogued
-    /// name, so a value is read under the name it is stated for rather than against the
-    /// catalogue as a whole — and a name the catalogue does not publish is refused whatever
-    /// it carries.
+    /// Every published name is given several values: one the guide documents for it, one
+    /// documented for ANOTHER name, and text no guide documents at all — none of which is a
+    /// reading of the entity. The namespaced form is walked over a producer's own names, and
+    /// the names that are no attribute name are refused at both ends of the length their shape
+    /// admits (`EntityAttributesKey`, `@length` 1..256) and one past it.
     #[test]
-    fn an_additional_attribute_is_held_to_the_catalogue_published_for_it() {
+    fn an_additional_attribute_is_read_by_the_name_it_states() {
         let with_attributes = |attributes: Attributes| Entity {
             key_attributes: Some(
                 [
@@ -510,52 +516,74 @@ mod tests {
         let rejection_of = |attributes: Attributes| -> Option<String> {
             rejection(Some(&with_attributes(attributes))).map(|info| info.error_type)
         };
-        for (name, published) in ATTRIBUTE_CATALOGUE {
-            // A name whose values are published states one of them; a name whose value is
-            // free text takes whatever text it is given.
-            let admitted: Vec<&str> = if published.is_empty() {
-                vec!["i-0123456789abcdef0", "a name a producer chose"]
-            } else {
-                published.to_vec()
-            };
-            for value in admitted {
-                let case = format!("{name}={value:?}, a value the name admits");
+        // Values the guide documents for one name each, a value of another name's list, and
+        // text nothing documents: under a name that names an attribute every one is read.
+        let values = [
+            "AWS::EC2",
+            "Generic",
+            "UserConfiguration",
+            "RdsDbInstance",
+            "i-0123456789abcdef0",
+            "a value a producer chose",
+            "0",
+        ];
+        let named: Vec<&str> = ATTRIBUTE_CATALOGUE
+            .iter()
+            .copied()
+            // A producer's own namespaced coordinates, which the guide's table does not carry:
+            // one segment past the guide's forms, a deeper namespace, and a short one.
+            .chain([
+                "Producer.OwnAttribute",
+                "K8s.Deployment",
+                "Service.Mesh.Name",
+                "a.b",
+            ])
+            .collect();
+        for name in named {
+            for value in values {
+                let case = format!("{name}={value:?}, a value under an attribute name");
                 let actual = rejection_of(one(name, value));
                 assert_eq!(
                     actual, None,
                     "case {case:?}: expected no rejection, got {actual:?}"
                 );
             }
-            if published.is_empty() {
-                continue;
-            }
-            // A value of ANOTHER catalogued name's set, and one no name publishes.
-            let unpublished: Vec<&str> = ATTRIBUTE_CATALOGUE
-                .iter()
-                .filter(|(other, _)| *other != name)
-                .flat_map(|(_, values)| values.iter().copied())
-                .chain(["", "  ", "not-a-published-value", "aws::ec2"])
-                .filter(|value| !published.contains(value))
-                .collect();
-            for value in unpublished {
-                let case = format!("{name}={value:?}, not a published value");
-                let actual = rejection_of(one(name, value));
-                assert_eq!(
-                    actual.as_deref(),
-                    Some(INVALID_ATTRIBUTES),
-                    "case {case:?}: expected the rejection {INVALID_ATTRIBUTES:?}, got {actual:?}"
-                );
-            }
         }
-        // A name the catalogue does not publish is no attribute of an entity, however short
-        // or long it is and whatever it carries.
-        for name in ["a", "Producer.OwnAttribute", &"n".repeat(256)] {
-            let case = format!("{name:?}, a name the catalogue does not publish");
+        // A bare word the guide does not publish names no coordinate of anything, so it is no
+        // attribute of an entity however short or long it is and whatever it carries — and
+        // neither is a namespaced name one of whose segments states nothing.
+        for name in [
+            "a",
+            "OwnAttribute",
+            "platformtype",
+            &"n".repeat(256),
+            &"n".repeat(257),
+            ".",
+            "Producer.",
+            ".OwnAttribute",
+            "Producer. ",
+        ] {
+            let case = format!("{name:?}, a name that names no attribute");
             let actual = rejection_of(one(name, "a value"));
             assert_eq!(
                 actual.as_deref(),
                 Some(INVALID_ATTRIBUTES),
                 "case {case:?}: expected the rejection {INVALID_ATTRIBUTES:?}, got {actual:?}"
+            );
+        }
+        // The whole map the member admits — "attributes: EntityAttributes map length 0..10" —
+        // is read, and so is every count under it.
+        for count in 0..=10usize {
+            let filled: Attributes = ATTRIBUTE_CATALOGUE
+                .iter()
+                .take(count)
+                .map(|name| ((*name).to_string(), format!("value-{count}")))
+                .collect();
+            let case = format!("{count} attributes, the count the map admits");
+            let actual = rejection_of(filled);
+            assert_eq!(
+                actual, None,
+                "case {case:?}: expected no rejection, got {actual:?}"
             );
         }
     }
