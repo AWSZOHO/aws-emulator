@@ -4422,6 +4422,13 @@ async fn a_translation_that_would_drop_the_account_number_is_refused() {
     }
 }
 
+/// What a translation requires of the two keys it names and of the block it carries.
+///
+/// Every row's outcome is a function of the request alone: a key's material is drawn
+/// when the control plane mints it, so no case here asks whether bytes that are no
+/// block at all happen to decrypt to a PIN field under the key that was drawn — the
+/// unreadable cases carry a block this service itself wrote in ANOTHER ISO format,
+/// which is no PIN field of the format the request declares under any key.
 #[tokio::test]
 async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_block() {
     let router = emulator();
@@ -4459,6 +4466,21 @@ async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_bloc
     )
     .await;
     let aes = pin_encryption_key(&router, "AES_128").await;
+    // A block written under the SAME incoming key in another ISO format: the field it
+    // decrypts to carries that other format's control nibble, so it is no PIN field of
+    // the format the request declares whatever material the key was drawn with — where
+    // arbitrary bytes read under a key are no PIN field only as often as that key
+    // happens to decrypt them to none, which is a function of the material and not of
+    // the rule.
+    let format_1_block = generated_pin_block(
+        &router,
+        &pvk.arn,
+        &incoming_key.arn,
+        visa_pin(),
+        "ISO_FORMAT_1",
+        None,
+    )
+    .await;
 
     let rows = vec![
         TranslationRefusal {
@@ -4532,11 +4554,21 @@ async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_bloc
                 .to_string(),
         },
         TranslationRefusal {
-            case: "a block that carries no PIN field of the incoming format",
+            case: "a block that carries a PIN field of another format than the incoming one",
             incoming: incoming_key.arn.clone(),
             outgoing: outgoing_key.arn.clone(),
             incoming_member: "IsoFormat0",
-            carried: hex_data(8),
+            carried: format_1_block,
+            status: 400,
+            code: "ValidationException",
+            message: INVALID_PIN_BLOCK.to_string(),
+        },
+        TranslationRefusal {
+            case: "a block of the format 0 field declared as the format 3 block",
+            incoming: incoming_key.arn.clone(),
+            outgoing: outgoing_key.arn.clone(),
+            incoming_member: "IsoFormat3",
+            carried: block.clone(),
             status: 400,
             code: "ValidationException",
             message: INVALID_PIN_BLOCK.to_string(),
