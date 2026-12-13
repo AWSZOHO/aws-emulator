@@ -984,6 +984,18 @@ pub struct ComAmazonawsIotAwsiotserviceState {
     /// jobs turned off and no role named — so the read never has to create the record it
     /// reports. See [`PackageConfiguration`].
     pub package_configuration: PackageConfiguration,
+    /// The account's ENCRYPTION CONFIGURATION — one record, not a map, because neither
+    /// `UpdateEncryptionConfiguration` nor `DescribeEncryptionConfiguration` names a
+    /// resource: there is one encryption configuration per account.
+    ///
+    /// It is a plain field and not an `Option`, for the reason
+    /// [`ComAmazonawsIotAwsiotserviceState::indexing_configuration`] is: "By default,
+    /// Amazon Web Services IoT Core encrypts your data at rest using Amazon Web Services
+    /// owned keys", so an account that has never updated it still HAS a configuration —
+    /// the Amazon Web Services owned key, with no customer managed key and no access
+    /// role — and the read never has to create the record it reports. See
+    /// [`EncryptionConfiguration`].
+    pub encryption_configuration: EncryptionConfiguration,
     /// The BUILD each fleet index is in, keyed by index name
     /// ([`FLEET_INDEX_NAMES`]).
     ///
@@ -3503,6 +3515,18 @@ pub use role_aliases::{
 // `crate::state::<name>`.
 pub mod package_configuration;
 pub use package_configuration::PackageConfiguration;
+
+// What the account's ENCRYPTION CONFIGURATION is — the one record
+// `UpdateEncryptionConfiguration` writes and `DescribeEncryptionConfiguration` reports,
+// and which pairings of an `EncryptionType` with a KMS key and a KMS access role this
+// service admits — lives in `state/encryption_configuration.rs`, beside the store
+// accessor for the same reason the package configuration does. Its names are re-exported
+// here so a handler reaches them as `crate::state::<name>`.
+pub mod encryption_configuration;
+pub use encryption_configuration::{
+    encryption_selection_rejection, supplied_arn, EncryptionConfiguration,
+    CONFIGURATION_STATUS_HEALTHY, ENCRYPTION_TYPE_AWS_OWNED, ENCRYPTION_TYPE_CUSTOMER_MANAGED,
+};
 
 // What the account's V2 LOGGING OPTIONS are — the one record `SetV2LoggingOptions`
 // writes and `GetV2LoggingOptions` reports — lives in `state/v2_logging.rs`, beside the

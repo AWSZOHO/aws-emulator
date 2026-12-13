@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEncryptionConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEncryptionConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEncryptionConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the account's encryption configuration as this service's state holds it — the
+//! record `UpdateEncryptionConfiguration` writes — so what this call answers is what the
+//! last update persisted, or the Amazon Web Services owned key an account nobody has
+//! configured is encrypted under, and nothing it invents.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +144,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEncryptionConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEncryptionConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEncryptionConfiguration"))
+        // `DescribeEncryptionConfigurationRequest` is an empty structure and the
+        // configuration is account-wide, so neither the request nor its metadata selects
+        // what is reported.
+        let _ = (&input, ctx);
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeEncryptionConfigurationErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+        })?;
+
+        // A pure read: the record is cloned out from under the lock and the store is left
+        // exactly as it was, so a later caller sees what this one saw. An account that
+        // has never updated the configuration still has one — the Amazon Web Services
+        // owned key, under no key and no role of the customer's — so there is no record
+        // to create here and no refusal for a configuration nobody has written.
+        let configuration = state.lock().encryption_configuration.clone();
+
+        Ok(DescribeEncryptionConfigurationOutput {
+            encryption_type: Some(configuration.encryption_type.clone()),
+            kms_key_arn: configuration.kms_key_arn.clone(),
+            kms_access_role_arn: configuration.kms_access_role_arn.clone(),
+            configuration_details: Some(configuration.configuration_details()),
+            // The date the configuration last became what it is, which an account that
+            // has never changed it has too: it has held one since its record came into
+            // being.
+            last_modified_date: Some(crate::state::to_date_time(
+                configuration.last_modified_date,
+            )),
+        })
     }
 }

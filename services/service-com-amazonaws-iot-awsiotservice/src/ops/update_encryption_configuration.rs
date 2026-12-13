@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateEncryptionConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateEncryptionConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateEncryptionConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the account's encryption configuration — the one record
+//! `DescribeEncryptionConfiguration` reports — so what a later reader hands back is what
+//! this call persisted.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +144,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateEncryptionConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateEncryptionConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateEncryptionConfiguration"))
+        // The configuration is account-wide, so no request metadata selects what is
+        // written.
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateEncryptionConfigurationErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+        })?;
+
+        // The selected type is read TOGETHER with the key and the access role it is used
+        // with, against this crate's one statement of that pairing
+        // (`crate::state::encryption_selection_rejection`): the customer managed type IS
+        // the pair of the KMS key the data is encrypted under and the role this service
+        // calls KMS through, so a selection of it naming neither is refused with the
+        // modelled `InvalidRequestException` (HTTP 400), and so is one that names either
+        // beside the Amazon Web Services owned key, which uses neither. The check comes
+        // BEFORE anything is written, so a request this service refuses leaves the stored
+        // configuration exactly as it was.
+        if let Some(rejection) = crate::state::encryption_selection_rejection(
+            &input.encryption_type,
+            input.kms_key_arn.as_deref(),
+            input.kms_access_role_arn.as_deref(),
+        ) {
+            return Err(UpdateEncryptionConfigurationErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(rejection),
+                },
+            )
+            .into());
+        }
+
+        // Past that check the key and the role are present exactly under the type that
+        // uses them, and each is stored as the value the request supplied
+        // (`crate::state::supplied_arn`, which reads a blank member as the member a
+        // request did not supply).
+        let kms_key_arn =
+            crate::state::supplied_arn(input.kms_key_arn.as_deref()).map(str::to_string);
+        let kms_access_role_arn =
+            crate::state::supplied_arn(input.kms_access_role_arn.as_deref()).map(str::to_string);
+
+        state.lock().encryption_configuration.record(
+            &input.encryption_type,
+            kms_key_arn,
+            kms_access_role_arn,
+            ::std::time::SystemTime::now(),
+        );
+
+        // `UpdateEncryptionConfigurationResponse` models no members, so a successful
+        // update is an empty 200 and what it persisted is read back through
+        // `DescribeEncryptionConfiguration`.
+        Ok(UpdateEncryptionConfigurationOutput {})
     }
 }
