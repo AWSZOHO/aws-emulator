@@ -200,8 +200,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // Worded by this service's validation layer, which is also what
                     // nests this operation's clause in the JSON document its refusal
                     // body is double-encoded in (see `crate::service::validation`), so
-                    // a client decodes `Error.Message` the same way whichever layer
-                    // refused the batch.
+                    // a client reads the same document whichever layer refused the
+                    // batch.
                     message,
                     x_amz_error_type: None,
                 },

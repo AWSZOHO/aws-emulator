@@ -79,9 +79,9 @@ fn carries_connect_instance_id(path: &str) -> bool {
 ///
 /// The envelope belongs to the OPERATION and not to a member of its input: a refusal of its
 /// `id` path label and a refusal of a member inside its batch are the same operation
-/// answering the same `ValidationException`, so a client that decodes `Error.Message` to
-/// reach the clause decodes both. Which operation a request was routed to is read off the
-/// scope the layer this service serves every routed request through opens
+/// answering the same `ValidationException`, so both state their clause nested. Which
+/// operation a request was routed to is read off the scope the layer this service serves
+/// every routed request through opens
 /// ([`crate::service::served_operation`]), because the refusal seam itself is handed the
 /// violations alone.
 const DOUBLE_ENCODED_REFUSAL_OPERATION: &str = "PutOutboundRequestBatch";
@@ -181,15 +181,24 @@ fn double_encodes_its_refusal(operation: Option<&str>) -> bool {
 /// one-member JSON document, with the padding AWS writes around it.
 ///
 /// `PutOutboundRequestBatch` is the one operation whose validation failures carry this
-/// envelope — all of them, whichever member of its input failed — so a client reading any
-/// refusal of that operation decodes `Error.Message` to reach the clause.
+/// envelope — all of them, whichever member of its input failed — so every refusal of that
+/// operation states its clause one level deeper than every other operation's does.
 ///
 /// The nesting is the INTERPOLATION the recorded refusal of this operation shows, not a
-/// second serialization of the message: the recorded document carries the `@pattern`'s own
-/// backslash (`[a-zA-Z0-9_\-.]*`) as it stands inside the quoted member, which escaping the
-/// nested text would turn into a sequence AWS does not state. The response this travels in
-/// is encoded by the protocol's own serializer, which escapes the whole message, so the
-/// document reaches a client exactly as AWS sends one.
+/// second serialization of the message, and that is what decides how the clause's own
+/// characters travel: the recorded document carries the `@pattern`'s own backslash
+/// (`[a-zA-Z0-9_\-.]*`) standing bare inside the quoted member, which one pass of JSON
+/// escaping over the nested text would have doubled, and writes a single space inside each
+/// brace, which no serializer does. So every character of the clause — the refused value's
+/// included, whether or not a JSON string would have to escape it — reaches the document as
+/// it stands, and the document is a well-formed JSON text only for the clauses whose
+/// characters happen to need no escaping. Escaping the nested text here would state a
+/// document AWS does not send.
+///
+/// What IS escaped, exactly once and over the whole message, is the response this travels
+/// in: the protocol's own serializer writes it, so a clause carrying a quote, a backslash or
+/// a control character still reaches a client inside a parseable response body
+/// (`tests/all/double_encoded_refusal_document.rs` holds both halves over those characters).
 pub fn in_json_document(message: &str) -> String {
     format!("{{ \"message\": \"{message}\" }}")
 }
