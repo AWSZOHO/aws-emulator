@@ -93,9 +93,14 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// An example of an AgentCore evaluation dataset: a scenario with an input turn.
+/// An example of an AgentCore evaluation dataset: the scenario it belongs to, the turns
+/// written for it, and the turn's input.
 fn scenario(id: &str) -> Value {
-    json!({"scenario_id": id, "input": format!("ask about {id}")})
+    json!({
+        "scenario_id": id,
+        "turns": [{"role": "user", "content": format!("ask about {id}")}],
+        "input": format!("ask about {id}"),
+    })
 }
 
 /// Create a dataset holding `examples` inline, wait for the status the clock owes it, and

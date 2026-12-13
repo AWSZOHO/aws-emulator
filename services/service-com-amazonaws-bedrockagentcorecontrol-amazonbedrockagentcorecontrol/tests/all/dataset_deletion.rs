@@ -390,7 +390,7 @@ impl Answer {
     }
 }
 
-/// A `source` carrying `count` inline examples, each a JSON object carrying the field the
+/// A `source` carrying `count` inline examples, each a JSON object carrying the fields the
 /// AgentCore evaluation schemas require of one
 /// (`crate::state::required_example_fields`).
 fn inline_source(count: usize) -> Value {
@@ -398,6 +398,7 @@ fn inline_source(count: usize) -> Value {
         .map(|index| {
             json!({
                 "scenario_id": format!("scenario-{index}"),
+                "turns": [{"role": "user", "content": format!("turn {index}")}],
                 "input": format!("turn {index}"),
             })
         })

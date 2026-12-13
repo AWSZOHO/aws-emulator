@@ -288,12 +288,14 @@ fn one_resource_template(
 }
 
 /// A `Source` carrying one inline example with the fields the AgentCore evaluation schemas
-/// require of one: the scenario it belongs to and the turn's input.
+/// require of one: the scenario it belongs to, the turns written for it and the turn's
+/// input.
 fn inline_examples() -> Value {
     json!({
         "InlineExamples": {
             "Examples": [{
                 "scenario_id": "scenario-one",
+                "turns": [{"role": "user", "content": "the first turn"}],
                 "input": "the first turn",
                 "expected": {"score": 1}
             }]

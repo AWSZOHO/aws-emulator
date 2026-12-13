@@ -11,8 +11,10 @@
 //! their own rules: a second gateway rate limit scoped by dimension keys a limit of the same
 //! gateway already holds ("Must be unique per gateway—no two rate limits can share the same
 //! dimension keys"), which that type's provider reports as a resource that ALREADY EXISTS;
-//! and a resource policy whose statement block names a resource other than the one the
-//! document is attached to, which reaches the handler as a refusal of the REQUEST.
+//! a resource policy whose statement block names a resource other than the one the
+//! document is attached to, which reaches the handler as a refusal of the REQUEST; and a
+//! dataset one of whose inline examples omits a content field the declared schema type
+//! defines for one, which reaches it as a refusal of the request too.
 //!
 //! Why it matters: a client branches on the `HandlerErrorCode` of a failed resource to decide
 //! whether the failure is worth retrying and reads the quoted sentence to diagnose it — and a
@@ -68,6 +70,7 @@ const GATEWAY: &str = "Gateway";
 const FIRST_LIMIT: &str = "RateLimit1";
 const SECOND_LIMIT: &str = "RateLimit2";
 const ACCESS: &str = "Access";
+const DATASET: &str = "Dataset";
 
 /// How long a wait for a deployment to settle, or for its event to be recorded, is given.
 /// Generous on purpose: what is waited FOR is a condition the clock makes true.
@@ -473,6 +476,36 @@ fn rate_limit_resource(rate_limit_id: &str, keys: &[&str], after: Option<&str>) 
     resource
 }
 
+/// One example of a dataset of the PREDEFINED evaluation schema, which is the schema of a
+/// "dataset with pre-written inputs per conversation turn": the scenario it belongs to and
+/// the turns written for it.
+fn written_example(scenario: &str) -> Value {
+    json!({
+        "scenario_id": scenario,
+        "turns": [{"role": "user", "content": "what is the weather"}],
+    })
+}
+
+/// A template declaring one dataset of that schema over `examples`, inline.
+fn dataset_template(examples: Vec<Value>) -> String {
+    json!({
+        "Resources": {
+            DATASET: {
+                "Type": "AWS::BedrockAgentCore::Dataset",
+                "Properties": {
+                    "DatasetName": "refusalReportDataset",
+                    "SchemaType": "AGENTCORE_EVALUATION_PREDEFINED_V1",
+                    "Source": {"InlineExamples": {"Examples": examples}}
+                }
+            }
+        },
+        "Outputs": {
+            "DatasetId": {"Value": {"Fn::GetAtt": [DATASET, "DatasetId"]}},
+        }
+    })
+    .to_string()
+}
+
 /// Create a stack and answer the status it settled in.
 async fn deploy(
     router: &MultiServiceRouter,
@@ -606,6 +639,77 @@ async fn a_mismatched_resource_policy_rolls_the_stack_back_as_an_invalid_request
             "Policy statement block must contain exactly one resource ARN that matches the \
              provided resource ARN",
             "case {case:?}: expected the control plane's own sentence, got {sentence:?}"
+        );
+        assert_eq!(
+            class, "InvalidRequest",
+            "case {case:?}: expected the refusal reported as InvalidRequest, got {class:?}"
+        );
+    }
+}
+
+/// RULE: a dataset one of whose inline examples omits a content field the declared schema
+/// type defines for one fails the resource and rolls the deployment back, and the failed
+/// resource reports the control plane's own sentence — naming that example's position in the
+/// submitted batch and the field it omits — as a refusal of the request.
+///
+/// The rows differ along which field is missing and where the offending example sits in the
+/// batch.
+#[tokio::test]
+async fn a_dataset_example_missing_a_schema_field_rolls_the_stack_back_as_an_invalid_request() {
+    // (case, the batch the template declares, the position of the offending example in it,
+    //  the field that example omits)
+    let rows: [(&str, Vec<Value>, usize, &str); 3] = [
+        (
+            "the only example carries no turns",
+            vec![json!({"scenario_id": "sim2real-scenario-1"})],
+            0,
+            "turns",
+        ),
+        (
+            "the second of two examples carries no turns",
+            vec![
+                written_example("sim2real-scenario-1"),
+                json!({"scenario_id": "sim2real-scenario-2", "input": "a turn nobody wrote"}),
+            ],
+            1,
+            "turns",
+        ),
+        (
+            "the only example carries no scenario",
+            vec![json!({"turns": [{"role": "user", "content": "what is the weather"}]})],
+            0,
+            "scenario_id",
+        ),
+    ];
+
+    for (index, (case, examples, at, field)) in rows.into_iter().enumerate() {
+        let router = build_router();
+        let stack = format!("agentcore-dataset-schema-{index}");
+
+        let (settled, described) = deploy(&router, case, &stack, &dataset_template(examples)).await;
+        assert_eq!(
+            settled, ROLLBACK_COMPLETE,
+            "case {case:?}: expected the deployment to roll back, got {settled:?} ({described})"
+        );
+
+        let reason = failure_reason(&router, case, &stack, DATASET).await;
+        let (quoted, class) = quoted_and_class(case, &reason);
+        let sentence = sentence_before_the_operation_envelope(
+            case,
+            &quoted,
+            "AgentCoreEvaluationControlPlane",
+            "CreateDataset",
+            400,
+            "ValidationException",
+        );
+        assert_eq!(
+            sentence,
+            format!(
+                "Example at index {at} failed schema validation: Required field '{field}' is \
+                 missing from example content"
+            ),
+            "case {case:?}: expected the control plane's own sentence naming the offending \
+             example and the field it omits, got {sentence:?}"
         );
         assert_eq!(
             class, "InvalidRequest",

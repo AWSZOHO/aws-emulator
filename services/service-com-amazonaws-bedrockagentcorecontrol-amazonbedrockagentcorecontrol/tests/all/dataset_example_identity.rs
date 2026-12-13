@@ -281,9 +281,15 @@ fn is_uuid_shaped(id: &str) -> bool {
 }
 
 /// An example of an AgentCore evaluation dataset: the scenario `scenario_id` names, with
-/// the content fields a schema-specific example carries beside it.
+/// the content fields a schema-specific example carries beside it — the turns written for
+/// the scenario, which the predefined schema requires of one, and the turn's input.
 fn scenario(scenario_id: Value, turn: &str) -> Value {
-    json!({SCENARIO_ID: scenario_id, "input": turn, "expected": {"score": 1}})
+    json!({
+        SCENARIO_ID: scenario_id,
+        "turns": [{"role": "user", "content": turn}],
+        "input": turn,
+        "expected": {"score": 1},
+    })
 }
 
 /// Assert one listed example reports `expected_id` as its own id, carries the content the

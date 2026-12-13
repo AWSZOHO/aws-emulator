@@ -346,6 +346,7 @@ impl Answer {
 fn example(index: usize) -> Value {
     json!({
         "scenario_id": format!("scenario-{index}"),
+        "turns": [{"role": "user", "content": format!("turn {index}")}],
         "input": format!("turn {index}"),
         "expected": {"score": index},
     })

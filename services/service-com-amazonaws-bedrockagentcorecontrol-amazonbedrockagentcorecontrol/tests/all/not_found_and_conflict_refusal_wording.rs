@@ -256,9 +256,11 @@ async fn a_dataset_version_that_was_never_published_names_the_version_and_the_da
                 Some(&json!({
                     "datasetName": name,
                     "schemaType": SCHEMA_TYPE,
-                    "source": {"inlineExamples": {"examples": [
-                        {"scenario_id": "scenario-0", "input": "turn 0"}
-                    ]}},
+                    "source": {"inlineExamples": {"examples": [{
+                        "scenario_id": "scenario-0",
+                        "turns": [{"role": "user", "content": "turn 0"}],
+                        "input": "turn 0",
+                    }]}},
                 })),
             )
             .await;

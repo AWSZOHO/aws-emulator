@@ -150,9 +150,15 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// An example of an AgentCore evaluation dataset: a scenario with an input turn.
+/// An example of an AgentCore evaluation dataset: the scenario it belongs to, the turns
+/// written for it — which the predefined schema, a "dataset with pre-written inputs per
+/// conversation turn", requires of every example — and the turn's input.
 fn scenario(id: &str) -> Value {
-    json!({"scenario_id": id, "input": format!("ask about {id}")})
+    json!({
+        "scenario_id": id,
+        "turns": [{"role": "user", "content": format!("ask about {id}")}],
+        "input": format!("ask about {id}"),
+    })
 }
 
 /// A create body over an inline batch.
@@ -187,7 +193,27 @@ struct ViolationRow {
 async fn a_batch_with_a_schema_violating_example_is_refused_wholesale() {
     let router = router();
 
-    let rows: [ViolationRow; 6] = [
+    let rows: [ViolationRow; 8] = [
+        ViolationRow {
+            case: "the predefined schema, the only example omits the turns written for it",
+            dataset_name: "PredefinedNoTurns",
+            schema_type: PREDEFINED,
+            examples: vec![json!({"scenario_id": "s1"})],
+            index: 0,
+            field: "turns",
+        },
+        ViolationRow {
+            case: "the predefined schema, the third of three examples omits its turns",
+            dataset_name: "PredefinedThirdNoTurns",
+            schema_type: PREDEFINED,
+            examples: vec![
+                scenario("s1"),
+                scenario("s2"),
+                json!({"scenario_id": "s3", "input": "a turn nobody wrote"}),
+            ],
+            index: 2,
+            field: "turns",
+        },
         ViolationRow {
             case: "the predefined schema, the second of two examples omits scenario_id",
             dataset_name: "PredefinedSecond",
@@ -483,8 +509,8 @@ async fn a_published_version_is_a_numbered_snapshot_of_the_working_copy() {
                 "exampleCount": 2,
                 // `DatasetVersionSummary` carries the per-field counts of the snapshot
                 // beside its total; both examples here are `scenario_id` scenarios whose
-                // content carries `input` and neither of the other two counted fields.
-                "exampleCountByField": {"turns": 0, "input": 2, "actorProfile": 0},
+                // content carries `turns` and `input` and not `actor_profile`.
+                "exampleCountByField": {"turns": 2, "input": 2, "actorProfile": 0},
                 "createdAt": published["createdAt"].clone(),
             }])
         ),

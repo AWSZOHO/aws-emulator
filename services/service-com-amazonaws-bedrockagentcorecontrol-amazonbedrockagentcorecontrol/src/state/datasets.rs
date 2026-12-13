@@ -267,6 +267,13 @@ const EXAMPLE_FIELD_INPUT: &str = "input";
 /// that have `turns`", "that have `input`" and "that have `actor_profile`"
 /// (`smithy_query shape=ExampleCountByField`), each named as the example content
 /// spells it.
+///
+/// `turns` is also the CONTENT of an example of the predefined evaluation
+/// schema, which is the schema of a "dataset with pre-written inputs per
+/// conversation turn" (`smithy_query doc shape=DatasetSchemaType
+/// member=AGENTCORE_EVALUATION_PREDEFINED_V1`): the turns are written in the
+/// example rather than generated from it, so an example of such a dataset that
+/// carries none carries no input at all ([`required_example_fields`]).
 const EXAMPLE_FIELD_TURNS: &str = "turns";
 const EXAMPLE_FIELD_ACTOR_PROFILE: &str = "actor_profile";
 
@@ -403,11 +410,31 @@ pub const DATASET_SCHEMA_THIRD_PARTY_EVALUATION_V1: &str = "THIRD_PARTY_EVALUATI
 ///
 /// The schema type "identifies both the source format and the version of that
 /// format's schema", so which fields an example needs is a property of the
-/// schema and not of any one request.
+/// schema and not of any one request — and each schema's own account of what it
+/// holds says which they are:
+///
+/// * the PREDEFINED evaluation schema is a "dataset with pre-written inputs per
+///   conversation turn", so an example of one is the scenario it belongs to
+///   together with the turns written for it — both are content the schema
+///   defines, and an example missing either defines no conversation to evaluate;
+/// * the SIMULATED evaluation schema is one "where each example is a scenario
+///   used to generate full conversations", so the scenario is the whole of an
+///   example and the turns are generated from it rather than written in it;
+/// * the THIRD-PARTY schema "supports single-turn (string input) and multi-turn
+///   (message list input)", so the example IS its input
+///
+/// (`smithy_query shape=DatasetSchemaType`).
+///
+/// Checked in the order listed, so a batch entry carrying none of them is
+/// reported against the first field its schema defines.
 pub fn required_example_fields(schema_type: &str) -> &'static [&'static str] {
     match schema_type {
         DATASET_SCHEMA_THIRD_PARTY_EVALUATION_V1 => &[EXAMPLE_FIELD_INPUT],
-        // Both AgentCore evaluation schemas address an example as a scenario.
+        DATASET_SCHEMA_AGENTCORE_EVALUATION_PREDEFINED_V1 => {
+            &[EXAMPLE_FIELD_SCENARIO_ID, EXAMPLE_FIELD_TURNS]
+        }
+        // The simulated schema, and any schema type this service is told of
+        // after it, addresses an example as a scenario.
         _ => &[EXAMPLE_FIELD_SCENARIO_ID],
     }
 }

@@ -133,9 +133,12 @@ async fn ok(
 /// A dataset `source` carrying one inline example, with the fields the evaluation
 /// schemas require of one (`crate::state::required_example_fields`).
 fn inline_source() -> Value {
-    json!({"inlineExamples": {"examples": [
-        {"scenario_id": "scenario-0", "input": "turn 0", "expected": {"score": 1}}
-    ]}})
+    json!({"inlineExamples": {"examples": [{
+        "scenario_id": "scenario-0",
+        "turns": [{"role": "user", "content": "turn 0"}],
+        "input": "turn 0",
+        "expected": {"score": 1},
+    }]}})
 }
 
 /// An LLM-as-a-Judge `EvaluatorConfig`, the configuration a custom evaluator carries.

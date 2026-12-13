@@ -212,13 +212,14 @@ impl Answer {
     }
 }
 
-/// A `source` carrying `count` inline examples, each carrying the field every AgentCore
+/// A `source` carrying `count` inline examples, each carrying the fields every AgentCore
 /// evaluation schema requires of one (`crate::state::required_example_fields`).
 fn inline_source(count: usize) -> Value {
     let examples: Vec<Value> = (0..count)
         .map(|index| {
             json!({
                 "scenario_id": format!("scenario-{index}"),
+                "turns": [{"role": "user", "content": format!("turn {index}")}],
                 "input": format!("turn {index}"),
             })
         })

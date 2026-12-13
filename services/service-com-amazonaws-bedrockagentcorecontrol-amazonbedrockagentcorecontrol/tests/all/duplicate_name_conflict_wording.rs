@@ -169,6 +169,7 @@ impl Family {
 fn inline_source() -> Value {
     json!({"inlineExamples": {"examples": [{
         "scenario_id": "scenario-0",
+        "turns": [{"role": "user", "content": "turn 0"}],
         "input": "turn 0",
     }]}})
 }

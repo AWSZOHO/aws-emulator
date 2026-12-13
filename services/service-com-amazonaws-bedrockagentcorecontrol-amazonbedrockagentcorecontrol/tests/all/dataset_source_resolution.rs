@@ -271,6 +271,7 @@ fn inline_source(count: usize) -> Value {
         .map(|index| {
             json!({
                 "scenario_id": format!("scenario-{index}"),
+                "turns": [{"role": "user", "content": format!("turn {index}")}],
                 "input": format!("turn {index}"),
             })
         })
@@ -281,7 +282,12 @@ fn inline_source(count: usize) -> Value {
 /// A JSONL file holding `count` examples, one JSON value per line.
 fn jsonl(count: usize) -> String {
     (0..count)
-        .map(|index| format!("{{\"scenario_id\":\"s{index}\",\"input\":\"turn {index}\"}}\n"))
+        .map(|index| {
+            format!(
+                "{{\"scenario_id\":\"s{index}\",\"turns\":[{{\"role\":\"user\",\
+                 \"content\":\"turn {index}\"}}],\"input\":\"turn {index}\"}}\n"
+            )
+        })
         .collect()
 }
 

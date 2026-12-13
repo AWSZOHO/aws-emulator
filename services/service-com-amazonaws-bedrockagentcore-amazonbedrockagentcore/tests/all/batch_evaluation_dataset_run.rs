@@ -172,7 +172,8 @@ fn batch_evaluation_count(engine: &engine::InMemoryEngine) -> usize {
 }
 
 /// `CreateDataset` on the CONTROL plane: `POST /datasets`, with `scenarios` inline
-/// examples. Every example of an AgentCore evaluation dataset carries a `scenario_id`.
+/// examples. Every example of an AgentCore evaluation dataset carries a `scenario_id`, and
+/// one of the predefined schema carries the `turns` written for that scenario too.
 async fn create_dataset(
     router: &MultiServiceRouter,
     name: &str,
@@ -180,7 +181,13 @@ async fn create_dataset(
     scenarios: usize,
 ) -> String {
     let examples: Vec<Value> = (0..scenarios)
-        .map(|at| json!({"scenario_id": format!("scenario-{at}"), "input": "hello"}))
+        .map(|at| {
+            json!({
+                "scenario_id": format!("scenario-{at}"),
+                "turns": [{"role": "user", "content": "hello"}],
+                "input": "hello",
+            })
+        })
         .collect();
     let (status, body) = send(
         router,

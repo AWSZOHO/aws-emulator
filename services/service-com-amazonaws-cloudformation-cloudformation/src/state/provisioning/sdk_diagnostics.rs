@@ -1961,6 +1961,21 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "DeleteEvaluator",
         SdkDiagnostic::Operation,
     ),
+    // The `AWS::BedrockAgentCore::Dataset` provider is written against a client of that same
+    // generation as well: it words the semicolon-separated shape naming the refused operation
+    // and the error code, and names the control plane by the EVALUATION surface its own client
+    // carries rather than by that model's `sdkId` ([`SDK_PROVIDER_SERVICE_NAMES`]). Read from
+    // the recorded `ResourceStatusReason` of such a resource one of whose inline examples omits
+    // a field the declared schema type requires of one (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `bedrock-agentcore-control__cloudformation.deploy-\
+    // dataset-missing-turns-field-rejected`, whose reason reads `<the service's sentence>
+    // (Service: AgentCoreEvaluationControlPlane; Operation: CreateDataset; Status Code: 400;
+    // Error Code: ValidationException; Request ID: …)` with `HandlerErrorCode: InvalidRequest`).
+    // The read and the delete beside it are the same provider's other calls on the dataset,
+    // which word the shape it words.
+    ("bedrock-agentcore", "CreateDataset", SdkDiagnostic::Operation),
+    ("bedrock-agentcore", "GetDataset", SdkDiagnostic::Operation),
+    ("bedrock-agentcore", "DeleteDataset", SdkDiagnostic::Operation),
     // The AWS Client VPN types of Amazon EC2 — the endpoint and an ingress authorization rule
     // of one ([`crate::state::provisioner::client_vpn`]) — are provisioned by a provider that
     // words the ATTEMPT-counting shape, where that service's entry above carries the
@@ -2286,6 +2301,25 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
         "DeleteEvaluator",
         AGENTCORE_CONTROL_SDK_ID,
     ),
+    // The DATASET provider's client names that control plane by its EVALUATION surface instead
+    // — the one an evaluation dataset belongs to — where the providers above name it by that
+    // model's `sdkId`. Read from the same recorded reason the rows for its three calls in
+    // [`SDK_PROVIDER_SHAPES`] cite.
+    (
+        "bedrock-agentcore",
+        "CreateDataset",
+        AGENTCORE_EVALUATION_CONTROL_PLANE_NAME,
+    ),
+    (
+        "bedrock-agentcore",
+        "GetDataset",
+        AGENTCORE_EVALUATION_CONTROL_PLANE_NAME,
+    ),
+    (
+        "bedrock-agentcore",
+        "DeleteDataset",
+        AGENTCORE_EVALUATION_CONTROL_PLANE_NAME,
+    ),
     // The certificate-list calls name the client of the generation that words the proxied shape
     // beside them, whose client for Elastic Load Balancing v2 is `AmazonElasticLoadBalancing` —
     // read from the same recorded reason those rows cite.
@@ -2347,6 +2381,11 @@ const LEGACY_ELB_SDK_NAME: &str = "AmazonElasticLoadBalancing";
 /// See [`SDK_PROVIDER_SERVICE_NAMES`]: the Amazon Bedrock AgentCore control plane's `sdkId`
 /// as that model writes it (`smithy_query(query="service_info")` on that service's model).
 const AGENTCORE_CONTROL_SDK_ID: &str = "Bedrock AgentCore Control";
+
+/// See [`SDK_PROVIDER_SERVICE_NAMES`]: the name the DATASET provider's own SDK client reports
+/// that control plane under — its evaluation surface, which is the one an evaluation dataset
+/// and its examples belong to.
+const AGENTCORE_EVALUATION_CONTROL_PLANE_NAME: &str = "AgentCoreEvaluationControlPlane";
 
 /// The SDK name the provider that called `operation` of `signing_name` reports that service
 /// under, where that differs from its service's own ([`SDK_PROVIDER_SERVICE_NAMES`]).
