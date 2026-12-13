@@ -704,19 +704,46 @@ impl Domain {
         session_name: Option<&str>,
         profile_type: Option<&str>,
     ) -> Option<&UserProfile> {
+        let key = self.stored_user_profile_key(user_identifier, session_name, profile_type)?;
+        self.user_profiles.get(&key)
+    }
+
+    /// [`Self::user_profile`] for an operation that CHANGES the profile it addressed
+    /// (`UpdateUserProfile`), so a profile is addressed by one rule however it is then
+    /// used, and the entry a write lands on is the entry a read answers from.
+    pub fn user_profile_mut(
+        &mut self,
+        user_identifier: &str,
+        session_name: Option<&str>,
+        profile_type: Option<&str>,
+    ) -> Option<&mut UserProfile> {
+        let key = self.stored_user_profile_key(user_identifier, session_name, profile_type)?;
+        self.user_profiles.get_mut(&key)
+    }
+
+    /// The `user_profiles` KEY of the profile [`Self::user_profile`] addresses, which is
+    /// where the ONE lookup rule lives: the identity the request names, or — when the
+    /// domain holds no profile under that identity — the entry whose own minted
+    /// `UserProfileId` is that identifier.
+    fn stored_user_profile_key(
+        &self,
+        user_identifier: &str,
+        session_name: Option<&str>,
+        profile_type: Option<&str>,
+    ) -> Option<String> {
         let matches_type =
             |profile: &UserProfile| profile_type.is_none_or(|t| profile.profile_type == t);
+        let key = user_profile_key(user_identifier, session_name);
+        if self.user_profiles.get(&key).is_some_and(matches_type) {
+            return Some(key);
+        }
+        // A linear scan over a map bounded by [`MAX_USER_PROFILES_PER_DOMAIN`] — the
+        // trade [`Domain::listing_for_entity`] makes: one lookup rule every handler
+        // shares, rather than a second index to keep in step.
         self.user_profiles
-            .get(&user_profile_key(user_identifier, session_name))
-            .filter(|profile| matches_type(profile))
-            .or_else(|| {
-                // A linear scan over a map bounded by [`MAX_USER_PROFILES_PER_DOMAIN`]
-                // — the trade [`Domain::listing_for_entity`] makes: one lookup rule
-                // every handler shares, rather than a second index to keep in step.
-                self.user_profiles
-                    .values()
-                    .find(|profile| profile.id == user_identifier && matches_type(profile))
-            })
+            .iter()
+            .find(|(_, profile)| profile.id == user_identifier && matches_type(profile))
+            .map(|(key, _)| key.clone())
     }
 
     /// The object stored in this domain that still hangs UNDER the domain unit
@@ -1851,7 +1878,31 @@ pub const USER_TYPE_SSO_USER: &str = "SSO_USER";
 /// DEACTIVATED): an IAM principal's profile is ACTIVATED or DEACTIVATED, an identity
 /// centre user's profile is ASSIGNED or NOT_ASSIGNED.
 pub const USER_PROFILE_STATUS_ACTIVATED: &str = "ACTIVATED";
+pub const USER_PROFILE_STATUS_DEACTIVATED: &str = "DEACTIVATED";
 pub const USER_PROFILE_STATUS_ASSIGNED: &str = "ASSIGNED";
+pub const USER_PROFILE_STATUS_NOT_ASSIGNED: &str = "NOT_ASSIGNED";
+
+/// The two `UserProfileStatus` members a profile of `profile_type` can hold, the one
+/// that means the user HAS the domain's access first.
+///
+/// The enum's four members are two pairs, one per `UserProfileType`: an IAM principal's
+/// profile is ACTIVATED or DEACTIVATED, an identity centre user's profile is ASSIGNED or
+/// NOT_ASSIGNED. A member of the OTHER type's pair is not a status a profile of this type
+/// can hold, which is what [`created_user_profile_status`] reports for a new profile and
+/// what `UpdateUserProfile` admits for an existing one.
+pub fn user_profile_status_pair(profile_type: &str) -> [&'static str; 2] {
+    if profile_type == USER_PROFILE_TYPE_SSO {
+        [
+            USER_PROFILE_STATUS_ASSIGNED,
+            USER_PROFILE_STATUS_NOT_ASSIGNED,
+        ]
+    } else {
+        [
+            USER_PROFILE_STATUS_ACTIVATED,
+            USER_PROFILE_STATUS_DEACTIVATED,
+        ]
+    }
+}
 
 /// The most user profiles this emulator stores in one domain.
 ///
@@ -1931,11 +1982,7 @@ pub fn user_profile_type(user_type: Option<&str>, user_identifier: &str) -> &'st
 /// that means the user HAS the domain's access the create just gave it;
 /// `UpdateUserProfile` is what moves it to the other member.
 pub fn created_user_profile_status(profile_type: &str) -> &'static str {
-    if profile_type == USER_PROFILE_TYPE_SSO {
-        USER_PROFILE_STATUS_ASSIGNED
-    } else {
-        USER_PROFILE_STATUS_ACTIVATED
-    }
+    user_profile_status_pair(profile_type)[0]
 }
 
 /// The `UserProfileDetails` a profile of `profile_type` reports for the identity the
@@ -3754,6 +3801,14 @@ impl ComAmazonawsDatazoneDatazoneState {
     pub fn live_domain(&self, id: &str) -> Option<&Domain> {
         self.domains
             .get(id)
+            .filter(|d| d.status != DOMAIN_STATUS_DELETING)
+    }
+
+    /// [`Self::live_domain`] for an operation that WRITES inside the domain it resolved,
+    /// so the one liveness rule decides for a read and for a write alike.
+    pub fn live_domain_mut(&mut self, id: &str) -> Option<&mut Domain> {
+        self.domains
+            .get_mut(id)
             .filter(|d| d.status != DOMAIN_STATUS_DELETING)
     }
 

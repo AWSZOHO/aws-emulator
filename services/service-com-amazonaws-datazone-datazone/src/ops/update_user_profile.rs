@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateUserProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateUserProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateUserProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Moves the status of the user profile a domain holds for one identity, so the stored
+//! record carries the new status and every reader of that profile — `GetUserProfile` and
+//! `SearchUserProfiles` — reports it.
+//!
+//! `status` is the only thing this call changes. The four `UserProfileStatus` members are
+//! two pairs, one per `UserProfileType` (the rule lives in
+//! [`crate::state::user_profile_status_pair`], beside the status a create reports), so a
+//! member of the OTHER type's pair is not a status the named profile can hold and the
+//! request is refused as bad input rather than stored.
+//!
+//! `type` narrows WHICH profile is addressed, exactly as it does for the profile's reader
+//! (smithy_query operation="GetUserProfile"): the identity system a profile belongs to is
+//! settled by its create, and the `details` the profile reports hang off it, so an update
+//! does not move a profile from one to the other.
 //!
 //! ## Shape of an operation
 //!
@@ -158,20 +164,144 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateUserProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateUserProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateUserProfile"))
+        use crate::state::{now_ms, user_profile_status_pair, ResourceKind};
+
+        // `status` and `type` target enum SHAPES, whose member sets the request walk does
+        // not check, so the members the model declares are checked here rather than taken:
+        // a status or type no user profile can carry is bad input, and this operation
+        // models `ValidationException` for exactly that.
+        for (member, named, values) in [
+            ("status", Some(input.status.as_str()), USER_PROFILE_STATUS_VALUES),
+            ("type", input.r#type.as_deref(), USER_PROFILE_TYPE_VALUES),
+        ] {
+            if let Some(named) = named {
+                if !values.contains(&named) {
+                    return Err(UpdateUserProfileErrorModeled::ValidationException(
+                        ValidationException {
+                            message: format!("{member} must be one of {}", values.join(", ")),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateUserProfileErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // update is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateUserProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The prerequisites, resolved under one lock before anything is written: a domain
+        // already on its way out holds no profile to update, and an identity this domain
+        // holds no profile for is as absent as one nothing created — this operation DOES
+        // model `ResourceNotFoundException` (smithy_query operation="UpdateUserProfile"),
+        // so that is the refusal, naming only the kind. The profile is addressed by the one
+        // rule its reader addresses one with ([`crate::state::Domain::user_profile_mut`]):
+        // the identity it was created for, or the `UserProfileId` its create minted,
+        // narrowed by the `type` the request names — and it is resolved MUTABLY, so the
+        // entry this call writes is the entry that lookup found.
+        let profile = store
+            .live_domain_mut(&input.domain_identifier)
+            .ok_or_else(|| {
+                UpdateUserProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?
+            .user_profile_mut(
+                &input.user_identifier,
+                input.session_name.as_deref(),
+                input.r#type.as_deref(),
+            )
+            .ok_or_else(|| {
+                UpdateUserProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::UserProfile.not_found_message(),
+                    },
+                )
+            })?;
+
+        // A status is a member of the pair its profile's own `UserProfileType` uses, so
+        // the other pair's member names no status this profile can hold: bad input,
+        // refused before anything is stored.
+        let admitted = user_profile_status_pair(&profile.profile_type);
+        if !admitted.contains(&input.status.as_str()) {
+            return Err(UpdateUserProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: unsupported_status_message(&profile.id, admitted),
+                },
+            )
+            .into());
+        }
+        // The one member this call changes. `type` and `details` belong to the create: the
+        // identity behind the profile is not what an update moves, so each is reported
+        // exactly as stored.
+        profile.status = input.status;
+
+        Ok(profile_output(profile))
     }
+}
+
+/// Render the stored profile as this operation's response — every member read off the
+/// stored record, so an update and a read cannot report one profile differently.
+fn profile_output(profile: &crate::state::UserProfile) -> UpdateUserProfileOutput {
+    UpdateUserProfileOutput {
+        domain_id: Some(profile.domain_id.clone()),
+        id: Some(profile.id.clone()),
+        r#type: Some(profile.profile_type.clone()),
+        status: Some(profile.status.clone()),
+        details: Some(profile.details.clone()),
+    }
+}
+
+/// The member a status outside the profile's pair is reported at: `status`, as the model
+/// spells the input member (smithy_query operation="UpdateUserProfile").
+const STATUS_MEMBER: &str = "status";
+
+/// How an update asked for a status outside the profile's own pair is refused: the
+/// operation states the user profile it failed on, then the value set that profile's
+/// status has to be a member of.
+///
+/// NOTHING here is worded by hand. The opening clause is the fixed text this operation
+/// wraps such a failure in, `Error while updating user profile '<UserProfileId>' : `, and
+/// the clause after it is rendered by the framework's own validation envelope
+/// ([`::aws_smithy_schema_server::envelope`] over an
+/// [`::aws_smithy_schema_server::constraints::ViolationKind::EnumValue`]) — the renderer
+/// every one of this service's constraint refusals reaches, and the one whose output this
+/// service's reworded refusals are pinned against in
+/// `crate::service::validation_message`. The clause states no rejected value, which is
+/// this service's dialect for a refusal of a member's value.
+///
+/// The variable parts come from this request and this store: the `UserProfileId` of the
+/// profile the call addressed, and the `UserProfileStatus` members a profile of its type
+/// holds, in the order the model declares them — never a value from one run.
+fn unsupported_status_message(profile_id: &str, admitted: [&str; 2]) -> ::std::string::String {
+    use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+    let stated = ::aws_smithy_schema_server::envelope(&[Violation {
+        path: STATUS_MEMBER.to_string(),
+        kind: ViolationKind::EnumValue(admitted.iter().map(|&member| member.to_string()).collect()),
+        value: None,
+        // The clause names the member and the value set alone: no rejected value.
+        sensitive: true,
+    }])
+    .unwrap_or_default();
+    format!("Error while updating user profile '{profile_id}' : {stated}")
 }
