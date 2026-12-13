@@ -138,16 +138,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        let region = crate::state::request_region(ctx.parts());
+        // Classified by FORM before anything is read, the way `crate::ops::stop_build_batch`
+        // classifies the same member: `id` is typed only `NonEmptyString`, so a value that
+        // is neither a batch build id (`<projectName>:<uuid>`) nor the ARN carrying one
+        // addresses no batch build that could ever exist, and an ARN naming another Region
+        // than this call was signed for addresses none this call could reach — both are bad
+        // input rather than a batch build this account does not hold, which is the
+        // distinction that tells a caller to repair the value instead of treating the
+        // teardown as done (`crate::state::build_batch_identifier_violation`).
+        if let Some(message) = crate::state::build_batch_identifier_violation(&input.id, &region) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.id),
+            );
+            return Err(DeleteBuildBatchErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // A batch build is named by its ARN wherever this service reports one, so an id
+        // given in that form names the same record
+        // ([`crate::state::build_batch_store_id`]) — the reading
+        // `crate::ops::stop_build_batch` and `crate::ops::retry_build_batch` take of the
+        // same member.
+        let batch_id = crate::state::build_batch_store_id(&input.id).to_string();
+
         // The runs the clock owes this batch's builds are performed first, from here,
         // where the object store they reach can be reached: a batch whose builds have all
         // finished is a batch this delete may remove.
-        crate::state::settle_due_builds(
-            ctx.callback(),
-            &self.engine,
-            &state,
-            &crate::state::request_region(ctx.parts()),
-        )
-        .await;
+        crate::state::settle_due_builds(ctx.callback(), &self.engine, &state, &region).await;
         let now = crate::state::now_millis();
         let mut guard = state.lock();
 
@@ -157,23 +181,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owed at that instant whether or not anybody called. That is the only write a
         // request naming a still-running batch makes.
         let Some(build_batch) = guard
-            .settled_build_batch(&input.id, now)
+            .settled_build_batch(&batch_id, now)
             .map(|stored| stored.build_batch.clone())
         else {
-            // The id has to denote a batch build of this account before anything is
-            // deleted: one that does not — mistyped, already deleted, or another
-            // account's — is a value this operation cannot act on, so it is refused
-            // with the single error the operation models and nothing is removed. The
-            // sentence is CodeBuild's own fixed one
-            // ([`crate::state::INVALID_BUILD_BATCH_ID_MESSAGE`]), which quotes neither
-            // the id nor an ARN, so a client cannot tell a typo from another account's
-            // batch — and this emulator does not report one id's existence to the other.
-            return Err(DeleteBuildBatchErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(crate::state::INVALID_BUILD_BATCH_ID_MESSAGE.to_string()),
-                },
-            )
-            .into());
+            drop(guard);
+            // A WELL-FORMED id this account holds no batch build under is answered from
+            // the store rather than refused: this operation models no not-found error at
+            // all, so a delete of a batch build that is not there — mistyped, or one an
+            // earlier call already removed — deletes nothing and reports both halves of
+            // its partition empty, which is what lets a teardown repeat a delete that
+            // already succeeded. The rule `crate::ops::delete_project` and
+            // `crate::ops::delete_report_group` apply to the resources they remove.
+            //
+            // The lock is dropped before the audit record is written, so a log consumer
+            // can never hold this service's state: a call that removed nothing is
+            // recorded as such, under the id the request gave exactly as given.
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Ok(DeleteBuildBatchOutput {
+                // `statusCode` reports what became of the batch build this call
+                // removed, and this call removed none, so there is no outcome to state.
+                status_code: None,
+                // Nothing was deleted, and nothing was left behind either: a client
+                // diffing what it asked for against what came back reads both halves as
+                // stated and empty rather than as absent.
+                builds_deleted: Some(Vec::new()),
+                builds_not_deleted: Some(Vec::new()),
+            });
         };
 
         // A batch build is deletable only once it has finished: `BuildBatch$complete`
@@ -188,12 +226,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same reading `crate::ops::start_command_execution` applies to the
         // resource ARN it reports.
         if !build_batch.complete {
-            let arn = build_batch.arn.clone().unwrap_or_else(|| {
-                crate::state::build_batch_arn(
-                    &crate::state::request_region(ctx.parts()),
-                    &input.id,
-                )
-            });
+            let arn = build_batch
+                .arn
+                .clone()
+                .unwrap_or_else(|| crate::state::build_batch_arn(&region, &batch_id));
             return Err(DeleteBuildBatchErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(format!(
@@ -232,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // counter stays: AWS documents that "if a batch build is deleted, the
         // buildBatchNumber of other batch builds does not change", so no number is
         // ever reused.
-        guard.remove_build_batch(&input.id);
+        guard.remove_build_batch(&batch_id);
         drop(guard);
 
         // The lock is dropped before the audit record is written, so a log consumer can
@@ -244,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Self::NAME,
             ctx.parts(),
             crate::state::AuditOutcome::BuildBatchDeleted,
-            Some(&input.id),
+            Some(&batch_id),
         );
 
         Ok(DeleteBuildBatchOutput {

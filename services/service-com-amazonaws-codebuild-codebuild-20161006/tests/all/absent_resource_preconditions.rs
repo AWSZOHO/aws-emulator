@@ -16,12 +16,14 @@
 //!    webhook: an absent project is reported with CodeBuild's fixed absent-project
 //!    sentence, and only a project that IS held can report its webhook as the absent
 //!    resource.
-//! 3. `DeleteBuildBatch` resolves the id it is given before anything is deleted: an id
-//!    that denotes no batch build of this account is refused with the one error the
-//!    operation models, and nothing it holds is removed.
+//! 3. `DeleteBuildBatch` classifies the value it is given before anything is read and
+//!    models no not-found error: a value that is no batch build identifier at all is
+//!    refused as bad input, while a well-formed identifier that denotes no batch build of
+//!    this account deletes nothing and is answered with the empty halves of its
+//!    partition. Either way everything the account holds stays where it was.
 //!
-//! Every refusal is read back against the store: what a refused call must not change is
-//! asserted through the implemented readers.
+//! Every refusal — and every call that resolves to nothing — is read back against the
+//! store: what such a call must not change is asserted through the implemented readers.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_codebuild_codebuild_20161006::state;
@@ -420,36 +422,63 @@ enum BatchId {
     UnknownOfAbsentProject,
     /// The id of a finished batch build that this call's predecessor already deleted.
     AlreadyDeleted,
+    /// The id of a BUILD this account holds: a well-formed batch build id, since both
+    /// kinds of work are keyed the same way, under which no batch build is held.
+    BuildOfTheProject,
     /// A value carrying no uuid half at all — a bare project name.
     NoUuidHalf,
-    /// The ARN form of a batch build id rather than the id.
-    ArnForm,
-    /// The id of a BUILD this account holds, which denotes no batch build.
-    BuildOfTheProject,
+    /// The shortest value the model lets the member carry, which is no batch build id.
+    ShortestAllowed,
+    /// A held batch build's ARN in another Region, which addresses a batch build of that
+    /// Region and so none this call can reach.
+    ArnOfAnotherRegion,
 }
 
-/// RULE 3: `DeleteBuildBatch` resolves the id before it deletes anything, so an id that
-/// denotes no batch build of this account is refused with the single error the operation
-/// models — in CodeBuild's own fixed words — and the batch builds and builds the account
-/// does hold are left exactly where they were.
+impl BatchId {
+    /// The sentence the row is refused with, or `None` when the value IS a batch build
+    /// identifier and the row is answered from the store.
+    fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::UnknownOfHeldProject
+            | Self::UnknownOfAbsentProject
+            | Self::AlreadyDeleted
+            | Self::BuildOfTheProject => None,
+            Self::NoUuidHalf | Self::ShortestAllowed => {
+                Some(state::INVALID_BUILD_BATCH_ID_MESSAGE)
+            }
+            Self::ArnOfAnotherRegion => Some(state::BUILD_BATCH_ARN_REGION_MISMATCH_MESSAGE),
+        }
+    }
+}
+
+/// RULE 3: `DeleteBuildBatch` classifies the value it is given before it reads anything
+/// and models no not-found error, so the two absent-input classes are kept apart: a value
+/// that is no batch build identifier at all — in neither the `<projectName>:<uuid>` nor
+/// the ARN form, or an ARN of another Region — is refused as bad input ahead of any
+/// lookup, while a WELL-FORMED identifier this account holds no batch build under deletes
+/// nothing and is answered with `buildsDeleted` and `buildsNotDeleted` both stated and
+/// empty and no batch-level `statusCode`. Either way the batch builds and builds the
+/// account does hold are left exactly where they were.
 ///
-/// The table spans the ways an id can denote no batch build: unknown under a held
-/// project, unknown under an absent one, already deleted, carrying no uuid half, given
-/// in ARN form, and naming a build rather than a batch.
+/// The table spans both classes: unknown under a held project, unknown under an absent
+/// one, already deleted and naming a build rather than a batch on the one side; carrying
+/// no uuid half, the shortest value the model allows at all, and an ARN of another Region
+/// on the other.
 #[tokio::test]
-async fn deleting_a_batch_build_id_that_denotes_nothing_is_refused() {
+async fn deleting_a_batch_build_id_that_denotes_nothing_deletes_nothing() {
     let cases: &[BatchId] = &[
         BatchId::UnknownOfHeldProject,
         BatchId::UnknownOfAbsentProject,
         BatchId::AlreadyDeleted,
-        BatchId::NoUuidHalf,
-        BatchId::ArnForm,
         BatchId::BuildOfTheProject,
+        BatchId::NoUuidHalf,
+        BatchId::ShortestAllowed,
+        BatchId::ArnOfAnotherRegion,
     ];
 
     for (nth, target) in cases.iter().enumerate() {
         // A fresh emulator per row, holding one finished batch build and one build, so
-        // every row proves the refusal removed neither.
+        // every row proves the call removed neither.
         let router = emulator();
         create_project(&router, "del-batch-kept", batch_enabled()).await;
         let kept_batch = start_build_batch(&router, "del-batch-kept").await;
@@ -481,9 +510,20 @@ async fn deleting_a_batch_build_id_that_denotes_nothing_is_refused() {
                 doomed
             }
             BatchId::NoUuidHalf => "del-batch-kept".to_string(),
-            BatchId::ArnForm => {
+            // `DeleteBuildBatchInput$id` targets `NonEmptyString`, `@length(min: 1)`
+            // (`smithy_query(query="operation",operation="DeleteBuildBatch")`), so one
+            // character is the shortest value that reaches the handler at all.
+            BatchId::ShortestAllowed => "x".to_string(),
+            BatchId::ArnOfAnotherRegion => {
+                // A Region other than the one the harness signs for, so the ARN names a
+                // batch build of a Region this call cannot reach.
+                let elsewhere = "eu-west-1";
+                assert_ne!(
+                    elsewhere, REGION,
+                    "case {target:?}: the row's Region must differ from the caller's"
+                );
                 format!(
-                    "arn:aws:codebuild:{REGION}:{}:build-batch/{kept_batch}",
+                    "arn:aws:codebuild:{elsewhere}:{}:build-batch/{kept_batch}",
                     engine::EMULATOR_ACCOUNT_ID
                 )
             }
@@ -491,24 +531,49 @@ async fn deleting_a_batch_build_id_that_denotes_nothing_is_refused() {
         };
 
         let (status, body) = call(&router, "DeleteBuildBatch", json!({"id": requested})).await;
-        assert_eq!(
-            status, 400,
-            "case {target:?}: expected 400, got {status} with {body}"
-        );
-        assert_eq!(
-            error_type(&body),
-            "InvalidInputException",
-            "case {target:?}: expected InvalidInputException, got {body}"
-        );
-        assert_eq!(
-            body["message"],
-            json!(state::INVALID_BUILD_BATCH_ID_MESSAGE),
-            "case {target:?}: expected CodeBuild's invalid-batch-id sentence, got {body}"
-        );
-        assert!(
-            body["statusCode"].is_null() && body["buildsDeleted"].is_null(),
-            "case {target:?}: a refusal reports no delete outcome at all, got {body}"
-        );
+        if let Some(expected) = target.refusal() {
+            assert_eq!(
+                status, 400,
+                "case {target:?}: expected 400, got {status} with {body}"
+            );
+            assert_eq!(
+                error_type(&body),
+                "InvalidInputException",
+                "case {target:?}: expected InvalidInputException, got {body}"
+            );
+            assert_eq!(
+                body["message"],
+                json!(expected),
+                "case {target:?}: expected CodeBuild's sentence for the field at fault, \
+                 got {body}"
+            );
+            assert!(
+                body["statusCode"].is_null() && body["buildsDeleted"].is_null(),
+                "case {target:?}: a refusal reports no delete outcome at all, got {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {target:?}: expected 200, got {status} with {body}"
+            );
+            assert_eq!(
+                body["buildsDeleted"],
+                json!([]),
+                "case {target:?}: nothing was deleted, so buildsDeleted is stated and \
+                 empty, got {body}"
+            );
+            assert_eq!(
+                body["buildsNotDeleted"],
+                json!([]),
+                "case {target:?}: nothing was left behind either, so buildsNotDeleted is \
+                 stated and empty, got {body}"
+            );
+            assert!(
+                body["statusCode"].is_null(),
+                "case {target:?}: no batch build was removed, so there is no batch-level \
+                 statusCode to state, got {body}"
+            );
+        }
 
         // Nothing the account held was removed: both reads are computed from the store.
         let (status, after) = call(

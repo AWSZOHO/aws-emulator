@@ -632,7 +632,8 @@ pub const BATCH_SPEC_NOT_DOWNLOADED_MESSAGE: &str = "this emulator does not run 
 /// documented only as "The status code", so the token comes from recorded
 /// behaviour: CodeBuild answers a delete of a complete batch build with this code,
 /// after which the batch id reads back in `BatchGetBuildBatches`'s
-/// `buildBatchesNotFound`.
+/// `buildBatchesNotFound`. A call that removed NO batch build states no status code at
+/// all: there is no batch build for one to be the status of.
 pub const BATCH_DELETED_STATUS_CODE: &str = "BATCH_DELETED";
 
 /// What CodeBuild states as the reason a value does not denote a batch build this
@@ -640,9 +641,12 @@ pub const BATCH_DELETED_STATUS_CODE: &str = "BATCH_DELETED";
 ///
 /// Fixed text, under [`SANDBOX_NOT_FOUND_MESSAGE`]'s rule: it quotes neither the id the
 /// request sent nor an ARN, so the sentence is the same for every rejected id and a
-/// client can key on it. `DeleteBuildBatch` models no not-found error at all — an id it
-/// cannot resolve is a bad input rather than a missing resource — so this is the
-/// sentence that refusal carries.
+/// client can key on it. It is the sentence the FORM refusal carries
+/// ([`build_batch_identifier_violation`]) — a value that is no batch build identifier at
+/// all, on an operation that holds one to the form — and never the answer to an
+/// identifier that merely resolves to nothing: whether an unresolved identifier is a
+/// refusal or a reported absence is each operation's own question, which it answers from
+/// the errors its model declares.
 pub const INVALID_BUILD_BATCH_ID_MESSAGE: &str = "Invalid BuildBatch ID provided";
 
 

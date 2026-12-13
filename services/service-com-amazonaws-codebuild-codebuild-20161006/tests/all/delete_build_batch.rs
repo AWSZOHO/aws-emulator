@@ -11,8 +11,11 @@
 //! batch is made of with it, reporting their ids in `buildsDeleted`, the ids it held
 //! no build record for in `buildsNotDeleted` with a `statusCode` saying so, and the
 //! batch-level outcome in `statusCode`. A removed batch is gone from every later read,
-//! while an id that denotes no batch build of this account deletes nothing and is
-//! refused with that same modelled error.
+//! while a well-formed id that denotes no batch build of this account deletes nothing and
+//! is answered with both halves of that partition stated and empty and no batch-level
+//! `statusCode`: the operation models no not-found error, so a repeated delete succeeds.
+//! A value that is no batch build identifier at all is bad input, refused before any
+//! lookup with CodeBuild's fixed sentence for it.
 
 use std::sync::Arc;
 
@@ -69,29 +72,39 @@ fn string_list(value: &Value) -> Vec<String> {
 enum Target {
     /// A batch build whose clock-owed transition has fallen due: it is complete.
     Finished,
+    /// The same batch build, addressed by the ARN this service reports for it.
+    FinishedByArn,
     /// A batch build still inside its settle span: it is not complete.
     Running,
     /// A well-formed id naming no batch build of a project that does exist.
     AbsentOfKnownProject,
     /// A well-formed id whose project half names no project either.
     AbsentOfUnknownProject,
+    /// The shortest value the model lets the member carry, which is no batch build
+    /// identifier at all.
+    ShortestAllowedValue,
     /// A finished batch build deleted twice — the second call is the one asserted.
     Repeated,
 }
 
 /// RULE: a finished batch build is deleted and answered with the batch-level
-/// `statusCode`; one still running is refused with the modelled
-/// `InvalidInputException` and left in place; an id that denotes no batch build of this
-/// account is refused with that same error and deletes nothing. Every row reads the
+/// `statusCode`, whether it is addressed by its id or by the ARN this service reports for
+/// it; one still running is refused with the modelled `InvalidInputException` and left in
+/// place; a WELL-FORMED id that denotes no batch build of this account deletes nothing and
+/// is answered with both halves of the partition stated and empty and no `statusCode`,
+/// since the operation models no not-found error; and a value that is no batch build
+/// identifier at all is refused as bad input ahead of any lookup. Every row reads the
 /// result back through `BatchGetBuildBatches` and `ListBuildBatches`, which are computed
 /// from the store the delete wrote.
 #[tokio::test]
 async fn delete_build_batch_removes_a_finished_batch_and_refuses_one_still_running() {
     let cases: &[(Target, &str)] = &[
         (Target::Finished, "del-batch-finished"),
+        (Target::FinishedByArn, "del-batch-finished-arn"),
         (Target::Running, "del-batch-running"),
         (Target::AbsentOfKnownProject, "del-batch-absent"),
         (Target::AbsentOfUnknownProject, "del-batch-absent-project"),
+        (Target::ShortestAllowedValue, "del-batch-shortest"),
         (Target::Repeated, "del-batch-repeat"),
     ];
 
@@ -104,14 +117,23 @@ async fn delete_build_batch_removes_a_finished_batch_and_refuses_one_still_runni
         let first = start_build_batch(&router, project).await;
         let second = start_build_batch(&router, project).await;
 
-        if matches!(target, Target::Finished | Target::Repeated) {
+        if matches!(
+            target,
+            Target::Finished | Target::FinishedByArn | Target::Repeated
+        ) {
             tokio::time::sleep(PAST_THE_SETTLE_SPAN).await;
         }
 
         let requested = match target {
             Target::Finished | Target::Running | Target::Repeated => first.clone(),
+            Target::FinishedByArn => state::build_batch_arn(REGION, &first),
             Target::AbsentOfKnownProject => unknown_batch_id(project, 1),
             Target::AbsentOfUnknownProject => unknown_batch_id("del-batch-never-created", 2),
+            // `DeleteBuildBatchInput$id` targets `NonEmptyString`, `@length(min: 1)`
+            // (`smithy_query(query="operation",operation="DeleteBuildBatch")`), so one
+            // character is the shortest value that reaches the handler at all — and it
+            // is no batch build identifier, in either of the two forms one takes.
+            Target::ShortestAllowedValue => "x".to_string(),
         };
 
         if *target == Target::Repeated {
@@ -127,7 +149,7 @@ async fn delete_build_batch_removes_a_finished_batch_and_refuses_one_still_runni
             call(&router, "DeleteBuildBatch", json!({"id": requested.clone()})).await;
 
         match target {
-            Target::Finished => {
+            Target::Finished | Target::FinishedByArn => {
                 assert_eq!(
                     status, 200,
                     "case {target:?}: expected 200, got {status} with {body}"
@@ -174,9 +196,7 @@ async fn delete_build_batch_removes_a_finished_batch_and_refuses_one_still_runni
                      full ARN, got {body}"
                 );
             }
-            Target::AbsentOfKnownProject
-            | Target::AbsentOfUnknownProject
-            | Target::Repeated => {
+            Target::ShortestAllowedValue => {
                 assert_eq!(
                     status, 400,
                     "case {target:?}: expected 400, got {status} with {body}"
@@ -189,8 +209,8 @@ async fn delete_build_batch_removes_a_finished_batch_and_refuses_one_still_runni
                 assert_eq!(
                     body["message"],
                     Value::String(state::INVALID_BUILD_BATCH_ID_MESSAGE.to_string()),
-                    "case {target:?}: an id denoting no batch build is refused in \
-                     CodeBuild's own words, got {body}"
+                    "case {target:?}: a value that is no batch build identifier is refused \
+                     in CodeBuild's own words, got {body}"
                 );
                 assert!(
                     body["statusCode"].is_null()
@@ -199,10 +219,38 @@ async fn delete_build_batch_removes_a_finished_batch_and_refuses_one_still_runni
                     "case {target:?}: a refusal reports no delete outcome at all, got {body}"
                 );
             }
+            Target::AbsentOfKnownProject
+            | Target::AbsentOfUnknownProject
+            | Target::Repeated => {
+                assert_eq!(
+                    status, 200,
+                    "case {target:?}: expected 200, got {status} with {body}"
+                );
+                assert_eq!(
+                    body["buildsDeleted"],
+                    json!([]),
+                    "case {target:?}: nothing was deleted, so buildsDeleted is stated and \
+                     empty, got {body}"
+                );
+                assert_eq!(
+                    body["buildsNotDeleted"],
+                    json!([]),
+                    "case {target:?}: nothing was left behind either, so buildsNotDeleted \
+                     is stated and empty, got {body}"
+                );
+                assert!(
+                    body["statusCode"].is_null(),
+                    "case {target:?}: no batch build was removed, so there is no \
+                     batch-level statusCode to state, got {body}"
+                );
+            }
         }
 
         // What every later read sees is the store the call wrote, not a per-call answer.
-        let gone = matches!(target, Target::Finished | Target::Repeated);
+        let gone = matches!(
+            target,
+            Target::Finished | Target::FinishedByArn | Target::Repeated
+        );
         let (status, after) = call(
             &router,
             "BatchGetBuildBatches",
@@ -479,7 +527,9 @@ async fn the_builds_of_a_deleted_batch_build_are_deleted_with_it() {
     ];
 
     for row in rows {
-        let batch_id = format!("{}:batch-0000-8000-8000-000000000001", row.project);
+        // The `<projectName>:<uuid>` form every batch build id of this service takes:
+        // the delete classifies the value by that form before it reads anything.
+        let batch_id = format!("{}:00000000-0000-8000-8000-000000000001", row.project);
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         // Seeded through the very store the handlers write, because nothing in this
         // emulator reads a batch build specification: a batch it STARTS carries no
