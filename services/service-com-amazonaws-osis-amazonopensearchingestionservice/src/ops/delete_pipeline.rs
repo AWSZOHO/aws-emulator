@@ -184,6 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policy: no later listing reports an endpoint of a pipeline that is gone.
         let pipeline_arn = stored.pipeline_arn.clone();
         store.pipelines.remove(&pipeline_name);
+        // The address the pipeline published answers nothing now, so the record that said this
+        // service answers at it is dropped with the pipeline: nothing inside this emulator is
+        // routed to a pipeline that is gone.
+        store.announced_endpoints.remove(&pipeline_name);
         store.remove_pipeline_endpoints_of(&pipeline_arn);
         Ok(DeletePipelineOutput {})
     }

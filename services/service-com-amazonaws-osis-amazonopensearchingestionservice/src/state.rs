@@ -41,9 +41,9 @@ pub use ingest_delivery::{
     delivered, object_bytes, object_key, DeliveredObject, UndeliveredRecords,
 };
 pub use ingest_endpoint::{
-    addressed_pipeline, addresses_endpoint, emulator_authority, ingest_address_shaped,
-    ingest_endpoint, ingest_endpoint_host, published_endpoint, IngestEndpoint,
-    DATA_PLANE_SEGMENT,
+    addressed_pipeline, addresses_endpoint, announced_endpoint, dialable_endpoint,
+    emulator_authority, ingest_address_shaped, ingest_endpoint, ingest_endpoint_host,
+    published_endpoint, IngestEndpoint, DATA_PLANE_SEGMENT,
 };
 pub use pipeline_configuration::{
     ingest_routes, normalized_path, route_at, IngestRoute, PipelineSink, S3Sink, SinkCodec,
@@ -227,9 +227,9 @@ pub struct StoredPipeline {
     pub created_at: SystemTime,
     pub last_updated_at: SystemTime,
     pub ingest_endpoint_urls: Vec<String>,
-    /// The pipeline-named host this emulator ALSO answers this pipeline's ingestion endpoint
-    /// at, host-style ([`ingest_endpoint_host`]) — resolved once with the published address
-    /// above, so the two addressings of one endpoint cannot drift apart.
+    /// The HOST of this pipeline's ingestion endpoint ([`ingest_endpoint_host`]), which is
+    /// what the published value above names and what the plane resolves a request addressed
+    /// to it by — resolved once with that value, so the two cannot drift apart.
     pub ingest_endpoint_host: String,
     pub log_publishing_options: Option<LogPublishingOptions>,
     /// The VPC interface endpoints that have access to the pipeline — one, minted by the
@@ -831,6 +831,12 @@ pub struct ComAmazonawsOsisAmazonopensearchingestionserviceState {
     /// account, and `ListPipelineEndpoints` lists "all pipeline endpoints in your account"
     /// — and ordered by it, so that listing paginates deterministically.
     pub pipeline_endpoints: BTreeMap<String, StoredPipelineEndpoint>,
+    /// The record that says THIS service answers at the ingestion endpoint each pipeline
+    /// published ([`announced_endpoint`]), keyed by the pipeline's name so it lives exactly as
+    /// long as the pipeline does: a client inside this emulator that is handed the published
+    /// value reaches this service by it, and dropping the record — which the delete does —
+    /// withdraws the address.
+    pub announced_endpoints: BTreeMap<String, ::service_common::published_data_planes::AnnouncedPlane>,
 }
 
 /// The store a fresh engine hands this service: no pipelines yet, and the blueprint
@@ -841,6 +847,7 @@ impl Default for ComAmazonawsOsisAmazonopensearchingestionserviceState {
             pipelines: BTreeMap::new(),
             blueprints: builtin_blueprints(),
             pipeline_endpoints: BTreeMap::new(),
+            announced_endpoints: BTreeMap::new(),
         }
     }
 }

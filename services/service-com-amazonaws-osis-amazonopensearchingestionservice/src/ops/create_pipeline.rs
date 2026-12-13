@@ -331,9 +331,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bounded against the tag ceiling above, so the merged set cannot exceed it.
         let mut tags = Vec::new();
         crate::state::merge_tags(&mut tags, input.tags.unwrap_or_default());
-        // The ingestion endpoint a client POSTs records to: an address on a host and port
-        // THIS emulator answers on, naming this pipeline, resolved once here, so every
-        // reporter of this pipeline answers the one address the ingest plane serves.
+        // The ingestion endpoint a client POSTs records to: the pipeline-named HOST this
+        // emulator answers that endpoint at, on the port it answers it on, resolved once here,
+        // so every reporter of this pipeline answers the one endpoint the ingest plane serves.
         let endpoint = crate::state::ingest_endpoint(
             ctx.parts(),
             ctx.endpoint().as_str(),
@@ -342,7 +342,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &arn,
         );
         let record = crate::state::StoredPipeline {
-            ingest_endpoint_urls: endpoint.published,
+            ingest_endpoint_urls: endpoint.published.clone(),
             ingest_endpoint_host: endpoint.host,
             vpc_endpoints: crate::state::vpc_endpoints_for(&arn, input.vpc_options),
             pipeline_name: pipeline_name.clone(),
@@ -369,6 +369,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resource_policy: None,
         };
         store.pipelines.insert(pipeline_name.clone(), record);
+        // The endpoint this pipeline just published is recorded as one THIS service answers
+        // at, so a client INSIDE this emulator that reads the member and sends its records
+        // there reaches this pipeline's ingest plane. The record is held under the pipeline's
+        // name and withdrawn when the delete drops it.
+        if let Some(announced) = endpoint
+            .published
+            .first()
+            .and_then(|address| crate::state::announced_endpoint(&*self.engine, address))
+        {
+            store
+                .announced_endpoints
+                .insert(pipeline_name.clone(), announced);
+        }
 
         // Answer from the stored record, so this response cannot drift from the state a
         // later GetPipeline / ListPipelines reads.
