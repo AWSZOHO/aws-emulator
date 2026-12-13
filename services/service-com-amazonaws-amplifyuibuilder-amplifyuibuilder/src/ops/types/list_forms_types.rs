@@ -27,14 +27,8 @@ pub struct ListFormsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.amplifyuibuilder#FormSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct FormSummary {
-    pub app_id: String,
-    pub data_type: FormDataTypeConfig,
-    pub environment_name: String,
-    pub form_action_type: String,
-    pub id: String,
-    pub name: String,
-}
+// `FormSummary` is declared in `types/shared_types.rs`, beside `Form`: both shapes carry
+// the form data a write of a form saves, and both schemas are hand-written so a member no
+// write saved is reported by neither. The rule those two declarations share is stated
+// there.
 

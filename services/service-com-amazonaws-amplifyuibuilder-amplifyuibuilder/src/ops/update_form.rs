@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateForm
-//! Merges a patch into one stored form: every `UpdateFormData` member the request
-//! carries replaces what [`crate::state::StoredForm`] held, every member it leaves out
-//! keeps its stored value, and the returned `Form` is computed from that one record —
-//! so a later `GetForm` reports exactly what this call left behind. An id that names no
+//! Saves one stored form's form data as the request names it: every `UpdateFormData`
+//! member the request carries is what [`crate::state::StoredForm`] holds afterwards and
+//! every member it leaves out is no longer part of the form, and the returned `Form` is
+//! computed from that one record — so a later `GetForm` reports exactly what this call
+//! left behind. An id that names no
 //! form anywhere is refused with `ResourceNotFoundException` (404) — the shape this
 //! operation's own `errors` list omits and which is widened in through `extra_errors`
 //! (see below) — and an id a DIFFERENT app environment owns with the modelled
@@ -168,11 +169,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let patch = input.updated_form;
 
         // The same documented-value-set rule `CreateForm` enforces, over the one
-        // map an update can replace: `SectionalElement$type`, `$level` and
+        // map an update can save: `SectionalElement$type`, `$level` and
         // `$orientation` target plain `String`/`Integer` shapes while the model
         // spells out the values they admit, so a patch carrying anything else is
         // refused with the modelled `InvalidParameterException` rather than
-        // merged. Checked before the target is resolved, exactly as
+        // stored. Checked before the target is resolved, exactly as
         // `UpdateComponent` checks its payload rule first.
         if let Some(refusal) = patch.sectional_elements.as_ref().and_then(|elements| {
             crate::state::invalid_sectional_element_value("updatedForm", elements)
@@ -182,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // And the same entity-name rule `CreateForm` enforces, over the rename an
         // update can carry: a name this service does not accept for an entity is
-        // refused with the modelled `InvalidParameterException` rather than merged. A
+        // refused with the modelled `InvalidParameterException` rather than stored. A
         // patch that names none renames nothing, so there is nothing to check.
         if let Some(refusal) = patch
             .name
@@ -200,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the update that committed LAST observed.
         let now = ::std::time::SystemTime::now();
 
-        // The target is resolved before anything is merged, and the two ways it
+        // The target is resolved before anything is written, and the two ways it
         // can fail to resolve are the two `GetForm` and `DeleteForm` tell apart
         // (and `GetComponent`/`DeleteComponent` before them): an id a DIFFERENT
         // app environment owns is a wrong-scope request (the modelled
@@ -211,10 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this operation's own is the error enum the two classes are carried in
         // and, like a read, the reading not-found payload.
         //
-        // `clientToken` is an `@idempotencyToken`, but a merge of the same patch
-        // into the same form leaves the same members behind however often it is
+        // `clientToken` is an `@idempotencyToken`, but saving the same payload
+        // onto the same form leaves the same form data behind however often it is
         // applied — only the instant the record was last changed moves with each
-        // applied merge — so no token bookkeeping is needed to make a retry
+        // applied write — so no token bookkeeping is needed to make a retry
         // idempotent.
         let addressed = store
             .form(&input.app_id, &input.environment_name, &input.id)
@@ -256,41 +257,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Every `UpdateFormData` member is optional: one the request carries
-        // replaces what was stored, one it leaves out keeps it. `appId`,
+        // `UpdateFormData` is the whole of a form's form data — "Updates and
+        // saves all of the information about a form, based on form ID"
+        // (`smithy_query(query="shape", shape="UpdateFormData")`) — so this call
+        // SAVES that data as the request names it rather than merging into what
+        // was there: a member the payload carries is what the form holds
+        // afterwards and a member it leaves out is no longer part of the form, so
+        // no reader of the form reports it again. The nine assignments below are
+        // the nine members `UpdateFormData` carries, each moved whole; `appId`,
         // `environmentName` and `id` identify the record and are not
-        // `UpdateFormData` members at all, so they never move; neither do `tags`,
-        // which `UpdateFormData` does not carry either.
-        if let Some(name) = patch.name {
-            form.name = name;
-        }
-        if let Some(form_action_type) = patch.form_action_type {
-            form.form_action_type = form_action_type;
-        }
-        if let Some(style) = patch.style {
-            form.style = style;
-        }
-        if let Some(data_type) = patch.data_type {
-            form.data_type = data_type;
-        }
-        if let Some(fields) = patch.fields {
-            form.fields = fields;
-        }
-        if let Some(sectional_elements) = patch.sectional_elements {
-            form.sectional_elements = sectional_elements;
-        }
-        if let Some(schema_version) = patch.schema_version {
-            form.schema_version = schema_version;
-        }
-        if patch.cta.is_some() {
-            form.cta = patch.cta;
-        }
-        if patch.label_decorator.is_some() {
-            form.label_decorator = patch.label_decorator;
-        }
-        // The merge IS the change this call applied, so it dates the record at the
+        // `UpdateFormData` members at all, so they never move, and neither do
+        // `tags`, which `UpdateFormData` does not carry either.
+        form.name = patch.name;
+        form.form_action_type = patch.form_action_type;
+        form.style = patch.style;
+        form.data_type = patch.data_type;
+        form.fields = patch.fields;
+        form.sectional_elements = patch.sectional_elements;
+        form.schema_version = patch.schema_version;
+        form.cta = patch.cta;
+        form.label_decorator = patch.label_decorator;
+        // The save IS the change this call applied, so it dates the record at the
         // instant it was applied — the rule `UpdateComponent` and `UpdateTheme`
-        // apply to their own records, applied here to the form's. A patch that
+        // apply to their own records, applied here to the form's. A payload that
         // carries no member is still an applied update, and is dated like one.
         // `createdAt` names when the form was created and no update moves it.
         form.modified_at = now;

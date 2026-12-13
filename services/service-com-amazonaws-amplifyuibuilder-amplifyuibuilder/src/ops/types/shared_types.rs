@@ -1054,18 +1054,27 @@ pub struct FormButton {
 /// at all, and `#[smithy_macros::smithy(shape = ...)]` can only emit the members the model
 /// declares. They are rendered the way this service's other stamps are, as
 /// `date-time` instants (the format `Component$createdAt`/`$modifiedAt` are modelled with).
+///
+/// The seven members the model marks `@required` and a write of a form saves — `name`,
+/// `formActionType`, `style`, `dataType`, `fields`, `sectionalElements` and
+/// `schemaVersion` — are held here as options, and written only when the form carries
+/// them: a write of a form saves all of the form's information, so a member the last write
+/// did not save is not part of the form and the recorded service reports none of them for
+/// it (see `crate::state::StoredForm`). `@required` constrains what a request must carry,
+/// and no request carries this shape: it is output-only, so this is the only reading of it
+/// that can report a form with such a member missing at all.
 #[derive(Debug, Clone)]
 pub struct Form {
     pub app_id: String,
     pub environment_name: String,
     pub id: String,
-    pub name: String,
-    pub form_action_type: String,
-    pub style: FormStyle,
-    pub data_type: FormDataTypeConfig,
-    pub fields: std::collections::HashMap<String, FieldConfig>,
-    pub sectional_elements: std::collections::HashMap<String, SectionalElement>,
-    pub schema_version: String,
+    pub name: Option<String>,
+    pub form_action_type: Option<String>,
+    pub style: Option<FormStyle>,
+    pub data_type: Option<FormDataTypeConfig>,
+    pub fields: Option<std::collections::HashMap<String, FieldConfig>>,
+    pub sectional_elements: Option<std::collections::HashMap<String, SectionalElement>>,
+    pub schema_version: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub cta: Option<FormCTA>,
     pub label_decorator: Option<String>,
@@ -1089,31 +1098,31 @@ schema_and_codec_for!(
         string
     ),
     (M_ID, id, "id", 2, req, string),
-    (M_NAME, name, "name", 3, req, string),
+    (M_NAME, name, "name", 3, opt, string),
     (
         M_FORM_ACTION_TYPE,
         form_action_type,
         "formActionType",
         4,
-        req,
+        opt,
         string
     ),
-    (M_STYLE, style, "style", 5, req, struct_of(FormStyle)),
+    (M_STYLE, style, "style", 5, opt, struct_of(FormStyle)),
     (
         M_DATA_TYPE,
         data_type,
         "dataType",
         6,
-        req,
+        opt,
         struct_of(FormDataTypeConfig)
     ),
-    (M_FIELDS, fields, "fields", 7, req, map_of(FieldConfig)),
+    (M_FIELDS, fields, "fields", 7, opt, map_of(FieldConfig)),
     (
         M_SECTIONAL_ELEMENTS,
         sectional_elements,
         "sectionalElements",
         8,
-        req,
+        opt,
         map_of(SectionalElement)
     ),
     (
@@ -1121,7 +1130,7 @@ schema_and_codec_for!(
         schema_version,
         "schemaVersion",
         9,
-        req,
+        opt,
         string
     ),
     (M_TAGS, tags, "tags", 10, opt, map_of_string),
@@ -1138,6 +1147,59 @@ schema_and_codec_for!(
     // form: the slots after the last modelled member.
     (M_CREATED_AT, created_at, "createdAt", 13, req, date_time),
     (M_MODIFIED_AT, modified_at, "modifiedAt", 14, opt, date_time),
+);
+
+/// The summary of a form `ListForms` reports. Member set and order from
+/// `smithy_query(query="shape", shape="FormSummary")`; its schema is hand-written for the
+/// reason the `Form` above it is: three of its six members — `name`, `dataType` and
+/// `formActionType` — are form data a write of a form saves, so a form whose last write
+/// did not save one does not carry it and the summary of that form reports it no more than
+/// the full record does (see `crate::state::StoredForm`). `@required` constrains what a
+/// request must carry and no request carries this shape; `#[smithy_macros::smithy(shape =
+/// ...)]` would emit those three as bare fields it always writes.
+#[derive(Debug, Clone, Default)]
+pub struct FormSummary {
+    pub app_id: String,
+    pub data_type: Option<FormDataTypeConfig>,
+    pub environment_name: String,
+    pub form_action_type: Option<String>,
+    pub id: String,
+    pub name: Option<String>,
+}
+
+schema_and_codec_for!(
+    FormSummary,
+    FORM_SUMMARY_SCHEMA,
+    "com.amazonaws.amplifyuibuilder#FormSummary",
+    "com.amazonaws.amplifyuibuilder",
+    "FormSummary",
+    (M_APP_ID, app_id, "appId", 0, req, string),
+    (
+        M_DATA_TYPE,
+        data_type,
+        "dataType",
+        1,
+        opt,
+        struct_of(FormDataTypeConfig)
+    ),
+    (
+        M_ENVIRONMENT_NAME,
+        environment_name,
+        "environmentName",
+        2,
+        req,
+        string
+    ),
+    (
+        M_FORM_ACTION_TYPE,
+        form_action_type,
+        "formActionType",
+        3,
+        opt,
+        string
+    ),
+    (M_ID, id, "id", 4, req, string),
+    (M_NAME, name, "name", 5, opt, string),
 );
 
 #[smithy_macros::smithy(shape = "com.amazonaws.amplifyuibuilder#ThemeValues")]

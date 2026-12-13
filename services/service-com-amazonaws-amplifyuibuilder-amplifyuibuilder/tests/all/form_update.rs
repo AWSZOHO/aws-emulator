@@ -4,11 +4,12 @@
 //!
 //! Every assertion here goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
-//! client takes. The rule under test: `UpdateForm` merges an `UpdateFormData` patch into
-//! the one stored form the (appId, environmentName, id) addresses — a member the patch
-//! carries replaces what was stored, a member it leaves out keeps its stored value, and
-//! the identifying members never move — so `GetForm` afterwards reports exactly what the
-//! update left behind.
+//! client takes. The rule under test: `UpdateForm` saves one stored form's form data as
+//! the `updatedForm` payload names it — a member the payload carries is what the form
+//! holds afterwards, a member it leaves out is no longer part of the form, and the members
+//! no `UpdateFormData` member reaches (the identifying triple, the tags and the instant the
+//! form was created) never move — so `GetForm` afterwards reports exactly what the update
+//! left behind.
 //!
 //! Each suite in this crate carries its own request harness (see `form_lifecycle.rs`), so
 //! this one does too.
@@ -173,6 +174,30 @@ async fn get(router: &MultiServiceRouter, id: &str) -> Answer {
     get_in(router, APP_ID, ENVIRONMENT, id).await
 }
 
+/// The `ListForms` page of this suite's app environment.
+async fn list(router: &MultiServiceRouter) -> Answer {
+    call(router, "GET", &forms_uri(APP_ID, ENVIRONMENT), None).await
+}
+
+/// The `ExportForms` page of this suite's app environment. The export binds
+/// `/export/app/{appId}/environment/{environmentName}/forms`
+/// (`smithy_query(query="operation", operation="ExportForms")`).
+async fn export(router: &MultiServiceRouter) -> Answer {
+    let uri = format!("/export/app/{APP_ID}/environment/{ENVIRONMENT}/forms");
+    call(router, "GET", &uri, None).await
+}
+
+/// The entity of `id` on a listing or export page.
+fn entity(page: &Answer, case: &str, id: &str) -> Value {
+    page.body["entities"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no entities in {:?}", page.body))
+        .iter()
+        .find(|entity| entity["id"] == json!(id))
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: {id:?} is not on the page {:?}", page.body))
+}
+
 fn at(value: &Value, pointer: &str) -> Value {
     value.pointer(pointer).cloned().unwrap_or(Value::Null)
 }
@@ -219,9 +244,14 @@ fn baseline() -> Value {
     baseline_named("OrderForm")
 }
 
-/// The patches the merge cases drive, differing along what the rule generalises over:
+/// The members a form carries that no `UpdateFormData` member reaches: the identifying
+/// triple, the tag set the update shape does not carry, and the instant the form was
+/// created. An update saves the form's DATA, so none of these five moves.
+const UNREACHABLE_MEMBERS: [&str; 5] = ["appId", "environmentName", "id", "tags", "createdAt"];
+
+/// The patches the cases drive, differing along what the rule generalises over:
 /// which member is carried, how many are carried at once, which value or union member a
-/// replacement carries, how many entries a replacement map holds, how its keys are spelled
+/// saved member carries, how many entries a saved map holds, how its keys are spelled
 /// and the published bounds of `name`.
 fn patch_cases() -> Vec<(&'static str, Value)> {
     let mut cases = vec![
@@ -344,25 +374,29 @@ fn patch_cases() -> Vec<(&'static str, Value)> {
     cases
 }
 
-/// The `Form` an update of `stored` with `patch` must leave behind: every member the patch
-/// carries takes the patch's value, every other member keeps the stored one.
+/// The `Form` an update of `stored` with `patch` must leave behind: the members no update
+/// reaches, read off what the create reported, plus exactly the form data the patch named.
+/// A form-data member the patch did not name is no longer part of the form, so it is
+/// absent here too.
 ///
 /// The instant the form last changed is not among them: the update IS a change, so it dates
 /// the record at the instant it applied. [`without_stamps`] is what leaves it out of a
 /// comparison, and `form_stamps.rs` is where the stamps' own rule is checked.
-fn merged(stored: &Value, patch: &Value) -> Value {
-    let mut expected = stored.clone();
-    let target = expected
-        .as_object_mut()
-        .expect("the stored form is a JSON object");
-    for (member, value) in patch.as_object().expect("a patch is a JSON object") {
-        target.insert(member.clone(), value.clone());
+fn saved(stored: &Value, patch: &Value) -> Value {
+    let mut expected = Map::new();
+    for member in UNREACHABLE_MEMBERS {
+        if let Some(value) = stored.get(member) {
+            expected.insert(member.to_string(), value.clone());
+        }
     }
-    without_stamps(&expected)
+    for (member, value) in patch.as_object().expect("a patch is a JSON object") {
+        expected.insert(member.clone(), value.clone());
+    }
+    Value::Object(expected)
 }
 
 /// One reported form without the instant it last changed, for a case about the members a
-/// merge leaves behind rather than about when it was applied.
+/// write leaves behind rather than about when it was applied.
 fn without_stamps(form: &Value) -> Value {
     let mut stripped = form.clone();
     if let Some(object) = stripped.as_object_mut() {
@@ -371,11 +405,12 @@ fn without_stamps(form: &Value) -> Value {
     stripped
 }
 
-/// `UpdateForm` replaces the members its patch carries, keeps the rest, never moves the
-/// identifying members or the tags `UpdateFormData` cannot carry, and persists the result:
-/// a following `GetForm` answers from that one record.
+/// `UpdateForm` saves the form data its payload carries, drops the form data it does not,
+/// never moves the identifying members, the tags `UpdateFormData` cannot carry or the
+/// instant the form was created, and persists the result: a following `GetForm` answers
+/// from that one record.
 #[tokio::test]
-async fn update_form_replaces_the_patched_members_and_keeps_the_others() {
+async fn update_form_saves_the_payload_data_and_drops_what_it_does_not_name() {
     let router = emulator();
 
     for (row, (case, patch)) in patch_cases().into_iter().enumerate() {
@@ -394,41 +429,26 @@ async fn update_form_replaces_the_patched_members_and_keeps_the_others() {
             updated.status, updated.body
         );
 
-        let expected = merged(&created.body, &patch);
-        for member in expected
-            .as_object()
-            .expect("the expected form is a JSON object")
-            .keys()
-        {
-            let observed = at(&updated.body, &format!("/{member}"));
-            assert_eq!(
-                observed,
-                at(&expected, &format!("/{member}")),
-                "case {case:?}: member {member:?} must be {:?} after the update, got {observed:?}",
-                at(&expected, &format!("/{member}"))
-            );
-        }
+        // The whole form, member for member: what the payload named, the five members no
+        // update reaches, and nothing else — a form-data member the payload left out is
+        // reported by nobody afterwards.
+        let expected = saved(&created.body, &patch);
+        assert_eq!(
+            without_stamps(&updated.body),
+            expected,
+            "case {case:?}: the updated form must carry exactly {expected:?}, got {:?}",
+            without_stamps(&updated.body)
+        );
 
-        // The identifying members, the instant the form was created, and the tags no
-        // `UpdateFormData` member can reach, never move.
-        for member in ["appId", "environmentName", "id", "tags", "createdAt"] {
-            assert_eq!(
-                at(&updated.body, &format!("/{member}")),
-                at(&created.body, &format!("/{member}")),
-                "case {case:?}: member {member:?} must be untouched by an update, got {:?}",
-                at(&updated.body, &format!("/{member}"))
-            );
-        }
-
-        // The one member a merge does move, and so the one the comparison above leaves
-        // out: the instant the form last changed. The applied merge IS that change, so it
+        // The one member a write does move, and so the one the comparison above leaves
+        // out: the instant the form last changed. The applied write IS that change, so it
         // dates the record after the create did. (`form_stamps.rs` is where the stamps'
         // own rule — read off the store at full precision, over every reader of a form —
         // is pinned.)
         assert_ne!(
             at(&updated.body, "/modifiedAt"),
             at(&created.body, "/modifiedAt"),
-            "case {case:?}: the merge applied, so modifiedAt must name the instant it was \
+            "case {case:?}: the write applied, so modifiedAt must name the instant it was \
              applied rather than the one the create stamped ({:?})",
             at(&created.body, "/modifiedAt")
         );
@@ -449,10 +469,10 @@ async fn update_form_replaces_the_patched_members_and_keeps_the_others() {
     }
 }
 
-/// A patch carrying one member leaves every OTHER member of the stored form exactly as it
-/// was: the rule generalises over which single member is patched.
+/// A payload carrying one member leaves the form holding that member and no other form
+/// data: the rule generalises over which single member is saved.
 #[tokio::test]
-async fn a_single_member_patch_leaves_every_other_member_alone() {
+async fn a_single_member_payload_leaves_the_form_carrying_that_member_only() {
     let router = emulator();
 
     // One row per member `UpdateFormData` carries, each with a value different from the
@@ -488,25 +508,35 @@ async fn a_single_member_patch_leaves_every_other_member_alone() {
         assert_eq!(
             at(&updated.body, &format!("/{member}")),
             at(&patch, &format!("/{member}")),
-            "case {member:?}: the patched member must carry the patch's value, got {:?}",
+            "case {member:?}: the saved member must carry the payload's value, got {:?}",
             at(&updated.body, &format!("/{member}"))
         );
         for other in UPDATABLE_MEMBERS.iter().filter(|other| **other != member) {
             assert_eq!(
                 at(&updated.body, &format!("/{other}")),
-                at(&created.body, &format!("/{other}")),
-                "case {member:?}: member {other:?} was not patched, so it must keep {:?}, got \
-                 {:?}",
-                at(&created.body, &format!("/{other}")),
+                Value::Null,
+                "case {member:?}: the payload did not name {other:?}, so the form no longer \
+                 carries it, got {:?}",
                 at(&updated.body, &format!("/{other}"))
+            );
+        }
+        // And what no update reaches is still there, read off the create's own answer.
+        for unreachable in UNREACHABLE_MEMBERS {
+            assert_eq!(
+                at(&updated.body, &format!("/{unreachable}")),
+                at(&created.body, &format!("/{unreachable}")),
+                "case {member:?}: no update reaches {unreachable:?}, so it must still be {:?}, \
+                 got {:?}",
+                at(&created.body, &format!("/{unreachable}")),
+                at(&updated.body, &format!("/{unreachable}"))
             );
         }
     }
 }
 
-/// Applying one patch again changes nothing further (the merge is idempotent), a
-/// `clientToken` is accepted on the update, and one form's update leaves the other forms of
-/// the same app environment alone.
+/// Applying one payload again changes nothing further (saving the same data twice leaves
+/// the same form), a `clientToken` is accepted on the update, and one form's update leaves
+/// the other forms of the same app environment alone.
 #[tokio::test]
 async fn repeating_an_update_is_idempotent_and_touches_only_the_form_addressed() {
     let router = emulator();
@@ -569,16 +599,16 @@ async fn repeating_an_update_is_idempotent_and_touches_only_the_form_addressed()
             bodies
                 .windows(2)
                 .all(|pair| without_stamps(&pair[0]) == without_stamps(&pair[1])),
-            "case {case:?}: re-applying one patch must leave the same form, got {bodies:?}"
+            "case {case:?}: re-applying one payload must leave the same form, got {bodies:?}"
         );
-        // Every attempt applied a merge, so every attempt dated the record: the member the
+        // Every attempt applied a write, so every attempt dated the record: the member the
         // comparison above leaves out is reported by each of them, and never twice at the
         // same instant.
         assert!(
             bodies
                 .windows(2)
                 .all(|pair| pair[0]["modifiedAt"] != pair[1]["modifiedAt"]),
-            "case {case:?}: each applied merge must report the instant it was applied, got \
+            "case {case:?}: each applied write must report the instant it was applied, got \
              {:?}",
             bodies
                 .iter()
@@ -727,4 +757,110 @@ async fn an_update_outside_the_modelled_constraints_is_refused_and_stores_nothin
         "the updated form must carry the name the patch supplied, got {:?}",
         at(&updated.body, "/name")
     );
+}
+
+/// Every reader of a form — `GetForm`, an `ExportForms` entity and the `ListForms` summary
+/// — reports the form data the last write saved and no member it did not: the three
+/// form-data members `FormSummary` carries are on a summary only while the form holds them.
+#[tokio::test]
+async fn every_reader_reports_only_the_form_data_the_last_write_saved() {
+    // The form data `FormSummary` carries: the three of its six members that a write of a
+    // form saves, from `smithy_query(query="shape", shape="FormSummary")` (the other three
+    // are the identifying triple).
+    const SUMMARY_FORM_DATA: [&str; 3] = ["name", "dataType", "formActionType"];
+
+    // Rows differ in which of the summary's form data the payload names, from none of it
+    // to all of it.
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "a payload naming none of the summary's form data",
+            json!({"schemaVersion": "2.0"}),
+        ),
+        (
+            "a payload naming the name alone",
+            json!({"name": "ReaderName"}),
+        ),
+        (
+            "a payload naming the data source and the action",
+            json!({
+                "dataType": {"dataSourceType": "Custom", "dataTypeName": "Receipt"},
+                "formActionType": "update",
+            }),
+        ),
+        (
+            "a payload naming all three",
+            json!({
+                "name": "ReaderAll",
+                "dataType": {"dataSourceType": "DataStore", "dataTypeName": "Order"},
+                "formActionType": "create",
+            }),
+        ),
+        ("a payload naming nothing at all", json!({})),
+    ];
+
+    for (row, (case, patch)) in cases.into_iter().enumerate() {
+        // One emulator per row, so each row's listing and export page hold its form alone.
+        let router = emulator();
+        let created = create(&router, baseline_named(&format!("Reader-{row}"))).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateForm, got {} with {:?}",
+            created.status, created.body
+        );
+        let id = created.id();
+
+        let updated = update(&router, &id, patch.clone()).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateForm, got {} with {:?}",
+            updated.status, updated.body
+        );
+
+        let read = get(&router, &id).await;
+        assert_eq!(
+            read.body, updated.body,
+            "case {case:?}: GetForm must report what the update saved, got {:?} for {:?}",
+            read.body, updated.body
+        );
+        let exported = entity(&export(&router).await, case, &id);
+        assert_eq!(
+            exported, updated.body,
+            "case {case:?}: the exported entity must report what the update saved, got \
+             {exported:?} for {:?}",
+            updated.body
+        );
+
+        let summary = entity(&list(&router).await, case, &id);
+        for member in SUMMARY_FORM_DATA {
+            let pointer = format!("/{member}");
+            let expected = at(&patch, &pointer);
+            assert_eq!(
+                at(&summary, &pointer),
+                expected,
+                "case {case:?}: the summary's {member:?} must be {expected:?} — what the \
+                 payload saved — got {:?}",
+                at(&summary, &pointer)
+            );
+            assert_eq!(
+                at(&summary, &pointer),
+                at(&updated.body, &pointer),
+                "case {case:?}: the summary's {member:?} must be what the full record reports \
+                 ({:?}), got {:?}",
+                at(&updated.body, &pointer),
+                at(&summary, &pointer)
+            );
+        }
+        // The identifying triple is not form data, so the summary carries it whatever the
+        // payload named.
+        for member in ["appId", "environmentName", "id"] {
+            let pointer = format!("/{member}");
+            assert_eq!(
+                at(&summary, &pointer),
+                at(&created.body, &pointer),
+                "case {case:?}: the summary must still name {member:?} as {:?}, got {:?}",
+                at(&created.body, &pointer),
+                at(&summary, &pointer)
+            );
+        }
+    }
 }

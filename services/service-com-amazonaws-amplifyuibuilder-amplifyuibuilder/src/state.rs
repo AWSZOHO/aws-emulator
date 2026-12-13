@@ -34,9 +34,10 @@
 //! write left.
 //!
 //! The form and the theme are the control plane's other app-environment
-//! resources, held the same way: `CreateForm` mints a form, `UpdateForm` merges
-//! into it, `GetForm` reports it from the single [`StoredForm`] record and
-//! `DeleteForm` removes that record; `CreateTheme` mints a theme, `GetTheme`
+//! resources, held the same way: `CreateForm` mints a form, `UpdateForm`
+//! REPLACES the form data of that one record with what its payload names — see
+//! [`StoredForm`] — `GetForm` reports it from the single [`StoredForm`] record
+//! and `DeleteForm` removes that record; `CreateTheme` mints a theme, `GetTheme`
 //! reports it from the single [`StoredTheme`] record, `UpdateTheme` merges into
 //! that record and `DeleteTheme` removes it, all keyed by the same
 //! (appId, environmentName) a component is keyed by and all with the projection
@@ -681,6 +682,22 @@ impl StoredCodegenJob {
 /// `Form` carries the record holds the store's own page bookkeeping,
 /// [`StoredForm::cursor`] — no member of the shape, and reported by no reader —
 /// as every record of this store does.
+///
+/// ## The form data a write leaves behind
+///
+/// The nine members between [`StoredForm::name`] and
+/// [`StoredForm::label_decorator`] are the FORM DATA: exactly the member set both
+/// write shapes carry (`smithy_query(query="shape",
+/// shape="CreateFormData,UpdateFormData")`), and the whole of what a write of a
+/// form saves — `UpdateFormData` is documented as "Updates and saves all of the
+/// information about a form, based on form ID". A write therefore REPLACES that
+/// data with what its payload names rather than merging into what was there, so
+/// each of the nine is held as an absence the writer can leave unfilled: a
+/// `CreateForm` fills all nine the create shape declares `@required` and an
+/// `UpdateForm` fills only the ones its payload carries, which is why a member no
+/// longer part of the form is reported by no reader of it afterwards. The
+/// identifying triple, the tag set `UpdateFormData` cannot carry, the two stamps
+/// and the cursor are NOT form data and no write replaces them.
 #[derive(Debug, Clone)]
 pub struct StoredForm {
     pub app_id: String,
@@ -688,13 +705,15 @@ pub struct StoredForm {
     /// `Form$id` targets `Uuid`; minted by
     /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_form_id`].
     pub id: String,
-    pub name: String,
-    pub form_action_type: String,
-    pub style: FormStyle,
-    pub data_type: FormDataTypeConfig,
-    pub fields: HashMap<String, FieldConfig>,
-    pub sectional_elements: HashMap<String, SectionalElement>,
-    pub schema_version: String,
+    /// The first of the nine form-data members; see the note on the struct for
+    /// why each of them is an absence a write can leave unfilled.
+    pub name: Option<String>,
+    pub form_action_type: Option<String>,
+    pub style: Option<FormStyle>,
+    pub data_type: Option<FormDataTypeConfig>,
+    pub fields: Option<HashMap<String, FieldConfig>>,
+    pub sectional_elements: Option<HashMap<String, SectionalElement>>,
+    pub schema_version: Option<String>,
     /// `Form$tags` is reported for every form, so the tags a create supplied are
     /// held as a map rather than as an absence: a form created with no tags
     /// carries an empty one and reports `{}`, exactly as a component, a theme and
@@ -708,7 +727,7 @@ pub struct StoredForm {
     pub created_at: SystemTime,
     /// When this form last changed. Creating it is the change that first set it,
     /// so it starts at [`StoredForm::created_at`] and is moved by every
-    /// `UpdateForm` that merges into the record — exactly as a component's and a
+    /// `UpdateForm` that writes the record — exactly as a component's and a
     /// theme's are.
     pub modified_at: SystemTime,
     /// The position this form holds in its environment's creation order.
@@ -723,6 +742,10 @@ pub struct StoredForm {
 
 impl StoredForm {
     /// The `Form` the create, update, get and export operations return.
+    ///
+    /// A form-data member the last write of this form did not save is not part of
+    /// the form, so it is reported by none of them: the projection carries what
+    /// the record holds and no stand-in for what it does not.
     pub fn to_form(&self) -> Form {
         Form {
             app_id: self.app_id.clone(),
@@ -745,6 +768,10 @@ impl StoredForm {
 
     /// The `FormSummary` projection `ListForms` returns: the six members the
     /// model declares on it, read off the one stored record.
+    ///
+    /// Three of the six are form data, so a summary reports them only while the
+    /// form holds them — the same rule [`StoredForm::to_form`] reports the full
+    /// record by.
     pub fn to_summary(&self) -> FormSummary {
         FormSummary {
             app_id: self.app_id.clone(),
@@ -953,7 +980,7 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         record_named(
             self.components_in(app_id, environment_name),
             name,
-            |component| &component.name,
+            |component| Some(component.name.as_str()),
         )
     }
 
@@ -1104,8 +1131,8 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
 
     /// The form `id` names in one app environment, for a caller that changes it.
     ///
-    /// `UpdateForm` merges into this one record, so the update and the reads
-    /// report the same copy of the form rather than two.
+    /// `UpdateForm` writes this one record, so the update and the reads report the
+    /// same copy of the form rather than two.
     pub fn form_mut(
         &mut self,
         app_id: &str,
@@ -1183,7 +1210,7 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         name: &str,
     ) -> Option<&StoredForm> {
         record_named(self.forms_in(app_id, environment_name), name, |form| {
-            &form.name
+            form.name.as_deref()
         })
     }
 
@@ -1402,7 +1429,7 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         name: &str,
     ) -> Option<&StoredTheme> {
         record_named(self.themes_in(app_id, environment_name), name, |theme| {
-            &theme.name
+            Some(theme.name.as_str())
         })
     }
 
@@ -1761,12 +1788,17 @@ fn remove_record<T>(
 /// ([`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::component_named`] and its
 /// counterparts) differ only in which collection they search and where the record
 /// carries its name.
+/// The name is read off a record as an OPTION, because a kind whose name is form
+/// data can hold none (see [`StoredForm`]): a record holding no name answers to
+/// no name a request can ask for, so it is never the holder of one.
 fn record_named<'a, T>(
     records: &'a [T],
     name: &str,
-    record_name: impl Fn(&T) -> &str,
+    record_name: impl Fn(&T) -> Option<&str>,
 ) -> Option<&'a T> {
-    records.iter().find(|record| record_name(record) == name)
+    records
+        .iter()
+        .find(|record| record_name(record) == Some(name))
 }
 
 /// A seed from the operating system, for the ids one store mints.

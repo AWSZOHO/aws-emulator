@@ -249,13 +249,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             app_id: input.app_id,
             environment_name: input.environment_name,
             id: id.clone(),
-            name: data.name,
-            form_action_type: data.form_action_type,
-            style: data.style,
-            data_type: data.data_type,
-            fields: data.fields,
-            sectional_elements: data.sectional_elements,
-            schema_version: data.schema_version,
+            // The form data this create saves. `CreateFormData` declares the seven
+            // below `@required`, so a create saves every one of them; the record
+            // holds each as an absence because the OTHER write path of a form saves
+            // only what its own payload names (see `crate::state::StoredForm`).
+            name: Some(data.name),
+            form_action_type: Some(data.form_action_type),
+            style: Some(data.style),
+            data_type: Some(data.data_type),
+            fields: Some(data.fields),
+            sectional_elements: Some(data.sectional_elements),
+            schema_version: Some(data.schema_version),
             // A form's tag set is a map, not an absence: a create that supplied
             // none leaves the form carrying the empty one, so the form's own
             // reader and the tagging surface report the same set — the
