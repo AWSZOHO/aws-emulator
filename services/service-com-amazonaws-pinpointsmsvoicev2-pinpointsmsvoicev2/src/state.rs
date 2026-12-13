@@ -25,6 +25,12 @@ pub mod message_body;
 /// configurations a pool therefore owns.
 pub mod pools;
 
+/// Phone numbers: the record one lease leaves behind, and the lifecycle it goes through —
+/// the status it is provisioned in and reaches, the lease price and send rates it reports,
+/// and the pool membership a release is refused over.
+pub mod phone_numbers;
+pub use phone_numbers::*;
+
 pub use pools::{
     OriginationIdentity, PoolRecord, KEYWORDS_PER_POOL_REASON, MAX_POOLS_PER_ACCOUNT,
     MESSAGE_TYPE_MISMATCH_REASON, POOLED_NUMBER_REASON, POOL_ACTIVE, POOL_CREATING,
@@ -46,15 +52,6 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// Must satisfy `OptOutListName` (len 1..64, `^[A-Za-z0-9_-]+$`), which
 /// `PhoneNumberInformation$OptOutListName` declares `@required`.
 pub const DEFAULT_OPT_OUT_LIST_NAME: &str = "Default";
-
-/// The lease price reported for every minted number. Real per-country, per-type
-/// pricing is not emulatable, so one chosen value is reported for all of them; it is
-/// a US-dollar amount, the unit `MonthlyLeasingPrice` documents.
-pub const MONTHLY_LEASING_PRICE: &str = "0.00";
-
-/// The `NumberStatus` a number this emulator leases is in: provisioning is synchronous
-/// here, so the lease is handed back in the terminal state and no later transition is owed.
-pub const ACTIVE_NUMBER_STATUS: &str = "ACTIVE";
 
 /// The origination identity a send goes out from when the request names none AND the
 /// account holds none of its own: the SHARED SENDER ID the service sends such a message
@@ -714,70 +711,6 @@ impl KeywordRecord {
     }
 }
 
-/// A stored origination phone number.
-#[derive(Debug, Clone)]
-pub struct PhoneNumberRecord {
-    pub id: String,
-    pub arn: String,
-    /// E.164, as `PhoneNumber` (`^\+?[1-9][0-9]{1,18}$`) requires.
-    pub phone_number: String,
-    pub status: String,
-    pub iso_country_code: String,
-    pub message_type: String,
-    pub number_capabilities: Vec<String>,
-    pub number_type: String,
-    pub monthly_leasing_price: String,
-    pub two_way_enabled: bool,
-    pub two_way_channel_arn: Option<String>,
-    pub two_way_channel_role: Option<String>,
-    pub self_managed_opt_outs_enabled: bool,
-    pub opt_out_list_name: String,
-    pub international_sending_enabled: bool,
-    pub deletion_protection_enabled: bool,
-    pub pool_id: Option<String>,
-    pub registration_id: Option<String>,
-    pub tags: Vec<Tag>,
-    /// The keyword configurations this number holds, keyed by [`keyword_key`] so one
-    /// keyword is held once however it is spelled, and a `BTreeMap` so a read walks them
-    /// in a stable order a page boundary can be taken in.
-    ///
-    /// A keyword belongs to the origination identity it was put on, so it is held ON the
-    /// record: releasing the number takes its keywords with it. Bounded by
-    /// [`MAX_KEYWORDS_PER_ORIGINATION_IDENTITY`], enforced by `PutKeyword`.
-    pub keywords: BTreeMap<String, KeywordRecord>,
-    pub created_timestamp: SystemTime,
-    /// Which lease this is, from the store's monotonic counter: the order the account
-    /// leased its numbers in, which the minted `PhoneNumberId` deliberately says
-    /// nothing about. Read by [`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default_origination_identity`],
-    /// the one answer that depends on which number came first.
-    pub lease_sequence: u64,
-}
-
-impl PhoneNumberRecord {
-    /// The record's value for one `PhoneNumberFilterName`, or `None` when the record
-    /// carries no value for that attribute (so no filter value can match it).
-    ///
-    /// The names are exactly the model's `PhoneNumberFilterName` enum, re-exported as
-    /// [`crate::ops::types::PHONE_NUMBER_FILTER_NAME_VALUES`]; `number-capability` is
-    /// multi-valued, which is why this answers a list.
-    pub fn filterable(&self, name: &str) -> Option<Vec<String>> {
-        let single = |value: String| Some(vec![value]);
-        match name {
-            "status" => single(self.status.clone()),
-            "iso-country-code" => single(self.iso_country_code.clone()),
-            "message-type" => single(self.message_type.clone()),
-            "number-capability" => Some(self.number_capabilities.clone()),
-            "number-type" => single(self.number_type.clone()),
-            "two-way-enabled" => single(self.two_way_enabled.to_string()),
-            "self-managed-opt-outs-enabled" => single(self.self_managed_opt_outs_enabled.to_string()),
-            "opt-out-list-name" => single(self.opt_out_list_name.clone()),
-            "deletion-protection-enabled" => single(self.deletion_protection_enabled.to_string()),
-            "two-way-channel-arn" => self.two_way_channel_arn.clone().map(|arn| vec![arn]),
-            _ => None,
-        }
-    }
-}
-
 /// A stored protect configuration.
 ///
 /// The resource carries no name of its own: a caller labels it with a `Name` tag, so the
@@ -1316,68 +1249,6 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     pub fn next_sequence(&mut self) -> u64 {
         self.sequence += 1;
         self.sequence
-    }
-
-    /// Lease one phone number into the store and answer its `PhoneNumberId`.
-    ///
-    /// The ONE place a lease is minted: the `PhoneNumberId` is drawn through
-    /// [`unused_minted_id`] and the ARN is built from it, while the synthetic E.164
-    /// number comes from the monotonic [`Self::sequence`], so no two leases collide on
-    /// either; and every member a fresh lease does not get from its request starts at
-    /// the value the model declares as that member's default. A caller-driven lease
-    /// overwrites the optional members on the stored record afterwards.
-    pub fn lease_phone_number(
-        &mut self,
-        region: &str,
-        iso_country_code: String,
-        message_type: String,
-        number_capabilities: Vec<String>,
-        number_type: String,
-    ) -> String {
-        let sequence = self.next_sequence();
-        let id = unused_minted_id(PHONE_NUMBER_ID_PREFIX, |candidate| {
-            self.phone_numbers.contains_key(candidate)
-        });
-        let record = PhoneNumberRecord {
-            arn: ::emulator_server::emulator_arn(
-                SIGNING_NAME,
-                region,
-                &format!("phone-number/{id}"),
-            ),
-            id: id.clone(),
-            // A synthetic number from one reserved range, minted from the monotonic
-            // sequence so no two leases collide. It satisfies `PhoneNumber`
-            // (`^\+?[1-9][0-9]{1,18}$`); the emulator does not claim country-correct
-            // numbering, because no numbering plan is available to it.
-            phone_number: format!("+1555{sequence:07}"),
-            // The emulator provisions synchronously, so the number is handed back in the
-            // terminal `ACTIVE` state and no later transition is owed.
-            status: ACTIVE_NUMBER_STATUS.to_string(),
-            iso_country_code,
-            message_type,
-            number_capabilities,
-            number_type,
-            monthly_leasing_price: MONTHLY_LEASING_PRICE.to_string(),
-            // Two-way messaging and self-managed opt-outs are off on a fresh lease; the
-            // model declares `false` as the default of each.
-            two_way_enabled: false,
-            two_way_channel_arn: None,
-            two_way_channel_role: None,
-            self_managed_opt_outs_enabled: false,
-            opt_out_list_name: DEFAULT_OPT_OUT_LIST_NAME.to_string(),
-            international_sending_enabled: false,
-            deletion_protection_enabled: false,
-            pool_id: None,
-            registration_id: None,
-            tags: Vec::new(),
-            // A fresh lease holds no keyword configuration of its own: a keyword exists
-            // once a caller puts one on the number.
-            keywords: BTreeMap::new(),
-            created_timestamp: SystemTime::now(),
-            lease_sequence: sequence,
-        };
-        self.phone_numbers.insert(id.clone(), record);
-        id
     }
 
     /// The origination identity a send uses when the request names none: the

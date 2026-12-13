@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateOriginationIdentity
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateOriginationIdentity`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateOriginationIdentity::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: clears in [`crate::state`] the pool membership
+//! [`crate::ops::associate_origination_identity`] recorded, and refuses an identity the
+//! named pool does not hold, or one that is the pool's last phone number. Only the linkage
+//! goes: the number survives as a standalone origination identity of the account, which is
+//! what a later read and a later release see.
 //!
 //! ## Shape of an operation
 //!
@@ -141,6 +138,20 @@ impl From<DisassociateOriginationIdentityErrorModeled> for DisassociateOriginati
     }
 }
 
+/// The `ConflictExceptionReason` a disassociate whose identity the named pool does not hold
+/// carries — the model's own value for exactly this refusal: "if the origination identity
+/// isn't associated with the specified pool, an error is returned".
+const NOT_POOLED_NUMBER_REASON: &str = "PHONE_NUMBER_NOT_ASSOCIATED_TO_POOL";
+
+/// The `ConflictExceptionReason` a disassociate that would leave the pool with no phone
+/// number at all carries: a pool routes messages over the phone numbers in it, so it keeps
+/// at least one and its last one cannot be taken out — deleting the pool is what gives that
+/// number up (`DeletePool` "disassociates all origination identities from that pool").
+const LAST_PHONE_NUMBER_REASON: &str = "LAST_PHONE_NUMBER";
+
+/// The `ResourceType` a refusal names the origination identity by.
+const PHONE_NUMBER_RESOURCE: &str = "phone-number";
+
 /// The `DisassociateOriginationIdentity` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -177,18 +188,179 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateOriginationIdentity` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateOriginationIdentityErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateOriginationIdentity"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DisassociateOriginationIdentityErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the phone-number store is unavailable".to_string()),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = store.lock();
+        let now = ::std::time::SystemTime::now();
+        // Both resources this call names reach their status without anybody asking, so the
+        // transitions the clock already owes are materialised before either is read.
+        state.settle_phone_number_provisioning(now);
+        state.settle_pool_creations(now);
+
+        // The request this `ClientToken` is scoped to: the two resources it separates and
+        // the country it names them for.
+        let fingerprint = crate::state::request_fingerprint(&[
+            input.pool_id.as_str(),
+            input.origination_identity.as_str(),
+            input.iso_country_code.as_deref().unwrap_or_default(),
+        ]);
+
+        // `PoolId` is a `PoolIdOrArn`, so the pool must name one this account holds.
+        let Some(pool) = state.find_pool(&input.pool_id).cloned() else {
+            let named = crate::state::origination_identity_resource(&input.pool_id);
+            return Err(
+                DisassociateOriginationIdentityErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            &named.resource_type,
+                            &named.resource_id,
+                        )),
+                        resource_type: Some(named.resource_type),
+                        resource_id: Some(named.resource_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `OriginationIdentity` is a `PhoneOrSenderIdOrArn`, and the identities this slice
+        // of the service holds are leased phone numbers.
+        let Some(number) = state
+            .find_phone_number(&input.origination_identity)
+            .cloned()
+        else {
+            let named =
+                crate::state::origination_identity_resource(&input.origination_identity);
+            return Err(
+                DisassociateOriginationIdentityErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            &named.resource_type,
+                            &named.resource_id,
+                        )),
+                        resource_type: Some(named.resource_type),
+                        resource_id: Some(named.resource_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A replayed token answers the separation it already recorded; the same token on a
+        // DIFFERENT request is a different request, which AWS does not answer
+        // idempotently, so it is refused.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(seen) = state.client_token_record(Self::NAME, token).cloned() {
+                if seen.fingerprint != fingerprint {
+                    return Err(
+                        DisassociateOriginationIdentityErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(
+                                    crate::state::CLIENT_TOKEN_CONFLICT_MESSAGE.to_string(),
+                                ),
+                                reason: None,
+                                resource_type: None,
+                                resource_id: None,
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                if let Some(freed) = state
+                    .find_phone_number(&seen.resource)
+                    .filter(|record| record.pool_id.is_none())
+                {
+                    return Ok(separation(&pool, freed));
+                }
+            }
+        }
+
+        // "If the origination identity isn't associated with the specified pool, an error is
+        // returned": only the pool that holds an identity can give it up.
+        if number.pool_id.as_deref() != Some(pool.id.as_str()) {
+            return Err(
+                DisassociateOriginationIdentityErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::conflict_message(
+                            NOT_POOLED_NUMBER_REASON,
+                            PHONE_NUMBER_RESOURCE,
+                            &number.id,
+                        )),
+                        reason: Some(NOT_POOLED_NUMBER_REASON.to_string()),
+                        resource_type: Some(PHONE_NUMBER_RESOURCE.to_string()),
+                        resource_id: Some(number.id.clone()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The pool keeps at least one phone number: its last one leaves only with the pool
+        // itself.
+        if state.pooled_phone_number_count(&pool.id) <= 1 {
+            return Err(
+                DisassociateOriginationIdentityErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::conflict_message(
+                            LAST_PHONE_NUMBER_REASON,
+                            PHONE_NUMBER_RESOURCE,
+                            &number.id,
+                        )),
+                        reason: Some(LAST_PHONE_NUMBER_REASON.to_string()),
+                        resource_type: Some(PHONE_NUMBER_RESOURCE.to_string()),
+                        resource_id: Some(number.id.clone()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The write: only the linkage is cleared, so the number is a standalone origination
+        // identity of the account again and every later read still finds it.
+        let Some(freed) = state.disassociate_phone_number(&number.id) else {
+            return Err(
+                DisassociateOriginationIdentityErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "the origination identity {} could not be disassociated from pool {}",
+                            number.id, pool.id
+                        )),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        if let Some(token) = input.client_token.as_deref() {
+            state.remember_client_token(Self::NAME, token, &freed.id, fingerprint);
+        }
+        Ok(separation(&pool, &freed))
+    }
+}
+
+/// The response for one cleared association, every member read from the two stored records
+/// it separated.
+fn separation(
+    pool: &crate::state::PoolRecord,
+    number: &crate::state::PhoneNumberRecord,
+) -> DisassociateOriginationIdentityOutput {
+    DisassociateOriginationIdentityOutput {
+        pool_arn: Some(pool.arn.clone()),
+        pool_id: Some(pool.id.clone()),
+        origination_identity_arn: Some(number.arn.clone()),
+        origination_identity: Some(number.id.clone()),
+        // The country is the identity's own, not the request's: a phone number is leased
+        // for one country and leaving a pool does not move it.
+        iso_country_code: Some(number.iso_country_code.clone()),
     }
 }

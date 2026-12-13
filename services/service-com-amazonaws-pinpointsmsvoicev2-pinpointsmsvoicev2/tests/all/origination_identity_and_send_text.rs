@@ -214,8 +214,8 @@ async fn the_configuration_set_and_phone_number_slice_round_trips_end_to_end() {
     let phone_number = as_str(&requested, "PhoneNumber");
     assert_eq!(
         as_str(&requested, "Status"),
-        "ACTIVE",
-        "RequestPhoneNumber: expected a provisioned number, got {requested}"
+        "PENDING",
+        "RequestPhoneNumber: expected a number still being provisioned, got {requested}"
     );
     assert_eq!(
         as_str(&requested, "PhoneNumberArn"),
@@ -475,8 +475,8 @@ async fn every_requestable_number_shape_is_reported_back_as_it_was_stored() {
         );
         assert_eq!(
             as_str(listed, "Status"),
-            "ACTIVE",
-            "case {case:?}: expected a provisioned number, got {listed}"
+            "PENDING",
+            "case {case:?}: expected a number still being provisioned, got {listed}"
         );
     }
 }
@@ -517,7 +517,7 @@ async fn describe_phone_numbers_narrows_on_every_modelled_filter_name() {
     // `two-way-channel-arn` selects neither, because neither number has a two-way
     // channel and a record with no value for an attribute matches no filter value.
     let cases: &[(&str, &str, usize)] = &[
-        ("status", "ACTIVE", 2),
+        ("status", "PENDING", 2),
         ("iso-country-code", "US", 1),
         ("message-type", "TRANSACTIONAL", 1),
         ("number-capability", "SMS", 1),

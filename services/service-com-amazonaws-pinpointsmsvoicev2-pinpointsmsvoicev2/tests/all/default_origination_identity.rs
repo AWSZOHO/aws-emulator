@@ -447,8 +447,8 @@ async fn an_account_that_holds_no_identity_sends_from_the_shared_sender_id() {
     // (`smithy_query(query="shape",shape="NumberStatus,NumberCapability,RequestableNumberType")`).
     assert_eq!(
         as_str(number, "Status"),
-        "ACTIVE",
-        "expected the lease in its terminal status, got {number}"
+        "PENDING",
+        "expected the lease in the status provisioning starts in, got {number}"
     );
     assert_eq!(
         number.get("NumberCapabilities"),

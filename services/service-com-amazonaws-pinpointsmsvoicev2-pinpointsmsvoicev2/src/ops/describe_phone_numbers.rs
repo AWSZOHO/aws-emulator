@@ -2,9 +2,13 @@
 
 //! @op DescribePhoneNumbers
 //!
-//! IMPLEMENTED: a pure read of the phone numbers persisted in [`crate::state`], in a
+//! IMPLEMENTED: a read of the phone numbers persisted in [`crate::state`], in a
 //! stable order, narrowed by `PhoneNumberIds` and `Filters` and paged by `MaxResults` /
 //! `NextToken`.
+//!
+//! It decides nothing of its own: the only write it makes is to materialise the
+//! `PENDING` → `ACTIVE` transition the clock already owes each number
+//! ([`crate::state::ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::settle_phone_number_provisioning`]).
 //!
 //! ## Shape of an operation
 //!
@@ -178,8 +182,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // A describe reports; it never writes. The guard is taken read-only.
-        let state = store.lock();
+        // A describe reports; the one write it makes is the status transition the clock
+        // already owes, which is owed whether or not anybody reads.
+        let mut state = store.lock();
+        state.settle_phone_number_provisioning(::std::time::SystemTime::now());
 
         // `PhoneNumberIds` SELECTS: each entry must name a stored number, by id or ARN.
         // Everything else lists the whole account in the store's stable key order.
@@ -296,8 +302,10 @@ fn phone_number_information(
         deletion_protection_enabled: record.deletion_protection_enabled,
         pool_id: record.pool_id.clone(),
         registration_id: record.registration_id.clone(),
-        // Per-number messaging limits and pricing tier are not modelled by this slice.
-        messaging_limits: None,
+        // The per-capability send rates this number sends under, which follow from the kind
+        // of number it is. The pricing tier is a per-country rate plan this emulator records
+        // nothing for, so no member is reported for it.
+        messaging_limits: Some(record.messaging_limits()),
         pricing_tier: None,
         created_timestamp: crate::state::to_timestamp(record.created_timestamp),
     }

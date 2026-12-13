@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateOriginationIdentity
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateOriginationIdentity`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateOriginationIdentity::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: records in [`crate::state`] that the phone number the request names is an
+//! origination identity OF the pool it names, so every later read of the number reports
+//! that pool and the number cannot be released while the pool still holds it. A number
+//! already in another pool, or one whose configuration the pool cannot inherit, is a
+//! `ConflictException` and stays where it was.
 //!
 //! ## Shape of an operation
 //!
@@ -147,6 +144,24 @@ impl From<AssociateOriginationIdentityErrorModeled> for AssociateOriginationIden
     }
 }
 
+/// The `ConflictExceptionReason` an associate of a number that is ALREADY an origination
+/// identity of the very pool the request names carries: the association the request asks
+/// for is one the account already holds.
+const RESOURCE_ALREADY_ASSOCIATED_REASON: &str = "RESOURCE_ALREADY_ASSOCIATED";
+
+/// The `ConflictExceptionReason`s an associate whose identity configuration the pool cannot
+/// inherit carries: "if the origination identity configuration doesn't match the pool's
+/// configuration, an error is returned", and the model names one reason per part of that
+/// configuration.
+const OPT_OUT_LIST_MISMATCH_REASON: &str = "OPT_OUT_LIST_MISMATCH";
+/// See [`OPT_OUT_LIST_MISMATCH_REASON`].
+const SELF_MANAGED_OPT_OUTS_MISMATCH_REASON: &str = "SELF_MANAGED_OPT_OUTS_MISMATCH";
+/// See [`OPT_OUT_LIST_MISMATCH_REASON`].
+const TWO_WAY_CONFIG_MISMATCH_REASON: &str = "TWO_WAY_CONFIG_MISMATCH";
+
+/// The `ResourceType` a refusal names each of the two resources an association joins by.
+const PHONE_NUMBER_RESOURCE: &str = "phone-number";
+
 /// The `AssociateOriginationIdentity` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -183,18 +198,206 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateOriginationIdentity` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateOriginationIdentityErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateOriginationIdentity"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                AssociateOriginationIdentityErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the phone-number store is unavailable".to_string()),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = store.lock();
+        let now = ::std::time::SystemTime::now();
+        // Both resources this call joins reach their status without anybody asking, so the
+        // transitions the clock already owes are materialised before either is read.
+        state.settle_phone_number_provisioning(now);
+        state.settle_pool_creations(now);
+
+        // The request this `ClientToken` is scoped to: the two resources it joins and the
+        // country it names them for.
+        let fingerprint = crate::state::request_fingerprint(&[
+            input.pool_id.as_str(),
+            input.origination_identity.as_str(),
+            input.iso_country_code.as_deref().unwrap_or_default(),
+        ]);
+
+        // The pool is the target of the association, so it must name a pool this account
+        // holds. `PoolId` is a `PoolIdOrArn`.
+        let Some(pool) = state.find_pool(&input.pool_id).cloned() else {
+            let named = crate::state::origination_identity_resource(&input.pool_id);
+            return Err(
+                AssociateOriginationIdentityErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            &named.resource_type,
+                            &named.resource_id,
+                        )),
+                        resource_type: Some(named.resource_type),
+                        resource_id: Some(named.resource_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `OriginationIdentity` is a `PhoneOrSenderIdOrArn`, and the identities this slice
+        // of the service holds are leased phone numbers, which an identity names by id, by
+        // ARN or by the number itself.
+        let Some(number) = state
+            .find_phone_number(&input.origination_identity)
+            .cloned()
+        else {
+            let named =
+                crate::state::origination_identity_resource(&input.origination_identity);
+            return Err(
+                AssociateOriginationIdentityErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            &named.resource_type,
+                            &named.resource_id,
+                        )),
+                        resource_type: Some(named.resource_type),
+                        resource_id: Some(named.resource_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A replayed token answers the association it already recorded; the same token on a
+        // DIFFERENT request is a different request, which AWS does not answer
+        // idempotently, so it is refused.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(seen) = state.client_token_record(Self::NAME, token).cloned() {
+                if seen.fingerprint != fingerprint {
+                    return Err(AssociateOriginationIdentityErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(
+                                crate::state::CLIENT_TOKEN_CONFLICT_MESSAGE.to_string(),
+                            ),
+                            reason: None,
+                            resource_type: None,
+                            resource_id: None,
+                        },
+                    )
+                    .into());
+                }
+                if let Some(associated) = state
+                    .find_phone_number(&seen.resource)
+                    .filter(|record| record.pool_id.as_deref() == Some(pool.id.as_str()))
+                {
+                    return Ok(association(&pool, associated));
+                }
+            }
+        }
+
+        // "If the origination identity is a phone number and is already associated with
+        // another pool, an error is returned": a number is an origination identity of at
+        // most one pool. Asking for the association the account already holds is refused as
+        // the already-associated resource it is.
+        if let Some(owning_pool) = number.pool_id.as_deref() {
+            let reason = if owning_pool == pool.id {
+                RESOURCE_ALREADY_ASSOCIATED_REASON
+            } else {
+                crate::state::POOLED_NUMBER_REASON
+            };
+            return Err(AssociateOriginationIdentityErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::conflict_message(
+                        reason,
+                        PHONE_NUMBER_RESOURCE,
+                        &number.id,
+                    )),
+                    reason: Some(reason.to_string()),
+                    resource_type: Some(PHONE_NUMBER_RESOURCE.to_string()),
+                    resource_id: Some(number.id.clone()),
+                },
+            )
+            .into());
+        }
+
+        // "If the origination identity configuration doesn't match the pool's
+        // configuration, an error is returned": a pool holds ONE messaging configuration
+        // for every identity in it, so an identity whose own configuration differs cannot
+        // join it. The parts are the ones a pool inherits from the identity it is created
+        // around (`CreatePool`), each refused under the reason the model names for it.
+        let mismatch = [
+            (
+                crate::state::MESSAGE_TYPE_MISMATCH_REASON,
+                number.message_type != pool.message_type,
+            ),
+            (
+                OPT_OUT_LIST_MISMATCH_REASON,
+                number.opt_out_list_name != pool.opt_out_list_name,
+            ),
+            (
+                SELF_MANAGED_OPT_OUTS_MISMATCH_REASON,
+                number.self_managed_opt_outs_enabled != pool.self_managed_opt_outs_enabled,
+            ),
+            (
+                TWO_WAY_CONFIG_MISMATCH_REASON,
+                number.two_way_enabled != pool.two_way_enabled
+                    || number.two_way_channel_arn != pool.two_way_channel_arn,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(reason, differs)| differs.then_some(reason));
+        if let Some(reason) = mismatch {
+            return Err(AssociateOriginationIdentityErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::conflict_message(
+                        reason,
+                        PHONE_NUMBER_RESOURCE,
+                        &number.id,
+                    )),
+                    reason: Some(reason.to_string()),
+                    resource_type: Some(PHONE_NUMBER_RESOURCE.to_string()),
+                    resource_id: Some(number.id.clone()),
+                },
+            )
+            .into());
+        }
+
+        // The write: the membership has to OUTLIVE this request, because it is what every
+        // later read of the number reports and what a release is refused over.
+        let Some(associated) = state.associate_phone_number(&number.id, &pool.id) else {
+            return Err(
+                AssociateOriginationIdentityErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "the origination identity {} could not be associated with pool {}",
+                            number.id, pool.id
+                        )),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        if let Some(token) = input.client_token.as_deref() {
+            state.remember_client_token(Self::NAME, token, &associated.id, fingerprint);
+        }
+        Ok(association(&pool, &associated))
+    }
+}
+
+/// The response for one recorded association, every member read from the two stored
+/// records it joins.
+fn association(
+    pool: &crate::state::PoolRecord,
+    number: &crate::state::PhoneNumberRecord,
+) -> AssociateOriginationIdentityOutput {
+    AssociateOriginationIdentityOutput {
+        pool_arn: Some(pool.arn.clone()),
+        pool_id: Some(pool.id.clone()),
+        origination_identity_arn: Some(number.arn.clone()),
+        origination_identity: Some(number.id.clone()),
+        // The country is the identity's own, not the request's: a phone number is leased
+        // for one country and an association does not move it.
+        iso_country_code: Some(number.iso_country_code.clone()),
     }
 }

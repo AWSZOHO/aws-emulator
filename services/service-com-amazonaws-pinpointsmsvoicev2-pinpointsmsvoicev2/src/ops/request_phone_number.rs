@@ -7,6 +7,11 @@
 //! the same number. A repeat of the same `ClientToken` returns the number that token
 //! already minted rather than leasing a second one.
 //!
+//! The lease is answered in the `PENDING` status it is provisioned in — it reaches `ACTIVE`
+//! [`crate::state::NUMBER_PROVISIONING_SPAN`] later, so a client that waits for a usable
+//! number has something to wait for — carrying the lease price its number type and country
+//! are published at ([`crate::state::monthly_leasing_price`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -261,6 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let mut state = store.lock();
+        let now = ::std::time::SystemTime::now();
+        // A number reaches `ACTIVE` without anybody asking, and a replayed `ClientToken` is
+        // answered from the stored record, so the transition the clock already owes is
+        // materialised before any status is reported.
+        state.settle_phone_number_provisioning(now);
 
         let token_key = input.client_token.clone();
         // The request this `ClientToken` is scoped to: every member that shapes the lease.
@@ -332,6 +342,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.message_type,
             input.number_capabilities,
             input.number_type,
+            now,
         );
         {
             let record = state

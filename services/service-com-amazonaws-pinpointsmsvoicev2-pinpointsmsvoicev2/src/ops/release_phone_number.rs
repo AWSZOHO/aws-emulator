@@ -2,9 +2,10 @@
 
 //! @op ReleasePhoneNumber
 //!
-//! IMPLEMENTED: removes the number from [`crate::state`] and answers from the record it
-//! removed. An unknown id is a `ResourceNotFoundException`; a number with deletion
-//! protection on is a `ConflictException` and stays leased.
+//! IMPLEMENTED: removes the number from [`crate::state`] and answers the record it
+//! removed in the terminal `DELETED` status. An unknown id is a
+//! `ResourceNotFoundException`; a number with deletion protection on, or one that is still
+//! an origination identity of a pool, is a `ConflictException` and stays leased.
 //!
 //! ## Shape of an operation
 //!
@@ -195,12 +196,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let mut state = store.lock();
+        // A release reports the number's own members, so the transition the clock already
+        // owes it is materialised before any status is reported.
+        state.settle_phone_number_provisioning(::std::time::SystemTime::now());
 
-        // `PhoneNumberId` is a `PhoneNumberIdOrArn`, so resolve the id the store is
+        // `PhoneNumberId` is a `PhoneNumberIdOrArn`, so resolve the record the store is
         // keyed by before removing anything.
-        let Some(id) = state
+        let Some(held) = state
             .find_phone_number(&input.phone_number_id)
-            .map(|record| record.id.clone())
+            .cloned()
         else {
             return Err(ReleasePhoneNumberErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -214,9 +218,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let id = held.id;
 
         // Deletion protection refuses the release and leaves the lease in place.
-        if state.phone_numbers[&id].deletion_protection_enabled {
+        if held.deletion_protection_enabled {
             return Err(ReleasePhoneNumberErrorModeled::ConflictException(
                 ConflictException {
                     // AWS words this service's conflict message as a restatement of the
@@ -234,13 +239,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "If the origination phone number has deletion protection enabled or is associated
+        // with a pool, an error is returned": a number a pool still holds as an origination
+        // identity cannot be released until it is disassociated from that pool.
+        if held.pool_id.is_some() {
+            return Err(ReleasePhoneNumberErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::conflict_message(
+                        crate::state::POOLED_NUMBER_REASON,
+                        "phone-number",
+                        &id,
+                    )),
+                    reason: Some(crate::state::POOLED_NUMBER_REASON.to_string()),
+                    resource_type: Some("phone-number".to_string()),
+                    resource_id: Some(id),
+                },
+            )
+            .into());
+        }
+
+        // The write: the lease is given back, and the record it removed is what the caller
+        // is answered, in the terminal status a released number is reported in.
         let released = state
-            .phone_numbers
-            .remove(&id)
+            .release_phone_number(&id)
             .expect("the phone number resolved above is present");
-        // The number is gone, so the idempotency entry that points at it is dead
-        // bookkeeping: drop it with the resource rather than retaining it forever.
-        state.forget_client_tokens_for(crate::state::REQUEST_PHONE_NUMBER, &released.id);
 
         Ok(ReleasePhoneNumberOutput {
             phone_number_arn: Some(released.arn),
