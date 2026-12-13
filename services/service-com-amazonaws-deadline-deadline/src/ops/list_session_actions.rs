@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSessionActions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSessionActions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSessionActions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the session actions of one job: what the scheduler has handed that job's workers,
+//! and what those workers have reported about doing it.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +157,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSessionActions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSessionActionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSessionActions"))
+        // A read: an action is moved only by the worker holding it reporting on it through
+        // `UpdateWorkerSchedule`, so nothing here is owed by the clock and nothing is
+        // written.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListSessionActionsErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let store = state.lock();
+
+        // The actions of a job are reached only through that job's own farm and queue, so
+        // each level the path names and this emulator does not hold is reported as itself.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(ListSessionActionsErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        }
+        if store.queue(&input.farm_id, &input.queue_id).is_none() {
+            return Err(ListSessionActionsErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+            )
+            .into());
+        }
+        let Some(held) = store.job_session_actions(&input.farm_id, &input.queue_id, &input.job_id)
+        else {
+            return Err(ListSessionActionsErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_JOB, &input.job_id),
+            )
+            .into());
+        };
+
+        // `sessionId` and `taskId` are query filters, not path labels: they NARROW the job's
+        // actions to the ones the request asks for — one session's own actions, and the
+        // actions that run one task — so a value this job holds no action for narrows the
+        // listing to nothing rather than failing.
+        let listed: Vec<&crate::state::SessionAction> = held
+            .iter()
+            .filter(|(session, _)| {
+                input
+                    .session_id
+                    .as_ref()
+                    .is_none_or(|session_id| &session.session_id == session_id)
+            })
+            .filter(|(_, action)| {
+                input
+                    .task_id
+                    .as_ref()
+                    .is_none_or(|task_id| action.kind.task_id() == Some(task_id.as_str()))
+            })
+            .map(|(_, action)| *action)
+            .collect();
+
+        // Paged over the ids in that one order, so a token names one place in the list.
+        let ids: Vec<String> = listed
+            .iter()
+            .map(|action| action.session_action_id.clone())
+            .collect();
+        let (page, next_token) =
+            crate::state::page_keys(&ids, input.next_token.as_deref(), input.max_results).map_err(
+                |message| {
+                    ListSessionActionsError::from(
+                        ListSessionActionsErrorModeled::ValidationException(
+                            crate::state::field_validation_failed("nextToken", &message),
+                        ),
+                    )
+                },
+            )?;
+
+        let session_actions = page
+            .iter()
+            .filter_map(|session_action_id| {
+                listed
+                    .iter()
+                    .find(|action| &action.session_action_id == session_action_id)
+                    .map(|action| action.summary())
+            })
+            .collect();
+
+        Ok(ListSessionActionsOutput {
+            session_actions,
+            next_token,
+        })
     }
 }

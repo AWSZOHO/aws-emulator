@@ -20,9 +20,12 @@ use crate::ops::types::{
     AssignedEnvironmentExitSessionActionDefinition, AssignedSession, AssignedSessionAction,
     AssignedSessionActionDefinition, AssignedSyncInputJobAttachmentsSessionActionDefinition,
     AssignedTaskRunSessionActionDefinition, EnvironmentEnterSessionActionDefinition,
-    EnvironmentExitSessionActionDefinition, LogConfiguration, SessionActionDefinition,
-    SyncInputJobAttachmentsSessionActionDefinition, TaskParameterValue,
-    TaskRunSessionActionDefinition,
+    EnvironmentEnterSessionActionDefinitionSummary, EnvironmentExitSessionActionDefinition,
+    EnvironmentExitSessionActionDefinitionSummary, LogConfiguration, SessionActionDefinition,
+    SessionActionDefinitionSummary, SessionActionSummary,
+    SyncInputJobAttachmentsSessionActionDefinition,
+    SyncInputJobAttachmentsSessionActionDefinitionSummary, TaskParameterValue,
+    TaskRunSessionActionDefinition, TaskRunSessionActionDefinitionSummary,
 };
 
 /// `resourceType` this service reports for a session in `ResourceNotFoundException`.
@@ -292,6 +295,56 @@ impl SessionActionKind {
             ),
         }
     }
+
+    /// This action as a LISTING of a job's actions reports it.
+    ///
+    /// The same four kinds [`Self::definition`] reports, in the shapes the summary union
+    /// carries them (`smithy_query(query="shape", shape="SessionActionDefinitionSummary")`):
+    /// one stored action, reported through whichever union the operation models, so a listing
+    /// and a read of the action itself cannot describe the same work differently.
+    pub fn summary(&self) -> SessionActionDefinitionSummary {
+        match self {
+            Self::SyncInputJobAttachments { step_id } => {
+                SessionActionDefinitionSummary::syncInputJobAttachments(
+                    SyncInputJobAttachmentsSessionActionDefinitionSummary {
+                        step_id: step_id.clone(),
+                    },
+                )
+            }
+            Self::EnvironmentEnter { environment_id } => SessionActionDefinitionSummary::envEnter(
+                EnvironmentEnterSessionActionDefinitionSummary {
+                    environment_id: environment_id.clone(),
+                },
+            ),
+            Self::TaskRun {
+                step_id,
+                task_id,
+                parameters,
+            } => SessionActionDefinitionSummary::taskRun(TaskRunSessionActionDefinitionSummary {
+                task_id: Some(task_id.clone()),
+                step_id: step_id.clone(),
+                // The summary's parameters are optional, so a task run of a step whose
+                // parameter space is empty carries none rather than an empty map.
+                parameters: (!parameters.is_empty()).then(|| parameters.clone()),
+            }),
+            Self::EnvironmentExit { environment_id } => SessionActionDefinitionSummary::envExit(
+                EnvironmentExitSessionActionDefinitionSummary {
+                    environment_id: environment_id.clone(),
+                },
+            ),
+        }
+    }
+
+    /// The task this action runs, for the kind of action that runs one.
+    ///
+    /// Only a `taskRun` action is about a task; the attachment synchronisation and the
+    /// environment enters and exits of the session around it are not, so they answer `None`.
+    pub fn task_id(&self) -> Option<&str> {
+        match self {
+            Self::TaskRun { task_id, .. } => Some(task_id.as_str()),
+            _ => None,
+        }
+    }
 }
 
 /// One action of a session: what the worker was told to do, and what it has reported about
@@ -315,6 +368,28 @@ impl SessionAction {
     /// Whether the worker has reported a completed status for this action.
     pub fn completed(&self) -> bool {
         is_completed_status(&self.status)
+    }
+
+    /// This action as a LISTING of its job's actions reports it.
+    ///
+    /// Every member is the stored action's, built where the action is stored so a listing and
+    /// a read of the action itself cannot drift apart: what the scheduler told the worker to
+    /// do, the status the action carries, and — only once the worker has reported them — when
+    /// it started and ended, when that report arrived, how far it had got and the manifests of
+    /// its task run.
+    pub fn summary(&self) -> SessionActionSummary {
+        SessionActionSummary {
+            session_action_id: self.session_action_id.clone(),
+            status: self.status.clone(),
+            started_at: self.started_at.map(crate::state::timestamp),
+            ended_at: self.ended_at.map(crate::state::timestamp),
+            worker_updated_at: self.worker_updated_at.map(crate::state::timestamp),
+            progress_percent: self.progress_percent,
+            // The manifests of a task run are the ones the worker reported for this action;
+            // an action it reported none for has none to report.
+            manifests: (!self.manifests.is_empty()).then(|| self.manifests.clone()),
+            definition: self.kind.summary(),
+        }
     }
 }
 
@@ -559,6 +634,42 @@ impl crate::state::ComAmazonawsDeadlineDeadlineState {
                     .find(|action| action.session_action_id == session_action_id)
                     .map(|action| (session, action))
             })
+    }
+
+    /// Every session action of the job `job_id` names UNDER `farm_id`/`queue_id`, with the
+    /// session that holds each one: oldest session first with the session's own id breaking a
+    /// tie, and within a session the order it hands its worker the actions.
+    ///
+    /// One order on every call, which is what lets a token name one place in the list. `None`
+    /// when this emulator holds no such farm, queue or job — the three levels the model
+    /// reaches a job's actions through.
+    pub fn job_session_actions(
+        &self,
+        farm_id: &str,
+        queue_id: &str,
+        job_id: &str,
+    ) -> Option<Vec<(&Session, &SessionAction)>> {
+        let mut sessions: Vec<&Session> = self
+            .queue(farm_id, queue_id)?
+            .jobs
+            .get(job_id)?
+            .sessions
+            .values()
+            .collect();
+        sessions.sort_by(|left, right| {
+            (left.started_at, &left.session_id).cmp(&(right.started_at, &right.session_id))
+        });
+        Some(
+            sessions
+                .into_iter()
+                .flat_map(|session| {
+                    session
+                        .actions
+                        .iter()
+                        .map(move |action| (session, action))
+                })
+                .collect(),
+        )
     }
 
     /// Every session `worker_id` of `farm_id`/`fleet_id` has ever been handed, wherever in
