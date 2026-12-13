@@ -1520,7 +1520,11 @@ pub(crate) async fn health_reaching(
 /// Whether `published` still ANSWERS: a connection it accepts, and a request on it that comes
 /// back with bytes. A closed port, a connection nothing reads and an empty answer are all an
 /// address this emulator no longer serves.
-async fn still_answers(published: &str) -> bool {
+///
+/// `pub(crate)` so the suite that holds a published address to belonging to the LOAD BALANCER
+/// rather than to its name (`crate::published_address_belongs_to_the_load_balancer`) asks that
+/// question the same way: one probe for the crate, so no suite writes a second.
+pub(crate) async fn still_answers(published: &str) -> bool {
     let Some(port) = published
         .rsplit(':')
         .next()

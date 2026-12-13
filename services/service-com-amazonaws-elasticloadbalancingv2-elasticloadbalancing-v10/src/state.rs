@@ -662,21 +662,20 @@ pub struct LoadBalancerRecord {
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
     /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    /// balancer"): the NAME Elastic Load Balancing's own form gives a load balancer of this
-    /// family and scheme ([`Self::published_host`], [`load_balancer_dns_name`]), followed by the
-    /// port of the socket this emulator answers it on where it has one
-    /// ([`load_balancer_endpoint`], which states why the port travels in the value and why the
-    /// host is the load balancer's own name).
+    /// balancer"): the `host:port` this emulator SERVES it at ([`Self::served_authority`],
+    /// [`load_balancer_endpoint`], which states why the address rather than the name is what a
+    /// client is handed), and the NAME this service minted for it ([`Self::published_host`]) only
+    /// where this emulator could open it no socket at all.
     pub dns_name: String,
     /// The host NAME Elastic Load Balancing's own form gives this load balancer for its family
     /// and scheme ([`load_balancer_dns_name`]).
     ///
-    /// The host of what the `DNSName` member reports ([`Self::dns_name`], which carries the
-    /// port of this load balancer's socket beside it), the name every resolver of this emulator
-    /// answers with this load balancer's nodes ([`published_names`]), the host its listeners
-    /// answer a request addressed to ([`crate::service::data_plane`]), and the value a Route 53
-    /// alias target names it by ([`crate::service::aliased_names`]). Minted once with the load
-    /// balancer, so every reader sees one name.
+    /// The name kept beside the address the `DNSName` member reports ([`Self::dns_name`]): the
+    /// name every resolver of this emulator answers with this load balancer's nodes
+    /// ([`published_names`]), the host its listeners answer a request addressed to
+    /// ([`crate::service::data_plane`]), and the value a Route 53 alias target names it by
+    /// ([`crate::service::aliased_names`]). Minted once with the load balancer, so every reader
+    /// sees one name.
     pub published_host: String,
     /// The `host:port` this emulator SERVES this load balancer at — the address its published
     /// name resolves to, which is the socket the create opened for it. Empty for a load
@@ -1746,9 +1745,11 @@ pub const APPLICATION_DNS_ID_DIGITS: u32 = 10;
 ///
 /// WHERE it is used. It is what the resolvers of this emulator answer with the load balancer's
 /// nodes ([`published_names`]), the host a request may address its listeners by
-/// ([`crate::service::data_plane`]) — and the HOST of the value a load balancer publishes as
-/// its `DNSName`, which is that name carrying the port of the socket this emulator answers the
-/// load balancer on ([`load_balancer_endpoint`]).
+/// ([`crate::service::data_plane`]), the value a Route 53 alias target names the load balancer
+/// by ([`crate::service::aliased_names`]) — and the value a load balancer publishes as its
+/// `DNSName` only where this emulator could open it no socket at all, since that member is the
+/// one address a client is handed and a name nothing outside this process resolves reaches
+/// nothing ([`load_balancer_endpoint`]).
 ///
 /// The two forms differ in three ways, and the family decides all three:
 ///

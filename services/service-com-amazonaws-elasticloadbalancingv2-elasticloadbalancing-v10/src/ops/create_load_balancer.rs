@@ -644,19 +644,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             &format!("loadbalancer/{type_code}/{}/{id}", candidate.name),
         );
-        // The value this load balancer PUBLISHES as its `DNSName`: the NAME Elastic Load
-        // Balancing's own form gives a load balancer of this FAMILY and SCHEME
-        // ([`crate::state::load_balancer_dns_name`]), over the zone this emulator may announce a
-        // name of its own in, carrying the PORT of the socket this create opened for it
-        // ([`crate::state::LoadBalancerEndpoint::publishing`]) — a name, because that is what a
-        // client reads the member as and writes into a `Host` header, an alias target or a
-        // certificate, and a port beside it, because the core assigns the port of every socket
-        // it opens and the value has to be dialable as it stands. That name resolves to this
-        // load balancer's nodes in every resolver of this emulator
-        // ([`crate::state::published_names`]), and the zone it sits in is answered with the
-        // interface the core binds its listeners on. A load balancer this emulator could open no
-        // socket for publishes the name with no port beside it: there is no port of this process
-        // to hand out.
+        // The value this load balancer PUBLISHES as its `DNSName`: the `host:port` of the socket
+        // this create opened for it ([`crate::state::LoadBalancerEndpoint::authority`]), which is
+        // the workspace's one reading of the address a service publishes for a plane it serves on
+        // a core listener of its own. That member is the ONE address a client is handed, and what
+        // a client does with it is OPEN A CONNECTION — so its host has to be one THIS EMULATOR is
+        // reached at, which is the only interface a listener of this process answers on. A load
+        // balancer this emulator could open no socket for publishes the NAME Elastic Load
+        // Balancing's own form gives a load balancer of this FAMILY and SCHEME instead
+        // ([`crate::state::load_balancer_dns_name`]): there is no address of this process to hand
+        // out, and a value of the modelled shape at least says WHICH load balancer it belongs to.
+        // That NAME is kept beside the address either way, and it is what every resolver of this
+        // emulator answers with this load balancer's nodes
+        // ([`crate::state::published_names`]) and what its listeners serve a request addressed to
+        // ([`crate::service::data_plane`]) — what it is not is the value a client DIALS.
         let published = crate::state::load_balancer_dns_name(
             &candidate.name,
             candidate.scheme.as_deref(),
@@ -667,7 +668,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         candidate.published_host = published.clone();
         candidate.dns_name = match &endpoint {
-            Some(endpoint) => endpoint.publishing(&published),
+            Some(endpoint) => endpoint.authority().to_string(),
             None => published,
         };
         // The address this emulator SERVES it at, which is the address that name resolves to:
