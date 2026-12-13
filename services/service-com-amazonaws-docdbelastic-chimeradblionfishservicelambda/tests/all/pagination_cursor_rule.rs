@@ -18,7 +18,9 @@
 //! foreign token takes, so the tables below span every paginated operation this service
 //! bounds (`ListClusters`, `ListClusterSnapshots`, `ListPendingMaintenanceActions`) and
 //! a token that is not hex at all, hex of an untagged payload, hex of a near-miss tag,
-//! hex that is not UTF-8, odd-length hex, and an issued cursor with a digit dropped.
+//! hex that is not UTF-8, odd-length hex, an issued cursor with a digit dropped, and an
+//! issued cursor re-spelled — its hex digits upper-cased, wholly or one of them, a
+//! spelling the mint cannot produce and so a token this service never issued.
 
 // The emulator, the query-value encoder, the request sender and the `CreateCluster` body
 // this suite drives are the ones the crate's test crate already exposes, rather than a
@@ -116,6 +118,58 @@ fn cursor_of(response: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A re-spelling of a cursor's hex: how the case names it, and how it rewrites it.
+type Respelling = (&'static str, fn(&str) -> String);
+
+/// The same token with its last hex LETTER spelled in upper case.
+///
+/// A re-spelling rather than a different token: hex decoding reads the same bytes from it,
+/// and it is still not a token any listing of this service handed out.
+fn with_last_hex_letter_upper_cased(token: &str) -> String {
+    let index = token
+        .char_indices()
+        .filter(|(_, digit)| digit.is_ascii_alphabetic())
+        .map(|(index, _)| index)
+        .next_back()
+        .expect("a tagged cursor's hex carries letters");
+    let mut digits: Vec<char> = token.chars().collect();
+    digits[index] = digits[index].to_ascii_uppercase();
+    digits.into_iter().collect()
+}
+
+/// Assert `path` refuses `token` the way this service refuses a token it never issued.
+async fn assert_cursor_refused(
+    router: &MultiServiceRouter,
+    case: &str,
+    path: &str,
+    token: &str,
+) {
+    let (status, _, response) = answer(
+        router,
+        "GET",
+        &format!("{path}?nextToken={}", label(token)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 for a foreign cursor, got {status} with {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "ValidationException",
+        "case {case:?}: expected a ValidationException, got {response}"
+    );
+    let expected = format!(
+        "Invalid Input - '{token}'. NextToken must be a pagination token this service issued."
+    );
+    assert_eq!(
+        message_of(&response),
+        expected,
+        "case {case:?}: expected {expected:?}, got {response}"
+    );
+}
+
 /// A cursor the CLUSTER listing really issued, taken from a one-record page of it — the
 /// tagged, hex-encoded cursor that listing hands out over the cluster keyspace.
 async fn issued_cursor(router: &MultiServiceRouter) -> String {
@@ -155,37 +209,83 @@ async fn every_list_operation_refuses_a_cursor_this_service_did_not_issue() {
         ("hex that is not UTF-8", "fffe".to_string()),
         ("odd-length hex", "abc".to_string()),
         ("an issued cursor with a digit dropped", truncated),
+        (
+            "an issued cursor with every hex digit upper-cased",
+            issued_cursor(&router).await.to_ascii_uppercase(),
+        ),
+        (
+            "an issued cursor with one hex digit upper-cased",
+            with_last_hex_letter_upper_cased(&issued_cursor(&router).await),
+        ),
     ];
 
     for (operation, path, _items) in LIST_OPERATIONS {
         for (form, token) in &forged {
             let case = format!("{operation} / {form}");
-            let (status, _, response) = answer(
-                &router,
-                "GET",
-                &format!("{path}?nextToken={}", label(token)),
-                None,
-            )
-            .await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400 for a foreign cursor, got {status} with \
-                 {response}"
+            assert_cursor_refused(&router, &case, path, token).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_list_operation_refuses_a_respelling_of_the_cursor_it_issued_itself() {
+    let router = emulator();
+    let cluster = create_cluster(&router, "respellalpha").await;
+    create_cluster(&router, "respellbravo").await;
+    let snapshot = create_snapshot(&router, &cluster, "respellalpha-one").await;
+
+    // A cursor is a position in ONE listing's walk, so each listing is fed re-spellings of
+    // the cursor IT issues: the cluster listing's comes off the wire, and the other two are
+    // minted through the same encoder their handlers issue with, under their own tag,
+    // because neither hands one out over this fixture.
+    let issued: Vec<(&str, &str, String)> = vec![
+        (
+            "ListClusters",
+            "/clusters",
+            issued_cursor(&router).await,
+        ),
+        (
+            "ListClusterSnapshots",
+            "/cluster-snapshots",
+            state::encode_page_token(state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG, &snapshot),
+        ),
+        (
+            "ListPendingMaintenanceActions",
+            "/pending-actions",
+            state::encode_page_token(state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG, &cluster),
+        ),
+    ];
+    // One row per re-spelling of an issued cursor's hex digits: the mint emits lowercase
+    // hex only, so none of these is a spelling any listing of this service handed out, even
+    // though hex decoding reads the issued cursor's own bytes from it.
+    let respellings: [Respelling; 2] = [
+        ("every hex digit upper-cased", |token| {
+            token.to_ascii_uppercase()
+        }),
+        (
+            "the last hex letter upper-cased",
+            with_last_hex_letter_upper_cased,
+        ),
+    ];
+
+    for (operation, path, cursor) in issued {
+        // The spelling the mint produced is the one that names a start key, so the rule is
+        // about the re-spelling and not about this listing refusing every cursor.
+        let case = format!("{operation} / the cursor as issued");
+        page(
+            &router,
+            &case,
+            &format!("{path}?nextToken={}", label(&cursor)),
+        )
+        .await;
+        for (form, respell) in respellings {
+            let token = respell(&cursor);
+            assert_ne!(
+                token, cursor,
+                "case {operation} / {form}: the re-spelling must differ from the issued cursor"
             );
-            assert_eq!(
-                error_code(&response),
-                "ValidationException",
-                "case {case:?}: expected a ValidationException, got {response}"
-            );
-            let expected = format!(
-                "Invalid Input - '{token}'. NextToken must be a pagination token this \
-                 service issued."
-            );
-            assert_eq!(
-                message_of(&response),
-                expected,
-                "case {case:?}: expected {expected:?}, got {response}"
-            );
+            let case = format!("{operation} / {form}");
+            assert_cursor_refused(&router, &case, path, &token).await;
         }
     }
 }

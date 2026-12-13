@@ -773,8 +773,19 @@ pub fn encode_page_token(tag: &str, next_key: &str) -> String {
 /// Decode a cursor produced by [`encode_page_token`] under `tag`; `None` when the
 /// token is not one of this service's cursors, or carries another listing's tag and so
 /// names no position in this one's walk.
+///
+/// A token is one of this service's cursors only when it is spelled exactly as
+/// [`encode_page_token`] spells it, so the decode re-encodes the bytes it read and
+/// accepts the token only when that reproduces it character for character. A different
+/// spelling of an issued cursor's bytes — upper- or mixed-case hex digits, which a mint
+/// emitting lowercase hex can never emit — is a token this service never issued and
+/// names no position in any listing's walk.
 pub fn decode_page_token(tag: &str, token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
+    let bytes = ::hex::decode(token).ok()?;
+    if ::hex::encode(&bytes) != token {
+        return None;
+    }
+    let decoded = String::from_utf8(bytes).ok()?;
     decoded.strip_prefix(tag).map(str::to_string)
 }
 
@@ -2071,6 +2082,127 @@ mod tests {
             shared_bytes + own_bytes,
             store.snapshots.len()
         );
+    }
+
+    /// A re-spelling of a cursor's hex: how the case names it, and how it rewrites it.
+    type Respelling = (&'static str, fn(&str) -> String);
+
+    /// RULE: a cursor names a position in a listing's walk only in the exact spelling the
+    /// mint produces, so any other spelling of the same bytes is a token this service never
+    /// issued and is refused as an invalid request value.
+    #[test]
+    fn a_cursor_is_honoured_only_in_the_spelling_its_mint_produces() {
+        /// The same token with the hex digit at `index` upper-cased.
+        fn upper_at(token: &str, index: usize) -> String {
+            let mut digits: Vec<char> = token.chars().collect();
+            digits[index] = digits[index].to_ascii_uppercase();
+            digits.into_iter().collect()
+        }
+
+        /// The position of the first hex letter of `token`, counting from the end when
+        /// `from_end`.
+        fn letter_position(token: &str, from_end: bool) -> usize {
+            let mut letters = token
+                .char_indices()
+                .filter(|(_, digit)| digit.is_ascii_alphabetic())
+                .map(|(index, _)| index);
+            if from_end {
+                letters.next_back()
+            } else {
+                letters.next()
+            }
+            .expect("a tagged cursor's hex carries letters")
+        }
+
+        // Every listing of this service reads its cursor under its own tag, so the rule is
+        // asserted on each one of them.
+        let tags = [
+            ("ListClusters", CLUSTERS_PAGE_TOKEN_TAG),
+            ("ListClusterSnapshots", CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG),
+            (
+                "ListPendingMaintenanceActions",
+                PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+            ),
+        ];
+        // Keys spanning what a cursor carries: a resource ARN, a bare name, a key whose
+        // bytes are not ASCII, and the empty key.
+        let keys = [
+            "arn:aws:docdb-elastic:eu-west-2:000000000000:cluster/abc123",
+            "plain-name",
+            "ключ",
+            "",
+        ];
+        // One row per re-spelling of an issued cursor's bytes that hex decoding would
+        // otherwise read: the mint emits lowercase hex only, so none of these is a token
+        // this service ever handed out.
+        let respellings: [Respelling; 3] = [
+            ("every hex digit upper-cased", |token| {
+                token.to_ascii_uppercase()
+            }),
+            ("the first hex letter upper-cased", |token| {
+                upper_at(token, letter_position(token, false))
+            }),
+            ("the last hex letter upper-cased", |token| {
+                upper_at(token, letter_position(token, true))
+            }),
+        ];
+
+        for (listing, tag) in tags {
+            for key in keys {
+                let issued = encode_page_token(tag, key);
+                assert_eq!(
+                    decode_page_token(tag, &issued).as_deref(),
+                    Some(key),
+                    "case {listing} / {key:?} as issued: the cursor its own listing issued names \
+                     that key, got {:?}",
+                    decode_page_token(tag, &issued)
+                );
+                match page_start_bound(tag, Some(&issued)) {
+                    Ok(std::ops::Bound::Included(start)) => assert_eq!(
+                        start, key,
+                        "case {listing} / {key:?} as issued: the page starts at that key"
+                    ),
+                    other => panic!(
+                        "case {listing} / {key:?} as issued: expected the page to start at \
+                         {key:?}, inclusive, got {other:?}"
+                    ),
+                }
+
+                for (form, respell) in respellings {
+                    let forged = respell(&issued);
+                    assert_ne!(
+                        forged, issued,
+                        "case {listing} / {key:?} / {form}: the re-spelling must differ from the \
+                         issued cursor"
+                    );
+                    assert_eq!(
+                        decode_page_token(tag, &forged),
+                        None,
+                        "case {listing} / {key:?} / {form}: a re-spelled cursor names no position, \
+                         got {:?}",
+                        decode_page_token(tag, &forged)
+                    );
+                    // Spelled out here rather than taken from the refusal builder, so this
+                    // test keeps its own oracle for the sentence a caller reads.
+                    let expected = format!(
+                        "Invalid Input - '{forged}'. NextToken must be a pagination token this \
+                         service issued."
+                    );
+                    match page_start_bound(tag, Some(&forged)) {
+                        Err(refusal) => assert_eq!(
+                            refusal.message, expected,
+                            "case {listing} / {key:?} / {form}: expected the refusal \
+                             {expected:?}, got {:?}",
+                            refusal.message
+                        ),
+                        Ok(bound) => panic!(
+                            "case {listing} / {key:?} / {form}: expected the refusal \
+                             {expected:?}, got the start bound {bound:?}"
+                        ),
+                    }
+                }
+            }
+        }
     }
 
     /// A snapshot record carrying `data` and nothing else of interest.
