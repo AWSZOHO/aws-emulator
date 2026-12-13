@@ -295,6 +295,10 @@ pub mod command_guest_writes;
 /// group that configuration names, and the two streams one invocation writes into it.
 pub mod command_cloudwatch_output;
 
+/// Where the output of a command whose send NAMED A BUCKET is stored: the objects of Amazon S3
+/// one invocation's two streams are written to, and the URLs every read of it reports them by.
+pub mod command_s3_output;
+
 /// The EventBridge events Run Command publishes when a command, or one node's invocation of
 /// it, reaches a new status.
 pub mod command_events;

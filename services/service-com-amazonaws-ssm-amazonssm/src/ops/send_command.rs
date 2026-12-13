@@ -57,7 +57,9 @@
 //!
 //! Two members are persisted and reported but not RESOLVED here. `OutputS3BucketName` is
 //! a bucket of another service, which this crate holds no state of, so a send is not
-//! refused `InvalidOutputFolder` for one the account may not hold; and `OutputS3Region` is
+//! refused `InvalidOutputFolder` for one the account may not hold — what it NAMES is where
+//! each invocation's two streams are stored as objects once its run has happened
+//! ([`crate::state::command_s3_output`]); and `OutputS3Region` is
 //! the member whose own documentation says "the system ignores it … Instead, Systems
 //! Manager automatically determines the Amazon Web Services Region of the S3 bucket", so
 //! nothing a request carries is stored for it and what the command REPORTS for it is the
@@ -841,6 +843,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::command_guest_writes::arm_owed_guest_writes`).
         let mut armed_writes: Vec<crate::state::command_guest_writes::OwedGuestWrites> =
             Vec::new();
+        // What each run this send PERFORMED wrote, to be stored as the objects of the bucket the
+        // send named once this handler holds no guard at all
+        // (`crate::state::command_s3_output`): the write takes the object store's own guard, and
+        // two stores' guards are never held together.
+        let mut stored_output: Vec<(String, crate::state::commands::InvocationOutcome)> =
+            Vec::new();
         // Until when this send waits for the runs it delivers, read off this host's monotonic
         // clock: Run Command answers a send before the script has run, so a script that WAITS is
         // one the send answers over rather than one it holds the request open for
@@ -885,6 +893,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(invocation) = invocations.get_mut(&id) {
                     invocation.awaits_delivery(crate::state::commands::AwaitedDelivery {
                         plugin_name: step.name.clone(),
+                        output_path: step.output_path.clone(),
                         commands: step.commands.clone(),
                         due_at,
                     });
@@ -893,6 +902,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     command_id: record.command_id.clone(),
                     instance_id: id.clone(),
                     plugin_name: step.name,
+                    output_path: step.output_path,
                     commands: step.commands,
                     due_at,
                     undelivered_at,
@@ -956,6 +966,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             command_id: record.command_id.clone(),
                             instance_id: id.clone(),
                             plugin_name: step.name.clone(),
+                            output_path: step.output_path.clone(),
                             due_at,
                             log_group: cloud_watch_log_group.clone(),
                             run: running,
@@ -977,6 +988,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(invocation) = invocations.get_mut(&id) {
                     invocation.awaits_delivery(crate::state::commands::AwaitedDelivery {
                         plugin_name: step.name.clone(),
+                        output_path: step.output_path.clone(),
                         commands: step.commands.clone(),
                         due_at,
                     });
@@ -992,6 +1004,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     command_id: record.command_id.clone(),
                     instance_id: id.clone(),
                     plugin_name: step.name,
+                    output_path: step.output_path,
                     commands: step.commands,
                     due_at,
                     undelivered_at,
@@ -1025,6 +1038,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             let outcome = crate::state::commands::InvocationOutcome {
                 plugin_name: step.name,
+                output_path: step.output_path,
                 output: run.output,
                 errors: run.errors,
                 output_ends_with_newline: run.output_ends_with_newline,
@@ -1065,6 +1079,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // (`CommandInvocation$StatusDetails`), which is the invocation whose step ended
                 // on a non-zero exit code.
                 let failed = outcome.status() == crate::state::commands::INVOCATION_STATUS_FAILED;
+                // ... and what it wrote is STORED in the bucket the send named, once this send
+                // has let go of every guard it holds (`crate::state::command_s3_output`).
+                stored_output.push((id.clone(), outcome.clone()));
                 invocation.delivered(outcome);
                 // ... and what the run has still to write on the node is kept beside the
                 // invocation, so the pieces it owes are applied when the run reaches them and
@@ -1099,6 +1116,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invocation.delivered(crate::state::commands::InvocationOutcome {
                 // No step ran, so there is no step to name and no exit code to report.
                 plugin_name: String::new(),
+                // ... and nothing of it is stored anywhere.
+                output_path: String::new(),
                 output: Vec::new(),
                 errors: Vec::new(),
                 output_ends_with_newline: false,
@@ -1177,8 +1196,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this service performed the whole of it — so nothing is owed for it.
             let finished_at = ::std::time::SystemTime::now();
             if let Some(invocation) = invocations.get_mut(id) {
-                invocation.delivered(crate::state::commands::InvocationOutcome {
+                let outcome = crate::state::commands::InvocationOutcome {
                     plugin_name: run.step_name.clone(),
+                    // Where this step's output is stored: the patch-baseline operation of the
+                    // document, and the step of it that performs the operation
+                    // (`crate::state::command_s3_output`).
+                    output_path: crate::state::command_s3_output::step_output_path(
+                        crate::state::patch_runs::ACTION_RUN_PATCH_BASELINE,
+                        &run.step_name,
+                    ),
                     // The patching operation reports what it found through the compliance
                     // report the patch reads project, not through a shell's output, so
                     // nothing is reported as having been written on the node.
@@ -1196,7 +1222,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     withheld: false,
                     // ... and it has finished, so nothing is still running.
                     running_until: None,
-                });
+                };
+                stored_output.push((id.clone(), outcome.clone()));
+                invocation.delivered(outcome);
             }
         }
         let record = crate::state::commands::CommandRecord {
@@ -1204,11 +1232,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ..record
         };
         let command = record.to_command();
+        // Where this command's output is STORED, for a send that named a bucket: read off the
+        // record the store is about to hold, so the destination the objects below stand in is
+        // the one every later read of this command reports them by
+        // (`crate::state::command_s3_output`).
+        let output_destination = crate::state::command_s3_output::destination(
+            record.output_s3_bucket_name.as_deref(),
+            record.output_s3_key_prefix.as_deref(),
+        );
+        let command_id = record.command_id.clone();
         store.insert_command(record);
         // The guard this block took ends here, and the command is in the store: the
         // deliveries armed above are waited for from a task of their own, which finds the
         // command this send persisted when its instant comes.
         drop(store);
+        // What each run this send performed wrote is stored in that bucket, each stream as its
+        // own object — with NO guard of this service's store held, because the write takes the
+        // object store's own.
+        if let Some(destination) = output_destination {
+            for (instance_id, outcome) in &stored_output {
+                crate::state::command_s3_output::stored(
+                    &*self.engine,
+                    &destination,
+                    &command_id,
+                    instance_id,
+                    outcome,
+                );
+            }
+        }
         crate::state::command_deliveries::arm_owed_deliveries(
             &self.engine,
             ctx.callback(),

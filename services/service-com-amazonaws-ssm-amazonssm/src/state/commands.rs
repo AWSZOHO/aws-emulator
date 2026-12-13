@@ -228,6 +228,10 @@ pub struct AwaitedDelivery {
     pub plugin_name: String,
     /// The lines that step delivers to the guest, as ONE script.
     pub commands: Vec<String>,
+    /// The directory that step stores its output in when the command names a bucket
+    /// ([`super::command_s3_output::step_output_path`]), resolved when the send was made for the
+    /// same reason the step and its lines are.
+    pub output_path: String,
     /// When the invocation's own move off `Pending` was owed when the send was made
     /// ([`InvocationOutcome::due_at`]): a delivery that happens later does not bring that
     /// instant forward, and one that happens after it has passed leaves the invocation
@@ -248,6 +252,10 @@ pub struct InvocationOutcome {
     /// `PluginName` names ([`CommandRecord::step_names`] holds every step the document
     /// declared).
     pub plugin_name: String,
+    /// The directory the step that ran stores its output in, beneath the node, for a command
+    /// whose send named a bucket ([`super::command_s3_output::step_output_path`]) — the empty
+    /// string for an invocation that reports no step of its own.
+    pub output_path: String,
     /// The lines the guest wrote to its standard output, in the order it wrote them.
     pub output: Vec<String>,
     /// The lines the guest wrote to its standard ERROR, in the order it wrote them — what the
@@ -319,6 +327,10 @@ impl InvocationOutcome {
     pub fn running(plugin_name: String, taken_at: SystemTime, due_at: SystemTime) -> Self {
         Self {
             plugin_name,
+            // The step has written neither stream yet, so nothing of it is stored anywhere:
+            // what this run comes to carries the directory it stores its output in
+            // ([`super::command_deliveries::record_finishing_deliveries`]).
+            output_path: String::new(),
             output: Vec::new(),
             errors: Vec::new(),
             output_ends_with_newline: false,
@@ -343,6 +355,8 @@ impl InvocationOutcome {
     pub fn withheld_at(due_at: SystemTime) -> Self {
         Self {
             plugin_name: String::new(),
+            // No step ran, so there is no step directory and nothing stored beneath one.
+            output_path: String::new(),
             output: Vec::new(),
             errors: Vec::new(),
             output_ends_with_newline: false,
@@ -430,6 +444,27 @@ impl InvocationOutcome {
                 self.errors_end_with_newline,
             ),
             MAX_STANDARD_ERROR_BYTES,
+        )
+    }
+
+    /// The WHOLE of what the plugin wrote to standard output, uncut: "the URL for the complete
+    /// text written by the plugin to `stdout`"
+    /// (`GetCommandInvocationResult$StandardOutputUrl`) is what the object stored in the
+    /// command's bucket holds ([`super::command_s3_output`]), which is what addressing it beside
+    /// the first characters [`Self::standard_output`] reports is FOR.
+    pub fn complete_output(&self) -> String {
+        ::service_common::posix_shell_session::stream_text(
+            &self.output,
+            self.output_ends_with_newline,
+        )
+    }
+
+    /// The whole of what it wrote to standard ERROR, read the same way; see
+    /// [`Self::complete_output`].
+    pub fn complete_error(&self) -> String {
+        ::service_common::posix_shell_session::stream_text(
+            &self.errors,
+            self.errors_end_with_newline,
         )
     }
 }
@@ -1346,12 +1381,24 @@ impl CommandRecord {
     /// results of the invocation, which are reported only for a step that has RUN
     /// ([`CommandInvocationRecord::ran`]) — an invocation nothing has finished has no exit
     /// code or output a plugin produced.
+    ///
+    /// `endpoint_base` is the address of this emulator the reading request reached, beneath which
+    /// the objects a command with an output bucket stored are addressed
+    /// ([`super::command_s3_output::reported_urls`]).
     pub fn to_command_invocation(
         &self,
         invocation: &CommandInvocationRecord,
         details: bool,
+        endpoint_base: &str,
     ) -> CommandInvocation {
         let ran = invocation.ran();
+        let (standard_output_url, standard_error_url) =
+            super::command_s3_output::reported_urls(
+                self,
+                &invocation.instance_id,
+                ran,
+                endpoint_base,
+            );
         CommandInvocation {
             command_id: Some(self.command_id.clone()),
             instance_id: Some(invocation.instance_id.clone()),
@@ -1364,16 +1411,20 @@ impl CommandRecord {
             status_details: Some(invocation.status_details.clone()),
             // "Gets the trace output sent by the agent" (`CommandInvocation$TraceOutput`):
             // the agent in the guest reports the one stream the session has — what the
-            // program wrote — so there is no second, diagnostic stream to report, and the
-            // URLs name files a plugin wrote to Amazon S3, of which there are none.
+            // program wrote — so there is no second, diagnostic stream to report.
             trace_output: None,
-            standard_output_url: Some(String::new()),
-            standard_error_url: Some(String::new()),
+            // The URLs name the objects the plugin's two streams were stored as in the command's
+            // own bucket: "`StandardOutputUrl` is populated if there is just one plugin defined
+            // for the command, and the S3 bucket was defined for the command"
+            // (`CommandInvocation$StandardErrorUrl`), and one plugin is what an invocation of
+            // this emulator runs ([`Self::to_command_plugin`]).
+            standard_output_url: Some(standard_output_url),
+            standard_error_url: Some(standard_error_url),
             // The per-step results, which are only asked for.
             command_plugins: details
                 .then(|| {
                     ran.map(|ran| {
-                        vec![self.to_command_plugin(ran)]
+                        vec![self.to_command_plugin(&invocation.instance_id, ran, endpoint_base)]
                     })
                 })
                 .flatten(),
@@ -1393,7 +1444,14 @@ impl CommandRecord {
     /// performed ([`InvocationOutcome::plugin_name`]): a document declaring several steps
     /// still has exactly one its platform runs ([`super::guest_execution::shell_step`]), so
     /// there is no second step with a status of its own.
-    fn to_command_plugin(&self, ran: &InvocationOutcome) -> CommandPlugin {
+    fn to_command_plugin(
+        &self,
+        instance_id: &str,
+        ran: &InvocationOutcome,
+        endpoint_base: &str,
+    ) -> CommandPlugin {
+        let (standard_output_url, standard_error_url) =
+            super::command_s3_output::reported_urls(self, instance_id, Some(ran), endpoint_base);
         CommandPlugin {
             name: Some(ran.plugin_name.clone()),
             status: Some(ran.status().to_string()),
@@ -1404,11 +1462,13 @@ impl CommandRecord {
             response_start_date_time: Some(wire_instant(self.requested_at)),
             response_finish_date_time: Some(wire_instant(ran.due_at)),
             output: Some(truncated_plugin_output(&ran.standard_output())),
-            // The URLs name the files a plugin wrote to Amazon S3: "if the S3 bucket for the
-            // command wasn't specified, then this string is empty"
-            // (`CommandPlugin$StandardOutputUrl`), and nothing here writes one.
-            standard_output_url: Some(String::new()),
-            standard_error_url: Some(String::new()),
+            // The URLs name the objects this plugin's two streams were stored as: "the URL for
+            // the complete text written by the plugin to stdout in Amazon S3. If the S3 bucket
+            // for the command wasn't specified, then this string is empty"
+            // (`CommandPlugin$StandardOutputUrl`), which is what a command with no bucket
+            // reports ([`super::command_s3_output`]).
+            standard_output_url: Some(standard_output_url),
+            standard_error_url: Some(standard_error_url),
             // "(Deprecated) You can no longer specify this parameter. The system ignores
             // it. Instead, Amazon Web Services Systems Manager automatically determines the
             // S3 bucket region" (`CommandPlugin$OutputS3Region`) — the same reading
@@ -2096,6 +2156,7 @@ mod tests {
         let mut invocation = CommandInvocationRecord::pending("i-0123456789abcdef0", None);
         invocation.delivered(InvocationOutcome {
             plugin_name: "aws:runShellScript".to_string(),
+            output_path: String::new(),
             output: vec!["patched".to_string()],
             errors: Vec::new(),
             output_ends_with_newline: true,

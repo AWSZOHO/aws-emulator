@@ -380,10 +380,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `start` is a position in `matching`, so the page is a suffix of it; `get` keeps
         // that in-bounds without indexing on a value the request steers.
         let page = matching.get(start..).unwrap_or_default();
+        // The objects a command whose send named a bucket stored its invocations' output as are
+        // addressed beneath the endpoint THIS request reached, so the URLs this listing reports
+        // lead back to the object store this process serves
+        // (`crate::state::command_s3_output`).
+        let endpoint_base = ::service_common::data_plane_addressing::announced_emulator_base(
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        );
         let command_invocations = page
             .iter()
             .take(page_size)
-            .map(|(command, invocation)| command.to_command_invocation(invocation, input.details))
+            .map(|(command, invocation)| {
+                command.to_command_invocation(invocation, input.details, &endpoint_base)
+            })
             .collect();
         // An invocation is still waiting past this page: hand the caller the cursor it
         // resumes at, so the next request continues where this one stopped.

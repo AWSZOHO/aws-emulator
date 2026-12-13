@@ -80,12 +80,22 @@ fn declared_script(members: &::yaml_rust2::yaml::Hash) -> Option<&::yaml_rust2::
 /// with: "properties" holds either one property mapping or a list of them.
 const PLUGIN_PROPERTIES: &str = "properties";
 
+/// The member of ONE such property mapping that names the step inside the plugin: a schema 1.2
+/// entry's `id` (`0.aws:runShellScript` for the published document that runs a shell script),
+/// which is the step segment the output of that step is stored beneath
+/// ([`super::command_s3_output::step_output_path`]).
+const PLUGIN_PROPERTY_ID: &str = "id";
+
 /// The step of `content` a node of `platform_type` runs, with its script resolved: the
 /// step's name and the lines the guest performs.
 #[derive(Debug, Clone)]
 pub struct ShellStep {
     /// The step's own `name`, which is what `GetCommandInvocation`'s `PluginName` names.
     pub name: String,
+    /// The directory this step STORES ITS OUTPUT in, beneath the node, for a command whose send
+    /// named a bucket ([`super::command_s3_output::step_output_path`]): the plugin the step's
+    /// action names and the step's own id, as Run Command spells them in an object key.
+    pub output_path: String,
     /// The lines of the script, in the document's own order.
     pub commands: Vec<String>,
 }
@@ -145,6 +155,16 @@ fn main_steps_script(
             name: mapping_get(step, "name")
                 .and_then(scalar_string)
                 .unwrap_or_default(),
+            // Where this step's output is stored: the plugin its `action` names, then the step
+            // itself — the step of a schema 2.x document is named by its own `name`.
+            output_path: super::command_s3_output::step_output_path(
+                &mapping_get(step, "action")
+                    .and_then(scalar_string)
+                    .unwrap_or_default(),
+                &mapping_get(step, "name")
+                    .and_then(scalar_string)
+                    .unwrap_or_default(),
+            ),
             commands,
         });
     }
@@ -186,6 +206,15 @@ fn runtime_config_script(
             }
             return Some(ShellStep {
                 name: name.to_string(),
+                // The PLUGIN is the action of a schema 1.2 entry, and the step inside it is the
+                // property mapping's own `id` — the two segments the output of such a step is
+                // stored beneath.
+                output_path: super::command_s3_output::step_output_path(
+                    name,
+                    &mapping_get(properties, PLUGIN_PROPERTY_ID)
+                        .and_then(scalar_string)
+                        .unwrap_or_default(),
+                ),
                 commands,
             });
         }

@@ -331,6 +331,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read and the invocation listing agree about what has run.
         let ran = invocation.ran();
 
+        // The URLs name the OBJECTS the plugin's two streams were stored as in the bucket the
+        // send named: "the URL for the complete text written by the plugin to `stdout` in Amazon
+        // Simple Storage Service (Amazon S3). If an S3 bucket wasn't specified, then this string
+        // is empty" (`StandardOutputUrl`), and the object is addressed beneath the endpoint THIS
+        // request reached, so what a client is handed leads back to the object store this
+        // process serves (`crate::state::command_s3_output`).
+        let (standard_output_url, standard_error_url) =
+            crate::state::command_s3_output::reported_urls(
+                command,
+                &invocation.instance_id,
+                ran,
+                &::service_common::data_plane_addressing::announced_emulator_base(
+                    ctx.parts(),
+                    ctx.endpoint().as_str(),
+                ),
+            );
+
         Ok(GetCommandInvocationOutput {
             command_id: Some(command.command_id.clone()),
             instance_id: Some(invocation.instance_id.clone()),
@@ -380,7 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             standard_output_content: Some(
                 ran.map(|ran| ran.standard_output()).unwrap_or_default(),
             ),
-            standard_output_url: Some(String::new()),
+            standard_output_url: Some(standard_output_url),
             // "The first 8,000 characters written by the plugin to `stderr`. If the command
             // hasn't finished running, then this string is empty" (`StandardErrorContent`):
             // the guest's session reports the two streams apart, so what the script reported
@@ -390,8 +407,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             standard_error_content: Some(
                 ran.map(|ran| ran.standard_error()).unwrap_or_default(),
             ),
-            // The URLs name the files a plugin wrote to Amazon S3, of which there are none.
-            standard_error_url: Some(String::new()),
+            // The URLs name the objects the plugin's two streams were stored as in Amazon S3,
+            // of which there are none for a command whose send named no bucket.
+            standard_error_url: Some(standard_error_url),
             cloud_watch_output_config: Some(command.reported_cloud_watch_output_config()),
         })
     }

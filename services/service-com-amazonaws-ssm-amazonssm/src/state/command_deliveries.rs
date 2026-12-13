@@ -31,8 +31,9 @@
 //!
 //! What the delivery PRODUCES is read somewhere else entirely: the output of a command whose
 //! send enabled CloudWatch output is streamed into a log group
-//! ([`super::command_cloudwatch_output`]), and a client watching that group calls CloudWatch
-//! Logs and nothing of this service. So the send ARMS the deliveries it left owed
+//! ([`super::command_cloudwatch_output`]) and the output of one whose send named a bucket is
+//! stored as objects of it ([`super::command_s3_output`]), and a client watching either calls
+//! that service and nothing of this one. So the send ARMS the deliveries it left owed
 //! ([`arm_owed_deliveries`]) for the instants they come due at: the delivery happens on the
 //! clock, whichever service the client goes on calling, and a read that gets there first
 //! settles it exactly as before.
@@ -61,6 +62,9 @@ struct OwedDelivery {
     instance_id: String,
     /// The step of the document whose plugin that agent runs.
     plugin_name: String,
+    /// The directory that step stores its output in beneath the node, for a command whose send
+    /// named a bucket ([`super::command_s3_output::step_output_path`]).
+    output_path: String,
     /// The lines it delivers, as ONE script.
     commands: Vec<String>,
     /// The instant the send fixed for the invocation's move off `Pending`.
@@ -231,6 +235,7 @@ fn claim_running_delivery<Eng: Send + Sync + 'static>(
             command_id: owed.command_id.clone(),
             instance_id: owed.instance_id.clone(),
             plugin_name: owed.plugin_name.clone(),
+            output_path: owed.output_path.clone(),
             due_at: owed.due_at,
             log_group: owed.log_group.clone(),
             run: running,
@@ -267,9 +272,18 @@ async fn record_run<Eng: Send + Sync + 'static>(
     // its streams are moved into the outcome below.
     let staged = ::std::mem::take(&mut run.staged);
     // The record is written with the guard held and the guard ends with this block, so
-    // the delivery below — which reaches CloudWatch Logs — holds none.
-    let (streaming, owed_writes) = {
+    // the delivery below — which reaches CloudWatch Logs and the object store — holds none.
+    let (streaming, owed_writes, stored) = {
         let mut store = state.lock();
+        // Where this command's output is STORED, for a send that named a bucket
+        // ([`super::command_s3_output`]): read off the command this invocation belongs to, which
+        // is where the send persisted the destination.
+        let destination = store.command(region, &owed.command_id).and_then(|command| {
+            super::command_s3_output::destination(
+                command.output_s3_bucket_name.as_deref(),
+                command.output_s3_key_prefix.as_deref(),
+            )
+        });
         let Some(invocation) = store
             .command_mut(region, &owed.command_id)
             .and_then(|command| command.invocations.get_mut(&owed.instance_id))
@@ -294,6 +308,7 @@ async fn record_run<Eng: Send + Sync + 'static>(
             .max(super::commands::run_finishes_at(taken_at, run.took));
         let outcome = InvocationOutcome {
             plugin_name: owed.plugin_name.clone(),
+            output_path: owed.output_path.clone(),
             output: run.output,
             errors: run.errors,
             output_ends_with_newline: run.output_ends_with_newline,
@@ -321,18 +336,32 @@ async fn record_run<Eng: Send + Sync + 'static>(
             .log_group
             .clone()
             .map(|log_group| (log_group, outcome.clone()));
+        // ... and so is the destination the objects of this run's two streams are stored in.
+        let stored = destination.map(|destination| (destination, outcome.clone()));
         invocation.delivered(outcome);
         // ... and what this run has still to write on the node is kept beside the invocation,
         // for the instants the run reaches those pieces at
         // ([`super::command_guest_writes`]).
         let staged = super::command_guest_writes::owed(staged, taken_at, ends_at);
         invocation.staged_writes = staged.clone();
-        (streaming, staged)
+        (streaming, staged, stored)
     };
     // The pieces this run still owes its node are armed for their own instants, with no guard
     // of this store held: what a run writes is read through the node rather than through this
     // service, so nothing of it waits for a later call here.
     super::command_guest_writes::arm_owed_guest_writes(engine, region, &owed_writes);
+    // What the plugin wrote is STORED in the bucket the send named, each stream as its own
+    // object — with no guard of this store held, because the write takes the object store's own
+    // ([`super::command_s3_output`]).
+    if let Some((destination, outcome)) = stored {
+        super::command_s3_output::stored(
+            &**engine,
+            &destination,
+            &owed.command_id,
+            &owed.instance_id,
+            &outcome,
+        );
+    }
     // Delivered with NO guard of this store held, the way the send's own deliveries are:
     // the records go in through CloudWatch Logs' own ingest path.
     if let Some((log_group, outcome)) = streaming {
@@ -357,6 +386,9 @@ pub struct ArmedDelivery {
     pub instance_id: String,
     /// The step of the document whose plugin that agent runs.
     pub plugin_name: String,
+    /// The directory that step stores its output in beneath the node, for a command whose send
+    /// named a bucket ([`super::command_s3_output::step_output_path`]).
+    pub output_path: String,
     /// The lines it delivers, as ONE script.
     pub commands: Vec<String>,
     /// The instant the send fixed for the invocation's move off `Pending`, which is the
@@ -384,6 +416,9 @@ pub struct FinishingDelivery {
     pub instance_id: String,
     /// The step of the document whose plugin it is performing.
     pub plugin_name: String,
+    /// The directory that step stores its output in beneath the node, for a command whose send
+    /// named a bucket ([`super::command_s3_output::step_output_path`]).
+    pub output_path: String,
     /// The instant the send fixed for the invocation's move off `Pending`, which the end of the
     /// run cannot stand before ([`super::commands::run_finishes_at`]).
     pub due_at: SystemTime,
@@ -438,6 +473,7 @@ pub fn record_finishing_deliveries<Eng: Send + Sync + 'static>(
                 command_id,
                 instance_id,
                 plugin_name,
+                output_path,
                 due_at,
                 log_group,
                 run,
@@ -452,6 +488,7 @@ pub fn record_finishing_deliveries<Eng: Send + Sync + 'static>(
                 command_id,
                 instance_id,
                 plugin_name,
+                output_path,
                 // The lines are not needed again: this run has already been performed.
                 commands: Vec::new(),
                 due_at,
@@ -524,6 +561,7 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
                 command_id,
                 instance_id,
                 plugin_name,
+                output_path,
                 commands,
                 due_at,
                 undelivered_at,
@@ -534,6 +572,7 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
                 command_id,
                 instance_id,
                 plugin_name,
+                output_path,
                 commands,
                 due_at,
                 undelivered_at,
@@ -601,6 +640,7 @@ fn owed_deliveries(store: &ComAmazonawsSsmAmazonssmState, region: &str) -> Vec<O
                         command_id: command_id.to_string(),
                         instance_id: invocation.instance_id.clone(),
                         plugin_name: awaited.plugin_name.clone(),
+                        output_path: awaited.output_path.clone(),
                         commands: awaited.commands.clone(),
                         due_at: awaited.due_at,
                         undelivered_at: command.expires_after(),

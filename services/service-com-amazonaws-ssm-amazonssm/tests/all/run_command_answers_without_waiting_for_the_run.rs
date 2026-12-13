@@ -156,6 +156,9 @@ async fn a_run_the_send_did_not_wait_for_is_reported_when_it_ends() {
                 command_id: command.clone(),
                 instance_id: instance.clone(),
                 plugin_name: LINUX_STEP.to_string(),
+                // This command names no output bucket, so nothing of its run is stored and the
+                // step's own output directory is beside the point.
+                output_path: String::new(),
                 due_at: SystemTime::now(),
                 log_group: None,
                 run,
