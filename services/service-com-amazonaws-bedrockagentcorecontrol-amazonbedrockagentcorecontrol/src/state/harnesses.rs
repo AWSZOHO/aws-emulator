@@ -61,13 +61,6 @@ pub const MAX_ENDPOINTS_PER_HARNESS: usize = 1_000;
 /// ready ([`HarnessRecord::settles_at`]), not from the create call.
 pub const HARNESS_ENDPOINT_SETTLE_DELAY: Duration = Duration::from_secs(2);
 
-/// `HarnessTruncationStrategy` for "do not truncate". The enum's full value list
-/// is `sliding_window | summarization | none`
-/// (`smithy_query shape=HarnessTruncationStrategy`), and `Harness.truncation` is
-/// `@required` on every response while `CreateHarness`'s is optional, so a
-/// harness created without one reports the strategy that truncates nothing.
-pub const HARNESS_TRUNCATION_NONE: &str = "none";
-
 /// `NetworkMode` for a runtime reachable over the public internet. The enum's
 /// full value list is `PUBLIC | VPC` (`smithy_query shape=NetworkMode`), and
 /// `VPC` cannot be defaulted into: `VpcConfig` makes `securityGroups` and
@@ -265,7 +258,16 @@ pub struct HarnessRecord {
     pub environment_artifact: Option<HarnessEnvironmentArtifact>,
     pub environment_variables: BTreeMap<String, String>,
     pub authorizer_configuration: Option<AuthorizerConfiguration>,
+    /// The memory configuration this harness runs with, complete with the default
+    /// the service applied at create time ([`effective_harness_memory`]): a
+    /// harness created without one holds the managed configuration, whose memory
+    /// the service created for it. `None` only for a harness an update CLEARED
+    /// the member on, which `Harness` leaves optional.
     pub memory: Option<HarnessMemoryConfiguration>,
+    /// The `memoryId` of the memory this harness MANAGES, for a harness whose
+    /// memory configuration is the managed one; `None` for one that names
+    /// another memory or opts out. What `DeleteHarness` deletes or disassociates.
+    pub managed_memory_id: Option<String>,
     pub hooks: Vec<HarnessHook>,
     pub max_iterations: Option<i32>,
     pub max_tokens: Option<i32>,

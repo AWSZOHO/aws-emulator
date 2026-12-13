@@ -87,6 +87,9 @@ pub(crate) fn create_memory_with_strategies(
             stream_delivery_resources: None,
             tags: std::collections::BTreeMap::new(),
             removal_due_at: None,
+            // A container this fixture stands up is the caller's own: no resource of the
+            // control plane manages it.
+            managed_by_resource_arn: None,
         },
     );
 }

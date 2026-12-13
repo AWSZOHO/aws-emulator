@@ -206,8 +206,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let harness_id = store.mint_harness_id(&input.harness_name, now);
+        let harness_arn = crate::state::harness_arn(&region, &harness_id);
+        // The memory the harness runs with: the caller's configuration, or the managed one
+        // the service applies to a harness that names none. A managed configuration is
+        // BACKED here — the service creates the memory resource it says it manages — so the
+        // ARN the harness reports is one `GetMemory` resolves, and `DeleteHarness` has
+        // something real to delete or disassociate.
+        let requested_memory = crate::state::effective_harness_memory(input.memory);
+        let managed = crate::state::requested_managed_memory(&requested_memory).cloned();
+        let (managed_memory_id, memory) = match managed {
+            Some(requested) => {
+                // The memory store this would grow is bounded, so a caller looping on create
+                // meets the modelled quota instead of this process's memory limit.
+                let Some((memory_id, configuration)) = store.create_harness_managed_memory(
+                    &region,
+                    &harness_arn,
+                    &input.harness_name,
+                    &requested,
+                    now,
+                ) else {
+                    return Err(CreateHarnessErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: Some(crate::state::memory_quota_met()),
+                        },
+                    )
+                    .into());
+                };
+                (
+                    Some(memory_id),
+                    HarnessMemoryConfiguration::managedMemoryConfiguration(configuration),
+                )
+            }
+            None => (None, requested_memory),
+        };
         let mut record = crate::state::HarnessRecord {
-            harness_arn: crate::state::harness_arn(&region, &harness_id),
+            harness_arn,
             harness_name: input.harness_name.clone(),
             created_at: now,
             updated_at: now,
@@ -222,15 +255,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Optional on the request: AWS requires only `harnessName` and
             // `executionRoleArn`, so a harness created without a model holds none and
             // reports none, rather than being refused for a member the model leaves
-            // optional or served an invented model id.
-            model: input.model,
+            // optional or served an invented model id. A model the request DID configure
+            // is completed with the defaults the service applies inside it.
+            model: crate::state::effective_model_configuration(input.model),
             // Each of these is `@required` on the response and optional on the request, so
             // a harness configured without them reports the empty list the caller asked
-            // for rather than omitting a member the wire requires.
+            // for rather than omitting a member the wire requires — except
+            // `allowedTools`, for which the service applies a default of its own.
             system_prompt: input.system_prompt.unwrap_or_default(),
             tools: input.tools.unwrap_or_default(),
             skills: input.skills.unwrap_or_default(),
-            allowed_tools: input.allowed_tools.unwrap_or_default(),
+            allowed_tools: crate::state::effective_allowed_tools(input.allowed_tools),
             truncation: crate::state::effective_truncation_configuration(input.truncation),
             environment: crate::state::harness_runtime_environment(
                 &region,
@@ -241,11 +276,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment_artifact: input.environment_artifact,
             environment_variables: crate::state::sorted_map(input.environment_variables),
             authorizer_configuration: input.authorizer_configuration,
-            memory: input.memory,
+            memory: Some(memory),
+            managed_memory_id: managed_memory_id.clone(),
             hooks: input.hooks.unwrap_or_default(),
             max_iterations: input.max_iterations,
             max_tokens: input.max_tokens,
-            timeout_seconds: input.timeout_seconds,
+            timeout_seconds: crate::state::effective_timeout_seconds(input.timeout_seconds),
             tags: crate::state::sorted_map(input.tags),
             harness_id: harness_id.clone(),
             // A harness is created with no endpoints: only
@@ -268,6 +304,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .insert(input.harness_name, harness_id.clone());
         store.remember_harness_client_token(Self::NAME, input.client_token, &harness_id);
         store.harnesses.insert(harness_id, record);
+        // The memory container now exists, so the AgentCore DATA plane — which writes the
+        // events and records INSIDE it and creates no container of its own — can resolve
+        // the id this call minted. Taken AFTER this service's own store, the one lock order
+        // every reader of the inventory keeps.
+        drop(store);
+        if let Some(memory_id) = managed_memory_id {
+            if let Some(inventory) = crate::state::resource_inventory(&*self.engine) {
+                inventory.lock().register_memory(&memory_id);
+            }
+        }
 
         Ok(output)
     }

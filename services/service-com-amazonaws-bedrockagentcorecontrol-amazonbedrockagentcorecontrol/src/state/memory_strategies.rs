@@ -402,6 +402,29 @@ pub struct PreparedStrategy {
     pub record_expiry_duration_days: Option<i32>,
 }
 
+/// A BUILT-IN strategy of `strategy_type`, prepared as a request naming that type and
+/// nothing else would have it: named after what it extracts, scoped by the namespace
+/// template the rule gives that type ([`default_namespace_template`]), with no override
+/// and no record expiry of its own.
+///
+/// What a memory ANOTHER resource manages is created with: there the strategy types come
+/// from that resource's own configuration rather than from a `MemoryStrategyInput` list,
+/// and they are prepared through this one path so a managed memory's strategies carry
+/// exactly what a caller-created memory's do. `MemoryStrategy.name` is
+/// `^[a-zA-Z][a-zA-Z0-9_]{0,47}$` (`smithy_query shape=MemoryStrategy`), which every
+/// `MemoryStrategyType` value satisfies.
+pub fn builtin_prepared_strategy(strategy_type: &'static str) -> PreparedStrategy {
+    PreparedStrategy {
+        strategy_type,
+        name: strategy_type.to_string(),
+        description: None,
+        configuration: None,
+        memory_record_schema: None,
+        namespaces: vec![default_namespace_template(strategy_type)],
+        record_expiry_duration_days: None,
+    }
+}
+
 /// Every requested strategy, read off its union member and validated — the same
 /// walk whether the list creates a memory or is added to one.
 ///

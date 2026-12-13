@@ -257,7 +257,14 @@ async fn an_update_replaces_what_it_names_and_retains_what_it_omits() {
             case: "a member the update names: the model",
             body: || json!({"model": {"bedrockModelConfig": {"modelId": "amazon.nova-lite-v1:0"}}}),
             member: "model",
-            expected: || Some(json!({"bedrockModelConfig": {"modelId": "amazon.nova-lite-v1:0"}})),
+            // The format a Bedrock model is called through is the service's own default
+            // when the configuration names none, on an update exactly as on a create.
+            expected: || {
+                Some(json!({"bedrockModelConfig": {
+                    "modelId": "amazon.nova-lite-v1:0",
+                    "apiFormat": "converse_stream"
+                }}))
+            },
         },
         Patch {
             case: "a list the update replaces whole",

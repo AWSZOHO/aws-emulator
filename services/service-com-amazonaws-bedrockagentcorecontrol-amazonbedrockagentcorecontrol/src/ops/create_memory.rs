@@ -254,10 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.memories.len() >= crate::state::MAX_MEMORIES {
             return Err(CreateMemoryErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
-                    message: Some(format!(
-                        "this account already holds the maximum of {} memories",
-                        crate::state::MAX_MEMORIES
-                    )),
+                    message: Some(crate::state::memory_quota_met()),
                 },
             )
             .into());
@@ -303,6 +300,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: crate::state::sorted_map(input.tags),
             // Nobody has deleted this memory, so the clock owes no removal.
             removal_due_at: None,
+            // A memory the caller created is the caller's own: no resource of this
+            // service manages it, so strategy changes and its deletion go through
+            // the memory's own operations.
+            managed_by_resource_arn: None,
         };
         let output = CreateMemoryOutput {
             memory: Some(record.memory(now)),

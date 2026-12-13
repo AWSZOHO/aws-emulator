@@ -14,9 +14,11 @@
 //! (201) and the harness converges to `READY`, while a create that omits one of the two IS
 //! refused with the modelled `ValidationException` (400) naming it.
 //!
-//! A member the request omits is reported as what the stored harness holds for it: the empty
-//! list where the response makes a collection `@required`, and nothing at all for `model`,
-//! which AWS publishes no default for — never a value this emulator invented.
+//! A member the request omits is reported as what the stored harness holds for it: the
+//! default the SERVICE applies where it has one (`allowedTools`, `truncation`,
+//! `timeoutSeconds`, `memory`), the empty list where the response makes a collection
+//! `@required` and the service defaults none, and nothing at all for `model`, which AWS
+//! publishes no default for — never a value this emulator invented.
 //!
 //! The rows span what the rule generalises over: which optional members the create carries
 //! (none at all, the tags of the recorded shape, the model, the prompt and tool lists, the
@@ -235,12 +237,14 @@ async fn a_create_is_accepted_without_the_members_the_model_leaves_optional() {
         );
         if row.carries_model {
             assert_eq!(
-                harness["model"], extra["model"],
+                harness["model"]["bedrockModelConfig"]["modelId"],
+                extra["model"]["bedrockModelConfig"]["modelId"],
                 "case {case:?}: the model reported is the one the request carried, got {harness}"
             );
         }
         // Every member the response makes `@required` while the request leaves it optional is
-        // reported as the empty collection the caller asked for.
+        // reported as a list: the one the request carried, the default the service applies,
+        // or the empty one the caller asked for.
         for member in ["systemPrompt", "tools", "skills", "allowedTools"] {
             assert!(
                 harness[member].is_array(),
@@ -264,10 +268,20 @@ async fn a_create_is_accepted_without_the_members_the_model_leaves_optional() {
             row.carries_model,
             "case {case:?}: the read reports model exactly as the create did, got {settled}"
         );
+        assert_eq!(
+            settled["model"], harness["model"],
+            "case {case:?}: the read reports the model the create reported, got {settled}"
+        );
         for (member, value) in extra.as_object().into_iter().flatten() {
             if member == "tags" {
                 // `tags` is a request-only member: no response shape of this family reports
                 // the harness's tags back.
+                continue;
+            }
+            if member == "model" {
+                // Compared against the create's own answer just above: a model the request
+                // configured is reported completed with the defaults the service applies
+                // inside it, so the request body is not what the read must equal.
                 continue;
             }
             assert_eq!(

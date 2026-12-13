@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let record = store.harnesses.get_mut(&input.harness_id).ok_or_else(|| {
+        let record = store.harnesses.get(&input.harness_id).ok_or_else(|| {
             UpdateHarnessErrorModeled::ResourceNotFoundException(crate::state::harness_not_found(
                 &input.harness_id,
             ))
@@ -196,7 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The versions one harness keeps are bounded, and so is the version number the
         // wire can carry (`HarnessVersion`, pattern `^([1-9][0-9]{0,4})$`), so repeated
         // updates meet the modelled quota rather than publishing a version no response
-        // could report or growing this record forever.
+        // could report or growing this record forever. Checked before anything is changed,
+        // so a refused update leaves the harness — and the memory it manages — exactly as
+        // it was.
         if record.versions.len() >= crate::state::MAX_VERSIONS_PER_HARNESS
             || record.version >= crate::state::MAX_HARNESS_VERSION
         {
@@ -207,6 +209,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The identity the memory this harness manages is named and owned by, read off the
+        // record before it is borrowed for mutation.
+        let harness_arn = record.harness_arn.clone();
+        let harness_name = record.harness_name.clone();
+        let managed_memory_id = record.managed_memory_id.clone();
+
+        // The `memory` wrapper, resolved against the memory the harness MANAGES: a managed
+        // configuration is backed by a memory resource of this account, so one the update
+        // asks for either reconfigures the memory the harness already manages or, for a
+        // harness that managed none, creates it — the ARN the harness reports is always
+        // one `GetMemory` resolves.
+        let mut created_memory_id: Option<String> = None;
+        let mut released_managed_memory = false;
+        let mut memory_store_full = false;
+        let memory_change = input.memory.map(|wrapper| {
+            let requested = wrapper
+                .optional_value
+                .as_ref()
+                .and_then(crate::state::requested_managed_memory)
+                .cloned();
+            let Some(requested) = requested else {
+                // The update points the harness at another memory, or at none at all: a
+                // memory it managed is DISASSOCIATED — left in the account, managed by
+                // nothing — rather than left claiming a harness that no longer reports it.
+                if let Some(memory_id) = managed_memory_id.as_deref() {
+                    store.release_harness_managed_memory(memory_id, Some(false), now);
+                    released_managed_memory = true;
+                }
+                return wrapper.optional_value;
+            };
+            let reconciled = managed_memory_id.as_deref().and_then(|memory_id| {
+                store.reconcile_harness_managed_memory(memory_id, &requested, now)
+            });
+            let managed = match reconciled {
+                Some(managed) => managed,
+                None => {
+                    // The memory store this would grow is bounded, so a caller looping on
+                    // update meets the modelled quota instead of this process's memory limit.
+                    match store.create_harness_managed_memory(
+                        &region,
+                        &harness_arn,
+                        &harness_name,
+                        &requested,
+                        now,
+                    ) {
+                        Some((memory_id, managed)) => {
+                            created_memory_id = Some(memory_id);
+                            managed
+                        }
+                        None => {
+                            memory_store_full = true;
+                            return None;
+                        }
+                    }
+                }
+            };
+            Some(HarnessMemoryConfiguration::managedMemoryConfiguration(
+                managed,
+            ))
+        });
+        if memory_store_full {
+            // Nothing of the harness has changed yet, so the refused update leaves it — and
+            // the memory it manages — exactly as they were.
+            return Err(UpdateHarnessErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(crate::state::memory_quota_met()),
+                },
+            )
+            .into());
+        }
+
+        // The record cannot have gone: this call still holds the one store lock it was
+        // resolved under.
+        let record = store.harnesses.get_mut(&input.harness_id).ok_or_else(|| {
+            UpdateHarnessErrorModeled::ResourceNotFoundException(crate::state::harness_not_found(
+                &input.harness_id,
+            ))
+        })?;
 
         // Each member the request names replaces the stored one; each member it omits is
         // "retained when not specified". The three `Updated*` wrappers carry their own PATCH
@@ -226,7 +306,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.environment_variables = crate::state::sorted_map(Some(environment_variables));
         }
         if let Some(model) = input.model {
-            record.model = Some(model);
+            // The same completion the create applies: a Bedrock model configured without
+            // an `apiFormat` is stored with the format the service calls it through, so an
+            // update cannot leave a harness reporting less than a create does.
+            record.model = crate::state::effective_model_configuration(Some(model));
         }
         if let Some(system_prompt) = input.system_prompt {
             record.system_prompt = system_prompt;
@@ -262,8 +345,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(wrapper) = input.authorizer_configuration {
             record.authorizer_configuration = wrapper.optional_value;
         }
-        if let Some(wrapper) = input.memory {
-            record.memory = wrapper.optional_value;
+        if let Some(memory) = memory_change {
+            record.memory = memory;
+        }
+        // The memory this update disassociated is managed by the harness no longer, so the
+        // harness stops pointing at it: its own delete has nothing of its own to release.
+        if released_managed_memory {
+            record.managed_memory_id = None;
+        }
+        if let Some(memory_id) = created_memory_id.clone() {
+            record.managed_memory_id = Some(memory_id);
         }
 
         // The change is ACCEPTED here and the harness publishes its next version; reaching
@@ -283,6 +374,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         store.remember_harness_client_token(Self::NAME, input.client_token, &input.harness_id);
+        // A memory container this call created now exists, so the AgentCore DATA plane can
+        // resolve it. Taken AFTER this service's own store, the one lock order every reader
+        // of the inventory keeps.
+        drop(store);
+        if let Some(memory_id) = created_memory_id {
+            if let Some(inventory) = crate::state::resource_inventory(&*self.engine) {
+                inventory.lock().register_memory(&memory_id);
+            }
+        }
 
         Ok(output)
     }

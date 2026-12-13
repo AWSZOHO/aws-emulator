@@ -31,7 +31,7 @@
 //! for the patterns and the status values asserted below.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
@@ -47,9 +47,11 @@ const REGION: &str = "us-east-1";
 /// A role ARN inside `RoleArn`'s pattern `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/HarnessRole";
 
-/// The settle span `src/state.rs` gives the harness `CREATING` -> `READY` transition, plus
-/// slack, so a row can wait the clock out and read a settled harness too.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+/// How long a row waits for the clock-owed `CREATING` -> `READY` transition before giving
+/// up, and how long it waits between two looks. Generous: a row waits for the CONDITION, so
+/// it finishes as soon as the transition is due.
+const READY_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// A `harnessId` inside `HarnessId`'s pattern
 /// `^[a-zA-Z][a-zA-Z0-9_]{0,39}-[a-zA-Z0-9]{10}$` that no row ever creates.
@@ -530,10 +532,18 @@ async fn a_created_harness_reads_back_member_for_member() {
             });
         }
         // The environment is `@required` on the response and optional on the request, so
-        // every harness reports the AgentCore Runtime it runs in.
+        // every harness reports the AgentCore Runtime it runs in — a runtime the SERVICE
+        // names, from the harness's own name under the fixed prefix it gives a resource it
+        // manages for a harness.
+        assert_eq!(
+            at(&created, "/environment/agentCoreRuntimeEnvironment/agentRuntimeName"),
+            json!(format!("harness_{name}")),
+            "case {case:?}: the managed runtime is named for the harness, got {}",
+            at(&created, "/environment")
+        );
         assert_eq!(
             at(&created, "/environment/agentCoreRuntimeEnvironment/agentRuntimeId"),
-            json!(id),
+            json!(format!("harness_{id}")),
             "case {case:?}: the runtime a harness runs in is reported with the harness, got {}",
             at(&created, "/environment")
         );
@@ -570,9 +580,23 @@ async fn a_created_harness_reads_back_member_for_member() {
 
     // The clock-owed transition, materialised by a read once it is due: a harness AWS
     // returns in a non-terminal status reaches its terminal one without any further call.
+    // The row looks again until the transition holds rather than waiting a fixed time.
     let (settling, _) = create(&router, "settlingHarness", json!({})).await;
-    tokio::time::sleep(PAST_SETTLE).await;
-    let settled = send(&router, "GET", &format!("/harnesses/{settling}"), None).await;
+    let deadline = Instant::now() + READY_DEADLINE;
+    let settled = loop {
+        let answer = send(&router, "GET", &format!("/harnesses/{settling}"), None).await;
+        if at(&answer.body, "/harness/status") == json!("READY") {
+            break answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case \"past the settle span\": the CREATING -> READY transition never came due, \
+             last answer {} with {}",
+            answer.status,
+            answer.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         at(&settled.body, "/harness/status"),
         json!("READY"),

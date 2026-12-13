@@ -1317,6 +1317,16 @@ pub struct MemoryRecord {
     /// slept on, like
     /// [`GatewayRecord::removal_due_at`](GatewayRecord#structfield.removal_due_at).
     pub removal_due_at: Option<SystemTime>,
+    /// The ARN of the resource that MANAGES this memory, for a memory another
+    /// resource of this service created for itself (a harness); `None` for a
+    /// memory the caller created through `CreateMemory` and owns outright.
+    ///
+    /// `Memory.managedByResourceArn` is "ARN of the resource managing this memory
+    /// (e.g. a harness)" (`smithy_query shape=Memory`), so it is reported from
+    /// here by every read of the memory, and a managed memory that is
+    /// DISASSOCIATED from its manager (`DeleteHarness` with
+    /// `deleteManagedMemory=false`) carries none from then on.
+    pub managed_by_resource_arn: Option<String>,
 }
 
 impl MemoryRecord {
@@ -1459,9 +1469,9 @@ impl MemoryRecord {
             indexed_keys: self.indexed_keys.clone(),
             namespace_keys: self.namespace_keys.clone(),
             stream_delivery_resources: self.stream_delivery_resources.clone(),
-            // Set only on a memory another resource (a harness) manages, and no
-            // operation of this service creates one, so a memory carries none.
-            managed_by_resource_arn: None,
+            // Set only on a memory another resource manages: the harness that
+            // created it for itself, until a delete disassociates it.
+            managed_by_resource_arn: self.managed_by_resource_arn.clone(),
         }
     }
 
@@ -1692,7 +1702,22 @@ pub mod gateway_lifecycle;
 /// a handler names `crate::state::timestamp` for it as it always has.
 pub mod wire_timestamps;
 mod gateway_target_record;
+/// The defaults the SERVICE applies to a harness's configuration at create time, and
+/// the naming of the resources it manages for a harness. Re-exported, so a handler
+/// names `crate::state::…` for them exactly as it does for the harness record.
+mod harness_defaults;
+/// The AgentCore Memory a harness manages for itself, and what the harness's own
+/// deletion does to it. Re-exported, so a handler names `crate::state::…` for it
+/// exactly as it does for the harness record.
+mod harness_managed_memory;
+/// The memory store's own ceiling, worded once for every path that writes into it.
+/// Re-exported, so a handler names `crate::state::…` for it exactly as it does for the
+/// memory record itself.
+mod memories;
 pub use gateway_target_record::*;
+pub use harness_defaults::*;
+pub use harness_managed_memory::*;
+pub use memories::*;
 pub use component_configurations::*;
 pub use gateway_lifecycle::*;
 pub use wire_timestamps::*;
@@ -1732,45 +1757,6 @@ pub use resource_policies::*;
 pub use runtime_logs::*;
 pub use tags::*;
 pub use token_vaults::*;
-
-/// The AgentCore Runtime environment a harness runs in, for a harness whose id
-/// is `harness_id` in `region`.
-///
-/// The runtime a harness runs on is managed BY the harness: the caller never
-/// named it, so its identity is minted 1:1 with the harness (same id, same name,
-/// the runtime ARN form `AgentRuntimeArn` publishes) and is reported so a caller
-/// can tell two harnesses' environments apart. The lifecycle configuration falls
-/// back to the defaults the model documents
-/// ([`effective_lifecycle_configuration`]) and the network configuration to
-/// [`NETWORK_MODE_PUBLIC`], the only mode that needs no caller-supplied VPC.
-pub fn harness_runtime_environment(
-    region: &str,
-    harness_id: &str,
-    harness_name: &str,
-    requested: Option<HarnessEnvironmentProviderRequest>,
-) -> HarnessAgentCoreRuntimeEnvironment {
-    let requested = requested.map(|provider| match provider {
-        HarnessEnvironmentProviderRequest::agentCoreRuntimeEnvironment(environment) => environment,
-    });
-    let requested = requested.unwrap_or(HarnessAgentCoreRuntimeEnvironmentRequest {
-        lifecycle_configuration: None,
-        network_configuration: None,
-        filesystem_configurations: None,
-    });
-    HarnessAgentCoreRuntimeEnvironment {
-        agent_runtime_arn: runtime_arn(region, harness_id),
-        agent_runtime_name: harness_name.to_string(),
-        agent_runtime_id: harness_id.to_string(),
-        lifecycle_configuration: effective_lifecycle_configuration(
-            requested.lifecycle_configuration,
-        ),
-        network_configuration: requested.network_configuration.unwrap_or(NetworkConfiguration {
-            network_mode: NETWORK_MODE_PUBLIC.to_string(),
-            network_mode_config: None,
-        }),
-        filesystem_configurations: requested.filesystem_configurations,
-    }
-}
 
 /// `arn:aws:bedrock-agentcore:{region}:{account}:harness/{harnessId}` —
 /// `HarnessArn`'s pattern.
@@ -1923,17 +1909,6 @@ pub fn resource_conflict(why: String) -> ValidationException {
         reason: VALIDATION_REASON_RESOURCE_CONFLICT.to_string(),
         field_list: None,
     }
-}
-
-/// The truncation configuration to store for a request: the caller's, or the
-/// strategy that truncates nothing when the caller named none.
-pub fn effective_truncation_configuration(
-    requested: Option<HarnessTruncationConfiguration>,
-) -> HarnessTruncationConfiguration {
-    requested.unwrap_or_else(|| HarnessTruncationConfiguration {
-        strategy: HARNESS_TRUNCATION_NONE.to_string(),
-        config: None,
-    })
 }
 
 /// The `tokenVaultId` of the token vault an account holds without anything

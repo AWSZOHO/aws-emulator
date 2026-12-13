@@ -132,6 +132,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the harness store is unavailable".to_string()),
             })
         })?;
+        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
         // An endpoint is addressed only through the harness that holds it, so a harness
@@ -158,18 +159,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // again, and nothing else would reclaim it.
         store.forget_harness_client_tokens_for(&record.harness_id);
 
-        // `deleteManagedMemory` decides what happens to a memory resource the SERVICE
-        // created for this harness (`memory.managedMemoryConfiguration`). This emulator
-        // creates no memory resource for a harness — `CreateMemory` is a separate,
-        // unimplemented operation — so there is nothing to delete or to disassociate
-        // either way, and the member changes nothing here.
-        let _ = input.delete_managed_memory;
+        // `deleteManagedMemory` decides what happens to the memory resource the SERVICE
+        // created for this harness (`memory.managedMemoryConfiguration`): deleted with the
+        // harness by default, or disassociated — left in the account, managed by nothing —
+        // when the request asks for that. A harness that manages no memory has neither to
+        // do.
+        let deleted_memory_id = record.managed_memory_id.clone().filter(|memory_id| {
+            store.release_harness_managed_memory(memory_id, input.delete_managed_memory, now)
+        });
 
-        Ok(DeleteHarnessOutput {
+        let output = DeleteHarnessOutput {
             // The harness this call just removed, in the status a deletion puts it in.
             harness: Some(
                 record.harness_with_status(crate::state::STATUS_DELETING.to_string()),
             ),
-        })
+        };
+
+        // The memory container is being torn down, so the AgentCore DATA plane stops
+        // resolving it. Taken AFTER this service's own store, the one lock order every
+        // reader of the inventory keeps.
+        drop(store);
+        if let Some(memory_id) = deleted_memory_id {
+            if let Some(inventory) = crate::state::resource_inventory(&*self.engine) {
+                inventory.lock().forget_memory(&memory_id);
+            }
+        }
+
+        Ok(output)
     }
 }
