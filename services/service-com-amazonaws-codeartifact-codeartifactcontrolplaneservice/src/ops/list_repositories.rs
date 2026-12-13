@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRepositories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRepositories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRepositories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
+//! Lists every repository the ACCOUNT holds, across all of its domains, as
+//! `RepositorySummary` — the account-wide counterpart of `ListRepositoriesInDomain`.
+//! Ordered by the account-wide repository key ([`crate::state::account_repository_key`]),
+//! filtered by `repositoryPrefix` and paginated with the opaque cursor
+//! [`crate::state::encode_token`] mints. A pure read.
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -153,20 +148,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRepositories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRepositoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRepositories"))
+        // No per-resource authorization gate, for the same reason `ListDomains` takes
+        // none: this listing addresses no single domain, repository or package, so there
+        // is no resource ARN to reach a decision against — every repository it reports is
+        // one the account itself holds.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListRepositoriesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CodeArtifact store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A `nextToken` this service did not mint for the ACCOUNT-WIDE repository listing
+        // cannot name a place in its key order. The model constrains the token's length
+        // and character class but not its contents, so the boundary validator cannot have
+        // caught this: refuse it as a bad request.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_token(
+                crate::state::ACCOUNT_REPOSITORY_CURSOR_SCOPE,
+                token,
+            ) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(ListRepositoriesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: "nextToken is not a pagination token this service issued \
+                                      for this listing"
+                                .to_string(),
+                            reason: Some("FIELD_VALIDATION_FAILED".to_string()),
+                        },
+                    )
+                    .into());
+                }
+            },
+        };
+
+        let store = state.lock();
+        let repositories = store.account_repositories();
+
+        // Filter first, then page: a page is `maxResults` MATCHING repositories, so a
+        // prefix that excludes most of the account does not return short pages.
+        let (page, next_token) = crate::state::page_of(
+            &repositories,
+            crate::state::ACCOUNT_REPOSITORY_CURSOR_SCOPE,
+            cursor.as_deref(),
+            input.max_results,
+            |_, repository| {
+                input
+                    .repository_prefix
+                    .as_deref()
+                    .is_none_or(|prefix| repository.name.starts_with(prefix))
+            },
+            |repository| repository.summary(),
+        );
+
+        Ok(ListRepositoriesOutput {
+            repositories: Some(page),
+            next_token,
+        })
     }
 }

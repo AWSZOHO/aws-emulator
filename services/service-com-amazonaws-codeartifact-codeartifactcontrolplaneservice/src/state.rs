@@ -402,6 +402,27 @@ impl ComAmazonawsCodeartifactCodeartifactcontrolplaneserviceState {
             .filter(|domain| owner.is_none_or(|owner| owner == domain.owner))
     }
 
+    /// Every repository this account holds, across every domain, in the one account-wide
+    /// key order ([`account_repository_key`]) the account-wide repository listing pages
+    /// over.
+    ///
+    /// Borrowed, not cloned: the map is a view onto the stored records, built while the
+    /// store's lock is held, so a page projected from it reports what is stored rather
+    /// than a copy that could have gone stale. Keyed rather than collected into a `Vec`
+    /// for the reason every map here is sorted — a stable key order is what makes an
+    /// opaque `nextToken` resolve to the same place on the next call.
+    ///
+    /// Its size is the NUMBER of repositories the store holds, which the per-account
+    /// domain quota and the per-domain repository quota already bound
+    /// ([`MAX_DOMAINS`], [`MAX_REPOSITORIES_PER_DOMAIN`]), never their contents.
+    pub fn account_repositories(&self) -> BTreeMap<String, &Repository> {
+        self.domains
+            .values()
+            .flat_map(|domain| domain.repositories.values())
+            .map(|repository| (account_repository_key(repository), repository))
+            .collect()
+    }
+
     /// The total asset bytes this service currently retains, across every domain — what
     /// [`MAX_STORED_ASSET_BYTES`] bounds.
     ///
@@ -3298,6 +3319,33 @@ pub const DOMAIN_CURSOR_SCOPE: &str = "domains";
 /// another domain's listing (or in the domain listing).
 pub fn repository_cursor_scope(domain: &str) -> String {
     format!("repositories/{domain}")
+}
+
+/// The cursor scope of `ListRepositories`, the account-wide repository listing. ONE scope
+/// for the whole account, because that listing pages over every domain's repositories
+/// together: a cursor minted by it names a place in the account-wide key order
+/// ([`account_repository_key`]) and must not resolve as a key in any single domain's
+/// listing, nor one of those resolve here.
+pub const ACCOUNT_REPOSITORY_CURSOR_SCOPE: &str = "account-repositories";
+
+/// The key one repository is held under in the ACCOUNT-WIDE repository order, which
+/// `ListRepositories` pages over.
+///
+/// Ordered by repository NAME first, so the account-wide listing and a single domain's
+/// listing agree on the order of the names they both return, and the `repositoryPrefix`
+/// filter both take narrows a contiguous run of that order. The domain holding the
+/// repository, and the account owning that domain, follow as the tie-break, because two
+/// domains may each hold a repository of the same name and each has to appear exactly once.
+///
+/// `/` separates the components because none can contain one: `RepositoryName` is
+/// `^[A-Za-z0-9][A-Za-z0-9._\-]{1,99}$`, `DomainName` is `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$`
+/// and `AccountId` is `^[0-9]{12}$`
+/// (`smithy_query(query="shape",shape="RepositoryName,DomainName,AccountId")`).
+pub fn account_repository_key(repository: &Repository) -> String {
+    format!(
+        "{}/{}/{}",
+        repository.name, repository.domain_owner, repository.domain_name
+    )
 }
 
 /// The cursor scope of `ListPackageGroups` for one domain. Scoped PER DOMAIN, so a cursor
