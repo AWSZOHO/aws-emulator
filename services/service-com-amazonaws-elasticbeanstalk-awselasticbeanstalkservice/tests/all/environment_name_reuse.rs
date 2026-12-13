@@ -194,7 +194,13 @@ async fn a_name_is_held_until_its_environment_is_terminated_and_can_then_be_take
             second_id, first_id,
             "case {case:?}: the re-created environment must carry a new EnvironmentId"
         );
-        assert_published_cname(case, again.expect("CNAME", case), TEST_REGION, prefix);
+        assert!(
+            again.value("CNAME").is_none(),
+            "case {case:?}: the re-created environment is launching, so it publishes no CNAME, \
+             got {:?} in body {}",
+            again.value("CNAME"),
+            again.body
+        );
 
         // And a client polling that NAME reads the record it has just created,
         // not the terminated one it replaced: the newest record is the first.

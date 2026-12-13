@@ -332,10 +332,17 @@ async fn an_environment_publishes_two_own_addresses() {
         let case = row.case;
         let launched = launch(&emulator, &row).await;
         let environment_id = launched.expect("EnvironmentId", case).to_string();
-        // The launch resolves both values, so the launching call already publishes
-        // them.
-        let launched_cname = launched.expect("CNAME", case).to_string();
-        let launched_endpoint = launched.expect("EndpointURL", case).to_string();
+        // The launch resolves both values but provisions nothing while it is in
+        // flight, so the launching call publishes neither: the pair is reported
+        // once the environment is past its initial deployment.
+        for member in ["CNAME", "EndpointURL"] {
+            assert!(
+                launched.value(member).is_none(),
+                "case {case:?}: a launching environment publishes no {member}, got {:?} in body {}",
+                launched.value(member),
+                launched.body
+            );
+        }
         // "Ready: Environment is available to have an action performed on it" —
         // waited for as the CONDITION the environment reaches, never as a fixed
         // time.
@@ -344,11 +351,6 @@ async fn an_environment_publishes_two_own_addresses() {
         let cname = described(&emulator, case, row.region, row.environment_name, "CNAME").await;
         let endpoint =
             described(&emulator, case, row.region, row.environment_name, "EndpointURL").await;
-        assert_eq!(
-            (launched_cname.as_str(), launched_endpoint.as_str()),
-            (cname.as_str(), endpoint.as_str()),
-            "case {case:?}: the launch must publish the pair the environment reads back as"
-        );
 
         // The CNAME: the address of the name this prefix holds, within the
         // member's modelled length, and never the environment's own address.

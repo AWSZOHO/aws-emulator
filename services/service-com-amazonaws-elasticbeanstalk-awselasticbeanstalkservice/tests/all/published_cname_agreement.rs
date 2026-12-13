@@ -203,13 +203,21 @@ async fn one_prefix_names_one_cname_in_both_reads() {
             "case {:?}: expected 200 from CreateEnvironment, got {} and body {}",
             row.case, launched.status, launched.body
         );
-        let cname = launched.expect("CNAME", row.case).to_string();
         let environment_id = launched.expect("EnvironmentId", row.case).to_string();
         // The launch the clock owes is waited out before the environment is
-        // acted on: an environment still in its initial launch takes no action.
+        // acted on: an environment still in its initial launch takes no action,
+        // and publishes no name until that launch has provisioned one.
+        assert!(
+            launched.value("CNAME").is_none(),
+            "case {:?}: a launching environment publishes no CNAME, got {:?} in body {}",
+            row.case,
+            launched.value("CNAME"),
+            launched.body
+        );
         wait_for_status_in(&emulator, row, eb::state::STATUS_READY).await;
+        let cname = published_cname(&emulator, row.case, row.region, row.environment).await;
 
-        // The launching call and every later read name the SAME name.
+        // Every read of the settled environment names the SAME name.
         assert_eq!(
             published_cname(&emulator, row.case, row.region, row.environment).await,
             cname,
@@ -376,10 +384,12 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
              body {}",
             launched.status, launched.body
         );
-        let cname = launched.expect("CNAME", case).to_string();
+        let cname = {
+            wait_for_status(&emulator, case, environment, eb::state::STATUS_READY).await;
+            published_cname(&emulator, case, TEST_REGION, environment).await
+        };
         assert_published_cname(case, &cname, TEST_REGION, prefix);
         published.push(cname);
-        wait_for_status(&emulator, case, environment, eb::state::STATUS_READY).await;
     }
 
     let swapped = emulator

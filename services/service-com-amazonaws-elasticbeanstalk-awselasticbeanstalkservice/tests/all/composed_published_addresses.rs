@@ -7,11 +7,15 @@
 //! ("the URL to the LoadBalancer", "the IP address of the instance") as addresses
 //! THIS EMULATOR ANSWERS AT — its own `host:port` for the environment plane, then
 //! the plane path saying what the traffic is for — whichever operation answers the
-//! description, so the two values a composition hands back are the two values a
-//! later `DescribeEnvironments` reports for the same environment.
+//! description, once there is anything provisioned to answer there: an environment
+//! still in its initial deployment ("Launching") publishes NEITHER member, and one
+//! past that deployment publishes both, so the two values a composition hands back
+//! for a settled environment are the two values a later `DescribeEnvironments`
+//! reports for it.
 //!
 //! `published_address_hosts.rs` holds that rule over `CreateEnvironment`, the
-//! launch this service performs, and `published_environment_name.rs` holds the
+//! launch this service performs, `created_environment_cname.rs` holds it across
+//! that launch's own transition, and `published_environment_name.rs` holds the
 //! published `CNAME` to its form over the prefixes a launch may carry. What this
 //! suite adds is the operation that answers a description for each of the THREE
 //! states a composition can report an environment in: one it LAUNCHED, one it
@@ -79,10 +83,10 @@ fn manifest_of(row: &Row) -> Vec<u8> {
     text
 }
 
-/// The two published values of the environment `row` names, out of an answer that
-/// carries a list of descriptions.
-fn published(answer: &Answer, case: &str, row: &Row) -> (String, String) {
-    let described = answer
+/// The description of the environment `row` names, out of an answer that carries
+/// a list of descriptions.
+fn description(answer: &Answer, case: &str, row: &Row) -> Answer {
+    answer
         .elements_at("Environments/member")
         .into_iter()
         .find(|environment| environment.value("EnvironmentName") == Some(row.environment_name))
@@ -91,32 +95,52 @@ fn published(answer: &Answer, case: &str, row: &Row) -> (String, String) {
                 "case {case:?}: expected a description of {:?}, got body {}",
                 row.environment_name, answer.body
             )
-        });
-    (
-        described.expect("CNAME", case).to_string(),
-        described.expect("EndpointURL", case).to_string(),
-    )
+        })
 }
 
-/// Hold one description's two published values to the rule: each is an address
-/// this emulator answers at, the `CNAME` names the prefix the row's manifest
-/// declared where it declared one, and the two are different values — the address
-/// of the NAME the environment holds, and the address of the environment itself.
-fn holds_the_rule(case: &str, row: &Row, cname: &str, endpoint_url: &str) {
-    match row.cname_prefix {
-        Some(prefix) => assert_published_cname(case, cname, TEST_REGION, prefix),
-        None => assert_published_address(case, "CNAME", cname),
+/// Hold one description to the rule, deciding by the STATUS it reports: an
+/// environment still in its initial deployment publishes neither address, and one
+/// past that deployment publishes both — each an address this emulator answers at,
+/// the `CNAME` naming the prefix the row's manifest declared where it declared
+/// one, and the two different values, the address of the NAME the environment
+/// holds and the address of the environment itself.
+///
+/// Answers the pair where the description publishes one, so a caller can hold two
+/// descriptions of the same environment to the same pair.
+fn holds_the_rule(case: &str, row: &Row, described: &Answer) -> Option<(String, String)> {
+    let status = described.value("Status").unwrap_or_default().to_string();
+    let cname = described.value("CNAME").map(str::to_string);
+    let endpoint_url = described.value("EndpointURL").map(str::to_string);
+    if status == eb::state::STATUS_LAUNCHING {
+        assert!(
+            cname.is_none() && endpoint_url.is_none(),
+            "case {case:?}: an environment still {status} has nothing provisioned to answer at, \
+             so it publishes neither address, got CNAME {cname:?} and EndpointURL {endpoint_url:?}"
+        );
+        return None;
     }
-    assert_published_address(case, "EndpointURL", endpoint_url);
+    let (Some(cname), Some(endpoint_url)) = (cname.clone(), endpoint_url.clone()) else {
+        panic!(
+            "case {case:?}: an environment reporting {status} publishes both addresses, got \
+             CNAME {cname:?} and EndpointURL {endpoint_url:?} in body {}",
+            described.body
+        )
+    };
+    match row.cname_prefix {
+        Some(prefix) => assert_published_cname(case, &cname, TEST_REGION, prefix),
+        None => assert_published_address(case, "CNAME", &cname),
+    }
+    assert_published_address(case, "EndpointURL", &endpoint_url);
     assert_ne!(
         cname, endpoint_url,
         "case {case:?}: the EndpointURL addresses the environment itself, not the name it holds"
     );
+    Some((cname, endpoint_url))
 }
 
-/// The values `DescribeEnvironments` reports for the row's environment, read back
-/// from the stored record.
-async fn described(emulator: &Emulator, case: &str, row: &Row) -> (String, String) {
+/// The description `DescribeEnvironments` reports for the row's environment, read
+/// back from the stored record.
+async fn described(emulator: &Emulator, case: &str, row: &Row) -> Answer {
     let answer = emulator
         .call(
             "DescribeEnvironments",
@@ -128,7 +152,7 @@ async fn described(emulator: &Emulator, case: &str, row: &Row) -> (String, Strin
         "case {case:?}: expected 200 from DescribeEnvironments, got {} and body {}",
         answer.status, answer.body
     );
-    published(&answer, case, row)
+    description(&answer, case, row)
 }
 
 /// Compose the group the rows describe, and answer what the call reported.
@@ -158,23 +182,65 @@ async fn given_group(emulator: &Emulator, case: &str) {
     }
 }
 
+/// Wait for every row's environment to have finished the launch the composition
+/// started — the CONDITION, never a fixed time.
+async fn settled(emulator: &Emulator) {
+    for row in ROWS {
+        wait_for_status(
+            emulator,
+            row.case,
+            row.environment_name,
+            eb::state::STATUS_READY,
+        )
+        .await;
+    }
+}
+
 /// RULE: the description a composition answers for an environment it LAUNCHED
-/// publishes the addresses this emulator answers that environment at — the same
-/// two values the stored record is read back as.
+/// publishes neither address — nothing is provisioned for it yet — and once that
+/// launch has finished the environment publishes the addresses this emulator
+/// answers it at, which is what the stored record reads back as.
 #[tokio::test]
-async fn a_composed_launch_publishes_addresses_this_emulator_answers() {
+async fn a_composed_launch_publishes_addresses_once_it_has_settled() {
     let case = "the launch a composition performs";
     let emulator = Emulator::with_object_storage();
     given_group(&emulator, case).await;
 
     let answer = composed(&emulator, case).await;
     for row in ROWS {
-        let (cname, endpoint_url) = published(&answer, row.case, row);
-        holds_the_rule(row.case, row, &cname, &endpoint_url);
+        let launched = description(&answer, row.case, row);
         assert_eq!(
-            described(&emulator, row.case, row).await,
-            (cname, endpoint_url),
-            "case {:?}: the composition publishes the values the stored environment reads back as",
+            launched.value("Status"),
+            Some(eb::state::STATUS_LAUNCHING),
+            "case {:?}: a composed launch starts Launching, got body {}",
+            row.case,
+            launched.body
+        );
+        assert!(
+            holds_the_rule(row.case, row, &launched).is_none(),
+            "case {:?}: a launching environment publishes no address",
+            row.case
+        );
+    }
+
+    settled(&emulator).await;
+    for row in ROWS {
+        let read = described(&emulator, row.case, row).await;
+        let published = holds_the_rule(row.case, row, &read);
+        assert!(
+            published.is_some(),
+            "case {:?}: a settled environment publishes both addresses, got body {}",
+            row.case,
+            read.body
+        );
+        assert_eq!(
+            holds_the_rule(
+                row.case,
+                row,
+                &described(&emulator, row.case, row).await
+            ),
+            published,
+            "case {:?}: the stored environment reads back as those same addresses",
             row.case
         );
     }
@@ -190,44 +256,47 @@ async fn composing_again_publishes_the_same_addresses() {
     let emulator = Emulator::with_object_storage();
     given_group(&emulator, case).await;
 
-    let launched = composed(&emulator, case).await;
+    composed(&emulator, case).await;
     // Composed again straight away: the launch above is still owed, so each
     // environment takes nothing and is reported as it stands.
     let in_flight = composed(&emulator, case).await;
-    for row in ROWS {
-        wait_for_status(
-            &emulator,
-            row.case,
-            row.environment_name,
-            eb::state::STATUS_READY,
-        )
-        .await;
-    }
+    settled(&emulator).await;
     // And once every launch has settled, the composition UPDATES each
     // environment: the version its label names and the configuration its
     // manifest declares, over the environment that already answers at those
     // addresses.
+    let settled_at = {
+        let mut published = Vec::new();
+        for row in ROWS {
+            published.push(holds_the_rule(row.case, row, &described(&emulator, row.case, row).await));
+        }
+        published
+    };
     let updated = composed(&emulator, case).await;
 
-    for row in ROWS {
-        let published_at_launch = published(&launched, row.case, row);
-        for (path, answer) in [
-            ("reported mid-launch", &in_flight),
-            ("updated", &updated),
-        ] {
-            let case = format!("{}, {path}", row.case);
-            let (cname, endpoint_url) = published(answer, &case, row);
-            holds_the_rule(&case, row, &cname, &endpoint_url);
+    for (row, published_once_settled) in ROWS.iter().zip(settled_at) {
+        // The report of an environment the composition did not act on holds to
+        // the rule for whatever status it reported it in.
+        let reported = description(&in_flight, row.case, row);
+        let mid_launch = format!("{}, reported mid-launch", row.case);
+        if let Some(pair) = holds_the_rule(&mid_launch, row, &reported) {
             assert_eq!(
-                (cname, endpoint_url),
-                published_at_launch.clone(),
-                "case {case:?}: a later composition publishes the addresses the environment \
-                 already answers at"
+                Some(pair),
+                published_once_settled,
+                "case {mid_launch:?}: a report of an environment past its launch publishes the \
+                 addresses it answers at"
             );
         }
+        let after_update = format!("{}, updated", row.case);
         assert_eq!(
-            described(&emulator, row.case, row).await,
-            published_at_launch,
+            holds_the_rule(&after_update, row, &description(&updated, &after_update, row)),
+            published_once_settled,
+            "case {after_update:?}: a later composition publishes the addresses the environment \
+             already answers at"
+        );
+        assert_eq!(
+            holds_the_rule(row.case, row, &described(&emulator, row.case, row).await),
+            published_once_settled,
             "case {:?}: the stored environment reads back as those same addresses",
             row.case
         );

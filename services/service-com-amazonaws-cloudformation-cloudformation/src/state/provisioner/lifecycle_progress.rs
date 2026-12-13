@@ -890,6 +890,19 @@ impl Provisioner {
                 )
                 .await
             }
+            // An environment publishes no `EndpointURL` while its initial deployment is
+            // running — the address of what answers its traffic is one Elastic Beanstalk
+            // provisions with the environment — so the one attribute the type publishes is
+            // read off the environment again once that service reports it `Ready`
+            // ([`eb_environment_ready_attributes`]).
+            Self::ElasticBeanstalkEnvironment => {
+                Box::pin(eb_environment_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(BTreeMap::new()),
         }
     }

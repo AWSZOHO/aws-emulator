@@ -74,11 +74,11 @@ async fn availability_is_derived_from_the_prefix_and_the_live_environments() {
         "case \"setup\": expected 200 from CreateEnvironment, got {} and body {}",
         held.status, held.body
     );
-    assert_published_cname(
-        "setup",
-        held.expect("CNAME", "setup"),
-        TEST_REGION,
-        "held-prefix",
+    assert!(
+        held.value("CNAME").is_none(),
+        "case \"setup\": a launching environment publishes no CNAME, got {:?} in body {}",
+        held.value("CNAME"),
+        held.body
     );
     // The prefix is held from the launch onwards — the launch TOOK it — so
     // the rows below do not wait for the provisioning to finish.

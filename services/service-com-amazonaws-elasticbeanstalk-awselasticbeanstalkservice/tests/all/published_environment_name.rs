@@ -247,9 +247,15 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
         }
         let launched = ok_in(&emulator, case, row.region, "CreateEnvironment", &params).await;
         let environment_id = launched.expect("EnvironmentId", case).to_string();
-        // The name the launch resolved is published by the launching call itself,
-        // and the same value reads back off the environment.
-        let launched_cname = launched.expect("CNAME", case).to_string();
+        // Nothing is provisioned for the environment while it is launching, so
+        // the launching call publishes no name: the name the launch resolved is
+        // reported once the environment is past that deployment.
+        assert!(
+            launched.value("CNAME").is_none(),
+            "case {case:?}: a launching environment publishes no CNAME, got {:?} in body {}",
+            launched.value("CNAME"),
+            launched.body
+        );
         wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
         let cname = ok_in(
             &emulator,
@@ -261,11 +267,6 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
         .await
         .expect("Environments/member/CNAME", case)
         .to_string();
-        assert_eq!(
-            launched_cname, cname,
-            "case {case:?}: the launch must publish the name the environment reads back as, got \
-             {launched_cname:?}"
-        );
 
         // The prefix the launch holds: the one it supplied, or the environment's
         // own NAME for a launch that supplied none — and the LABEL that prefix
@@ -339,7 +340,19 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
 
         // The EndpointURL is the address of what ANSWERS behind the name — the
         // environment itself, keyed by its own id — and never the name's address.
-        let endpoint = launched.expect("EndpointURL", case).to_string();
+        // It is published by the same read, the settled environment's: like the
+        // name beside it, there is nothing to answer at before the launch has
+        // provisioned it.
+        let endpoint = ok_in(
+            &emulator,
+            case,
+            row.region,
+            "DescribeEnvironments",
+            &[("EnvironmentIds.member.1", environment_id.as_str())],
+        )
+        .await
+        .expect("Environments/member/EndpointURL", case)
+        .to_string();
         assert_ne!(
             endpoint, cname,
             "case {case:?}: the EndpointURL addresses the environment itself, not the name it \

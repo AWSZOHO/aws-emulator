@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `CNAME` the call that LAUNCHES an environment answers with, over this
-//! service's awsQuery surface.
+//! The endpoint an environment PUBLISHES across its launch, over this service's
+//! awsQuery surface.
 //!
-//! RULE: a launch resolves the CNAME its prefix forms — the `CNAMEPrefix` the
-//! request stated, or the one generated from the environment's own name for a
-//! request that stated none — in the call that accepts it, so the
-//! `EnvironmentDescription` that call answers with CARRIES the address this
-//! emulator answers that name's traffic at
-//! (`EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
-//! target `DNSCname` @length 1..255) and every later read of the environment
-//! reports the same value. One name is held by one live environment, so the prefix
-//! the launch took is exactly the one `CheckDNSAvailability` then reports as taken
-//! and a second launch asking for it is refused by the NAME that prefix reserved.
+//! RULE: `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
+//! environment", target `DNSCname` @length 1..255) and `EndpointURL` ("for
+//! load-balanced, autoscaling environments, the URL to the LoadBalancer. For
+//! single-instance environments, the IP address of the instance") are PROVISIONED
+//! addresses, so neither member is reported for an environment whose initial
+//! deployment has not finished — the status the model documents as "Launching:
+//! Environment is in the process of initial deployment" — and both are reported
+//! once it has. The launch takes its CNAME prefix all the same, which is what
+//! makes that prefix unavailable to every later launch: so the prefix the launch
+//! took is exactly the one `CheckDNSAvailability` reports as taken from the
+//! accepting call onwards, a second launch asking for it is refused by the NAME
+//! that prefix reserved, and the name the settled environment publishes is the
+//! one that prefix forms.
 //!
 //! The rows span what the rule generalises over: whether the request stated a
 //! prefix or left it to be generated, the prefix's length at both ends of the
@@ -37,6 +40,10 @@ const APPLICATION: &str = "created-cname-app";
 /// The modelled length bounds of `DNSCname`, the shape
 /// `EnvironmentDescription$CNAME` targets (@length min 1 max 255).
 const DNS_CNAME_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
+
+/// The two members an environment publishes its endpoint in, which the rule
+/// holds alike: `EnvironmentDescription$CNAME` and `EnvironmentDescription$EndpointURL`.
+const PUBLISHED_MEMBERS: [&str; 2] = ["CNAME", "EndpointURL"];
 
 /// One row: the Region the launch is addressed to, the environment it launches
 /// and the `CNAMEPrefix` it states, if any.
@@ -146,15 +153,15 @@ async fn given_application(emulator: &Emulator) {
     .await;
 }
 
-/// The `CNAME` `DescribeEnvironments` reports for `environment_id` in `region`,
-/// or `None` when the report carries none.
-async fn reported_cname(
+/// The one `Environments/member` `DescribeEnvironments` reports for
+/// `environment_id` in `region`, as an answer over its own members.
+async fn described(
     emulator: &Emulator,
     case: &str,
     region: &str,
     environment_id: &str,
-) -> Option<String> {
-    ok_in(
+) -> Answer {
+    let mut reported = ok_in(
         emulator,
         case,
         region,
@@ -165,22 +172,40 @@ async fn reported_cname(
         ],
     )
     .await
-    .value("Environments/member/CNAME")
-    .map(str::to_string)
+    .elements_at("Environments/member");
+    reported
+        .pop()
+        .unwrap_or_else(|| panic!("case {case:?}: expected environment {environment_id} to be described"))
 }
 
-/// RULE: the launching call answers with the CNAME its prefix formed, and every
-/// read of that environment — while it is still launching and once it has
-/// settled — reports the same value.
+/// Assert that `answer` reports NEITHER published member — what an environment
+/// with nothing provisioned for it publishes.
+fn assert_publishes_no_endpoint(case: &str, where_from: &str, answer: &Answer) {
+    for member in PUBLISHED_MEMBERS {
+        assert!(
+            answer.value(member).is_none(),
+            "case {case:?}: {where_from} of an environment that is still \
+             {launching} must report no {member}, got {actual:?} in body {body}",
+            launching = eb::state::STATUS_LAUNCHING,
+            actual = answer.value(member),
+            body = answer.body
+        );
+    }
+}
+
+/// RULE: the launching call publishes no endpoint — neither member — for an
+/// environment that is still in its initial deployment, every read of it while it
+/// reports that status publishes none either, and once the launch has finished
+/// both members are there, the `CNAME` being the name the launch's prefix formed.
 #[tokio::test]
-async fn the_launching_call_answers_with_the_cname_its_prefix_formed() {
+async fn a_launch_publishes_no_endpoint_until_it_has_finished() {
     let emulator = Emulator::new();
     given_application(&emulator).await;
 
     // Every row is launched first and waited on afterwards, so the transition the
     // clock owes each environment is waited for as a CONDITION rather than once
     // per row in turn.
-    let mut launched: Vec<(String, String)> = Vec::new();
+    let mut launched: Vec<String> = Vec::new();
     for row in rows() {
         let case = row.case;
         let created = ok_in(
@@ -198,54 +223,60 @@ async fn the_launching_call_answers_with_the_cname_its_prefix_formed() {
             "case {case:?}: a new environment starts Launching, got body {}",
             created.body
         );
+        // Nothing is provisioned for it yet, so the call that accepted it
+        // publishes no address at all.
+        assert_publishes_no_endpoint(case, "the launching call's answer", &created);
 
-        // The member is there, within the length the model publishes it in, and
-        // it is the name this environment's prefix forms in this Region.
-        let cname = created.expect("CNAME", case).to_string();
+        // And a read of that environment agrees with the status it reports: no
+        // published member while it is still launching, both of them once the
+        // launch the clock owed has finished.
+        let read = described(&emulator, case, row.region, &environment_id).await;
+        if read.value("Status") == Some(eb::state::STATUS_LAUNCHING) {
+            assert_publishes_no_endpoint(case, "a read", &read);
+        }
+        launched.push(environment_id);
+    }
+
+    // Once the provisioning the launch started has finished — waited for as the
+    // CONDITION, never as a fixed time — the environment publishes both members,
+    // and its `CNAME` is the name the prefix the launch took forms.
+    for (row, environment_id) in rows().into_iter().zip(launched) {
+        let case = row.case;
+        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
+        let settled = described(&emulator, case, row.region, &environment_id).await;
+        for member in PUBLISHED_MEMBERS {
+            assert!(
+                settled.value(member).is_some(),
+                "case {case:?}: a settled environment must publish its {member}, got body {}",
+                settled.body
+            );
+        }
+        let cname = settled.expect("CNAME", case).to_string();
         assert!(
             DNS_CNAME_LENGTH.contains(&cname.len()),
             "case {case:?}: expected a CNAME within the modelled {DNS_CNAME_LENGTH:?}, got {} in \
              {cname:?}",
             cname.len()
         );
-        let prefix = row.held_prefix();
-        assert_published_cname(case, &cname, row.region, &prefix);
-
-        // A read of the environment while it is still launching reports the same
-        // value the launch answered with.
+        assert_published_cname(case, &cname, row.region, &row.held_prefix());
+        // And it keeps that name on every later read.
         assert_eq!(
-            reported_cname(&emulator, case, row.region, &environment_id)
+            described(&emulator, case, row.region, &environment_id)
                 .await
-                .as_deref(),
+                .value("CNAME"),
             Some(cname.as_str()),
-            "case {case:?}: a read of the launched environment must report the CNAME the launch \
-             published"
-        );
-        launched.push((environment_id, cname));
-    }
-
-    // And once the provisioning the launch started has finished — waited for as
-    // the CONDITION, never as a fixed time — the environment still publishes that
-    // same name.
-    for (row, (environment_id, published)) in rows().into_iter().zip(launched) {
-        let case = row.case;
-        wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
-        assert_eq!(
-            reported_cname(&emulator, case, row.region, &environment_id)
-                .await
-                .as_deref(),
-            Some(published.as_str()),
-            "case {case:?}: the settled environment must keep the CNAME its launch published"
+            "case {case:?}: the settled environment must keep the CNAME it published"
         );
     }
 }
 
 /// RULE at the one-holder invariant: the prefix the launch took is HELD from that
-/// call onwards, so `CheckDNSAvailability` reports it taken and a second launch
-/// asking for it is refused by the very name the check reported that prefix would
-/// reserve while it was still free.
+/// call onwards — although the launching call publishes no name for it yet — so
+/// `CheckDNSAvailability` reports it taken and a second launch asking for it is
+/// refused by the very name the check reported that prefix would reserve while it
+/// was still free.
 #[tokio::test]
-async fn the_cname_the_launch_published_is_the_name_it_holds() {
+async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
     let emulator = Emulator::new();
     given_application(&emulator).await;
 
@@ -272,8 +303,7 @@ async fn the_cname_the_launch_published_is_the_name_it_holds() {
             &row.params(),
         )
         .await;
-        let cname = created.expect("CNAME", case).to_string();
-        assert_published_cname(case, &cname, row.region, &row.held_prefix());
+        assert_publishes_no_endpoint(case, "the launching call's answer", &created);
         // The prefix the launch TOOK is the one the check reports on, and it is
         // taken from this call onwards — the launch is not waited for.
         let prefix = service_common::data_plane_addressing::dns_label(&row.held_prefix());

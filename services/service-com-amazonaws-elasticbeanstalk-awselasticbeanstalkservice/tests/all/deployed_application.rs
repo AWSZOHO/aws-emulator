@@ -242,19 +242,17 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
     )
     .await;
     let address = published_address(emulator, prefix);
-    // The launch resolved the name its prefix forms, so the launching call's own
-    // answer already publishes it — the same value the read below reports.
-    assert_published_cname(case, launched.expect("CNAME", case), TEST_REGION, prefix);
-    // The `EndpointURL` beside it addresses the ENVIRONMENT itself — what answers
-    // behind that name — and so names no CNAME prefix at all.
-    let endpoint = launched.expect("EndpointURL", case);
-    assert_published_address(case, "EndpointURL", endpoint);
-    assert!(
-        endpoint != address && eb::state::environment_address_parts(endpoint).is_none(),
-        "case {case:?}: the EndpointURL must address the environment itself, got \
-         {endpoint:?} and body {}",
-        launched.body
-    );
+    // Nothing is provisioned for the environment yet, so the launching call
+    // publishes neither address: what it answers at is reported once the launch
+    // has finished.
+    for member in ["CNAME", "EndpointURL"] {
+        assert!(
+            launched.value(member).is_none(),
+            "case {case:?}: a launching environment publishes no {member}, got {:?} in body {}",
+            launched.value(member),
+            launched.body
+        );
+    }
     // The launch the clock owes is waited for as the CONDITION the environment
     // reaches, never as a fixed time: the application behind the address is
     // deployed by it.
@@ -274,6 +272,16 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
         described.expect("Environments/member/CNAME", case),
         TEST_REGION,
         prefix,
+    );
+    // The `EndpointURL` beside it addresses the ENVIRONMENT itself — what answers
+    // behind that name — and so names no CNAME prefix at all.
+    let endpoint = described.expect("Environments/member/EndpointURL", case);
+    assert_published_address(case, "EndpointURL", endpoint);
+    assert!(
+        endpoint != address && eb::state::environment_address_parts(endpoint).is_none(),
+        "case {case:?}: the EndpointURL must address the environment itself, got \
+         {endpoint:?} and body {}",
+        described.body
     );
 }
 

@@ -2686,9 +2686,11 @@ macro_rules! environment_description {
             // emulator answers the traffic of the name this environment holds at
             // — the name resolved by the launch that took its CNAME prefix and
             // moved by a swap of the names
-            // ([`$crate::state::Environment::published_cname`]), so the
-            // launching call's own answer carries it. Absent only for a record
-            // that holds no name at all.
+            // ([`$crate::state::Environment::published_cname`]). Both this and
+            // the `EndpointURL` above are PROVISIONED addresses, so neither is
+            // reported for an environment whose initial deployment has not
+            // finished ([`$crate::state::Environment::publishes_an_endpoint`]),
+            // nor for a record that holds no name at all.
             cname: env.published_cname(plane_authority),
             date_created: Some(env.date_created),
             date_updated: Some(env.date_updated),

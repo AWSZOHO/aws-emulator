@@ -19,9 +19,11 @@
 //! `DNSCnamePrefix` admits — so this suite does not repeat that table. What it
 //! spans is what THIS rule adds: whether the launch supplied the CNAME prefix or
 //! left it to be generated, the Region, whether an application is deployed behind
-//! the address, and whether the value is read from the launch's own answer or from
-//! a later `DescribeEnvironments`. `CreateEnvironment` is the operation that mints
-//! the value, being the launch this service performs.
+//! the address, and whether the value is read from the first `DescribeEnvironments`
+//! of the settled environment or from a later one. `CreateEnvironment` is the
+//! operation that mints the value, being the launch this service performs — the
+//! value is published once that launch has provisioned the environment, which is
+//! `created_environment_cname.rs`'s subject.
 //!
 //! The HTTP harness (the router, the form encoder, the XML element reader, the
 //! object-storage upload and the poll for a settled status) is the one
@@ -229,26 +231,34 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
         }
         let launched = ok_in(&emulator, case, row.region, "CreateEnvironment", &params).await;
         let environment_id = launched.expect("EnvironmentId", case).to_string();
-        // The launch reports BOTH addresses from the start: the address of the
-        // name its prefix holds, and the address of the environment itself.
-        let launched_cname = launched.expect("CNAME", case).to_string();
-        let endpoint_url = launched.expect("EndpointURL", case).to_string();
+        // Nothing is provisioned for the environment yet, so the launch publishes
+        // no address at all: both of them are reported once it has finished,
+        // waited for as a CONDITION, never as a fixed time.
+        for member in ["CNAME", "EndpointURL"] {
+            assert!(
+                launched.value(member).is_none(),
+                "case {case:?}: a launching environment publishes no {member}, got {:?} in body {}",
+                launched.value(member),
+                launched.body
+            );
+        }
         wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
-        let cname = ok_in(
+        let settled = ok_in(
             &emulator,
             case,
             row.region,
             "DescribeEnvironments",
             &[("EnvironmentIds.member.1", environment_id.as_str())],
         )
-        .await
-        .expect("Environments/member/CNAME", case)
-        .to_string();
-        assert_eq!(
-            launched_cname, cname,
-            "case {case:?}: the launch must publish the name the environment reads back as, got \
-             {launched_cname:?}"
-        );
+        .await;
+        // The settled environment reports BOTH addresses: the address of the name
+        // its prefix holds, and the address of the environment itself.
+        let cname = settled
+            .expect("Environments/member/CNAME", case)
+            .to_string();
+        let endpoint_url = settled
+            .expect("Environments/member/EndpointURL", case)
+            .to_string();
 
         // Both published values obey the rule …
         published_value(case, "CNAME", &cname);
@@ -298,8 +308,8 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
         );
 
         // A later read publishes values the rule holds for too: the rule is about
-        // every value this service hands a client, not only the one the launch
-        // answered with.
+        // every value this service hands a client, not only the one the first read
+        // reported.
         let described = ok_in(
             &emulator,
             case,

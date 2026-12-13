@@ -21,7 +21,10 @@
 //! (`crate::service::authorization`), and an `OperationsRole` the launch carries has to
 //! name a role this service can act under (`crate::state::operations_role`). The
 //! environment takes the CNAME its stated or generated prefix forms at the moment of the
-//! launch, so this response reports that `CNAME`. This is the ONLY file
+//! launch — which is what reserves that prefix — but the name is not provisioned
+//! yet while the environment is still `Launching`, so this response reports
+//! neither `CNAME` nor `EndpointURL`
+//! (`crate::state::Environment::publishes_an_endpoint`). This is the ONLY file
 //! to touch for this operation.
 //!
 //! ## Shape of an operation

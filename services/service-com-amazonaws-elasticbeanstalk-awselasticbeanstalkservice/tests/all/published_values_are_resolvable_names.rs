@@ -160,11 +160,17 @@ async fn the_published_pair_resolves_to_this_emulator() {
             params.push(("OptionSettings.member.1.Value", environment_type));
         }
         let launched = ok_in(&emulator, case, row.region, "CreateEnvironment", &params).await;
-        // The launching call publishes the pair already, so it is held to the rule
-        // too: a client that keeps the value it was answered with keeps an address
-        // that leads here.
+        // The launching call publishes neither value — nothing is provisioned for
+        // the environment while it is still in its initial deployment — so the
+        // rule is held over the values a read of the settled environment hands a
+        // client.
         for member in ["CNAME", "EndpointURL"] {
-            assert_resolves_here(case, member, launched.expect(member, case));
+            assert!(
+                launched.value(member).is_none(),
+                "case {case:?}: a launching environment publishes no {member}, got {:?} in body {}",
+                launched.value(member),
+                launched.body
+            );
         }
         // The resources the published `EndpointURL` is answered by are provisioned
         // by the launch, so the environment is waited on as the CONDITION it

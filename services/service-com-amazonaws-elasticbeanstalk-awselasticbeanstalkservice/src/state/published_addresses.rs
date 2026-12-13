@@ -423,6 +423,31 @@ enum PublishedService {
 }
 
 impl Environment {
+    /// Whether this environment has an endpoint to publish AT ALL — whether the
+    /// two addresses below are reported for it or left out.
+    ///
+    /// Both of them are PROVISIONED: the `CNAME` is answered by a DNS name, and
+    /// the `EndpointURL` by the load balancer or the instance behind that name.
+    /// An environment whose INITIAL deployment has not finished — the one status
+    /// the model documents as "Launching: Environment is in the process of
+    /// initial deployment" ([`super::STATUS_LAUNCHING`]) — has nothing
+    /// provisioned for it to answer at yet, so it publishes NEITHER member: a
+    /// client reads the presence of an address as the environment having a
+    /// reachable endpoint, and the answer to "where do I send traffic?" is not a
+    /// value for an environment that is still coming up. Every later status
+    /// (running, updating, shutting down or shut down) is past that deployment,
+    /// so the addresses the launch provisioned are reported from then on.
+    ///
+    /// The NAME the environment carries ([`Self::cname`]) and the prefix it
+    /// reserves are the LAUNCH's, taken the moment it is accepted — that is what
+    /// makes the prefix unavailable to every later launch
+    /// ([`super::environment_holding_cname_prefix`]) and what a
+    /// `SwapEnvironmentCNAMEs` moves — so this decides only what is PUBLISHED,
+    /// never what is held.
+    pub fn publishes_an_endpoint(&self) -> bool {
+        self.status != STATUS_LAUNCHING
+    }
+
     /// `EnvironmentDescription$CNAME` — "the URL to the CNAME for this
     /// environment": the address this emulator answers the traffic of the NAME this
     /// environment HOLDS at ([`published_environment_address`], composed over
@@ -443,8 +468,13 @@ impl Environment {
     /// nowhere near this process (see the module docs). A client that DOES point the
     /// name here is served the same environment, by the host it states.
     ///
-    /// `None` only for a record no launch resolved a name for.
+    /// `None` for a record no launch resolved a name for, and for one whose
+    /// initial deployment has not finished, which has no name provisioned yet
+    /// ([`Self::publishes_an_endpoint`]).
     pub fn published_cname(&self, plane_authority: &str) -> Option<String> {
+        if !self.publishes_an_endpoint() {
+            return None;
+        }
         let (region, cname_prefix) = environment_address_labels(&self.cname)?;
         Some(published_environment_address(
             plane_authority,
@@ -473,8 +503,13 @@ impl Environment {
     ///
     /// `None` for an environment that holds no resources at all — one the clock has
     /// terminated ("Terminated: Environment is not running"), which has neither a
-    /// load balancer nor an instance left to answer at it.
+    /// load balancer nor an instance left to answer at it — and for one whose
+    /// initial deployment has not finished, which has nothing answering for it
+    /// yet ([`Self::publishes_an_endpoint`]).
     pub fn endpoint_url(&self, plane_authority: &str) -> Option<String> {
+        if !self.publishes_an_endpoint() {
+            return None;
+        }
         let resources = self.resources.as_ref()?;
         if resources.load_balancer.is_none() && resources.instances.is_empty() {
             return None;

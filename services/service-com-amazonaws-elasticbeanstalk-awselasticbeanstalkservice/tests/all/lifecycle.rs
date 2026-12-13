@@ -1062,9 +1062,15 @@ async fn the_application_and_environment_lifecycle_runs_end_to_end() {
         "case {case:?}: expected an e-<lowercase alnum> EnvironmentId of the published length, \
          got {environment_id:?}"
     );
-    // The launch resolved the name its generated prefix forms, so the launching
-    // call already publishes the CNAME the environment goes on carrying.
-    let launched_cname = environment.expect("CNAME", case).to_string();
+    // Nothing is provisioned for the environment yet, so the launching call
+    // publishes no CNAME: the name it took is reported once the launch has
+    // finished (step 5).
+    assert!(
+        environment.value("CNAME").is_none(),
+        "case {case:?}: a launching environment publishes no CNAME, got {:?} in body {}",
+        environment.value("CNAME"),
+        environment.body
+    );
     assert_eq!(
         environment.expect("Status", case),
         "Launching",
@@ -1094,8 +1100,8 @@ async fn the_application_and_environment_lifecycle_runs_end_to_end() {
     );
 
     // 5. DescribeEnvironments returns exactly what was persisted — including the
-    //    CNAME the launch published, once the provisioning the launch started has
-    //    finished.
+    //    CNAME the launch's prefix formed, published once the provisioning the
+    //    launch started has finished.
     wait_for_status(&emulator, case, "my-env-1", "Ready").await;
     let described = emulator
         .call("DescribeEnvironments", &[("ApplicationName", "my-app")])
@@ -1110,11 +1116,6 @@ async fn the_application_and_environment_lifecycle_runs_end_to_end() {
         .expect("Environments/member/CNAME", case)
         .to_string();
     assert_published_cname(case, &cname, TEST_REGION, "my-env-1");
-    assert_eq!(
-        cname, launched_cname,
-        "case {case:?}: the environment must report the CNAME its launch published, got \
-         {cname:?} after {launched_cname:?}"
-    );
     assert_eq!(
         described.values_at("Environments/member/CNAME"),
         vec![cname.as_str()],
@@ -1394,9 +1395,15 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
         );
 
         let environment_id = created.expect("EnvironmentId", name).to_string();
-        // The launch publishes the name its prefix forms, which the read below
-        // must report unchanged.
-        let launched_cname = created.expect("CNAME", name).to_string();
+        // Nothing is provisioned for the environment yet, so the launch publishes
+        // no address: the name its prefix forms is reported by the read below,
+        // once the launch has finished.
+        assert!(
+            created.value("CNAME").is_none(),
+            "case {name:?}: a launching environment publishes no CNAME, got {:?} in body {}",
+            created.value("CNAME"),
+            created.body
+        );
         let expected_prefix = case
             .cname_prefix
             .map(str::to_string)
@@ -1426,8 +1433,8 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
             created.body
         );
 
-        // The round trip: everything above must come back from the store, the
-        // address the launch published among it.
+        // The round trip: everything above must come back from the store, with
+        // the address the finished launch provisioned beside it.
         wait_for_status(&emulator, name, name, "Ready").await;
         let described = emulator
             .call(
@@ -1445,11 +1452,6 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
             .expect("Environments/member/CNAME", name)
             .to_string();
         assert_published_cname(name, &cname, case.region, &expected_prefix);
-        assert_eq!(
-            cname, launched_cname,
-            "case {name:?}: the stored CNAME must be the one the launch published, got {cname:?} \
-             after {launched_cname:?}"
-        );
         assert_eq!(
             described.values_at("Environments/member/Tier/Name"),
             vec![case.tier_name.unwrap_or("WebServer")],

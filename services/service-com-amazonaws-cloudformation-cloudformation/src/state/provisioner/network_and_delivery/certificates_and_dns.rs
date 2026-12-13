@@ -1645,9 +1645,10 @@ pub(crate) async fn create_eb_application_version(
 /// ones, as the `Tags` structure list the create takes (`Tag` spells `Key`/`Value`), and
 /// under the name CloudFormation decided — this resource's physical id, which is what
 /// "Ref returns the Elastic Beanstalk environment name" resolves to. `EndpointURL` is the
-/// one attribute the type publishes, so it is recorded from what Elastic Beanstalk
-/// answered rather than computed; an environment that reports none carries no such
-/// attribute.
+/// one attribute the type publishes, and the create cannot answer it: the environment it
+/// accepts is still in its initial deployment, which has provisioned nothing to answer at
+/// that address yet, so the attribute is read off the environment once that service
+/// reports it ready ([`eb_environment_ready_attributes`]).
 pub(crate) async fn create_eb_environment(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1687,6 +1688,34 @@ pub(crate) async fn create_eb_environment(
         attributes.insert("EndpointURL".to_string(), endpoint);
     }
     Ok(Created::attributes(attributes))
+}
+
+/// The attribute an `AWS::ElasticBeanstalk::Environment` publishes now that Elastic
+/// Beanstalk reports the environment ready: its `EndpointURL`.
+///
+/// `EnvironmentDescription$EndpointURL` is the address of what answers an environment's
+/// traffic, which that service publishes only once the environment's initial deployment
+/// has provisioned it — so the create's own answer carries none and the value is read off
+/// the environment here, when it is up ([`eb_environment_readiness`]). An environment that
+/// reports no address publishes no such attribute.
+pub(crate) async fn eb_environment_ready_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let Some(environment) = describe_eb_environment(ctx, region, physical_resource_id).await?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let mut attributes = BTreeMap::new();
+    if let Some(endpoint) = environment
+        .get("EndpointURL")
+        .and_then(Value::as_str)
+        .filter(|endpoint| !endpoint.is_empty())
+    {
+        attributes.insert("EndpointURL".to_string(), endpoint.to_string());
+    }
+    Ok(attributes)
 }
 
 /// The `Status` an environment that has finished its initial deployment reports:

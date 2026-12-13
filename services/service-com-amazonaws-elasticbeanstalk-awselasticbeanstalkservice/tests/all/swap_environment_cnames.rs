@@ -540,17 +540,27 @@ async fn an_environment_that_is_not_ready_cannot_be_swapped() {
     let emulator = Emulator::new();
     create_application(&emulator).await;
     let settled_id = create_environment(&emulator, "settled-env", Some("settled")).await;
-    wait_for_ready();
+    crate::harness::wait_for_status(&emulator, "launching", "settled-env", "Ready").await;
     let launching_id = create_environment(&emulator, "launching-env", Some("launching")).await;
 
     let settled_before = stored_cname(&emulator, &settled_id, "launching").await;
-    // The still-launching environment already publishes the name its launch took
-    // — what it cannot do is hand that name over while it is not Ready.
-    let launching_held = stored_cname(&emulator, &launching_id, "launching").await;
-    assert_ne!(
-        launching_held, settled_before,
-        "case \"launching\": the two environments must hold different CNAMEs"
-    );
+    // The still-launching environment has nothing provisioned for it yet, so it
+    // publishes no name — and what it cannot do is hand the name its launch took
+    // over while it is not Ready.
+    let described = emulator
+        .call(
+            "DescribeEnvironments",
+            &[("EnvironmentIds.member.1", launching_id.as_str())],
+        )
+        .await;
+    if described.value("Environments/member/Status") == Some("Launching") {
+        assert!(
+            described.value("Environments/member/CNAME").is_none(),
+            "case \"launching\": a launching environment publishes no CNAME, got {:?} in body {}",
+            described.value("Environments/member/CNAME"),
+            described.body
+        );
+    }
 
     // Each row names the side the still-launching environment is on, so the
     // refusal does not depend on which side carries it.
@@ -585,13 +595,14 @@ async fn an_environment_that_is_not_ready_cannot_be_swapped() {
         );
     }
 
-    // Once the clock has made the launch due the environment is Ready, still
-    // holding the name its launch published, and the same request succeeds.
-    wait_for_ready();
+    // Once the clock has made the launch due the environment is Ready — waited
+    // for as the CONDITION it reaches, never as a fixed time — it publishes the
+    // name its launch took, and the same request succeeds.
+    crate::harness::wait_for_status(&emulator, "ready", "launching-env", "Ready").await;
     let launching_before = stored_cname(&emulator, &launching_id, "ready").await;
-    assert_eq!(
-        launching_before, launching_held,
-        "case \"ready\": the settled environment must keep the CNAME its launch published"
+    assert_ne!(
+        launching_before, settled_before,
+        "case \"ready\": the two environments must hold different CNAMEs"
     );
     let swapped = emulator
         .call(
