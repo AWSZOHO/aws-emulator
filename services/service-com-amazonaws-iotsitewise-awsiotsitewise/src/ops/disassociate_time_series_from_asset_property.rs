@@ -262,6 +262,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // The alias binding is not the stream: a property whose stream
+        // `DeleteTimeSeries` removed keeps the binding, and there is no time series
+        // behind the alias for this call to detach — the same absence the read and
+        // the delete of a time series state for such an alias.
+        if store.property_time_series(&asset_id, &property_id).is_none() {
+            return Err(not_found(crate::state::alias_without_time_series_message(
+                &input.alias,
+            )));
+        }
+
         // `clientToken` is honoured above, so a retry of this very call succeeds
         // rather than meeting the refusal above — which is what any OTHER caller
         // naming an association the store does not hold is answered.

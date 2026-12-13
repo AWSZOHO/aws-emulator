@@ -249,6 +249,10 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                 });
             if same_type {
                 if let Some(series) = self.disassociated_time_series.remove(&alias) {
+                    // The stream the alias names becomes this property's own, so
+                    // the property owns one from here on even when that stream
+                    // holds no samples to carry over.
+                    self.ensure_property_series(asset_id, &resolved_property_id);
                     for value in series.values {
                         self.record_property_value(asset_id, &resolved_property_id, value);
                     }
@@ -317,8 +321,8 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// `asset_id` is a stored id, not a label: resolve it with
     /// [`Self::resolve_asset_id`] first. `property_id` takes either `CustomID`
     /// form. Answers `false` — writing nothing — when no stored asset holds that
-    /// property or the property carries no alias, so there is no association to
-    /// break.
+    /// property, the property carries no alias, so there is no association to
+    /// break, or the property owns no stream for the alias to leave with.
     pub fn disassociate_time_series(
         &mut self,
         asset_id: &str,
@@ -335,6 +339,16 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             return false;
         };
         let resolved_property_id = property.id.clone();
+        // The binding is not the stream: a property whose stream
+        // `DeleteTimeSeries` removed still carries its alias, and there is no
+        // stream behind it to keep as a disassociated one — so nothing is
+        // detached and no record is minted for a series that does not exist.
+        if self
+            .property_time_series(asset_id, &resolved_property_id)
+            .is_none()
+        {
+            return false;
+        }
         let record = DisassociatedTimeSeriesRecord {
             alias,
             time_series_id: new_id(),
@@ -562,12 +576,19 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// alias-addressed ingest of a disassociated stream takes, so the
     /// quality-aware single-value-per-timestamp rule and the
     /// [`MAX_SAMPLES_PER_SERIES`] bound hold for every stream alike.
+    ///
+    /// Writing to a property that owns NO data stream creates one
+    /// ([`Self::ensure_property_series`]): ingestion is what brings a stream into
+    /// being, which is how an alias no property carries gets one
+    /// ([`Self::create_disassociated_time_series`]) and how a property whose
+    /// stream `DeleteTimeSeries` removed gets another.
     pub fn record_property_value(
         &mut self,
         asset_id: &str,
         property_id: &str,
         value: AssetPropertyValue,
     ) {
+        self.ensure_property_series(asset_id, property_id);
         let series = self
             .property_values
             .entry(asset_id.to_string())
@@ -575,6 +596,29 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             .entry(property_id.to_string())
             .or_default();
         record_sample(series, value);
+    }
+
+    /// Make sure the asset property `(asset_id, property_id)` owns a data stream,
+    /// minting the `TimeSeriesId` of a new one when it owns none, and answer that
+    /// stream's id. `None` when the store holds no such property.
+    ///
+    /// A stream is a resource with a lifetime of its own: it comes into being when
+    /// the property is materialised, when a value is ingested against it, or when
+    /// an existing stream is bound to the property, and it ends when
+    /// `DeleteTimeSeries` removes it — after which the property survives, alias
+    /// and all, owning no stream until one of those calls creates another. A new
+    /// stream is a new identity, so the id is MINTED rather than the removed
+    /// one restored.
+    pub fn ensure_property_series(&mut self, asset_id: &str, property_id: &str) -> Option<String> {
+        let asset = self.assets.get_mut(asset_id)?;
+        let resolved = asset.property(property_id)?.id.clone();
+        Some(
+            asset
+                .series_ids
+                .entry(resolved)
+                .or_insert_with(new_id)
+                .clone(),
+        )
     }
 
     /// Append `value` to the stream `key` names, answering `false` when no stream
@@ -746,8 +790,9 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
         self.disassociated_time_series.remove(alias)
     }
 
-    /// Forget the series an asset property owns: its alias binding and its stored
-    /// samples, leaving the property itself in place.
+    /// Forget the data stream an asset property owns: its identity and its stored
+    /// samples, leaving the property itself — and the alias binding that addresses
+    /// it — in place.
     ///
     /// What `DeleteTimeSeries` does to an ASSOCIATED stream — "If you delete a time
     /// series that's associated with an asset property, the asset property still
@@ -755,13 +800,23 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// property" — so a series removed by its alias and the same series removed by
     /// its `(assetId, propertyId)` pair leave the store in one state.
     ///
-    /// Dropping the binding is an accepted write to the asset that carries the
-    /// property, so `now` is the instant its `last_update_date` moves to (see
-    /// [`Self::set_property_alias`]).
-    pub fn forget_property_series(&mut self, asset_id: &str, property_id: &str, now: SystemTime) {
-        self.set_property_alias(asset_id, property_id, None, now);
+    /// The BINDING is not the stream: it belongs to the asset property, which this
+    /// call leaves standing, so the alias still resolves to that property
+    /// afterwards and names a property owning no stream
+    /// ([`Self::aliased_time_series`]). Nothing about the asset changes here,
+    /// which is why no instant of it moves; a later ingest against either
+    /// identifying form creates a stream again
+    /// ([`Self::ensure_property_series`]).
+    pub fn forget_property_series(&mut self, asset_id: &str, property_id: &str) {
+        let Some(asset) = self.assets.get_mut(asset_id) else {
+            return;
+        };
+        let Some(resolved) = asset.property(property_id).map(|property| property.id.clone()) else {
+            return;
+        };
+        asset.series_ids.remove(&resolved);
         if let Some(properties) = self.property_values.get_mut(asset_id) {
-            properties.remove(property_id);
+            properties.remove(&resolved);
         }
     }
 
@@ -2576,6 +2631,17 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                         .any(|kept| kept.id.as_deref() == Some(id.as_str()))
                 })
                 .collect();
+            // A property the asset ALREADY carried that owns no data stream owns
+            // none after this pass either: its stream was deleted, and
+            // re-materialising the model's definitions is not one of the calls that
+            // creates another ([`Self::ensure_property_series`]). Read before the
+            // ids are settled below, so only a property this pass ADDS gets a
+            // stream.
+            let without_stream: Vec<String> = held_at
+                .keys()
+                .filter(|property_id| !asset.series_ids.contains_key(**property_id))
+                .map(|property_id| (*property_id).to_string())
+                .collect();
             let dropped_properties: Vec<AssetProperty> = carried
                 .into_iter()
                 .filter(|property| !kept.contains(&property.id))
@@ -2586,6 +2652,9 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             // with it, and a property it drops takes that stream's id away, the
             // same way the create mints one per materialised property.
             asset.settle_series_ids();
+            for property_id in &without_stream {
+                asset.series_ids.remove(property_id);
+            }
             asset.begin_update(now);
 
             for property in dropped_properties {

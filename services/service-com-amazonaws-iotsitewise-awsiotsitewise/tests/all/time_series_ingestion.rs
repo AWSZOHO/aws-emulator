@@ -13,6 +13,12 @@
 //! id and merging its samples into that property's one history), and
 //! `DeleteTimeSeries` removes it, after which the alias names nothing again.
 //!
+//! A stream an asset property OWNS is the same resource under a second rule: the
+//! alias binding belongs to the property and the stream does not, so a delete
+//! takes the stream and leaves the binding — and the alias then names a property
+//! that contains no time series, which is a different absence from an alias no
+//! property carries at all.
+//!
 //! The harness (`router_with_engine`, `call`, `error_code`, …) is the one
 //! `asset_lifecycle` already defines, re-used rather than copied.
 
@@ -22,7 +28,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::asset_lifecycle::{
     call, create_asset, create_model, error_code, is_modelled_id, property_id, router, REGION,
 };
+use crate::hierarchies_etags_and_refusals::error_message;
 use crate::support::now_seconds;
+use crate::time_series_binding_touches_the_asset::bound_alias;
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::MAX_DISASSOCIATED_TIME_SERIES;
 
 /// One row of the ingestion table: the `Variant` member a first value carries and
@@ -587,9 +595,10 @@ async fn delete_time_series_identifies_one_series_and_then_the_alias_names_nothi
         "the asset property must survive, got {described}"
     );
 
-    // The same for a series that was BOUND to the property: deleting it leaves the
-    // property, takes the alias binding with it, and the property's series is once
-    // again the one derived from the property itself.
+    // The same for a series that was BOUND to the property: deleting it takes the
+    // stream and leaves the property — and the alias binding that addresses it —
+    // standing, so neither identifying form names a time series afterwards while
+    // the property still carries the alias.
     let bound = "/plant/line4/press/bound";
     ingest_by_alias(&router, bound, json!({"doubleValue": 7.0}), now_seconds() - 30).await;
     let (status, body) = call(
@@ -609,16 +618,22 @@ async fn delete_time_series_identifies_one_series_and_then_the_alias_names_nothi
     .await;
     assert_eq!(status, 200, "deleting the bound series: got {status} {body}");
     let (status, gone) = describe(&router, &format!("alias={bound}")).await;
-    assert_eq!(status, 404, "the alias names nothing again, got {status} {gone}");
+    assert_eq!(
+        status, 404,
+        "the alias names no time series again, got {status} {gone}"
+    );
     let (status, by_pair) =
         describe(&router, &format!("assetId={asset_id}&propertyId={force}")).await;
     assert_eq!(
-        status, 200,
-        "the asset property still has its own series, got {status} {by_pair}"
+        status, 404,
+        "the property owns no stream once the delete removed it, got {status} {by_pair}"
     );
-    assert!(
-        by_pair.get("alias").is_none_or(Value::is_null),
-        "the alias binding went with the deleted series, got {by_pair}"
+    let (status, described) = call(&router, "GET", &format!("/assets/{asset_id}"), None).await;
+    assert_eq!(status, 200, "the asset must survive, got {status} {described}");
+    assert_eq!(
+        bound_alias(&described, "Force").as_deref(),
+        Some(bound),
+        "the delete removed the stream, not the property's alias, got {described}"
     );
     let (status, history) = call(
         &router,
@@ -789,5 +804,341 @@ async fn list_time_series_pages_through_every_series_exactly_once() {
         error_code(&body),
         "InvalidRequestException",
         "a foreign token: unexpected error code in {body}"
+    );
+}
+
+/// One row of the table below: the asset property whose stream the row deletes,
+/// the alias its binding carries, a reading of that property's own data type, and
+/// whether the delete is addressed by the `(assetId, propertyId)` pair rather than
+/// by the alias.
+///
+/// The rows differ along everything the rule generalises over: which identifying
+/// form removes the stream, the `PropertyDataType` of the property that owns it
+/// (source: `smithy_query(query="shape", shape="PropertyDataType")` — DOUBLE,
+/// STRING and INTEGER are three of the four a measurement can carry), and the
+/// shape of the alias (a deep path, a bare word and a dotted segment —
+/// `PropertyAlias` forbids only the control characters).
+#[derive(Debug)]
+struct DeletedRow {
+    case: &'static str,
+    property: &'static str,
+    alias: &'static str,
+    value: fn() -> Value,
+    by_pair: bool,
+}
+
+fn deleted_rows() -> Vec<DeletedRow> {
+    vec![
+        DeletedRow {
+            case: "an alias-addressed delete of a DOUBLE property's stream",
+            property: "Force",
+            alias: "/plant/line7/press/force",
+            value: || json!({"doubleValue": 3.25}),
+            by_pair: false,
+        },
+        DeletedRow {
+            case: "a pair-addressed delete of a STRING property's stream",
+            property: "Serial",
+            alias: "serial",
+            value: || json!({"stringValue": "SN-1"}),
+            by_pair: true,
+        },
+        DeletedRow {
+            case: "an alias-addressed delete of an INTEGER property's stream",
+            property: "Cycles",
+            alias: "/plant/line7/press/cycles.v2",
+            value: || json!({"integerValue": 41}),
+            by_pair: false,
+        },
+    ]
+}
+
+/// RULE: a data stream and the alias binding that addresses it are two different
+/// things — the binding belongs to the asset property, the stream does not — so
+/// deleting a time series removes the stream alone and leaves the property with
+/// its alias. An identifier that then resolves to that property names no time
+/// series, which is refused as the alias (or the pair) containing none — by the
+/// read, by a second delete and by the detach alike — while an identifier no
+/// property carries at all keeps the `dataAlias` absence it always had. Ingesting
+/// again creates another stream, with an identity of its own, and re-materialising
+/// the model's definitions creates none.
+#[tokio::test]
+async fn deleting_a_series_leaves_the_property_alias_naming_no_time_series() {
+    let router = router();
+    let account = engine::EMULATOR_ACCOUNT_ID;
+    let at = now_seconds() - 120;
+    let model_id = create_model(
+        &router,
+        "Press",
+        json!([
+            {"name": "Force", "dataType": "DOUBLE", "type": {"measurement": {}}},
+            {"name": "Serial", "dataType": "STRING", "type": {"measurement": {}}},
+            {"name": "Cycles", "dataType": "INTEGER", "type": {"measurement": {}}},
+        ]),
+    )
+    .await;
+    let asset_id = create_asset(&router, "Press7", &model_id).await;
+    let (status, asset) = call(&router, "GET", &format!("/assets/{asset_id}"), None).await;
+    assert_eq!(status, 200, "DescribeAsset: got {status} {asset}");
+
+    for row in deleted_rows() {
+        let DeletedRow {
+            case,
+            property,
+            alias,
+            value,
+            by_pair,
+        } = row;
+        let pid = property_id(&asset["assetProperties"], property);
+        let pair_query = format!("assetId={asset_id}&propertyId={pid}");
+
+        // The property carries the alias, and ingesting through it is what puts a
+        // stream behind that binding.
+        let (status, bound) = call(
+            &router,
+            "PUT",
+            &format!("/assets/{asset_id}/properties/{pid}"),
+            Some(json!({"propertyAlias": alias})),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: binding the alias got {status} {bound}"
+        );
+        ingest_by_alias(&router, alias, value(), at).await;
+        let (status, before) = describe(&router, &format!("alias={alias}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the stream must stand before the delete, got {status} {before}"
+        );
+        let was = before["timeSeriesId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no timeSeriesId in {before}"))
+            .to_string();
+
+        // The delete, in the row's identifying form.
+        let delete_query = if by_pair {
+            pair_query.clone()
+        } else {
+            format!("alias={alias}")
+        };
+        let (status, deleted) = call(
+            &router,
+            "POST",
+            &format!("/timeseries/delete?{delete_query}"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the delete got {status} {deleted}"
+        );
+
+        // The property survives the delete carrying the same alias: what went is
+        // the stream, not the binding.
+        let (status, described) = call(&router, "GET", &format!("/assets/{asset_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeAsset got {status} {described}"
+        );
+        let carried = bound_alias(&described, property);
+        assert_eq!(
+            carried.as_deref(),
+            Some(alias),
+            "case {case:?}: expected the property to still carry {alias:?}, got {carried:?}"
+        );
+
+        // Both identifying forms, through the read and through a second delete,
+        // now report the property as containing no time series — each sentence
+        // written out by hand here, so the suite never calls the handler's own
+        // wording.
+        let alias_sentence = format!("Provided Alias {alias} didn't contain timeSeries");
+        let forms = [
+            ("the alias", format!("alias={alias}"), alias_sentence.clone()),
+            (
+                "the pair",
+                pair_query.clone(),
+                format!("Provided assetId {asset_id} propertyId {pid} didn't contain timeSeries"),
+            ),
+        ];
+        for (form, query, sentence) in &forms {
+            let (status, refused) = describe(&router, query).await;
+            assert_eq!(
+                (status, error_code(&refused)),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}, reading by {form}: got {status} {refused}"
+            );
+            assert_eq!(
+                error_message(&refused),
+                sentence,
+                "case {case:?}, reading by {form}: expected {sentence:?}, got {refused}"
+            );
+            let (status, again) = call(
+                &router,
+                "POST",
+                &format!("/timeseries/delete?{query}"),
+                Some(json!({})),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&again)),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}, deleting by {form} a second time: got {status} {again}"
+            );
+            assert_eq!(
+                error_message(&again),
+                sentence,
+                "case {case:?}, deleting by {form} a second time: expected {sentence:?}, got \
+                 {again}"
+            );
+        }
+
+        // Detaching is the same absence: `DisassociateTimeSeriesFromAssetProperty`
+        // separates a stream from the property that owns it, and the binding the
+        // delete left behind is not a stream, so there is nothing to detach and
+        // nothing is minted under the alias.
+        let (status, detached) = call(
+            &router,
+            "POST",
+            &format!("/timeseries/disassociate?alias={alias}&assetId={asset_id}&propertyId={pid}"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&detached)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: disassociating a stream that is gone got {status} {detached}"
+        );
+        assert_eq!(
+            error_message(&detached),
+            alias_sentence,
+            "case {case:?}: expected {alias_sentence:?}, got {detached}"
+        );
+
+        // An alias NO asset property carries is the other absence, and keeps the
+        // `dataAlias` sentence it always had.
+        let unwritten = format!("{alias}/unwritten");
+        let (status, absent) = describe(&router, &format!("alias={unwritten}")).await;
+        assert_eq!(
+            (status, error_code(&absent)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: an alias no property carries got {status} {absent}"
+        );
+        let dangling = format!(
+            "dataAlias with accountId AwsAccountId{{value={account}}}, alias \
+             PropertyAlias(super=PropertyAlias{{value={unwritten}}}) not found"
+        );
+        assert_eq!(
+            error_message(&absent),
+            dangling,
+            "case {case:?}: expected {dangling:?}, got {absent}"
+        );
+
+        // The removed stream is listed nowhere: not under its alias prefix, and
+        // not among the asset's own streams.
+        let (status, listed) = list(&router, &format!("aliasPrefix={alias}")).await;
+        assert_eq!(status, 200, "case {case:?}: list got {status} {listed}");
+        assert!(
+            listed_ids(&listed).is_empty(),
+            "case {case:?}: a deleted stream is listed nowhere, got {listed}"
+        );
+        let (_, of_asset) = list(&router, &format!("assetId={asset_id}")).await;
+        assert!(
+            !listed_ids(&of_asset).contains(&was),
+            "case {case:?}: the asset must not list the removed stream {was}, got {of_asset}"
+        );
+
+        // Ingesting through the alias again creates ANOTHER stream — a new
+        // resource with an identity of its own — which both forms read back.
+        ingest_by_alias(&router, alias, value(), at + 1).await;
+        let (status, recreated) = describe(&router, &format!("alias={alias}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ingesting again must create a stream, got {status} {recreated}"
+        );
+        let now_reported = recreated["timeSeriesId"].as_str().unwrap_or_default();
+        assert!(
+            is_modelled_id(now_reported) && now_reported != was,
+            "case {case:?}: expected a new timeSeriesId, got {now_reported:?} after {was:?}"
+        );
+        assert_eq!(
+            (
+                recreated["assetId"].as_str(),
+                recreated["propertyId"].as_str(),
+                recreated["alias"].as_str(),
+            ),
+            (Some(asset_id.as_str()), Some(pid.as_str()), Some(alias)),
+            "case {case:?}: the recreated stream must be the property's own, got {recreated}"
+        );
+        let (status, by_pair_again) = describe(&router, &pair_query).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the pair must name the recreated stream, got {status} \
+             {by_pair_again}"
+        );
+        assert_eq!(
+            by_pair_again, recreated,
+            "case {case:?}: the two forms must name one stream, got {by_pair_again}"
+        );
+    }
+
+    // Re-materialising the model's definitions onto the asset does not bring a
+    // removed stream back: a property this pass ADDS brings one with it, and a
+    // property that already owned none still owns none.
+    let force = property_id(&asset["assetProperties"], "Force");
+    let force_pair = format!("assetId={asset_id}&propertyId={force}");
+    let (status, deleted) = call(
+        &router,
+        "POST",
+        &format!("/timeseries/delete?{force_pair}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 200, "the delete before the update got {status} {deleted}");
+    let definitions = crate::support::named_by_stored_id(
+        &router,
+        &model_id,
+        json!([
+            {"name": "Force", "dataType": "DOUBLE", "type": {"measurement": {}}},
+            {"name": "Serial", "dataType": "STRING", "type": {"measurement": {}}},
+            {"name": "Cycles", "dataType": "INTEGER", "type": {"measurement": {}}},
+            {"name": "Speed", "dataType": "DOUBLE", "type": {"measurement": {}}},
+        ]),
+    )
+    .await;
+    let (status, updated) = call(
+        &router,
+        "PUT",
+        &format!("/asset-models/{model_id}"),
+        Some(json!({
+            "assetModelName": "Press",
+            "assetModelProperties": definitions,
+        })),
+    )
+    .await;
+    assert_eq!(status, 202, "UpdateAssetModel got {status} {updated}");
+    let (status, after) = call(&router, "GET", &format!("/assets/{asset_id}"), None).await;
+    assert_eq!(status, 200, "DescribeAsset after the update got {status} {after}");
+    let (status, still_gone) = describe(&router, &force_pair).await;
+    assert_eq!(
+        (status, error_code(&still_gone)),
+        (404, "ResourceNotFoundException"),
+        "the propagation must not bring the removed stream back, got {status} {still_gone}"
+    );
+    assert_eq!(
+        error_message(&still_gone),
+        format!("Provided assetId {asset_id} propertyId {force} didn't contain timeSeries"),
+        "the propagation must leave the absence as it was, got {still_gone}"
+    );
+    let speed = property_id(&after["assetProperties"], "Speed");
+    let (status, added) =
+        describe(&router, &format!("assetId={asset_id}&propertyId={speed}")).await;
+    assert_eq!(
+        status, 200,
+        "a property the update ADDS owns a stream of its own, got {status} {added}"
+    );
+    assert!(
+        added["timeSeriesId"].as_str().is_some_and(is_modelled_id),
+        "the added property's stream must report a minted timeSeriesId, got {added}"
     );
 }

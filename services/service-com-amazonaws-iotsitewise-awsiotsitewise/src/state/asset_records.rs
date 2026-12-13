@@ -688,10 +688,15 @@ pub struct AssetRecord {
     ///
     /// A time series is a resource of its own, identified by an id that neither
     /// names nor is derived from the asset property it is attached to: the ids
-    /// here are MINTED when the property is materialised on the asset and kept
-    /// for as long as the asset carries it ([`Self::settle_series_ids`]), so the
-    /// id of one stream is stable across every read of it and no two streams
-    /// share one.
+    /// here are MINTED when the property is materialised on the asset
+    /// ([`Self::settle_series_ids`]), so the id of one stream is stable across
+    /// every read of it and no two streams share one.
+    ///
+    /// An entry is what says the property OWNS a stream at all: `DeleteTimeSeries`
+    /// removes the entry and leaves the property — alias binding included —
+    /// standing, so a property can carry an alias and own no stream, and a later
+    /// write puts another one there
+    /// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ensure_property_series`]).
     pub series_ids: HashMap<String, String>,
     pub tags: HashMap<String, String>,
 }
@@ -771,8 +776,8 @@ impl AssetRecord {
             .collect()
     }
 
-    /// This asset's properties, ONE per distinct property id: what addresses a
-    /// time series of this asset.
+    /// This asset's properties that OWN a data stream, ONE per distinct property
+    /// id: what addresses a time series of this asset.
     ///
     /// Two composite models of one asset model may reuse the SAME component
     /// model, so the asset carries that component's definition once per
@@ -780,10 +785,15 @@ impl AssetRecord {
     /// id, hence the one series that id addresses. Every enumeration of an
     /// asset's time series goes through here, so a shared definition is not
     /// listed as two streams.
+    ///
+    /// A property whose stream `DeleteTimeSeries` removed owns NONE until a later
+    /// call creates another ([`Self::series_ids`]), so it is not enumerated: the
+    /// property survives the delete, its stream does not.
     pub fn time_series_properties(&self) -> Vec<&AssetProperty> {
         let mut seen: HashSet<&str> = HashSet::new();
         self.properties
             .iter()
+            .filter(|property| self.series_ids.contains_key(&property.id))
             .filter(|property| seen.insert(property.id.as_str()))
             .collect()
     }
@@ -802,8 +812,15 @@ impl AssetRecord {
     /// Called by every call that materialises this asset's properties — the
     /// create and the propagation of its model's definitions — so a property is
     /// never reported without the stream it owns, and a property that went away
-    /// does not leave an id behind that nothing names. Minted here and nowhere
-    /// else: a read of a stream never has to write for its id to exist.
+    /// does not leave an id behind that nothing names. A read of a stream never
+    /// has to write for its id to exist.
+    ///
+    /// This mints for every property that owns no stream, which is what the
+    /// create wants; the propagation, where a property can own none because
+    /// `DeleteTimeSeries` removed its stream, keeps that absence by forgetting
+    /// again the ids this minted for the properties it already carried. A stream
+    /// removed by that delete comes back only through the calls that create one
+    /// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ensure_property_series`]).
     pub fn settle_series_ids(&mut self) {
         for property in &self.properties {
             self.series_ids

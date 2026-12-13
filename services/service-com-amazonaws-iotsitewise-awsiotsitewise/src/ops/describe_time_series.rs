@@ -8,9 +8,13 @@
 //! Every asset property materialised by `CreateAsset` IS a data stream in IoT SiteWise's
 //! time-series store, so this read needs no second copy of one: the series' identity
 //! ([`crate::state::AssetRecord::series_ids`]), data type, alias and dates are all read off
-//! the stored asset and its property, which is why reading one writes nothing. A series
-//! `DisassociateTimeSeriesFromAssetProperty` detached owns no property any more, so that
-//! one is read from the record that call left standing
+//! the stored asset and its property, which is why reading one writes nothing. The stream
+//! is a resource of its own, though, and the alias binding that addresses it belongs to the
+//! property: `DeleteTimeSeries` takes the stream and leaves the binding, so an identifier
+//! that resolves to a property owning no stream is refused as containing no time series
+//! ([`crate::state::AliasedTimeSeries`]) rather than as an alias nothing answers to.
+//! A series `DisassociateTimeSeriesFromAssetProperty` detached owns no property any more,
+//! so that one is read from the record that call left standing
 //! ([`crate::state::DisassociatedTimeSeriesRecord`]) and reports no `assetId`/`propertyId`.
 //! A lookup carrying a `workspaceName` is answered from the series stored under THAT
 //! workspace instead ([`crate::state::CaptureSourceRecord`]).
@@ -259,24 +263,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // property carries, for the stream itself, which
         // `DisassociateTimeSeriesFromAssetProperty` leaves standing and alias-addressed
         // ingestion creates.
+        //
+        // The binding and the stream are two different things, so the alias resolves in
+        // two steps and each absence is its own refusal: an alias no property carries
+        // names no stream at all, while an alias a property still carries after its
+        // stream was deleted names a property that contains no time series.
         let identified = match form {
             crate::state::SeriesLookup::Pair(asset_label, property_label) => {
                 Identified::Property(asset_label.to_string(), property_label.to_string())
             }
             crate::state::SeriesLookup::Alias(alias) => {
-                match store.property_alias_index.get(alias) {
-                    Some((asset_id, property_id)) => {
-                        Identified::Property(asset_id.clone(), property_id.clone())
-                    }
-                    None => Identified::Disassociated(
+                match store.aliased_time_series(alias) {
+                    crate::state::AliasedTimeSeries::Stream(
+                        crate::state::SeriesKey::Property(asset_id, property_id),
+                    ) => Identified::Property(asset_id, property_id),
+                    crate::state::AliasedTimeSeries::Stream(
+                        crate::state::SeriesKey::Disassociated(alias),
+                    ) => Identified::Disassociated(
                         store
                             .disassociated_time_series
-                            .get(alias)
+                            .get(&alias)
                             .cloned()
                             .ok_or_else(|| {
-                                not_found(crate::state::alias_not_found_message(alias))
+                                not_found(crate::state::alias_not_found_message(&alias))
                             })?,
                     ),
+                    crate::state::AliasedTimeSeries::WithoutStream => {
+                        return Err(not_found(
+                            crate::state::alias_without_time_series_message(alias),
+                        ))
+                    }
+                    crate::state::AliasedTimeSeries::Unbound => {
+                        return Err(not_found(crate::state::alias_not_found_message(alias)))
+                    }
                 }
             }
         };
@@ -323,7 +342,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // minted with the property, its data type is the property's, its alias is
         // whatever alias the property is bound to (none, for a property no alias
         // names), and it has existed since the asset materialised the property.
-        let time_series_id = asset.series_id(&property.id).unwrap_or_default().to_string();
+        //
+        // A property that owns NO stream — the one `DeleteTimeSeries` removed, which
+        // left the property and its alias standing — contains no time series to
+        // report, which is the absence the pair form states for itself.
+        let time_series_id = asset.series_id(&property.id).map(str::to_string).ok_or_else(|| {
+            not_found(crate::state::pair_without_time_series_message(
+                &asset_label,
+                &property_label,
+            ))
+        })?;
         Ok(DescribeTimeSeriesOutput {
             asset_id: Some(asset.id.clone()),
             property_id: Some(property.id.clone()),

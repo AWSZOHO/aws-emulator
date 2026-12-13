@@ -13,6 +13,10 @@
 //! record — `DescribeAsset`, `DescribeTimeSeries` and `ListTimeSeries` — reports
 //! the one moved instant.
 //!
+//! `DeleteTimeSeries` is a row of the SECOND table rather than the first: it
+//! removes the data stream and leaves the asset property and its alias binding
+//! standing, so it changes no binding and owes no instant.
+//!
 //! The harness (`router`, `call`, `error_code`, …) is the one `asset_lifecycle`
 //! defines, the alias-ingest helper is `time_series_ingestion`'s and the
 //! `DescribeTimeSeries` reader is `time_series`'s; only the readers this suite
@@ -74,7 +78,10 @@ fn epoch_seconds(body: &Value, member: &str) -> f64 {
 }
 
 /// The alias the property named `name` carries in a `DescribeAsset` body, if any.
-fn bound_alias(asset: &Value, name: &str) -> Option<String> {
+///
+/// Shared with the ingestion suite, which reads the binding back after a delete of
+/// the stream behind it, rather than growing a second copy.
+pub(crate) fn bound_alias(asset: &Value, name: &str) -> Option<String> {
     asset["assetProperties"]
         .as_array()
         .unwrap_or_else(|| panic!("no assetProperties in {asset}"))
@@ -190,10 +197,6 @@ enum Rebind {
     Disassociate,
     /// `UpdateAssetProperty` with `propertyAlias` omitted clears the binding.
     UpdateClears,
-    /// `DeleteTimeSeries` addressed by the alias of the associated stream.
-    DeleteByAlias,
-    /// `DeleteTimeSeries` addressed by the `(assetId, propertyId)` pair.
-    DeleteByPair,
 }
 
 impl Rebind {
@@ -203,10 +206,7 @@ impl Rebind {
     fn needs_a_binding(self) -> bool {
         match self {
             Rebind::Associate | Rebind::UpdateBinds => false,
-            Rebind::Disassociate
-            | Rebind::UpdateClears
-            | Rebind::DeleteByAlias
-            | Rebind::DeleteByPair => true,
+            Rebind::Disassociate | Rebind::UpdateClears => true,
         }
     }
 
@@ -264,20 +264,6 @@ fn rows() -> Vec<Row> {
             value: || json!({"booleanValue": true}),
             call: Rebind::UpdateClears,
         },
-        Row {
-            case: "DeleteTimeSeries by alias drops the binding",
-            property: "Flow",
-            alias: "/plant/2/pump/flow",
-            value: || json!({"doubleValue": 3.25}),
-            call: Rebind::DeleteByAlias,
-        },
-        Row {
-            case: "DeleteTimeSeries by the pair drops the binding",
-            property: "Serial",
-            alias: "serial",
-            value: || json!({"stringValue": "SN-1"}),
-            call: Rebind::DeleteByPair,
-        },
     ]
 }
 
@@ -294,10 +280,6 @@ async fn rebind(
         Rebind::UpdateBinds => update_property(router, asset_id, property, Some(alias)).await,
         Rebind::Disassociate => disassociate(router, alias, asset_id, property).await,
         Rebind::UpdateClears => update_property(router, asset_id, property, None).await,
-        Rebind::DeleteByAlias => delete_time_series(router, &format!("alias={alias}")).await,
-        Rebind::DeleteByPair => {
-            delete_time_series(router, &format!("assetId={asset_id}&propertyId={property}")).await
-        }
     }
 }
 
@@ -498,6 +480,21 @@ async fn a_call_that_changes_no_binding_leaves_the_asset_last_update_date_alone(
             (400, "InvalidRequestException"),
             Query::Delete(format!("assetId={asset_id}")),
         ),
+        // An ACCEPTED delete is a row of this table too: what it removes is the
+        // data stream, and the asset property it belonged to — alias binding and
+        // all — is left exactly as it stood, so the instant does not move. Both
+        // identifying forms, and last in the table, because the streams they
+        // remove are the ones the rows above name.
+        (
+            "a delete, by the pair, of the stream of a property carrying no alias",
+            (200, ""),
+            Query::Delete(format!("assetId={asset_id}&propertyId={cycles}")),
+        ),
+        (
+            "a delete, by its alias, of a stream no asset property carries",
+            (200, ""),
+            Query::Delete(format!("alias={other_alias}")),
+        ),
     ];
     for (case, (expected_status, expected_code), query) in rows {
         let (status, body) = match &query {
@@ -550,4 +547,90 @@ async fn a_call_that_changes_no_binding_leaves_the_asset_last_update_date_alone(
         reread["assetLastUpdateDate"], frozen,
         "reading the asset must not move its instant, got {reread}"
     );
+}
+
+/// RULE: `DeleteTimeSeries` removes the data stream and nothing else — the asset
+/// property and the alias binding that addresses it belong to the asset and stay
+/// exactly as they were — so an ACCEPTED delete of the stream behind a BOUND alias
+/// changes no binding and moves the asset's instant nowhere, whichever identifying
+/// form addresses it.
+///
+/// The rows are the two identifying forms, each on a property of its own data type
+/// and alias shape, so the rule is pinned over both halves of the class rather
+/// than over the one form a recording used.
+#[tokio::test]
+async fn deleting_the_stream_behind_a_bound_alias_moves_no_instant_and_keeps_the_binding() {
+    let (router, asset_id, asset) = asset_fixture().await;
+    let at = now_seconds() - 150;
+    /// One row: the property whose stream the row deletes, the alias bound to it,
+    /// a reading of that property's data type, and whether the delete is addressed
+    /// by the `(assetId, propertyId)` pair rather than by the alias.
+    struct Row {
+        case: &'static str,
+        property: &'static str,
+        alias: &'static str,
+        value: fn() -> Value,
+        by_pair: bool,
+    }
+    let rows = [
+        Row {
+            case: "by the alias of the bound stream",
+            property: "Flow",
+            alias: "/plant/2/pump/flow",
+            value: || json!({"doubleValue": 3.25}),
+            by_pair: false,
+        },
+        Row {
+            case: "by the (assetId, propertyId) pair",
+            property: "Serial",
+            alias: "serial",
+            value: || json!({"stringValue": "SN-1"}),
+            by_pair: true,
+        },
+    ];
+
+    for row in rows {
+        let Row {
+            case,
+            property: name,
+            alias,
+            value,
+            by_pair,
+        } = row;
+        let pid = property_id(&asset["assetProperties"], name);
+
+        // The binding, then the stream behind it: the write is what puts a stream
+        // there, and the binding is what the delete must leave standing.
+        let (status, bound) = update_property(&router, &asset_id, &pid, Some(alias)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: binding the alias got {status} {bound}"
+        );
+        ingest_by_alias(&router, alias, value(), at).await;
+        let settled = describe_asset(&router, &asset_id).await;
+        let frozen = settled["assetLastUpdateDate"].clone();
+
+        // A later second, so a moved instant would be visible at the resolution a
+        // resource date is reported in.
+        wait_for_a_new_reported_second().await;
+        let query = if by_pair {
+            format!("assetId={asset_id}&propertyId={pid}")
+        } else {
+            format!("alias={alias}")
+        };
+        let (status, deleted) = delete_time_series(&router, &query).await;
+        assert_eq!(status, 200, "case {case:?}: the delete got {status} {deleted}");
+
+        let after = describe_asset(&router, &asset_id).await;
+        assert_eq!(
+            after["assetLastUpdateDate"], frozen,
+            "case {case:?}: a delete changes no binding, so it must move no instant, got {after}"
+        );
+        let carried = bound_alias(&after, name);
+        assert_eq!(
+            carried.as_deref(),
+            Some(alias),
+            "case {case:?}: expected the property to still carry {alias:?}, got {carried:?}"
+        );
+    }
 }

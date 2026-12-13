@@ -192,6 +192,7 @@ mod property_computation;
 mod property_formulas;
 mod storage_configuration;
 mod store;
+mod time_series_identity;
 mod workspace_records;
 
 pub use asset_model_settle::*;
@@ -213,6 +214,7 @@ pub use pipeline_task_records::*;
 pub use property_computation::*;
 pub use property_formulas::*;
 pub use storage_configuration::*;
+pub use time_series_identity::*;
 pub use workspace_records::*;
 
 /// The `iotsitewise` ARN service namespace, as `OPERATIONS.md` reports it.

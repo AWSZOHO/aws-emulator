@@ -3,8 +3,9 @@
 //! @op DeleteTimeSeries
 //! IMPLEMENTED: this operation removes the time series the request identifies — by
 //! alias, or by the `(assetId, propertyId)` pair — from the shared engine store
-//! (`crate::state`), leaving the asset property itself in place; a delete carrying a
-//! `workspaceName` removes the series stored under THAT workspace instead
+//! (`crate::state`), leaving the asset property itself, and the alias binding that
+//! addresses it, in place; a delete carrying a `workspaceName` removes the series
+//! stored under THAT workspace instead
 //! ([`crate::state::CaptureSourceRecord`]). This is the ONLY file to touch for it.
 //!
 //! ## Shape of an operation
@@ -282,14 +283,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Outside a workspace the same two forms name one of the account's own
-        // streams.
+        // streams. The binding and the stream are two different things, so an
+        // identifier that resolves to an asset property owning no stream — the one a
+        // delete already removed, which left the property and its alias standing —
+        // names no time series either, and says so in its own sentence.
         let stream = match form {
             // The one stream the alias names, associated or not, resolved through
-            // the shared resolver every alias-addressed operation uses.
+            // the shared two-step resolution every operation that addresses a time
+            // series as a RESOURCE uses.
             crate::state::SeriesLookup::Alias(alias) => {
-                store
-                    .resolve_alias_series(alias)
-                    .ok_or_else(|| not_found(crate::state::alias_not_found_message(alias)))?
+                match store.aliased_time_series(alias) {
+                    crate::state::AliasedTimeSeries::Stream(stream) => stream,
+                    crate::state::AliasedTimeSeries::WithoutStream => {
+                        return Err(not_found(
+                            crate::state::alias_without_time_series_message(alias),
+                        ))
+                    }
+                    crate::state::AliasedTimeSeries::Unbound => {
+                        return Err(not_found(crate::state::alias_not_found_message(alias)))
+                    }
+                }
             }
             crate::state::SeriesLookup::Pair(asset_label, property_label) => {
                 let asset_id = store
@@ -305,20 +318,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             "The asset {asset_label} has no property {property_label}."
                         ))
                     })?;
-                crate::state::SeriesKey::Property(asset_id, property_id)
+                store
+                    .property_time_series(&asset_id, &property_id)
+                    .ok_or_else(|| {
+                        not_found(crate::state::pair_without_time_series_message(
+                            asset_label,
+                            property_label,
+                        ))
+                    })?
             }
         };
 
         // The stream goes, samples and all. "If you delete a time series that's
         // associated with an asset property, the asset property still exists, but the
         // time series will no longer be associated with this asset property": for an
-        // ASSOCIATED stream what goes is the alias binding and the samples stored
-        // against the pair, and the property itself survives; for a DISASSOCIATED one
-        // the record goes and the alias names nothing afterwards. Both forms of the
-        // request leave the store in one state.
+        // ASSOCIATED stream what goes is the stream's own identity and the samples
+        // stored against the pair, while the property — and the alias binding that
+        // addresses it, which belongs to the property and not to the stream —
+        // survives; for a DISASSOCIATED one the record goes and the alias names
+        // nothing afterwards. Both forms of the request leave the store in one state.
         //
         // The stream's own `TimeSeriesId` is read BEFORE it goes: it is the resource
-        // this call acted on, which is what a reused token's conflict names.
+        // this call acted on, which is what a reused token's conflict names. Every
+        // form resolved a stream that exists above, so the id is there to read.
         let deleted_time_series_id = store
             .series_time_series_id(&stream)
             .unwrap_or_else(|| match &stream {
@@ -338,10 +360,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         match &stream {
             crate::state::SeriesKey::Property(asset_id, property_id) => {
-                // Dropping the binding is an accepted write to the asset that
-                // carries the property, so the asset's last-update instant moves
-                // to this call's inside the helper that moves the alias.
-                store.forget_property_series(asset_id, property_id, now);
+                // Dropping the stream leaves the property and the alias binding
+                // that addresses it exactly where they are, so no instant of the
+                // asset moves: what the delete removed is the stream.
+                store.forget_property_series(asset_id, property_id);
             }
             crate::state::SeriesKey::Disassociated(alias) => {
                 store.forget_disassociated_time_series(alias);
