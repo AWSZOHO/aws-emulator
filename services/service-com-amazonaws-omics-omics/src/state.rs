@@ -29,10 +29,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
-    ContainerRegistryMap, DefinitionRepository, DefinitionRepositoryDetails, ETag, FileInformation,
-    ImportReadSetSourceItem, ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access,
-    ReferenceFiles, SequenceInformation, SequenceStoreS3Access, ShareDetails, SourceFiles, SseConfig,
-    WorkflowParameter,
+    ActivateReadSetSourceItem, ContainerRegistryMap, DefinitionRepository,
+    DefinitionRepositoryDetails, ETag, FileInformation, ImportReadSetSourceItem,
+    ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access, ReferenceFiles, SequenceInformation,
+    SequenceStoreS3Access, ShareDetails, SourceFiles, SseConfig, WorkflowParameter,
 };
 
 /// What this service derives from the bytes of a read set it ingested: the per-file
@@ -53,6 +53,11 @@ pub use references::*;
 /// themselves.
 mod read_set_imports;
 pub use read_set_imports::*;
+
+/// The jobs that activate the read sets a sequence store holds, and what each of their
+/// sources established.
+mod read_set_activations;
+pub use read_set_activations::*;
 
 /// The definition archive a workflow create carried, kept so a run has something to carry
 /// out.
@@ -1902,6 +1907,7 @@ pub enum IdempotencyScope {
     CreateReferenceStore,
     StartReferenceImportJob,
     StartReadSetImportJob,
+    StartReadSetActivationJob,
     CreateRunCache,
     CreateRunGroup,
     StartRunBatch,
@@ -1934,6 +1940,10 @@ pub struct ComAmazonawsOmicsOmicsState {
     /// reason. Each record names the sequence store it imports into, so one store's jobs
     /// are the records that name it.
     pub read_set_import_jobs: BTreeMap<u64, ReadSetImportJob>,
+    /// Every read set activation job, keyed by its numeric id, in creation order for the
+    /// same reason. Each record names the sequence store whose read sets it activates, so
+    /// one store's jobs are the records that name it.
+    pub read_set_activation_jobs: BTreeMap<u64, ReadSetActivationJob>,
     /// Every multipart read set upload, keyed by its numeric upload id, in creation
     /// order for the same reason. Each record names the sequence store it writes into,
     /// so one store's uploads are the records that name it.
@@ -1966,6 +1976,7 @@ pub struct ComAmazonawsOmicsOmicsState {
     next_reference_id: u64,
     next_reference_import_job_id: u64,
     next_read_set_import_job_id: u64,
+    next_read_set_activation_job_id: u64,
     next_multipart_read_set_upload_id: u64,
     next_read_set_id: u64,
     next_run_cache_id: u64,
@@ -1997,6 +2008,11 @@ impl ComAmazonawsOmicsOmicsState {
         // A read set import job reaches its terminal status — and its sources become the
         // read sets the import read for them — under that same rule.
         self.settle_read_set_imports(now_ms);
+        // A read set activation job reaches its terminal status — and each of its sources
+        // leaves the read set it names readable — under that same rule. It settles AFTER the
+        // imports, so a source naming a read set an import owed the same instant finds the
+        // read set that import produced.
+        self.settle_read_set_activations(now_ms);
         // The batches settle LAST: a batch's own end state is read off the runs it submitted,
         // so it is graded on the statuses every other reader would report, and the runs this
         // settles INTO the store are settled as they are inserted.
@@ -2065,6 +2081,8 @@ impl ComAmazonawsOmicsOmicsState {
         self.read_sets
             .retain(|_, read_set| numeric_id(&read_set.sequence_store_id) != Some(key));
         self.read_set_import_jobs
+            .retain(|_, job| numeric_id(&job.sequence_store_id) != Some(key));
+        self.read_set_activation_jobs
             .retain(|_, job| numeric_id(&job.sequence_store_id) != Some(key));
         Some(store)
     }
@@ -2186,6 +2204,15 @@ impl ComAmazonawsOmicsOmicsState {
         // presented under another store is not removed from the store that holds it.
         self.read_set(sequence_store_id, id)?;
         self.read_sets.remove(&key)
+    }
+
+    /// The same record, for an operation that CHANGES the read set — above all one that
+    /// moves its status. One lookup rule for both, so a read and a write cannot disagree
+    /// about which read set a pair of ids names.
+    pub fn read_set_mut(&mut self, sequence_store_id: &str, id: &str) -> Option<&mut ReadSet> {
+        self.read_sets
+            .get_mut(&numeric_id(id)?)
+            .filter(|read_set| read_set.sequence_store_id == sequence_store_id)
     }
 
     /// Every read set held by `sequence_store_id`, in creation order: the map's own key
@@ -2441,6 +2468,9 @@ impl ComAmazonawsOmicsOmicsState {
             IdempotencyScope::StartReadSetImportJob => {
                 self.read_set_import_jobs.contains_key(&id)
             }
+            IdempotencyScope::StartReadSetActivationJob => {
+                self.read_set_activation_jobs.contains_key(&id)
+            }
             IdempotencyScope::CreateRunCache => self.run_caches.contains_key(&id),
             IdempotencyScope::CreateRunGroup => self.run_groups.contains_key(&id),
             IdempotencyScope::StartRunBatch => self.run_batches.contains_key(&id),
@@ -2465,6 +2495,7 @@ impl ComAmazonawsOmicsOmicsState {
             let reference_stores = &self.reference_stores;
             let reference_import_jobs = &self.reference_import_jobs;
             let read_set_import_jobs = &self.read_set_import_jobs;
+            let read_set_activation_jobs = &self.read_set_activation_jobs;
             let run_caches = &self.run_caches;
             let run_groups = &self.run_groups;
             let run_batches = &self.run_batches;
@@ -2478,6 +2509,9 @@ impl ComAmazonawsOmicsOmicsState {
                 }
                 IdempotencyScope::StartReadSetImportJob => {
                     read_set_import_jobs.contains_key(id)
+                }
+                IdempotencyScope::StartReadSetActivationJob => {
+                    read_set_activation_jobs.contains_key(id)
                 }
                 IdempotencyScope::CreateRunCache => run_caches.contains_key(id),
                 IdempotencyScope::CreateRunGroup => run_groups.contains_key(id),
@@ -3028,6 +3062,10 @@ pub enum AuditOutcome {
     /// rule: the clock owes it the terminal status its sources establish, which is where
     /// each imported source becomes a read set of that store.
     ReadSetImportJobStarted,
+    /// A read set activation job was minted and stored against a sequence store, under the
+    /// same rule: the clock owes it the terminal status its sources establish, which is
+    /// where each source leaves the read set it names readable.
+    ReadSetActivationJobStarted,
     /// A stored sequence store was removed from the store, with everything held inside it.
     SequenceStoreDeleted,
     /// A stored reference store was removed from the store, with the tags held on it.
@@ -3111,6 +3149,7 @@ impl AuditOutcome {
             Self::ReferenceStoreCreated => "reference-store-created",
             Self::ReferenceImportJobStarted => "reference-import-job-started",
             Self::ReadSetImportJobStarted => "read-set-import-job-started",
+            Self::ReadSetActivationJobStarted => "read-set-activation-job-started",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
             Self::ReferenceStoreDeleted => "reference-store-deleted",
             Self::ReferenceDeleted => "reference-deleted",

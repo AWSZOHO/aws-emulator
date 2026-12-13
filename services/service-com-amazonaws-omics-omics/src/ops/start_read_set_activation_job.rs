@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartReadSetActivationJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartReadSetActivationJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartReadSetActivationJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +156,187 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartReadSetActivationJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartReadSetActivationJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartReadSetActivationJob"))
+        // Every string length and pattern on this input — the store id, each source's read
+        // set id, the client token — is a modelled constraint the centralized request walk
+        // has already refused anything outside of, as is the 1..20 length of `sources`.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            StartReadSetActivationJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the omics sequence store registry is unavailable".to_string(),
+                },
+            )
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        // The store and any replayed token are resolved BEFORE anything is stored: a start
+        // against a store this emulator does not hold activates nothing, and a replayed
+        // token answers with the job the first call started rather than starting a second.
+        match resolved(&mut registry, &input) {
+            Ok(Some(job)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NoChange,
+                    Some(&job.id),
+                );
+                return Ok(job);
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    refused_as(&refusal),
+                    Some(&input.sequence_store_id),
+                );
+                return Err(refusal.into());
+            }
+        }
+
+        // The job is stored with the clock ALREADY armed, so a job this emulator holds is
+        // always one the clock owes its terminal status: there is no window in which a
+        // record exists that nothing will ever finish. What each source established is
+        // decided by the transition that lands on it (see `settle_read_set_activations`),
+        // never here — a caller reading the job straight away sees the non-terminal status
+        // its sources have not been graded in yet.
+        let (key, id) = registry.next_read_set_activation_job_id();
+        let job = crate::state::ReadSetActivationJob {
+            id: id.clone(),
+            sequence_store_id: input.sequence_store_id.clone(),
+            status: crate::state::READ_SET_ACTIVATION_JOB_STATUS_SUBMITTED.to_string(),
+            status_message: None,
+            creation_time_ms: now_ms,
+            completion_time_ms: None,
+            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
+            sources: input
+                .sources
+                .iter()
+                .map(|source| crate::state::ReadSetActivationSource {
+                    read_set_id: source.read_set_id.clone(),
+                    status: crate::state::READ_SET_ACTIVATION_SOURCE_STATUS_NOT_STARTED
+                        .to_string(),
+                    status_message: None,
+                })
+                .collect(),
+        };
+        let response = reported(&job);
+        registry.read_set_activation_jobs.insert(key, job);
+        // `clientToken` is optional, so only a request that presented one can be deduped;
+        // nothing is remembered for a request that carried none.
+        if let Some(token) = input.client_token {
+            registry.remember(
+                crate::state::IdempotencyScope::StartReadSetActivationJob,
+                token,
+                key,
+            );
+        }
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::ReadSetActivationJobStarted,
+            Some(&id),
+        );
+
+        Ok(response)
+    }
+}
+
+/// What the registry says about this start: `None` to go ahead, the job a replayed
+/// `clientToken` already started, or the modelled refusal.
+fn resolved(
+    registry: &mut crate::state::ComAmazonawsOmicsOmicsState,
+    input: &StartReadSetActivationJobInput,
+) -> Result<Option<StartReadSetActivationJobOutput>, StartReadSetActivationJobErrorModeled> {
+    // A read set activation job is held BY a sequence store, so there is no job collection
+    // to reach when the store the path names is not one this emulator holds.
+    if registry.sequence_store(&input.sequence_store_id).is_none() {
+        return Err(
+            StartReadSetActivationJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::SEQUENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            ),
+        );
+    }
+
+    // A replayed `clientToken` answers with the job the first call started: same id, same
+    // status, same creation time, and no second job. It answers that way only for the STORE
+    // that job belongs to — a job is held by its store, so the same token presented for
+    // another store names no job of that store and starts one.
+    if let Some(token) = input.client_token.as_deref() {
+        if let Some(key) = registry.replayed(
+            crate::state::IdempotencyScope::StartReadSetActivationJob,
+            token,
+        ) {
+            let job = registry
+                .read_set_activation_jobs
+                .get(&key)
+                .ok_or_else(|| {
+                    StartReadSetActivationJobErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: "the activation job this clientToken started is no longer \
+                                      held"
+                                .to_string(),
+                        },
+                    )
+                })?;
+            if job.sequence_store_id == input.sequence_store_id {
+                return Ok(Some(reported(job)));
+            }
+        }
+    }
+
+    // The collection a start grows is finite: one past the ceiling is refused rather than
+    // growing it, the way the service refuses one past its quota.
+    let jobs_held = registry
+        .read_set_activation_jobs_for(&input.sequence_store_id)
+        .count();
+    if jobs_held >= crate::state::MAX_READ_SET_ACTIVATION_JOBS {
+        return Err(
+            StartReadSetActivationJobErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "sequence store {} already holds the maximum of {} activation jobs",
+                        input.sequence_store_id,
+                        crate::state::MAX_READ_SET_ACTIVATION_JOBS
+                    ),
+                },
+            ),
+        );
+    }
+    Ok(None)
+}
+
+/// The audit outcome one of [`resolved`]'s refusals is recorded under, so the record says
+/// which kind of answer the caller got.
+fn refused_as(refusal: &StartReadSetActivationJobErrorModeled) -> crate::state::AuditOutcome {
+    match refusal {
+        StartReadSetActivationJobErrorModeled::ResourceNotFoundException(_) => {
+            crate::state::AuditOutcome::NotFound
+        }
+        StartReadSetActivationJobErrorModeled::ServiceQuotaExceededException(_) => {
+            crate::state::AuditOutcome::QuotaExceeded
+        }
+        _ => crate::state::AuditOutcome::StoreUnavailable,
+    }
+}
+
+/// This operation's response for `job`, read from the stored record alone, so a fresh start
+/// and a replayed `clientToken` answer with exactly the same members.
+fn reported(job: &crate::state::ReadSetActivationJob) -> StartReadSetActivationJobOutput {
+    StartReadSetActivationJobOutput {
+        id: job.id.clone(),
+        sequence_store_id: job.sequence_store_id.clone(),
+        status: job.status.clone(),
+        creation_time: crate::state::timestamp(job.creation_time_ms),
     }
 }
