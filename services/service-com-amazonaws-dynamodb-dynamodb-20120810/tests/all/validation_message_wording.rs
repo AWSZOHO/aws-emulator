@@ -396,6 +396,35 @@ async fn two_violations_are_counted_and_joined_in_one_envelope() {
 
     let stated = refusal(
         &router,
+        "a page size below its minimum and a segment count below its own",
+        "Scan",
+        &json!({"TableName": "Music", "Limit": 0, "TotalSegments": 0}),
+        "ValidationException",
+    )
+    .await;
+
+    let limit_clause = "Value '0' at 'limit' failed to satisfy constraint: Member must have \
+                        value greater than or equal to 1";
+    let segments_clause = "Value at 'TotalSegments' failed to satisfy constraint: Member must \
+                           have value greater than or equal to 1";
+    assert!(
+        stated.starts_with("2 validation errors detected: "),
+        "case two violations: expected the plural envelope counting both, got {stated:?}"
+    );
+    assert!(
+        stated.contains(limit_clause) && stated.contains(segments_clause),
+        "case two violations: expected both clauses, got {stated:?}"
+    );
+    assert!(
+        stated.contains("; "),
+        "case two violations: expected the clauses joined by '; ', got {stated:?}"
+    );
+
+    // The BOUNDARY: a member the operation's own request code reads AFTER that walk is not
+    // counted beside the walk's findings — the walk turned the request down before that
+    // reading, so its projection mode is not reported at all.
+    let stated = refusal(
+        &router,
         "a Limit below its minimum and a Select outside its set",
         "Query",
         &json!({"TableName": "Music", "Limit": 0, "Select": "EVERYTHING",
@@ -404,23 +433,12 @@ async fn two_violations_are_counted_and_joined_in_one_envelope() {
         "ValidationException",
     )
     .await;
-
-    let limit_clause = "Value at 'Limit' failed to satisfy constraint: Member must have \
-                        value greater than or equal to 1";
-    let select_clause = "Value 'EVERYTHING' at 'select' failed to satisfy constraint: Member \
-                         must satisfy enum value set: [SPECIFIC_ATTRIBUTES, COUNT, \
-                         ALL_ATTRIBUTES, ALL_PROJECTED_ATTRIBUTES]";
-    assert!(
-        stated.starts_with("2 validation errors detected: "),
-        "case two violations: expected the plural envelope counting both, got {stated:?}"
-    );
-    assert!(
-        stated.contains(limit_clause) && stated.contains(select_clause),
-        "case two violations: expected both clauses, got {stated:?}"
-    );
-    assert!(
-        stated.contains("; "),
-        "case two violations: expected the clauses joined by '; ', got {stated:?}"
+    let keyed_limit_clause = "1 validation error detected: Value at 'Limit' failed to satisfy \
+                              constraint: Member must have value greater than or equal to 1";
+    assert_eq!(
+        stated, keyed_limit_clause,
+        "case the walk's own finding beside the projection mode: expected \
+         {keyed_limit_clause:?}, got {stated:?}"
     );
 }
 

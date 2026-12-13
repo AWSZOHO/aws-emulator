@@ -462,7 +462,8 @@ async fn a_transactional_action_list_past_its_cap_quotes_the_list_it_carried() {
 
 /// RULE 4: the collection a duplicate-member refusal names is the members collected before
 /// the repeat, each double-quoted — the same rendering wherever the request carried the set,
-/// in an item it writes as in a key or an operand it compares with.
+/// in an item it writes as in a key or an operand it compares with, except on the BATCHED
+/// write, which names the same members BARE.
 #[tokio::test]
 async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
     let router = seeded().await;
@@ -475,26 +476,30 @@ async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
 
     // The rows span the set's listing order (already in order, and a repeat behind an
     // out-of-order member) and how many distinct members precede the repeat.
-    // (case, the set, the collection every surface names).
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the set, the collection the quoting surfaces name, the collection the batched
+    // write names).
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "a set repeating its only member",
             json!({"SS": ["a", "a"]}),
             "[\"a\", \"a\"] ",
+            "[a, a] ",
         ),
         (
             "a set repeating a member behind an out-of-order one",
             json!({"SS": ["z", "a", "a"]}),
             "[\"a\", \"z\", \"a\"] ",
+            "[a, z, a] ",
         ),
         (
             "a set of three distinct members whose last repeats the first",
             json!({"SS": ["b", "c", "b"]}),
             "[\"b\", \"c\", \"b\"] ",
+            "[b, c, b] ",
         ),
     ];
 
-    for (case, value, collection) in rows {
+    for (case, value, collection, batched) in rows {
         // A WRITE's item, on the single-item surface and on the batched one: the batched
         // write states the sentence alone, the single-item write inside the envelope.
         let stated = refusal(
@@ -519,7 +524,7 @@ async fn a_duplicate_set_member_names_the_collection_the_surface_renders() {
             }}}]}}),
         )
         .await;
-        let expected = sentence(collection);
+        let expected = sentence(batched);
         assert_eq!(
             stated, expected,
             "case {case:?} (BatchWriteItem item): expected {expected:?}, got {stated:?}"

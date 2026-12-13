@@ -10,7 +10,8 @@
 //! alike, because that cursor is a key of the index's order as a whole and the sentence names
 //! the index the request addressed. The BASE table's own cursor has no index for such a
 //! sentence to name, so an element of one stated in another type is the invalid TOKEN it is,
-//! "The provided starting key is invalid" and nothing after it.
+//! "The provided starting key is invalid: The provided key element does not match the schema",
+//! the invalid-token lead-in and the reason clause for that defect class.
 //!
 //! A `Query` states that invalid-token refusal for EVERY token it cannot place in the schema
 //! it pages, the mistyped index cursor element included: the two reads differ in this one
@@ -34,8 +35,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// AWS's refusal of a token that is no key of the schema being paged: the invalid-token
-/// sentence, which is the whole message.
-const INVALID: &str = "The provided starting key is invalid";
+/// lead-in and the reason clause for that defect class, which is the whole message.
+const INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// How that typed sentence opens, which is what tells a row the table walk DETAILS from a
 /// row both reads state alike.

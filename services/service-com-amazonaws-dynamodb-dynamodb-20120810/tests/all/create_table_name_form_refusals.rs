@@ -12,8 +12,11 @@
 //!    characters of `[a-zA-Z0-9_.-]`;
 //! 2. a name is held to EVERY rule of that form rather than refused by the first: one
 //!    submitted value can break two at once — a value both outside the length and outside
-//!    the pattern — and each is a clause of the one counted envelope, in the order a name
-//!    is read (its length, then the characters it is spelt with);
+//!    the pattern — and each is a clause of the one counted envelope. The order follows the
+//!    reader: the service's own resolution of the name states the expression before the
+//!    length rule, while a refusal the validating WALK raised about the same member states
+//!    the length rule first (`tests/all/validation_envelope_member_forms.rs` reads that
+//!    reader's order back);
 //! 3. such a refusal states nothing of any OTHER member: the name is the whole selector the
 //!    created table will be addressed by. A request whose name takes the form keeps the
 //!    clause for whatever member IS at fault;
@@ -100,7 +103,9 @@ async fn a_created_tables_name_is_refused_by_every_rule_of_its_form_it_breaks() 
             "no name at all",
             "",
             // The empty value is shorter than the minimum AND satisfies the expression in
-            // no way, because the expression admits one or more characters.
+            // no way, because the expression admits one or more characters. It is below the
+            // bound the MEMBER declares too, so the validating walk raises it and that
+            // reader's order is the one stated.
             vec![too_short(), bad_characters()],
         ),
         (
@@ -121,7 +126,7 @@ async fn a_created_tables_name_is_refused_by_every_rule_of_its_form_it_breaks() 
         (
             "past the maximum and outside the pattern at once",
             &long_and_spelt_badly,
-            vec![too_long(), bad_characters()],
+            vec![bad_characters(), too_long()],
         ),
     ];
 

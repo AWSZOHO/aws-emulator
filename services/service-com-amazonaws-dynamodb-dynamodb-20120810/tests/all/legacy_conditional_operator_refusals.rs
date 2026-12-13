@@ -20,11 +20,12 @@
 //!   order the operation declares the expression members those asks are stated through,
 //!   which the rows vary by carrying different subsets of both sides on both readers.
 //!
-//! Which FORM a refusal takes follows the OPERATION that carried the member: the two READS
-//! state the clause about `ConditionalOperator` BARE — outside the
-//! `<N> validation error(s) detected: ` envelope — while the three single-item writes count
-//! it in that envelope, and the single-item DELETE is also the one operation whose clause
-//! names the member path and the rejected value where the rest state the requirement alone.
+//! Which FORM a refusal takes follows the OPERATION that carried the member: the table WALK
+//! states the clause about `ConditionalOperator` BARE and as the requirement ALONE — outside
+//! the `<N> validation error(s) detected: ` envelope — while the KEYED read states it bare and
+//! names the member path and the rejected value; the three single-item writes count it in that
+//! envelope, and the single-item DELETE is the one write whose clause names the member path
+//! and the rejected value where the other two state the requirement alone.
 //! The operand-count sentence a write earns about the map beside it carries the envelope.
 //! Everything is driven over the wire, so nothing is asserted that a client could not
 //! observe.
@@ -46,9 +47,9 @@ const ENVELOPE: &str = "1 validation error detected: ";
 /// `AND OR`), in that order.
 const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
 
-/// The clause the single-item DELETE's refusal of that member states: the member path and
-/// the value the request carried, so a caller can read out of the message which value of
-/// which member was refused.
+/// The clause the single-item DELETE's and the KEYED read's refusals of that member state:
+/// the member path and the value the request carried, so a caller can read out of the message
+/// which value of which member was refused.
 fn requirement_clause(value: &str) -> String {
     format!(
         "Value '{value}' at 'conditionalOperator' failed to satisfy constraint: Member must \
@@ -105,9 +106,15 @@ type Surface = (&'static str, fn(&str) -> Value, Refusal);
 /// How one operation's refusal of the member reads, built from the value the request sent.
 type Refusal = fn(&str) -> String;
 
-/// The message the two READS state: the requirement alone, bare.
+/// The message the table WALK states: the requirement alone, bare.
 fn read_refusal(_value: &str) -> String {
     requirement_alone()
+}
+
+/// The message the KEYED read states: the member path and the value, bare — the one form a
+/// paged read's clause about this member takes that names what was refused.
+fn keyed_read_refusal(value: &str) -> String {
+    requirement_clause(value)
 }
 
 /// The message the single-item DELETE states: the member path and the value, counted in the
@@ -162,7 +169,7 @@ async fn a_conditional_operator_outside_its_set_names_the_member_and_the_value()
                     },
                 })
             },
-            read_refusal,
+            keyed_read_refusal,
         ),
         (
             "PutItem",

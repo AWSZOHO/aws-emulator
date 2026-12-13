@@ -67,13 +67,17 @@ const ONE_VIOLATION: &str = "1 validation error detected: ";
 /// The clause every refusal of a parameter VALUE in this service opens with.
 const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 
-/// The invalid-token sentence every refusal of an unusable resume token opens with, and
-/// which is the WHOLE message for a token that is no key of the schema being paged.
+/// The invalid-token sentence every refusal of an unusable resume token opens with.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause the schema states for a key member that is not the table's primary key, which
-/// a resume token's refusal never carries: the token names no key, so there is no mismatch
-/// to report.
+/// The whole message a token that is no key of the schema being paged earns: that lead-in and
+/// the reason clause for that defect class.
+const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid: The provided key \
+     element does not match the schema";
+
+/// The clause the schema states for a key member that is not the table's primary key, which a
+/// resume token's refusal carries as its REASON: the token names no key of the schema being
+/// paged, which is the defect class that clause states.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 
@@ -172,7 +176,7 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
         ),
     ];
 
-    let expected = START_KEY_INVALID;
+    let expected = START_KEY_NOT_THE_SCHEMA;
     for (case, index, token) in rows {
         for operation in ["Query", "Scan"] {
             let case = format!("{case} on {operation}");
@@ -194,8 +198,9 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
             assert!(
-                !stated.contains(NOT_THE_SCHEMA),
-                "case {case:?}: the refusal states no key-schema mismatch, got {stated:?}"
+                stated.starts_with(START_KEY_INVALID) && stated.ends_with(NOT_THE_SCHEMA),
+                "case {case:?}: the refusal states the invalid-token lead-in and the \
+                 key-schema reason, got {stated:?}"
             );
         }
     }

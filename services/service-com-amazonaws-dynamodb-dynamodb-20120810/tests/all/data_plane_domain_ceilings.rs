@@ -52,9 +52,10 @@ const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes
                       have nested levels beyond supported limit";
 
 /// AWS's refusal of a resume token this service cannot place in the schema being paged: the
-/// invalid-token sentence, which is the whole message for a token that is no key of that
-/// schema.
-const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid";
+/// invalid-token lead-in and the reason clause for that defect class, which is the whole
+/// message for a token that is no key of that schema.
+const START_KEY_NOT_THE_SCHEMA: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The documented ceilings this suite drives, each read from the Developer Guide's
 /// "Service, Account, and Table Quotas" and held by `state` under the same name.

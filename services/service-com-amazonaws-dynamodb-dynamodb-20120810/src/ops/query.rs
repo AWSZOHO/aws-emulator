@@ -1721,15 +1721,15 @@ impl KeyCondition {
     /// UNIQUENESS is the caller's to establish, which is why this answers only what the
     /// CONDITION pins: a table's own primary key identifies one item ("the primary key
     /// uniquely identifies each item in the table"), while a secondary index's key is not
-    /// unique — many items may carry the same `gpk`/`gsk` pair — so a fully pinned
-    /// condition over an index still selects a page of entries
+    /// unique — many items may carry the same `gpk`/`gsk` pair — so a fully pinned condition
+    /// over an index still selects a page of entries
     /// ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`] is stated for the base table alone).
     ///
     /// A schema declaring NO range key is left out: the first guard below is what leaves it
-    /// out, since the `all` beneath it is vacuously satisfied there. Such a condition pins
-    /// one key too, and AWS's answer to a resume token beside it is not recorded, so the
-    /// sentence is stated for the schema whose SORT key the condition pins — the shape the
-    /// recording covers — and a hash-only schema keeps the behaviour it had.
+    /// out, since the `all` beneath it is vacuously satisfied there. Such a condition pins one
+    /// key of that schema too, and what AWS answers a resume token beside it with is not
+    /// recorded, so the sentence is stated for the schema whose SORT key the condition pins —
+    /// the shape the recording covers — and a hash-only schema keeps the behaviour it had.
     fn selects_one_key(&self) -> bool {
         if !self
             .sort
@@ -1828,14 +1828,22 @@ fn incorrect_operand_type(written: Operator, datatype: &str) -> crate::state::Re
     ))
 }
 
+/// How a `Query` that states its legacy `KeyConditions` map EMPTY is refused: the map's own
+/// minimum, as the sentence that member's check states it.
+///
+/// "The selection criteria for the query" (`Query$KeyConditions`): a map stating no condition
+/// selects nothing, so the request is refused by what the map must carry rather than by the
+/// pair rule for a request that states NEITHER member
+/// ([`crate::state::KEY_CONDITION_REQUIRED_MESSAGE`]) — the member IS stated. Fixed text,
+/// naming neither the member nor any condition.
+const CONDITIONS_BELOW_THEIR_MINIMUM_MESSAGE: &str = "Conditions must be at least length 1";
+
 /// The key conditions this request states, from `KeyConditionExpression` or from the
 /// legacy `KeyConditions` map — a request must state one of the two
 /// ([`crate::state::KEY_CONDITION_REQUIRED_MESSAGE`]), and never both.
 fn key_comparisons(input: &QueryInput) -> Result<Vec<Comparison>, crate::state::RequestError> {
-    let legacy = input
-        .key_conditions
-        .as_ref()
-        .filter(|conditions| !conditions.is_empty());
+    let stated = input.key_conditions.as_ref();
+    let legacy = stated.filter(|conditions| !conditions.is_empty());
     match (input.key_condition_expression.as_deref(), legacy) {
         // The key condition stated in both generations is what
         // [`crate::state::check_expression_parameter_mix`] has already refused, naming
@@ -1854,8 +1862,15 @@ fn key_comparisons(input: &QueryInput) -> Result<Vec<Comparison>, crate::state::
             .iter()
             .map(|(attribute, condition)| legacy_comparison(attribute, condition))
             .collect(),
+        // A map the request DID state carries no condition, which is the map's own minimum
+        // ([`CONDITIONS_BELOW_THEIR_MINIMUM_MESSAGE`]); a request that states neither member
+        // states no key condition at all.
         (None, None) => Err(crate::state::RequestError::Validation(
-            crate::state::KEY_CONDITION_REQUIRED_MESSAGE.to_string(),
+            if stated.is_some() {
+                CONDITIONS_BELOW_THEIR_MINIMUM_MESSAGE.to_string()
+            } else {
+                crate::state::KEY_CONDITION_REQUIRED_MESSAGE.to_string()
+            },
         )),
     }
 }
@@ -2343,6 +2358,59 @@ fn multiple_attribute_names_in_one_condition() -> crate::state::RequestError {
     )
 }
 
+/// The refusal for an operator whose documented form takes the key ATTRIBUTE first and whose
+/// first operand the condition wrote a value in, naming that operator as this grammar spells
+/// it.
+///
+/// "`begins_with (sortKeyName, :sortkeyval)`" and "`sortKeyName BETWEEN :sortkeyval1 AND
+/// :sortkeyval2`" (`Query$KeyConditionExpression`, which spells both over the key attribute
+/// FIRST and the values after it): each states the attribute it tests and then the values it
+/// tests it against, so neither reads with a value in that first position — while the plain
+/// comparisons DO, as the mirror image of the operator they state ([`Operator::mirrored`]).
+/// A condition that writes a value there is readable text stating a form the member has no
+/// reading for, so AWS names the rule it broke rather than reporting the position a parse
+/// stopped at — exactly as it does for a condition between two attribute names
+/// ([`multiple_attribute_names_in_one_condition`]) and for an operand that is itself an
+/// operation ([`nested_operation_key_condition`]).
+///
+/// The variable part is the operator, as the member's own grammar writes it; the rest of the
+/// sentence is fixed and names nothing of the operand the condition wrote, so a client
+/// matching it recognises the defect whichever value sat there.
+fn operator_takes_the_key_attribute_first(operator: &str) -> crate::state::RequestError {
+    crate::state::RequestError::Validation(format!(
+        "Invalid condition in KeyConditionExpression: {operator} operator must have the key \
+         attribute as its first operand"
+    ))
+}
+
+/// That refusal for this grammar's `begins_with`, over the operator as the grammar writes it.
+fn begins_with_needs_the_key_first() -> crate::state::RequestError {
+    operator_takes_the_key_attribute_first(&token_text(&Token::BeginsWith))
+}
+
+/// And for `BETWEEN`.
+fn between_needs_the_key_first() -> crate::state::RequestError {
+    operator_takes_the_key_attribute_first(&token_text(&Token::Between))
+}
+
+/// The refusal for a comparison whose operand positions name NO key attribute at all.
+///
+/// "you must provide the name of the partition key attribute and a single value for that
+/// attribute" (`Query$KeyConditionExpression`): every form the member states compares a key
+/// ATTRIBUTE against a value, so a comparison written between two values states no condition
+/// on any key — readable text the member has no reading for, which AWS names by the rule it
+/// broke rather than by the position a parse stopped at
+/// ([`multiple_attribute_names_in_one_condition`] is the same rule's other half, for a
+/// comparison that names TWO).
+///
+/// The sentence is FIXED and names neither operand, so a client matching it recognises the
+/// defect whichever values the condition wrote.
+fn no_key_attribute_specified() -> crate::state::RequestError {
+    crate::state::RequestError::Validation(
+        "Invalid KeyConditionExpression: No key attribute specified".to_string(),
+    )
+}
+
 /// Parse a `KeyConditionExpression` into its comparisons.
 ///
 /// The grammar is DynamoDB's own (`Query$KeyConditionExpression`): one or more
@@ -2636,7 +2704,7 @@ impl Parser<'_> {
         if self.peek() == Some(&Token::BeginsWith) {
             self.at += 1;
             self.expect(&Token::Open)?;
-            let attribute = self.attribute()?;
+            let attribute = self.begins_with_attribute()?;
             self.expect(&Token::Comma)?;
             let prefix = self.value()?;
             self.expect(&Token::Close)?;
@@ -2649,6 +2717,12 @@ impl Parser<'_> {
         }
         match self.grouped(Self::comparison_side)? {
             ComparisonSide::Value(operand) => {
+                // `BETWEEN` states the attribute it draws a range over first, so a value in
+                // that position is the named rule rather than a parse stop
+                // ([`operator_takes_the_key_attribute_first`]).
+                if self.peek() == Some(&Token::Between) {
+                    return Err(between_needs_the_key_first());
+                }
                 let Some(Token::Compare(written)) = self.peek().cloned() else {
                     return Err(self.syntax());
                 };
@@ -2707,14 +2781,36 @@ impl Parser<'_> {
         }
     }
 
+    /// The key attribute `begins_with` takes as its FIRST operand: an attribute name read as
+    /// [`Self::attribute`] reads one, with the refusal a `:value` written there earns — that
+    /// position states the function's operands the wrong way round, which is the rule the
+    /// member names ([`begins_with_needs_the_key_first`]) rather than a parse stop.
+    fn begins_with_attribute(&mut self) -> Result<String, crate::state::RequestError> {
+        self.attribute_or(begins_with_needs_the_key_first)
+    }
+
     /// An attribute name token, resolved through `ExpressionAttributeNames` and read
     /// through whatever parentheses group that operand position ([`Self::grouped`]).
+    ///
+    /// A `:value` written where the key attribute belongs is not a parse stop: the comparison
+    /// is readable and names no key at all, which is the rule the member states
+    /// ([`no_key_attribute_specified`]).
     fn attribute(&mut self) -> Result<String, crate::state::RequestError> {
+        self.attribute_or(no_key_attribute_specified)
+    }
+
+    /// That same reading with the refusal a `:value` in the position earns stated by the
+    /// caller: one operand position, two named rules, so the two readings cannot drift apart.
+    fn attribute_or(
+        &mut self,
+        a_value_here: fn() -> crate::state::RequestError,
+    ) -> Result<String, crate::state::RequestError> {
         self.grouped(|parser| match parser.peek().cloned() {
             Some(Token::Name(name)) => {
                 parser.at += 1;
                 parser.resolve_name(&name)
             }
+            Some(Token::Value(_)) => Err(a_value_here()),
             _ => Err(parser.syntax()),
         })
     }

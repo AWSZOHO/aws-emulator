@@ -477,6 +477,19 @@ struct ValueDefect {
     case: &'static str,
     value: Value,
     clause: String,
+    /// The sentence the BATCHED write states for the same value, where that surface renders a
+    /// part of it differently — `None` where every surface states it alike.
+    batched: Option<String>,
+}
+
+impl ValueDefect {
+    /// The sentence `surface` states for this value.
+    fn stated_by(&self, surface: &ValueSurface) -> &str {
+        match (surface.operation, self.batched.as_deref()) {
+            ("BatchWriteItem", Some(batched)) => batched,
+            _ => &self.clause,
+        }
+    }
 }
 
 /// The value rules, each broken by a value of its own.
@@ -488,6 +501,7 @@ fn value_defects() -> Vec<ValueDefect> {
             clause: "Number underflow. Attempting to store a number with magnitude smaller \
                      than supported range"
                 .to_string(),
+            batched: None,
         },
         ValueDefect {
             case: "a magnitude above it",
@@ -495,6 +509,7 @@ fn value_defects() -> Vec<ValueDefect> {
             clause: "Number overflow. Attempting to store a number with magnitude larger than \
                      supported range"
                 .to_string(),
+            batched: None,
         },
         ValueDefect {
             case: "one significant digit past the precision ceiling",
@@ -503,11 +518,13 @@ fn value_defects() -> Vec<ValueDefect> {
                 "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in \
                  a Number"
             ),
+            batched: None,
         },
         ValueDefect {
             case: "a text that is no number at all",
             value: json!({"N": "abc"}),
             clause: "The parameter cannot be converted to a numeric value: abc".to_string(),
+            batched: None,
         },
         ValueDefect {
             case: "a NULL stating the value it cannot state",
@@ -515,6 +532,7 @@ fn value_defects() -> Vec<ValueDefect> {
             clause: "One or more parameter values were invalid: Null attribute value types \
                      must have the value of true"
                 .to_string(),
+            batched: None,
         },
         ValueDefect {
             case: "a string set with no member",
@@ -522,15 +540,22 @@ fn value_defects() -> Vec<ValueDefect> {
             clause: "One or more parameter values were invalid: An string set  may not be \
                      empty"
                 .to_string(),
+            batched: None,
         },
         ValueDefect {
             case: "a string set listing one member twice",
             value: json!({"SS": ["a", "a"]}),
-            // The collection a refused set is named by is the same wherever the request
-            // carried it (`tests/all/duplicate_set_member_collections.rs`).
+            // The collection a refused set is named by is the one the admitting SURFACE
+            // renders (`tests/all/duplicate_set_member_one_rendering.rs`): quoted members
+            // everywhere but on the batched write, which names them bare.
             clause: "One or more parameter values were invalid: Input collection [\"a\", \"a\"] \
                      contains duplicates."
                 .to_string(),
+            batched: Some(
+                "One or more parameter values were invalid: Input collection [a, a] contains \
+                 duplicates."
+                    .to_string(),
+            ),
         },
     ]
 }
@@ -606,10 +631,11 @@ async fn a_value_one_batched_entry_carried_states_its_clause_alone() {
                 (surface.request)(&defect.value),
             )
             .await;
+            let clause = defect.stated_by(&surface);
             let expected = if surface.enveloped {
-                format!("{ENVELOPE}{}", defect.clause)
+                format!("{ENVELOPE}{clause}")
             } else {
-                defect.clause.clone()
+                clause.to_string()
             };
             assert_eq!(
                 stated, expected,

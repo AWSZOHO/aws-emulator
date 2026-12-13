@@ -412,20 +412,27 @@ const SERVICE_CHECKED_ENUMS: &[(&str, &[&str], CheckedEnumClause)] = &[
 /// and the form that operation's clause about it takes.
 ///
 /// The form follows the OPERATION, exactly as the form of a clause about a declared bound
-/// does ([`CLAUSE_FORMS`]): the legacy combining member of a single-item DELETE is recorded
-/// naming the member path and the rejected value, while the same member of a write that
-/// states its intent through it, and of the two reads that narrow their result with it, is
-/// recorded as the requirement alone. Nothing in the model distinguishes them — one member,
-/// one trait, two sentences — so this is the only place the difference is recorded, and an
-/// operation later observed to state another form is a row here.
+/// does ([`CLAUSE_FORMS`]): the legacy combining member of a single-item DELETE and of the
+/// KEYED read are recorded naming the member path and the rejected value, while the same
+/// member of a write that states its intent through it, and of the table WALK that narrows
+/// its result with it, is recorded as the requirement alone. Nothing in the model
+/// distinguishes them — one member, one trait, two sentences — so this is the only place the
+/// difference is recorded, and an operation later observed to state another form is a row
+/// here.
 /// `tests/all/legacy_conditional_operator_refusals.rs` and
 /// `tests/all/enum_refusal_envelope.rs` read the forms back side by side.
-const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] =
-    &[(
+const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
+    (
         "DeleteItem",
         "conditionalOperator",
         CheckedEnumClause::PathAndValue,
-    )];
+    ),
+    (
+        "Query",
+        "conditionalOperator",
+        CheckedEnumClause::PathAndValue,
+    ),
+];
 
 /// The overrides the clauses of `operation` take ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), as the
 /// members-and-forms the refusal of that operation reads them off.
@@ -651,7 +658,7 @@ fn states_enum_clause_bare(path: &str, bare: &[&str]) -> bool {
 /// list element's position).
 fn enum_path_matches(named: &str, path: &str) -> bool {
     if !named.contains('.') {
-        return path.rsplit('.').next() == Some(named);
+        return leaf_member(path) == named;
     }
     let mut expected = named.split('.');
     let mut found = path.split('.');
@@ -1042,6 +1049,14 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // `tests/all/enum_refusal_envelope.rs` and `tests/all/enum_value_set_order.rs` read the
     // set and the envelope back together over a local and a global index declaration.
     &["ALL", "INCLUDE", "KEYS_ONLY"],
+    // `ConditionalOperator`, the legacy member that combines the entries of a condition map,
+    // which the model declares as `AND OR`
+    // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`),
+    // while the VALIDATOR's own clause about it states the two in this one. The set the
+    // service's OWN check of that member states keeps the declared order
+    // ([`SERVICE_CHECKED_ENUMS`] holds it beside the member): one member, two readers, two
+    // orders, which is why the published order is not read for the clause that check words.
+    &["OR", "AND"],
 ];
 
 /// The admissible set `allowed` is STATED in: the order this service publishes for that
@@ -1413,7 +1428,7 @@ impl ClauseForms {
         if let Some((_, form)) = self.otherwise.iter().find(|(member, _)| *member == path) {
             return *form;
         }
-        let leaf = path.rsplit('.').next().unwrap_or(path);
+        let leaf = leaf_member(path);
         MEMBERS_STATED_ALONE
             .iter()
             .find(|(member, _)| alone && *member == leaf)
@@ -1461,7 +1476,7 @@ impl ClauseForms {
             ) {
                 return None;
             }
-            let member = violation.path.rsplit('.').next()?;
+            let member = leaf_member(&violation.path);
             self.worded
                 .iter()
                 .find(|(named, _)| *named == member)
@@ -2291,31 +2306,20 @@ fn violation_clause(
     }
 }
 
-/// The members whose `@pattern` violation is stated in the request VALIDATOR's own form — the
-/// lowerCamel path with the rejected value echoed — whatever form the served operation states
-/// the rest of its input in, named by the leaf member the walk reports.
-///
-/// The member naming the INDEX a read narrows itself to is such a member: the two paged reads
-/// state their whole input by its wire spelling with nothing echoed, and are recorded stating
-/// that member's `@length` minimum that way, while a name whose CHARACTERS the member's own
-/// `@pattern` does not admit is recorded in the validator's form — one member, two traits, two
-/// forms, with nothing in the model to tell them apart, so this is the only place the
-/// difference is recorded.
-/// `tests/all/validation_message_wording.rs` pins both forms of that member side by side.
-const PATTERN_IN_VALIDATOR_FORM: &[&str] = &["indexName"];
-
 /// The form a clause about `violation` takes: the form the served operation states that member
-/// in ([`ClauseForms::of`]), except for the `@pattern` violations stated in the validator's
-/// own form whichever operation was served ([`PATTERN_IN_VALIDATOR_FORM`]).
+/// in ([`ClauseForms::of`]), except for a `@pattern` violation.
+///
+/// A violated `@pattern` is stated in the request VALIDATOR's own form — the lowerCamel path
+/// with the rejected value echoed — whatever form the served operation states the rest of its
+/// input in: the two paged reads state their whole input by its wire spelling with nothing
+/// echoed, and are recorded stating a `@length` minimum that way, while a value whose
+/// CHARACTERS a member's `@pattern` does not admit is recorded in the validator's form on the
+/// same operations and about the same members — the name of the index a read narrows itself to
+/// and the name of the table it reads. One member, two traits, two forms, with nothing in the
+/// model to tell them apart, so the trait is what the form is read off here.
+/// `tests/all/validation_message_wording.rs` pins both forms of that member side by side.
 fn stated_clause_form(violation: &Violation, forms: ClauseForms, alone: bool) -> ClauseForm {
-    let leaf = violation
-        .path
-        .rsplit('.')
-        .next()
-        .unwrap_or(violation.path.as_str());
-    if matches!(violation.kind, ViolationKind::Pattern(_))
-        && PATTERN_IN_VALIDATOR_FORM.contains(&leaf)
-    {
+    if matches!(violation.kind, ViolationKind::Pattern(_)) {
         return ClauseForm::PathAndValue;
     }
     forms.of(&violation.path, alone)
@@ -2635,6 +2639,12 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // the member is wrong once ([`first_per_member`]).
     let one_per_member = first_per_member(violations);
     let violations = one_per_member.as_slice();
+    // A member whose own value-set check the service makes BEFORE the rest of the request's
+    // values are held to theirs outranks them: where a request carries a value outside such a
+    // member's set the refusal states THAT and nothing of the other sets the same request fell
+    // outside ([`outranking_service_checked_enums`]).
+    let service_checked_first = outranking_service_checked_enums(violations);
+    let violations = service_checked_first.as_slice();
     // How the served operation words a clause about an ENUMERATED member, read once for this
     // refusal: which members it states bare, the forms it states the ones the service checks
     // itself in, and the parameters it words in its own sentence ([`EnumClauses`]).
@@ -2776,6 +2786,11 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     } else {
         stating_the_table_name_form(&reported)
     };
+    // A member the served operation's own request code reads AFTER that walk is reported only
+    // where nothing else of the request was wrong: the form a table NAME takes is one of the
+    // walk's own findings restated, so the drop is decided once that substitution has been
+    // made ([`without_the_members_checked_after_the_walk`]).
+    let reported_form = without_the_members_checked_after_the_walk(&reported_form);
     let reported: Vec<&Violation> = reported_form.iter().collect();
     // A member whose declared BOUND the served operation states in a form of its own is held
     // to that form only when the refusal is about that member ALONE: a request breaking
@@ -3220,6 +3235,98 @@ fn unusable_table_name_clause(violations: &[Violation]) -> Option<String> {
     ))
 }
 
+/// `violations` with the members the served operation's own request code reads AFTER the
+/// validating walk dropped, where that walk found anything else.
+///
+/// The value set of such a member is judged where the operation reads what the member MEANS,
+/// which is past the walk: a request whose other members the validator turned down never
+/// reaches that reading, so the refusal states the walk's own findings and no clause about it.
+/// A request the validator admits everything else of IS read there, and the clause is then the
+/// whole refusal — the same precedence the parameters an operation words itself are reported
+/// under ([`OPERATION_CHECKED_PARAMETERS`], read in [`validation_envelope`] for a refusal
+/// about one member alone).
+fn without_the_members_checked_after_the_walk(violations: &[Violation]) -> Vec<Violation> {
+    let checked_after = |violation: &Violation| {
+        matches!(violation.kind, ViolationKind::EnumValue(_))
+            && MEMBERS_CHECKED_AFTER_THE_WALK.contains(&leaf_member(&violation.path))
+    };
+    if violations.iter().all(checked_after) {
+        return violations.to_vec();
+    }
+    violations
+        .iter()
+        .filter(|violation| !checked_after(violation))
+        .cloned()
+        .collect()
+}
+
+/// The members whose value set the operation's own request code reads rather than the
+/// validating walk, named by the LEAF the walk reports them under.
+///
+/// The projection MODE of a paged read is such a member: what it selects is read against the
+/// index the read walks and the attribute members it was given ("If you query or scan a local
+/// secondary index and request only attributes that are projected into that index" —
+/// `Query$Select`, whose values each mean something about the index and the projection the
+/// same request states), so the mode is judged where those are, which is past the walk. A
+/// request that also breaks a bound the walk checks is therefore refused by the walk, with no
+/// clause about this member beside it.
+///
+/// Nothing about the model distinguishes such a member from the other enumerated ones the walk
+/// reports (`ReturnConsumedCapacity`, `ReturnValues`), so this is the only place the
+/// difference is recorded, and a member later observed to be reported that way needs its own
+/// entry here.
+const MEMBERS_CHECKED_AFTER_THE_WALK: &[&str] = &["select"];
+
+/// The LEAF member of a reported path: the member a clause is about, whichever position in a
+/// request it stands at.
+fn leaf_member(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
+}
+
+/// `violations` with the other value-set findings dropped where the same request also carries
+/// one about a member whose own check OUTRANKS them ([`OUTRANKING_ENUM_MEMBERS`]).
+///
+/// It is a precedence among the value-SET findings alone. A request that also breaks a
+/// declared BOUND, or states no value for a member its input requires, is refused by the
+/// validator, and every clause of such a refusal is the validator's over every member it
+/// found — the same split that decides whether a member the service checks itself keeps its
+/// own words at all ([`validation_envelope`]'s `own_words`).
+fn outranking_service_checked_enums(violations: &[Violation]) -> Vec<Violation> {
+    let every_one_a_value_set = !violations.is_empty()
+        && violations
+            .iter()
+            .all(|violation| matches!(violation.kind, ViolationKind::EnumValue(_)));
+    let outranking =
+        |violation: &Violation| OUTRANKING_ENUM_MEMBERS.contains(&leaf_member(&violation.path));
+    if !every_one_a_value_set || !violations.iter().any(outranking) {
+        return violations.to_vec();
+    }
+    violations
+        .iter()
+        .filter(|violation| outranking(violation))
+        .cloned()
+        .collect()
+}
+
+/// The members whose own value-set check is made BEFORE the rest of the request's values are
+/// held to their sets, named by the leaf the validating walk reports them under.
+///
+/// The legacy COMBINING member is such a member: it says how the condition map beside it is
+/// read ("ConditionalOperator — A logical operator to apply to the conditions" —
+/// `Query$ConditionalOperator`), so the service reads it first, and a request whose value for
+/// it is outside its set is refused by that check rather than by whatever else the request
+/// got wrong. It is the same precedence the member already holds over the rules about what
+/// those conditions MEAN (`tests/all/legacy_conditional_operator_refusals.rs` reads the
+/// operand-count rule back behind it); what this records is that it holds over the other
+/// members' value sets too.
+///
+/// The service's other self-checked enumerated member is NOT one of them: a single-item
+/// write's report members are recorded reported TOGETHER, each in its own words and all
+/// counted in one envelope (`tests/all/request_shape_choice_refusal_wording.rs` pins the
+/// three), so the group is named here rather than taken from
+/// [`SERVICE_CHECKED_ENUMS`].
+const OUTRANKING_ENUM_MEMBERS: &[&str] = &["conditionalOperator"];
+
 /// `violations` with ONE kept per member path: the first the walk reported there.
 ///
 /// A member is wrong once. The walk runs every bound a member declares and reports one
@@ -3260,8 +3367,18 @@ fn first_per_member(violations: &[Violation]) -> Vec<Violation> {
 ///
 /// Read off the BOUND the violation carries rather than off the member it is about, so the
 /// rule holds for every member whose value is held to that form and for none whose bounds
-/// merely happen to be reported together.
+/// merely happen to be reported together — AND off the MEMBER, because the model declares the
+/// same `@length` and `@pattern` on the shape that names a secondary INDEX
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#IndexName")` gives the same
+/// 3..255 and the same expression) while a clause about THAT member is stated like every
+/// other — by the first rule its value broke. It is the TABLE NAME, the whole selector a
+/// request addresses, whose every rule one refusal states
+/// ([`TABLE_NAMING_MEMBERS`] is the members that carry one).
 fn states_a_table_name_form_rule(violation: &Violation) -> bool {
+    let leaf = leaf_member(&violation.path);
+    if !TABLE_NAMING_MEMBERS.contains(&leaf) {
+        return false;
+    }
     match &violation.kind {
         ViolationKind::MinLength(min) => {
             *min == i64::try_from(crate::state::MIN_TABLE_NAME_LENGTH).unwrap_or(i64::MAX)
@@ -3270,6 +3387,18 @@ fn states_a_table_name_form_rule(violation: &Violation) -> bool {
         _ => false,
     }
 }
+
+/// The members that carry a TABLE NAME, each named by the leaf the validating walk reports it
+/// under: the member a request addresses its table by
+/// (`crate::state::TABLE_NAME_MEMBER_PATH`, which is the leaf of the per-element paths of the
+/// batched and transactional surfaces too), and the resume token of the table LISTING, which
+/// is the name of the table that listing continues after
+/// (`smithy_query(query="operation", operation="ListTables")` targets the same `TableName`
+/// shape with it).
+const TABLE_NAMING_MEMBERS: &[&str] = &[
+    crate::state::TABLE_NAME_MEMBER_PATH,
+    "exclusiveStartTableName",
+];
 
 /// The member of [`SERVICE_REQUIRED_MEMBERS`] this refusal found absent, named as the
 /// model spells it on the wire, or `None` when the refusal is about anything else.

@@ -129,7 +129,7 @@ async fn a_query_with_no_key_condition_states_the_fixed_sentence() {
 
     // The rows differ in what ELSE the request carries, so the sentence cannot
     // depend on the rest of the request: nothing beside the table, a projection, a
-    // filter, a page size, a legacy map that is present but empty.
+    // filter, a page size.
     let rows: Vec<(&str, Value)> = vec![
         ("a query naming only its table", json!({"TableName": TABLE})),
         (
@@ -143,10 +143,6 @@ async fn a_query_with_no_key_condition_states_the_fixed_sentence() {
         (
             "a query with a page size but no key condition",
             json!({"TableName": TABLE, "Limit": 5}),
-        ),
-        (
-            "a query whose legacy KeyConditions map is empty",
-            json!({"TableName": TABLE, "KeyConditions": {}}),
         ),
         (
             "a consistent read with no key condition",
@@ -165,6 +161,22 @@ async fn a_query_with_no_key_condition_states_the_fixed_sentence() {
             "case {case:?}: expected the message {expected:?}, got {stated:?}"
         );
     }
+
+    // The BOUNDARY of that sentence: a request that DOES state the legacy map states a key
+    // condition member, so an EMPTY one is held to what that map must carry rather than to
+    // the pair rule.
+    let stated = refusal(
+        &router,
+        "a query whose legacy KeyConditions map is empty",
+        "Query",
+        json!({"TableName": TABLE, "KeyConditions": {}}),
+    )
+    .await;
+    assert_eq!(
+        stated, "Conditions must be at least length 1",
+        "case \"a query whose legacy KeyConditions map is empty\": expected the map's own \
+         minimum, got {stated:?}"
+    );
 
     // The control: a query that DOES state one of the two members is served, so the
     // refusals above are about the missing key condition and nothing else.
@@ -212,11 +224,11 @@ async fn a_number_outside_the_documented_rules_is_stated_inside_the_envelope() {
             "The parameter cannot be converted to a numeric value: abc".to_string(),
         ),
         (
-            // The sentence names the text the request sent after its one separator, so a
-            // text of NO characters is named by the empty text it is.
+            // The separator INTRODUCES the text the request sent, so a text of NO characters
+            // names nothing and earns the sentence alone.
             "an empty text",
             String::new(),
-            "The parameter cannot be converted to a numeric value: ".to_string(),
+            "The parameter cannot be converted to a numeric value".to_string(),
         ),
         (
             "a sign with no digits",

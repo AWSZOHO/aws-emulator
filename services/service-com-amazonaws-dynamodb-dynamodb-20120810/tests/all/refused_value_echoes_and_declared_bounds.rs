@@ -5,8 +5,9 @@
 //!
 //! RULE 1 — the sentence a text that denotes no number earns names the text the request
 //! sent, after the one separator the template carries: `The parameter cannot be converted
-//! to a numeric value: <the text>`, whatever that text is, so a text of no characters is
-//! named by the empty text it is and the separator stands either way. The numeric domain is
+//! to a numeric value: <the text>`, whatever that text is — and the separator INTRODUCES that
+//! text, so a text of NO characters names nothing and earns the sentence alone. The numeric
+//! domain is
 //! service behaviour and not a model trait (`smithy_query(query="shape",
 //! shape="com.amazonaws.dynamodb#AttributeValue")` types `N` as a plain string), and the
 //! FORM the sentence is stated in follows the operation: the writes state it inside the
@@ -53,8 +54,19 @@ use crate::table_items::create_active_table;
 /// `N` can arrive as a key as well as an attribute.
 const TABLE: &str = "RefusedValueEchoes";
 
-/// The fixed text of the sentence a text that denotes no number earns, separator included.
-const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value: ";
+/// The fixed text of the sentence a text that denotes no number earns, with the separator that
+/// introduces the text it could not convert.
+const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
+
+/// That sentence over `text`: the sentence alone where the request carried no characters —
+/// there is no text for the separator to introduce — and the sentence, the separator and the
+/// text otherwise.
+fn not_numeric(text: &str) -> String {
+    if text.is_empty() {
+        return NOT_NUMERIC.to_string();
+    }
+    format!("{NOT_NUMERIC}: {text}")
+}
 
 /// The cap both transactional action lists declare.
 const CAP: usize = 100;
@@ -100,7 +112,7 @@ async fn a_text_that_denotes_no_number_is_named_by_the_sentence_that_refuses_it(
     let texts = ["abc", "e2", "-", "1.2.3", "0x10", ""];
 
     for text in texts {
-        let clause = format!("{NOT_NUMERIC}{text}");
+        let clause = not_numeric(text);
         // The two forms a clause about a value the request carried takes: the reads state the
         // sentence alone and the writes state it inside the envelope that counts clauses.
         let enveloped = validation_envelope(std::slice::from_ref(&clause));

@@ -7,11 +7,10 @@
 //! `N` of no characters):
 //!
 //! > A text an `N` carries that cannot be read as a number at all is refused with
-//! > `ValidationException` stating "The parameter cannot be converted to a numeric value: "
-//! > followed by the text the request sent. The separator and the text follow the sentence
-//! > WHATEVER the text is, so the sentence keeps one shape across every such text — a text of
-//! > no characters included, which leaves the sentence ending in the separator rather than
-//! > taking a shape of its own.
+//! > `ValidationException` stating "The parameter cannot be converted to a numeric value"
+//! > followed by a `: ` separator and the text the request sent. The separator INTRODUCES that
+//! > text, so a text of NO characters — which names nothing — earns the sentence alone, and
+//! > every other text earns the sentence, the separator and itself.
 //!
 //! The rows differ along what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, whitespace, a word, a sign with no digits, two decimal points, a
@@ -39,8 +38,12 @@ const ENVELOPE: &str = "1 validation error detected: ";
 /// The sentence, and the separator that introduces the text it could not convert.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// The clause `text` earns: the sentence, the separator, and the text as the request sent it.
+/// The clause `text` earns: the sentence alone for a text of no characters, and otherwise the
+/// sentence, the separator and the text as the request sent it.
 fn conversion_clause(text: &str) -> String {
+    if text.is_empty() {
+        return NOT_NUMERIC.to_string();
+    }
     format!("{NOT_NUMERIC}: {text}")
 }
 

@@ -275,8 +275,10 @@ async fn the_read_that_states_its_combining_member_bare_is_the_boundary() {
     // The BOUNDARY of the rule above: the legacy members a READ narrows its result with are
     // the ones recorded stating their clause outside the counting envelope, so the envelope
     // is visible as a difference rather than asserted nowhere. The set is the same one the
-    // enveloped rows state.
-    let rows: Vec<(&str, &str, Value)> = vec![
+    // enveloped rows state, and WHICH of the two clause forms a read states follows the
+    // operation: the table walk states the requirement alone, the keyed read names the member
+    // and the value it refused.
+    let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a table walk's combining member",
             "Scan",
@@ -284,6 +286,10 @@ async fn the_read_that_states_its_combining_member_bare_is_the_boundary() {
                 "a": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "x"}]},
                 "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
             }}),
+            format!(
+                "Failed to satisfy constraint: Member must satisfy enum value set: [{}]",
+                CONDITIONAL_OPERATOR.join(", ")
+            ),
         ),
         (
             "a keyed read's combining member",
@@ -295,18 +301,19 @@ async fn the_read_that_states_its_combining_member_bare_is_the_boundary() {
                        "a": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "x"}]},
                        "b": {"ComparisonOperator": "EQ", "AttributeValueList": [{"S": "y"}]},
                    }}),
+            format!(
+                "Value 'and' at 'conditionalOperator' failed to satisfy constraint: Member must \
+                 satisfy enum value set: [{}]",
+                CONDITIONAL_OPERATOR.join(", ")
+            ),
         ),
     ];
 
-    let expected = format!(
-        "Failed to satisfy constraint: Member must satisfy enum value set: [{}]",
-        CONDITIONAL_OPERATOR.join(", ")
-    );
-    for (case, operation, request) in rows {
+    for (case, operation, request, expected) in rows {
         let stated = refusal(&router, case, operation, request).await;
         assert_eq!(
             stated, expected,
-            "case {case:?}: expected the clause alone, got {stated:?}"
+            "case {case:?}: expected the clause outside the envelope, got {stated:?}"
         );
     }
 }

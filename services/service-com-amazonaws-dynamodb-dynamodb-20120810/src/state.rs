@@ -274,20 +274,23 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this fixed sentence that names
 /// neither the attribute nor the schema.
 ///
-/// A token that is NO KEY of the schema being paged earns this sentence AND NOTHING ELSE:
-/// the whole message is fixed text, with no variable part and no trailing reason clause. A
-/// map carrying an attribute the schema declares no key for, one carrying a spare attribute
-/// beside the key, one that LEAVES OUT a key attribute the schema declares, one carrying no
-/// attribute at all, and one that carries exactly those key attributes while stating one of
-/// them in another TYPE than the schema declares are all of them tokens that are not this
-/// schema's key, so all of them earn it — and the refusal reports neither which element it
-/// was nor what the schema declares for it.
+/// It is a LEAD-IN rather than a whole message: every refusal of a starting key states it
+/// and then the reason clause for the defect class that was found
+/// ([`start_key_invalid_message`] joins the two). A token that is NO KEY of the schema being
+/// paged states the schema's own mismatch clause behind it
+/// ([`KEY_SCHEMA_MISMATCH_MESSAGE`]) — a map carrying an attribute the schema declares no key
+/// for, one carrying a spare attribute beside the key, one that LEAVES OUT a key attribute
+/// the schema declares, one carrying no attribute at all, and one that carries exactly those
+/// key attributes while stating one of them in another TYPE than the schema declares are all
+/// of them tokens that are not this schema's key, so all of them earn that clause, which
+/// reports neither which element it was nor what the schema declares for it.
 ///
 /// A token whose value the request's reader cannot read AT ALL is a different defect — the
 /// value carries no datatype rather than no key — and states that fact behind this sentence
-/// ([`start_key_invalid_message`], from `crate::service::attribute_value_members`), as a
+/// instead (from `crate::service::attribute_value_members`), as a
 /// parallel scan resuming ANOTHER SEGMENT's token states that segment pair
-/// (`crate::ops::scan`).
+/// (`crate::ops::scan`). The reason clause is a fixed phrase per defect class and carries
+/// nothing of the request.
 ///
 /// A cursor read through a secondary INDEX tells the mistyped case further, on the read that
 /// details it: the element is a key of the order that index holds its entries in, so the
@@ -296,9 +299,8 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// which).
 pub const START_KEY_INVALID_MESSAGE: &str = "The provided starting key is invalid";
 
-/// The refusal of such a token for a defect that is NOT its shape against the schema being
-/// paged: the invalid-token sentence above, and after it the reason clause for the defect
-/// that was found.
+/// The refusal of such a token: the invalid-token lead-in above, and after it the reason
+/// clause for the defect class that was found.
 ///
 /// The one place the two halves are joined, so every surface that states a reason behind
 /// that sentence states them the same way round.
@@ -323,7 +325,7 @@ pub fn start_key_invalid_message(reason: &str) -> String {
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
 /// paged either, so it earns that same invalid-token refusal
-/// ([`START_KEY_INVALID_MESSAGE`]).
+/// ([`start_key_invalid_message`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
@@ -389,9 +391,13 @@ impl KeySource {
     fn mismatch(self) -> RequestError {
         match self {
             // A token that is no key of the schema being paged is the invalid token it is,
-            // stated in that fixed sentence alone: the schema's own mismatch sentence is
-            // what a member that NAMES a key earns, and a resume token names none.
-            Self::StartKey => RequestError::Validation(START_KEY_INVALID_MESSAGE.to_string()),
+            // and the reason it is invalid is that mismatch: the lead-in states that the
+            // token was refused and the clause behind it states which defect class refused
+            // it, so a client can tell this refusal from the other reasons a starting key
+            // is turned down ([`start_key_invalid_message`]).
+            Self::StartKey => RequestError::Validation(start_key_invalid_message(
+                KEY_SCHEMA_MISMATCH_MESSAGE,
+            )),
             Self::Item | Self::StatementItem | Self::BatchItem | Self::TransactItem | Self::Key => {
                 RequestError::Validation(KEY_SCHEMA_MISMATCH_MESSAGE.to_string())
             }
@@ -3871,7 +3877,8 @@ pub use streams_seam::{
 
 /// Hold one attribute value to the documented value rules WITHOUT changing it: the
 /// numeric domain (precision, exponent range, numeric text) and the set rules
-/// (non-empty, distinct members), at every depth.
+/// (non-empty, distinct members), at every depth — over the rendering the admitting SURFACE
+/// states a duplicate collection in ([`DuplicateCollectionForm`]).
 ///
 /// The rules belong to the value's TYPE, so they hold wherever a request carries a
 /// value and not only where one is stored. Each rule is stated by the one helper the
@@ -3884,7 +3891,10 @@ pub use streams_seam::{
 /// [`check_collection_rules`]'s walk is: how deeply a value nests is the caller's choice,
 /// so neither the walk's stack use nor a derived `Clone`/`Drop` of the value may be a
 /// function of the request.
-pub(crate) fn check_value_rules_in(value: &AttributeValue) -> Result<(), RequestError> {
+pub(crate) fn check_value_rules_as(
+    value: &AttributeValue,
+    collection: DuplicateCollectionForm,
+) -> Result<(), RequestError> {
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {
         match value {
@@ -3908,7 +3918,7 @@ pub(crate) fn check_value_rules_in(value: &AttributeValue) -> Result<(), Request
             AttributeValue::Ss(members) => {
                 check_set_not_empty(SetType::String, members.len())?;
                 if let Some(named) = members_up_to_the_duplicate(members) {
-                    return Err(duplicate_set_member(echoed_strings(&named)));
+                    return Err(duplicate_set_member(echoed_strings(&named, collection)));
                 }
             }
             AttributeValue::Bs(members) => {
@@ -4124,11 +4134,17 @@ pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
         NumberFault::NotNumeric => {
             // The sentence names the text it could not convert, INTERPOLATED after the one
             // separator the template carries: the variable half of this sentence is the text
-            // the request sent, whatever that text is, so a request that sent no characters
-            // at all is named by the empty text it sent rather than by a sentence stating one
-            // separator fewer. A surface that states its clauses with no dangling separator
-            // takes it back off its own clause (`expressions::check_statement_value`).
-            refused(format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)))
+            // the request sent, whatever that text is. A request that sent NO characters at
+            // all names nothing, so the sentence stands alone: the separator introduces the
+            // text, and there is no text to introduce. A surface that states its clauses with
+            // no dangling separator takes it back off its own clause
+            // (`expressions::check_statement_value`).
+            let named = clipped(text);
+            if named.is_empty() {
+                refused(NOT_NUMERIC_MESSAGE.to_string())
+            } else {
+                refused(format!("{NOT_NUMERIC_MESSAGE}: {named}"))
+            }
         }
         NumberFault::Precision => refused(format!(
             "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in a Number"
@@ -4250,7 +4266,9 @@ fn check_set_not_empty(set_type: SetType, members: usize) -> Result<(), RequestE
 /// The three set types have three wordings, each DynamoDB's own, so the rendered
 /// `collection` is the caller's:
 ///
-/// * `SS`: `Input collection ["a", "a"] contains duplicates.`
+/// * `SS`: `Input collection ["a", "a"] contains duplicates.` on the surfaces that quote
+///   their members, `Input collection [a, a] contains duplicates.` on the batched write
+///   ([`DuplicateCollectionForm`]);
 /// * `NS`: `Input collection contains duplicates.`
 /// * `BS`: `Input collection ["YQ==","YQ=="]of type BS contains duplicates.`
 ///
@@ -4263,28 +4281,58 @@ fn duplicate_set_member(collection: String) -> RequestError {
     ))
 }
 
-/// The collection as the `SS` message echoes it: quoted members, `, `-separated, over the
+/// The collection as the `SS` message echoes it, in the form the SURFACE that admitted the
+/// value states it ([`DuplicateCollectionForm`]), `, `-separated, over the
 /// collection the read had COLLECTED when it met the duplicate
 /// ([`members_up_to_the_duplicate`]).
 ///
-/// ONE rendering, wherever the request carried the set: an item's attribute, a key, a
-/// condition's operand and a statement's parameter all name the collection the same way,
-/// because the collection a refusal echoes is a fact of the SET and not of the member that
-/// carried it. A member is echoed as a double-quoted string, so a set of two empty strings is
-/// named `["", ""]`.
+/// ONE rendering per surface, wherever the request carried the set: an item's attribute, a
+/// key, a condition's operand and a statement's parameter of the SAME surface all name the
+/// collection the same way, because the collection a refusal echoes is a fact of the SET and
+/// not of the member that carried it. A member of a quoted rendering is echoed as a
+/// double-quoted string, so a set of two empty strings is named `["", ""]`, and of a bare one
+/// as the member itself.
 ///
 /// Which is the same rule the binary wording follows, over that type's own order: a set
 /// orders its members, so the collection a refusal names is the distinct members ahead of
 /// the repeat in that order, with the repeat appended — not the order the request listed
 /// them in.
-fn echoed_strings(values: &[String]) -> String {
+fn echoed_strings(values: &[String], form: DuplicateCollectionForm) -> String {
     format!(
         "[{}] ",
         joined(
-            values.iter().map(|member| format!("\"{}\"", clipped(member))),
+            values.iter().map(|member| match form {
+                DuplicateCollectionForm::Quoted => format!("\"{}\"", clipped(member)),
+                DuplicateCollectionForm::Bare => clipped(member).to_string(),
+            }),
             ", "
         )
     )
+}
+
+/// How the surface that admitted a set renders the MEMBERS a duplicate-collection refusal
+/// names.
+///
+/// One rule, two wordings, and which one a refusal carries follows the SURFACE the value
+/// arrived on rather than the set: the single-item writes, the keys they address an item by,
+/// the values an expression binds and a statement's parameters are all recorded naming each
+/// member as a double-quoted string, while the BATCHED write is recorded naming them bare.
+/// Nothing about the value tells the two apart — one set, one rule, two sentences — so the
+/// surface states which rendering it words the rule in, exactly as it states whether its
+/// clause carries the counting envelope ([`unenveloped`]) and which sentence a changed item's
+/// size is reported by ([`stated_for_an_update`]).
+///
+/// Only the `SS` wording has two forms: the `BS` wording renders its base64 members in one
+/// form on every surface, and the `NS` wording names no member at all
+/// ([`duplicate_set_member`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DuplicateCollectionForm {
+    /// Each member as a double-quoted string: what every surface but the batched write
+    /// states.
+    #[default]
+    Quoted,
+    /// Each member as itself: what the batched write states.
+    Bare,
 }
 
 /// The members a duplicate-member refusal NAMES, or `None` where the set lists every member
@@ -4381,7 +4429,10 @@ pub(crate) fn check_collection_rules(value: &AttributeValue) -> Result<(), Reque
             AttributeValue::Ss(members) => {
                 check_set_not_empty(SetType::String, members.len())?;
                 if let Some(named) = members_up_to_the_duplicate(members) {
-                    return Err(duplicate_set_member(echoed_strings(&named)));
+                    return Err(duplicate_set_member(echoed_strings(
+                        &named,
+                        DuplicateCollectionForm::default(),
+                    )));
                 }
             }
             AttributeValue::Bs(members) => {
@@ -4463,6 +4514,15 @@ pub(crate) fn canonical_number_text(text: &str) -> Result<String, RequestError> 
 pub(crate) fn canonicalize_attribute_value(
     value: &mut AttributeValue,
 ) -> Result<(), RequestError> {
+    canonicalize_attribute_value_as(value, DuplicateCollectionForm::default())
+}
+
+/// The same walk, over the rendering the admitting SURFACE states a duplicate collection in
+/// ([`DuplicateCollectionForm`]).
+pub(crate) fn canonicalize_attribute_value_as(
+    value: &mut AttributeValue,
+    collection: DuplicateCollectionForm,
+) -> Result<(), RequestError> {
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {
         match value {
@@ -4480,7 +4540,7 @@ pub(crate) fn canonicalize_attribute_value(
             AttributeValue::Ss(members) => {
                 check_set_not_empty(SetType::String, members.len())?;
                 if let Some(named) = members_up_to_the_duplicate(members) {
-                    return Err(duplicate_set_member(echoed_strings(&named)));
+                    return Err(duplicate_set_member(echoed_strings(&named, collection)));
                 }
             }
             AttributeValue::Bs(members) => {
@@ -4538,13 +4598,22 @@ fn has_duplicate<T: Ord>(members: &[T]) -> bool {
 /// worded it, because that is how the service words these: its messages name the rule
 /// the value broke, not the attribute that carried it.
 pub fn canonicalize_item(item: &mut Item) -> Result<(), RequestError> {
+    canonicalize_item_as(item, DuplicateCollectionForm::default())
+}
+
+/// The same walk, over the rendering the admitting SURFACE states a duplicate collection in
+/// ([`DuplicateCollectionForm`]).
+pub fn canonicalize_item_as(
+    item: &mut Item,
+    collection: DuplicateCollectionForm,
+) -> Result<(), RequestError> {
     let mut names: Vec<String> = item.keys().cloned().collect();
     names.sort_unstable();
     for name in names {
         let Some(value) = item.get_mut(&name) else {
             continue;
         };
-        canonicalize_attribute_value(value)?;
+        canonicalize_attribute_value_as(value, collection)?;
     }
     Ok(())
 }

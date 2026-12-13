@@ -42,9 +42,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
-/// AWS's fixed refusal of a token the read cannot place in the schema it pages: the
-/// invalid-token sentence, which is the whole message.
-const INVALID: &str = "The provided starting key is invalid";
+/// AWS's refusal of a token the read cannot place in the schema it pages: the invalid-token
+/// lead-in and the reason clause for that defect class, which is the whole message.
+const INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// AWS's sentence for an index key element stated in another type than the table's
 /// `AttributeDefinitions` declare for it, written out as a literal so the WORDING is what

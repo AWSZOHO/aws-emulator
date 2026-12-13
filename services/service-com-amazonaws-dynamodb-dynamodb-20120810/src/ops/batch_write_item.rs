@@ -379,13 +379,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // of the envelope counting that request's members
                 // ([`crate::state::unenveloped`]).
                 for (attribute, value) in &item {
-                    crate::state::check_written_value(attribute, value)
-                        .map_err(crate::state::unenveloped)
-                        .map_err(lift)?;
-                }
-                crate::state::canonicalize_item(&mut item)
+                    crate::state::check_written_value_as(
+                        attribute,
+                        value,
+                        crate::state::DuplicateCollectionForm::Bare,
+                    )
                     .map_err(crate::state::unenveloped)
                     .map_err(lift)?;
+                }
+                crate::state::canonicalize_item_as(
+                    &mut item,
+                    crate::state::DuplicateCollectionForm::Bare,
+                )
+                .map_err(crate::state::unenveloped)
+                .map_err(lift)?;
                 if crate::state::item_size(&item) > crate::state::MAX_ITEM_SIZE_BYTES {
                     return Err(crate::scaffolded::Scaffolded::validation(
                         crate::state::ITEM_SIZE_EXCEEDED_MESSAGE,
@@ -476,9 +483,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // of the request above; canonicalizing is idempotent, so what is
                         // stored below is the item in the one form the store keeps.
                         let mut item = put.item.clone();
-                        crate::state::canonicalize_item(&mut item)
-                            .map_err(crate::state::unenveloped)
-                            .map_err(lift)?;
+                        crate::state::canonicalize_item_as(
+                            &mut item,
+                            crate::state::DuplicateCollectionForm::Bare,
+                        )
+                        .map_err(crate::state::unenveloped)
+                        .map_err(lift)?;
                         let table = store.active_table(&region, &name, now).map_err(lift)?;
                         // The HALF of the item-size quota that needs the table: what the
                         // item is charged includes the entry a local secondary index of
@@ -499,9 +509,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     (None, Some(delete)) => {
                         for (attribute, value) in &delete.key {
-                            crate::state::check_written_value(attribute, value)
-                                .map_err(crate::state::unenveloped)
-                                .map_err(lift)?;
+                            crate::state::check_written_value_as(
+                                attribute,
+                                value,
+                                crate::state::DuplicateCollectionForm::Bare,
+                            )
+                            .map_err(crate::state::unenveloped)
+                            .map_err(lift)?;
                         }
                         let table = store.active_table(&region, &name, now).map_err(lift)?;
                         PendingWrite::Delete {

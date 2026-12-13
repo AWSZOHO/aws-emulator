@@ -1009,6 +1009,45 @@ const RESERVED_WORDS: [&str; 573] = [
     "WITHIN", "WITHOUT", "WORK", "WRAPPED", "WRITE", "YEAR", "ZONE",
 ];
 
+/// The character a bracketed list index opens with, which is the token a refusal at an index
+/// names ([`reported_token_spans`]).
+const INDEX_OPENS: &str = "[";
+
+/// The spans of the tokens a refusal REPORTS, and for each token the lexer read, which
+/// reported token it opens with.
+///
+/// The lexer reads a bracketed list index as ONE token, because one index is one step of a
+/// document path; a REFUSAL counts it as the three tokens it is spelled from — the `[`, the
+/// digits and the `]`, each a token of its own, which is how the lexical refusals of this
+/// service already quote a malformed one ([`malformed_index`]). So a refusal at an index names
+/// the bracket the index opens with, and the window around it closes at the digits rather than
+/// past the closing bracket.
+///
+/// An index's span is contiguous (`[`, at least one digit, `]` — the tokenizer admits nothing
+/// between them), so the three spans are read off that one span's ends.
+///
+/// Every other token is reported as the lexer read it, so a window over an expression that
+/// carries no index is the one the lexer's own spans give.
+fn reported_token_spans(
+    tokens: &[ExprToken],
+    spans: &[(usize, usize)],
+) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let mut reported: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    let mut opens: Vec<usize> = Vec::with_capacity(spans.len());
+    for (token, span) in tokens.iter().zip(spans.iter()) {
+        opens.push(reported.len());
+        match token {
+            ExprToken::Index(_) if span.1 >= span.0 + 3 => {
+                reported.push((span.0, span.0 + 1));
+                reported.push((span.0 + 1, span.1 - 1));
+                reported.push((span.1 - 1, span.1));
+            }
+            _ => reported.push(*span),
+        }
+    }
+    (reported, opens)
+}
+
 /// The expression text around the token at `at`: the token before it, the token itself
 /// (there is none past the end) and the token after, as the expression wrote them.
 fn token_window(tokens: &[ExprToken], at: usize) -> String {
@@ -2612,7 +2651,17 @@ pub fn check_attribute_value(name: &str, value: &AttributeValue) -> Result<(), R
 /// The same limits for a value a WRITE carries — an attribute of the item it stores, or the
 /// key it addresses the item it writes.
 pub fn check_written_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
-    check_value_within_the_item_limits(name, value)?;
+    check_written_value_as(name, value, DuplicateCollectionForm::default())
+}
+
+/// The same limits, over the rendering the admitting SURFACE states a duplicate collection
+/// in ([`DuplicateCollectionForm`]).
+pub fn check_written_value_as(
+    name: &str,
+    value: &AttributeValue,
+    collection: DuplicateCollectionForm,
+) -> Result<(), RequestError> {
+    check_value_within_the_item_limits_as(name, value, collection)?;
     if attribute_value_size(value) > MAX_ITEM_SIZE_BYTES {
         return Err(RequestError::Validation(
             ITEM_SIZE_EXCEEDED_MESSAGE.to_string(),
@@ -2627,7 +2676,17 @@ fn check_value_within_the_item_limits(
     name: &str,
     value: &AttributeValue,
 ) -> Result<(), RequestError> {
-    check_value_within_the_limits(name, value, nesting_levels_exceeded)
+    check_value_within_the_item_limits_as(name, value, DuplicateCollectionForm::default())
+}
+
+/// Those limits over the rendering the admitting SURFACE states a duplicate collection in
+/// ([`DuplicateCollectionForm`]).
+fn check_value_within_the_item_limits_as(
+    name: &str,
+    value: &AttributeValue,
+    collection: DuplicateCollectionForm,
+) -> Result<(), RequestError> {
+    check_value_within_the_limits(name, value, nesting_levels_exceeded, collection)
 }
 
 /// The same limits, over the refusal the calling SURFACE states the nesting quota with:
@@ -2638,6 +2697,7 @@ fn check_value_within_the_limits(
     name: &str,
     value: &AttributeValue,
     nesting: fn() -> RequestError,
+    collection: DuplicateCollectionForm,
 ) -> Result<(), RequestError> {
     // The NAME first: a name no attribute can be stored under is refused before anything
     // about the value it was given, because the name is what the value would be held at.
@@ -2650,7 +2710,7 @@ fn check_value_within_the_limits(
     if value_members(value) > MAX_COLLECTION_MEMBERS {
         return Err(too_many_members(name, value_members(value)));
     }
-    check_value_rules_in(value)?;
+    check_value_rules_as(value, collection)?;
     Ok(())
 }
 
@@ -2773,7 +2833,12 @@ pub fn check_substitution_total(
 pub fn check_statement_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
     check_statement_number_width(value)
         .and_then(|()| {
-            check_value_within_the_limits(name, value, statement_nesting_levels_exceeded)
+            check_value_within_the_limits(
+                name,
+                value,
+                statement_nesting_levels_exceeded,
+                DuplicateCollectionForm::default(),
+            )
         })
         .map_err(without_envelope)
         .map_err(without_empty_echo)
@@ -3435,10 +3500,16 @@ impl<'a> ExprParser<'a> {
 
     /// The token at `at`, as the expression wrote it, or the end-of-input marker when it
     /// is past the last token.
+    ///
+    /// A list INDEX is three tokens rather than one, so what a refusal at one names is its
+    /// OPENING BRACKET ([`reported_token_spans`] says why, and is where the window agrees
+    /// with it).
     fn stopped_token(&self, at: usize) -> String {
-        self.tokens
-            .get(at)
-            .map_or_else(|| END_OF_EXPRESSION_TOKEN.to_string(), token_text)
+        match self.tokens.get(at) {
+            None => END_OF_EXPRESSION_TOKEN.to_string(),
+            Some(ExprToken::Index(_)) => INDEX_OPENS.to_string(),
+            Some(token) => token_text(token),
+        }
     }
 
     /// The expression text around the position the parse stopped at: the token before it,
@@ -3453,20 +3524,27 @@ impl<'a> ExprParser<'a> {
     /// of the expression rather than at the end of the last token, so whatever the caller
     /// wrote past that token is in it: `#a = ` reads back as `= `, the trailing space
     /// included, because that text is where the expression ran out.
+    ///
+    /// The tokens the window is counted over are the ones a refusal REPORTS, which open a
+    /// list index out into the three tokens it is spelled from ([`reported_token_spans`]).
     fn near_text_at(&self, at: usize) -> String {
         let Some(ExpressionSource { characters, spans }) = self.source else {
             return token_window(self.tokens, at);
         };
-        let Some(last_token) = spans.len().checked_sub(1) else {
+        let (reported, opens) = reported_token_spans(self.tokens, spans);
+        let Some(last_token) = reported.len().checked_sub(1) else {
             return String::new();
         };
-        let first = at.saturating_sub(1).min(last_token);
-        let last = (at + 1).min(last_token);
-        let start = spans.get(first).map_or(0, |span| span.0);
-        let end = if at > last_token {
+        // Where the parse stopped, among the tokens the refusal reports: the FIRST of the
+        // ones the token at `at` is spelled from.
+        let stopped = opens.get(at).copied().unwrap_or(reported.len());
+        let first = stopped.saturating_sub(1).min(last_token);
+        let last = (stopped + 1).min(last_token);
+        let start = reported.get(first).map_or(0, |span| span.0);
+        let end = if stopped > last_token {
             characters.len()
         } else {
-            spans.get(last).map_or(start, |span| span.1)
+            reported.get(last).map_or(start, |span| span.1)
         };
         characters
             .get(start..end.max(start))
@@ -3799,8 +3877,17 @@ impl<'a> ExprParser<'a> {
     /// ([`Self::call_in_an_operand_position`]). An operand the expression wrote WITHOUT a
     /// call states a value or a location, and what the grammar is missing there is the
     /// comparison that would make it a condition: the position the parse stopped at
-    /// ([`Self::syntax`]).
+    /// ([`Self::syntax`]). So is a document path STEP written after the operand, whatever the
+    /// operand was: the text states no call standing in a condition position but a step with
+    /// no name to step from.
     fn operand_stated_as_a_condition(&self, operand: &Operand) -> RequestError {
+        // A document path STEP standing after the operand — `.name` or `[i]` — is no
+        // condition position at all: a step is read only after a NAME, there being nothing of
+        // a call's RESULT to step into, so the parse stops at the step whatever operand
+        // preceded it ([`Self::syntax`] names that token).
+        if matches!(self.peek(), Some(ExprToken::Dot | ExprToken::Index(_))) {
+            return self.syntax();
+        }
         if matches!(operand, Operand::Size(_)) {
             return function_used_this_way(self.member, SIZE_FUNCTION);
         }

@@ -241,25 +241,49 @@ fn resolve_table_name_framed(
     };
     // A BARE name is refused by the rules of the form it broke, naming the member and
     // echoing the name itself: there is no ARN to blame. One submitted value can break two of
-    // those rules at once (a name both too short and outside the pattern), and WHICH of them
-    // the refusal states follows the plane the request is on, exactly as an ARN-field refusal
-    // does ([`ArnRefusalForm`]): a DATA-plane request addresses the items of the table its
-    // name selects, so what it is told is why the value selects no table — the first rule it
-    // broke — while a request that NAMES the table it creates or describes is told every rule
-    // the name it chose breaks, so one round trip states the whole form.
-    let stated = table_name_form_clauses(member, name);
-    let stated: Vec<String> = match form {
-        ArnRefusalForm::MemberClause => stated.into_iter().take(1).collect(),
-        ArnRefusalForm::Sentence => stated,
-    };
+    // those rules at once (a name both too short and outside the pattern), and this service's
+    // OWN resolution of the name states EVERY rule it broke rather than the first: the form is
+    // the whole shape the value has to have, so a refusal that stated one of its rules would
+    // send the caller back for the other. The clauses follow the order this resolution reports
+    // them in, which is the expression before the length floor
+    // ([`resolved_table_name_clauses`]) — the order of the validating WALK's own report of the
+    // same form is that walk's (`crate::service::request_constraints`).
+    let stated = resolved_table_name_clauses(member, name);
     match validation_message(stated) {
         Some(refusal) => Err(RequestError::Validation(refusal)),
         None => Ok(name.to_string()),
     }
 }
 
+/// Every clause the service's own resolution of a table-naming member states for a bare NAME
+/// that breaks the form: the clauses [`table_name_form_clauses`] words, over the rules in the
+/// order THIS resolution reports them — the expression a name's characters must satisfy before
+/// the length floor it falls below.
+///
+/// The order is the resolution's own and not the form's: the validating walk that reports the
+/// same form AHEAD of a handler states the floor first
+/// (`crate::service::request_constraints::table_name_form_violations`, over
+/// [`table_name_rules`]), and the two reports are of two different readings of one value —
+/// the walk's, which runs over the whole input before any handler, and this one, which runs
+/// when the operation resolves the name it was given. Only the ORDER differs, which is why
+/// this states the rules and leaves the clause each one earns to that one builder.
+fn resolved_table_name_clauses(member: &str, name: &str) -> Vec<String> {
+    let rules = table_name_rules(name);
+    let pattern_first = rules
+        .iter()
+        .filter(|rule| matches!(rule, TableNameRule::OutsidePattern(_)))
+        .chain(
+            rules
+                .iter()
+                .filter(|rule| !matches!(rule, TableNameRule::OutsidePattern(_))),
+        )
+        .copied()
+        .collect::<Vec<TableNameRule>>();
+    clauses_for_rules(member, name, &pattern_first)
+}
+
 /// Every clause a bare table NAME that breaks its form earns: one per rule it broke, in the
-/// order [`table_name_violations`] states them, each naming `member` and echoing the name.
+/// order [`table_name_rules`] states them, each naming `member` and echoing the name.
 ///
 /// Public because the refusal the validating WALK raises on such a member is restated
 /// through it (`crate::service`): the member admits an ARN as well as a name, so the bound
@@ -270,10 +294,18 @@ fn resolve_table_name_framed(
 /// ([`MAX_ECHOED_TABLE_NAME`]), so a value the member could hold is quoted in full while a
 /// value no request could ever be served with cannot size the response by the request.
 pub fn table_name_form_clauses(member: &str, name: &str) -> Vec<String> {
+    clauses_for_rules(member, name, &table_name_rules(name))
+}
+
+/// The clause each of `rules` earns about `member`, over `name` as a clause about that member
+/// quotes it: the ONE place a rule of this form becomes a clause, so the two readings that
+/// report the form differ in the ORDER of the rules alone
+/// ([`resolved_table_name_clauses`] is the other).
+fn clauses_for_rules(member: &str, name: &str, rules: &[TableNameRule]) -> Vec<String> {
     let echoed = echoed_table_name(name);
-    table_name_violations(name)
-        .into_iter()
-        .map(|requirement| constraint_clause(member, Some(&echoed), &requirement))
+    rules
+        .iter()
+        .map(|rule| constraint_clause(member, Some(&echoed), &rule.requirement()))
         .collect()
 }
 
@@ -317,8 +349,17 @@ impl TableNameRule {
     }
 }
 
-/// Every rule of that form `name` breaks, in the order a refusal states them
-/// ([`table_name_violations`] words the same rules).
+/// Every rule of that form `name` breaks, in the order a refusal raised AHEAD of a handler
+/// states them: its LENGTH, then the characters it is spelt with. A name can break several at
+/// once — a value is held to every rule rather than refused by the first — and the EMPTY name
+/// breaks the pattern as well as the minimum, because the expression admits one or more
+/// characters and so is satisfied by no empty value.
+///
+/// The one place the three rules are read, so a name the request sent as itself and a name
+/// carried inside an ARN's resource field are held to exactly the same form — only the clause
+/// that reports a violation differs ([`arn_form_requirement`] states all three at once, which
+/// is how AWS words an ARN-shaped value's refusal), and only the ORDER differs between the
+/// readers that report the form ([`resolved_table_name_clauses`]).
 pub(super) fn table_name_rules(name: &str) -> Vec<TableNameRule> {
     let length = name.chars().count();
     let mut broken = Vec::new();
@@ -350,27 +391,6 @@ pub(super) const MAX_ECHOED_TABLE_NAME: usize = MAX_TABLE_ARN_LENGTH;
 /// its name. A value past it is outside the MEMBER's own bound, which is the bound the
 /// validating walk reports for it.
 pub(super) const MAX_TABLE_ARN_LENGTH: usize = 1024;
-
-/// The form a table NAME must take ([`MIN_TABLE_NAME_LENGTH`]..=[`MAX_TABLE_NAME_LENGTH`]
-/// characters of [`TABLE_NAME_PATTERN`]), as the requirement phrase for EVERY rule the
-/// value broke, and empty for a name that takes it.
-///
-/// The one place the three rules are stated, so a name the request sent as itself and a
-/// name carried inside an ARN's resource field are held to exactly the same form — only
-/// the clause that reports a violation differs ([`arn_form_requirement`] states all
-/// three at once, which is how AWS words an ARN-shaped value's refusal).
-///
-/// The rules are stated in the order a name is read: its LENGTH, then the characters it is
-/// spelt with, which is the order the clauses of one refusal follow. A name can break
-/// several at once — a value is held to every rule rather than refused by the first — and
-/// the EMPTY name breaks the pattern as well as the minimum, because the expression admits
-/// one or more characters and so is satisfied by no empty value.
-pub(super) fn table_name_violations(name: &str) -> Vec<String> {
-    table_name_rules(name)
-        .into_iter()
-        .map(TableNameRule::requirement)
-        .collect()
-}
 
 /// Every rule of that form the value a table-naming member CARRIED breaks, for a reader that
 /// has the submitted text rather than a resolved name — and NONE for a value spelled as an

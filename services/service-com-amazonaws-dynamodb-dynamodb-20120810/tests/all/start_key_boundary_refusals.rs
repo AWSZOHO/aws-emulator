@@ -34,12 +34,13 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
-/// AWS's fixed refusal of a starting key that is no key of the schema being paged — an
+/// AWS's refusal of a starting key that is no key of the schema being paged — an
 /// attribute that schema declares no key for, a spare attribute beside the key, a declared
 /// key attribute left out, a declared key attribute stated in another type than the schema
-/// declares, or no attribute at all: the invalid-token statement, which is the whole
-/// message.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// declares, or no attribute at all: the invalid-token lead-in and the reason clause for that
+/// defect class, which is the whole message.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The same refusal for a token whose key elements are TYPED against the schema: a key
 /// element of another type is no key of that schema either.
