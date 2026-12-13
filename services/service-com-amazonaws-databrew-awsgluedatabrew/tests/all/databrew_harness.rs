@@ -454,6 +454,47 @@ pub async fn create_dataset(emulator: &Emulator, name: &str, input: Value) -> Re
         .await
 }
 
+/// `StartJobRun` on `job`: `POST /jobs/{Name}/startJobRun` (model:
+/// `smithy_query(query="operation", operation="StartJobRun")`), which carries no body.
+pub async fn start_job_run(emulator: &Emulator, job: &str) -> Reply {
+    emulator
+        .call("POST", &format!("/jobs/{}/startJobRun", label(job)), None)
+        .await
+}
+
+/// The ids `ListJobRuns` reports for `job`, across EVERY page, in sorted order.
+///
+/// The listing is paged (model: `ListJobRunsRequest$NextToken`), so a caller asking "which
+/// runs does this job hold" follows the token to the end rather than reading the first page:
+/// an assertion over the whole history must not be bounded by a page size.
+pub async fn listed_run_ids(emulator: &Emulator, job: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let uri = match &token {
+            Some(token) => format!("/jobs/{}/jobRuns?nextToken={token}", label(job)),
+            None => format!("/jobs/{}/jobRuns", label(job)),
+        };
+        let listed = emulator.call("GET", &uri, None).await;
+        assert_eq!(
+            listed.status, 200,
+            "job {job:?}: ListJobRuns must be served, got {} {:?}",
+            listed.status, listed.body
+        );
+        if let Some(runs) = listed.body["JobRuns"].as_array() {
+            for run in runs {
+                ids.push(run["RunId"].as_str().unwrap_or_default().to_string());
+            }
+        }
+        let next = listed.text("NextToken");
+        token = (!next.is_empty()).then_some(next);
+        if token.is_none() {
+            ids.sort();
+            return ids;
+        }
+    }
+}
+
 /// The role a project assumes, as `CreateProjectRequest$RoleArn` takes it (modelled
 /// `len 20..2048`).
 pub const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/brew";
