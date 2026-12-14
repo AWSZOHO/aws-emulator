@@ -2458,7 +2458,9 @@ impl Repo {
     /// the faults an operation that refuses the WHOLE call reports, so every such
     /// operation refuses the same identifier the same way. An identifier that RESOLVES
     /// to no stored image is an image fault; only one the registry cannot read at all —
-    /// a digest that is not a content digest — is a parameter fault.
+    /// a digest that is not a content digest — is a parameter fault, stated as the grammar
+    /// ECR publishes for the class ([`image_digest_malformed`]) and naming the digest
+    /// member, whichever input member carried the identifier.
     ///
     /// An identifier carrying NEITHER member is the first kind, not the second: it
     /// addresses nothing, so the answer is the miss the lookup made rather than a
@@ -2472,11 +2474,7 @@ impl Repo {
         // rather than silently reported as an absent image.
         match self.lookup_image(id) {
             Ok(stored) => Ok(stored),
-            Err(ImageLookupFailure::InvalidImageDigest) => Err(Fault::InvalidParameter(format!(
-                "Invalid parameter at 'imageIds' failed to satisfy constraint: imageDigest \
-                 '{}' must be of the form <algorithm>:<hex digest>",
-                id.image_digest.as_deref().unwrap_or_default()
-            ))),
+            Err(ImageLookupFailure::InvalidImageDigest) => Err(image_digest_malformed()),
             // Nothing resolved, so there is no stored image to read an identifier off:
             // the refusal echoes the request's own entry, which is the only identifier
             // the call named the image by. The three ways an identifier resolves to

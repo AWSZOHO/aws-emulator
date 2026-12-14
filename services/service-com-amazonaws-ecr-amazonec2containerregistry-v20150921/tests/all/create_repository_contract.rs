@@ -97,18 +97,23 @@ async fn a_value_outside_a_modelled_constraint_is_refused_as_an_invalid_paramete
             REPOSITORY_NAME_CLAUSE.to_string(),
         ),
         (
+            // The repository name is a value class ECR polices in its OWN code, so every
+            // requirement about one of its values is stated in ECR's own wording — the
+            // requirement alone, with no `Member` in front of it — whichever constraint
+            // the value broke. See `parameter_constraint_clauses.rs` for the rule and its
+            // other half.
             "one character — one below the modelled minimum length",
             "CreateRepository",
             json!({"repositoryName": "a"}),
             "repositoryName",
-            "Member must have length greater than or equal to 2".to_string(),
+            "must have length greater than or equal to 2".to_string(),
         ),
         (
             "257 characters — one above the modelled maximum length",
             "CreateRepository",
             json!({"repositoryName": too_long_name}),
             "repositoryName",
-            "Member must have length less than or equal to 256".to_string(),
+            "must have length less than or equal to 256".to_string(),
         ),
         (
             "no repositoryName at all",
@@ -192,7 +197,7 @@ async fn a_value_outside_a_modelled_constraint_is_refused_as_an_invalid_paramete
             "ListImages",
             json!({"repositoryName": "a"}),
             "repositoryName",
-            "Member must have length greater than or equal to 2".to_string(),
+            "must have length greater than or equal to 2".to_string(),
         ),
         (
             "a push with no imageManifest",

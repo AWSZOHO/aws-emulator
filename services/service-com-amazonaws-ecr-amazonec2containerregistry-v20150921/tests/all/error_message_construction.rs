@@ -576,11 +576,14 @@ async fn a_parameter_ecr_validates_itself_is_stated_as_aws_states_it() {
                 .to_string(),
         ),
         (
+            // A length bound, which is not worded as an expression at all — but is stated
+            // in the same voice, because the voice follows from the value's CLASS and not
+            // from the constraint it broke.
             "a length bound, which is not worded as an expression at all",
             "CreateRepository",
             json!({"repositoryName": too_long_name}),
             "repositoryName",
-            "Member must have length less than or equal to 256".to_string(),
+            "must have length less than or equal to 256".to_string(),
         ),
         (
             "a required member that is absent",

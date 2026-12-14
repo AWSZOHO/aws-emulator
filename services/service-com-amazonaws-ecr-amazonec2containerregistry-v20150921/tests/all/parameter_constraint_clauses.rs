@@ -537,14 +537,17 @@ async fn every_length_legal_name_a_listing_names_is_looked_up() {
         ("the shortest name the model admits", "ab", Answer::LookedUp),
         (&longest_case, &longest, Answer::LookedUp),
         (
+            // The name is a value class ECR polices in its own code, so a bound it broke is
+            // stated in ECR's own wording too — the requirement alone, as the expression
+            // clause above is.
             "one character — one below the modelled minimum",
             "a",
-            Answer::Refused("Member must have length greater than or equal to 2"),
+            Answer::Refused("must have length greater than or equal to 2"),
         ),
         (
             "257 characters — one above the modelled maximum",
             &too_long,
-            Answer::Refused("Member must have length less than or equal to 256"),
+            Answer::Refused("must have length less than or equal to 256"),
         ),
     ];
 

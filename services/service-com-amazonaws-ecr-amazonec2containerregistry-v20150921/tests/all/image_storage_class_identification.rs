@@ -363,10 +363,12 @@ async fn an_unresolvable_request_is_refused_and_changes_nothing() {
                 "targetStorageClass": ARCHIVE,
             }),
             "InvalidParameterException",
-            format!(
-                "Invalid parameter at 'imageIds' failed to satisfy constraint: imageDigest \
-                 '{malformed_digest}' must be of the form <algorithm>:<hex digest>"
-            ),
+            // The grammar ECR publishes for a content digest, with nothing of the request
+            // in it: the requirement is the form a digest has to take, not the one value
+            // that missed it, and the member named is the one that carries the digest.
+            "Invalid parameter at 'imageDigest' failed to satisfy constraint: 'must \
+             satisfy regular expression '[a-zA-Z0-9-_+.]{1,20}:[a-fA-F0-9]{1,128}''"
+                .to_string(),
         ),
         (
             "identifier with neither member",

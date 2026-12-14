@@ -188,14 +188,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 ///   member of a structure NESTED in the request has no API label of its own, so it is
 ///   named by the path the validating walk descended to it, collection steps included
 ///   (`… at 'signingConfiguration.rules.1.member.repositoryFilters.1.member.filter' …`).
-/// * HOW the constraint reads follows from WHOSE RULE the value broke. Every constraint
-///   but one is stated in the `Member must …` wording the model-driven walk states a
-///   modelled constraint in, whatever the member's position — a `@length` on a top-level
-///   member included. The exception is a `@pattern`, which ECR words its own way for the
-///   value classes it polices in its OWN code ([`EXPRESSIONS_ECR_POLICES_ITSELF`]): the
-///   expression as ECR publishes it, with no `Member` in front of it (`… at
-///   'repositoryName' … 'must satisfy regular expression '[a-z0-9]+…''`). Every other
-///   class keeps the walk's `Member must satisfy regular expression pattern: <expression>`
+/// * HOW the constraint reads follows from WHOSE RULE the value broke. A value class ECR
+///   polices in its OWN code is stated in ECR's own wording — the requirement ALONE, with
+///   no `Member` in front of it — whatever constraint the value broke
+///   ([`stated_requirement`]): the expression as ECR publishes it for a `@pattern` (`… at
+///   'repositoryName' … 'must satisfy regular expression '[a-z0-9]+…''`), and the bound
+///   itself for a `@length` (`… at 'repositoryName' … 'must have length greater than or
+///   equal to 2''`). Every other class keeps the `Member must …` wording the model-driven
+///   walk states a modelled constraint in, whatever the member's position — a `@length` on
+///   a top-level member included, and the walk's
+///   `Member must satisfy regular expression pattern: <expression>`
 ///   ([`pattern_requirement`]) over the expression ECR publishes for that class
 ///   ([`policed`]).
 ///
@@ -223,7 +225,7 @@ fn clause(violation: &Violation) -> String {
     if let Some((collection, requirement)) = element_constraint(violation) {
         return stated(collection, &requirement);
     }
-    let Some(requirement) = requirement(&violation.kind) else {
+    let Some(requirement) = stated_requirement(&member, &violation.kind) else {
         return violation.message();
     };
     let parameter = if carried_parameter(&violation.path) {
@@ -241,31 +243,101 @@ fn stated(parameter: &str, constraint: &str) -> String {
     crate::state::parameter_constraint(parameter, constraint)
 }
 
-/// The constraint half of a clause: the `Member must …` wording the model-driven walk
+/// The constraint half of a clause for a violation at `member`: ECR'S OWN wording for a
+/// value class ECR polices in its own code ([`polices_class_of`]), and the model-driven
+/// walk's ([`requirement`]) for every other class.
+///
+/// WHOSE rule the value broke is what the two wordings differ by, and it follows from the
+/// value's CLASS rather than from the constraint: a class ECR has to READ before a call can
+/// do its work is judged by ECR's own validator whatever the constraint it is judged
+/// against, so the recorded refusals state a repository name outside its expression and one
+/// shorter than the modelled minimum alike — the requirement alone, with no `Member` in
+/// front of it.
+///
+/// An ABSENT member is the one violation no value-level validator sees — there is no value
+/// for ECR's own code to have read — so it keeps the walk's wording wherever it is
+/// reported.
+///
+/// `None` for a kind neither wording states, so the caller can keep the framework's whole
+/// clause.
+fn stated_requirement(member: &str, kind: &ViolationKind) -> Option<String> {
+    if polices_class_of(member) && !matches!(kind, ViolationKind::MissingRequiredMember) {
+        return requirement_stated_about(ECRS_OWN_SUBJECT, kind);
+    }
+    requirement(kind)
+}
+
+/// The members that carry the value classes ECR polices in its OWN code, under the name a
+/// refusal names ONE VALUE of such a member by ([`member_at_fault`], which is the singular
+/// of a collection's name).
+///
+/// The same two classes [`EXPRESSIONS_ECR_POLICES_ITSELF`] names, keyed the other way: a
+/// `@pattern` violation carries the expression, so the class is keyed on it there, while
+/// every other constraint class carries nothing of the shape, so the class is keyed on the
+/// member that targets it here. They are the two values ECR has to READ before a call can
+/// do its work — the name it resolves a repository by and the account id it resolves a
+/// registry by — and `smithy_query(query="shape", shape="RepositoryName")` and
+/// `shape="RegistryId"` are those two shapes.
+const MEMBERS_ECR_POLICES_ITSELF: [&str; 2] = ["repositoryName", "registryId"];
+
+/// Whether `member` carries a value class ECR polices in its own code
+/// ([`MEMBERS_ECR_POLICES_ITSELF`]).
+fn polices_class_of(member: &str) -> bool {
+    MEMBERS_ECR_POLICES_ITSELF.contains(&member)
+}
+
+/// What the model-driven walk states a requirement ABOUT: the `Member` of the request whose
+/// value broke it.
+const WALK_SUBJECT: &str = "Member ";
+
+/// What ECR'S OWN validation states a requirement about: nothing — it states the
+/// requirement itself. The subject is the one thing the two wordings differ in, so it is
+/// the one thing chosen per validator.
+const ECRS_OWN_SUBJECT: &str = "";
+
+/// The requirement ECR'S OWN validation states for `kind`, for a validator of this service
+/// that catches a value of a class ECR polices in its own code before the model-driven walk
+/// reaches it ([`crate::state::check_repository_name`]): the one derivation of that
+/// sentence, so a value refused by a handler cannot be worded differently from one the
+/// boundary refuses.
+///
+/// `None` for a kind that wording does not state, exactly as [`requirement`] is, so the
+/// caller can keep the framework's own.
+pub(crate) fn ecr_stated_requirement(kind: &ViolationKind) -> Option<String> {
+    requirement_stated_about(ECRS_OWN_SUBJECT, kind)
+}
+
+/// The constraint half of a clause in the `Member must …` wording the model-driven walk
 /// states a modelled constraint in, except for a `@pattern` of a value class ECR polices
 /// itself ([`polices_itself`]), which is stated as the expression ECR publishes
 /// ([`stated_expression`]). `None` for a kind neither states, so the caller can keep the
 /// framework's whole clause.
 fn requirement(kind: &ViolationKind) -> Option<String> {
+    requirement_stated_about(WALK_SUBJECT, kind)
+}
+
+/// One requirement sentence, stated about `subject` — the one spelling of each of them, so
+/// the walk's wording and ECR's own cannot drift apart in anything but their subject.
+fn requirement_stated_about(subject: &str, kind: &ViolationKind) -> Option<String> {
     Some(match kind {
-        ViolationKind::MissingRequiredMember => "Member must not be null".to_string(),
+        ViolationKind::MissingRequiredMember => format!("{subject}must not be null"),
         ViolationKind::MinLength(min) => {
-            format!("Member must have length greater than or equal to {min}")
+            format!("{subject}must have length greater than or equal to {min}")
         }
         ViolationKind::MaxLength(max) => {
-            format!("Member must have length less than or equal to {max}")
+            format!("{subject}must have length less than or equal to {max}")
         }
         ViolationKind::MinValue(min) => {
-            format!("Member must have value greater than or equal to {min}")
+            format!("{subject}must have value greater than or equal to {min}")
         }
         ViolationKind::MaxValue(max) => {
-            format!("Member must have value less than or equal to {max}")
+            format!("{subject}must have value less than or equal to {max}")
         }
-        // The one requirement NOT worded "Member must …": a value class ECR polices in
-        // its own code has its expression stated the way ECR publishes it. Deliberate —
-        // do not "align" it with the arms around it.
+        // A `@pattern` of a value class ECR polices in its own code carries its own
+        // subject: ECR states the expression the way it publishes it, and that statement
+        // names no subject at all. Deliberate — do not "align" it with the arms around it.
         ViolationKind::Pattern(pattern) if polices_itself(pattern) => stated_expression(pattern),
-        ViolationKind::Pattern(pattern) => pattern_requirement(policed(pattern)),
+        ViolationKind::Pattern(pattern) => pattern_requirement_about(subject, policed(pattern)),
         // The value set is stated in the order the admissible values' own HASH TABLE is
         // walked rather than the order the model declares them in: the front door this
         // service answers behind holds them keyed on each value's own text and enumerates
@@ -275,11 +347,11 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
         // model is stated through it and none is written out anywhere.
         ViolationKind::EnumValue(allowed) => {
             format!(
-                "Member must satisfy enum value set: [{}]",
+                "{subject}must satisfy enum value set: [{}]",
                 ::service_common::validation_message::hashed_enum_order(allowed).join(", ")
             )
         }
-        ViolationKind::UniqueItems => "Member must have unique values".to_string(),
+        ViolationKind::UniqueItems => format!("{subject}must have unique values"),
         _ => return None,
     })
 }
@@ -289,7 +361,13 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 /// states and the one nested inside a collection's ([`element_constraint`]) cannot word it
 /// differently.
 fn pattern_requirement(expression: &str) -> String {
-    format!("Member must satisfy regular expression pattern: {expression}")
+    pattern_requirement_about(WALK_SUBJECT, expression)
+}
+
+/// That same requirement stated about `subject`, for the one caller that states it about a
+/// subject of its own ([`requirement_stated_about`]).
+fn pattern_requirement_about(subject: &str, expression: &str) -> String {
+    format!("{subject}must satisfy regular expression pattern: {expression}")
 }
 
 /// The expressions of the value classes ECR polices in its OWN code, as THE MODEL spells
@@ -341,12 +419,17 @@ const EXPRESSIONS_STATED_BARE: [&str; 1] = ["[0-9]{12}"];
 /// The requirement ECR'S OWN validation states for a `@pattern`: the expression as ECR
 /// publishes it ([`as_stated`]), delimited unless the value class is one ECR states bare
 /// ([`EXPRESSIONS_STATED_BARE`]).
+///
+/// Both sentences are [`crate::state`]'s, the one place each of them is written, so the
+/// expression this walk states for a class the MODEL constrains and the one a handler
+/// states for a class it does not ([`crate::state::image_digest_malformed`]) cannot read
+/// differently.
 fn stated_expression(pattern: &str) -> String {
     let expression = as_stated(policed(pattern));
     if EXPRESSIONS_STATED_BARE.contains(&expression.as_str()) {
-        return format!("must satisfy regular expression {expression}");
+        return crate::state::bare_expression_constraint(&expression);
     }
-    format!("must satisfy regular expression '{expression}'")
+    crate::state::published_expression_constraint(&expression)
 }
 
 /// The list members this model marks `@deprecated`, which is ECR saying it acts on no

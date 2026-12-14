@@ -122,6 +122,58 @@ pub fn image_identifier_must_not_be_empty() -> Fault {
     )
 }
 
+/// The member a refusal of a malformed image DIGEST names: the member of the identifier
+/// that CARRIES the digest, whichever input member carries the identifier — the value at
+/// fault is the digest itself, so a caller is pointed at the field it has to fix rather
+/// than at the structure or the list the request wrapped it in.
+pub const IMAGE_DIGEST_PARAMETER: &str = "imageDigest";
+
+/// The expression ECR PUBLISHES for the content digest an image is addressed by: the
+/// `<algorithm>:<hex>` form, with the lengths each half may run to.
+///
+/// The model constrains this class not at all —
+/// `smithy_query(query="shape", shape="ImageDigest")` gives a plain string with no
+/// `@length` and no `@pattern` — so the grammar a refusal states is the one ECR'S OWN
+/// validator holds for the class, which is the expression listed here. It admits exactly
+/// the form [`super::is_layer_digest`] reads a content digest as.
+pub const IMAGE_DIGEST_EXPRESSION: &str = "[a-zA-Z0-9-_+.]{1,20}:[a-fA-F0-9]{1,128}";
+
+/// The refusal of a request whose image identifier carries a digest that is not a content
+/// digest at all: the digest member is the parameter at fault, and the constraint is the
+/// expression ECR publishes for the class.
+///
+/// Nothing of the request reaches the sentence — the requirement is the grammar a digest
+/// has to satisfy, not the one value that missed it — so a caller reads the same refusal
+/// whatever it submitted, and reads the grammar itself.
+pub fn image_digest_malformed() -> Fault {
+    super::invalid_parameter_at(
+        IMAGE_DIGEST_PARAMETER,
+        &published_expression_constraint(IMAGE_DIGEST_EXPRESSION),
+    )
+}
+
+/// The requirement words ECR states a value outside the expression it polices for the
+/// value's class with: what the value had to satisfy, named as an expression.
+const EXPRESSION_REQUIREMENT: &str = "must satisfy regular expression";
+
+/// The constraint ECR'S OWN validation states for such a value: the expression as ECR
+/// publishes it, inside the clause's own quotes.
+///
+/// The one spelling of that sentence, so the boundary walk's refusal of a class the model
+/// constrains (`crate::service`) and a handler's refusal of a class it constrains not at
+/// all ([`image_digest_malformed`]) state one requirement one way.
+pub fn published_expression_constraint(expression: &str) -> String {
+    format!("{EXPRESSION_REQUIREMENT} '{expression}'")
+}
+
+/// The same constraint for a value class ECR states the expression of BARE: the expression
+/// alone, with no quoting around it. Whether a class is stated that way belongs to the
+/// class and is decided where the classes are listed (`crate::service`); only the sentence
+/// is here.
+pub fn bare_expression_constraint(expression: &str) -> String {
+    format!("{EXPRESSION_REQUIREMENT} {expression}")
+}
+
 /// The member a refusal of a repository creation template's tags names: the list the
 /// template carries the tags it hands every repository it creates in.
 pub const RESOURCE_TAGS_PARAMETER: &str = "resourceTags";

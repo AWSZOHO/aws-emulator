@@ -28,7 +28,8 @@
 //! place a name reaches a lookup
 //! ([`super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::repository`] and its
 //! `_mut` twin): a name outside them is the parameter failure the boundary would have
-//! stated, worded the same way, so nothing a caller sees for such a name changes.
+//! stated, worded the same way — in ECR's own wording, the repository name being a class ECR
+//! polices in its own code — so nothing a caller sees for such a name changes.
 
 use super::Fault;
 
@@ -57,10 +58,10 @@ pub fn within_repository_name_length(name: &str) -> bool {
 /// `@length`, and nothing else.
 ///
 /// The clause states the parameter and the requirement the boundary states for that same
-/// `@length`, derived from the violation kind through
-/// `service_common::validation_message::requirement` — the tree's one derivation of a
-/// constraint's requirement — so a name refused here cannot be worded differently from one
-/// refused at the boundary.
+/// `@length` — the repository name is a value class ECR polices in its OWN code, so the
+/// requirement is stated in ECR's own wording ([`crate::service::ecr_stated_requirement`],
+/// this service's one derivation of it) rather than in the model-driven walk's — so a name
+/// refused here cannot be worded differently from one refused at the boundary.
 pub fn check_repository_name(name: &str) -> Result<(), Fault> {
     if within_repository_name_length(name) {
         return Ok(());
@@ -70,8 +71,12 @@ pub fn check_repository_name(name: &str) -> Result<(), Fault> {
     } else {
         ::smithy_server_runtime::ViolationKind::MaxLength(REPOSITORY_NAME_MAX_LENGTH)
     };
+    let requirement = crate::service::ecr_stated_requirement(&kind)
+        // A kind ECR's own wording does not state keeps the framework's own requirement,
+        // which states the same fact in its own words. Both kinds reached here are stated.
+        .unwrap_or_else(|| ::service_common::validation_message::requirement(kind));
     Err(super::invalid_parameter_at(
         REPOSITORY_NAME_PARAMETER,
-        &::service_common::validation_message::requirement(kind),
+        &requirement,
     ))
 }
