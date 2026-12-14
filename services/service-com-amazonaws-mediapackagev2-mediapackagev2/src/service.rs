@@ -185,6 +185,22 @@
 //! forbids there, and that writer is below anything this crate decides. What this service
 //! states is what the in-process front door delivers (the inter-service callback path and
 //! the SDK connector both serve the router's response unchanged).
+//!
+//! ## How a `date-time` timestamp is carried
+//!
+//! The same seam carries the other wire correction this model needs: a timestamp member
+//! whose model declares `@timestampFormat("date-time")` travels as an RFC 3339 STRING and
+//! not as the epoch-seconds number `restJson1` defaults to. That rule, and why a generated
+//! member schema cannot carry the format itself, live once for every JSON service of this
+//! tree in [`::service_common::date_time_json`]; this service holds one protocol built from
+//! it over the members [`date_time_wire::DATE_TIME_MEMBERS`] names — the selective form,
+//! because every OTHER timestamp member of this model declares no format and keeps the one
+//! the protocol gives it.
+
+/// Which members of this model declare the `date-time` form — the list the protocol above
+/// is built from, kept beside the seam that uses it and re-derived from the model in
+/// `tests/all/date_time_members.rs`.
+pub mod date_time_wire;
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -236,6 +252,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The input-validation gate for each modelled operation, keyed by the routing key
     /// the protocol resolves for it (the operation's own `NAME`). Built once, in `new`.
     input_validation: HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// The codec every modelled body of this service is read with and written with: the
+    /// model's own `restJson1` with the `date-time` form supplied for the members
+    /// [`date_time_wire::DATE_TIME_MEMBERS`] names. Built ONCE here because
+    /// [`Service::override_protocol`] hands back a borrow of `&self` and must never build a
+    /// protocol per request.
+    body_codec: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -250,6 +272,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             },
             engine,
             input_validation: input_validation_gates::<Eng>(),
+            body_codec: ::service_common::date_time_json::DateTimeRestJson::for_members(
+                date_time_wire::DATE_TIME_MEMBERS,
+            ),
         }
     }
 }
@@ -487,13 +512,15 @@ fn first_violation<Op: Operation>(
     }
 }
 
-/// The protocol this service answers modelled requests in: the model's own, with the one
-/// framing correction the module docs state.
+/// The protocol this service answers modelled requests in: the model's own, with the two
+/// corrections the module docs state — the framing of an answer that carries no content,
+/// and the `date-time` form of the timestamp members whose model declares it.
 ///
-/// Implemented on the service itself because the model-derived protocol it delegates to is
-/// owned by the generated entry and reached by reference (`self.entry.protocol()`), and
-/// [`Service::override_protocol`] hands back a borrow of `&self` — so there is one protocol
-/// instance, the generated one, and no second routing table to drift from the model.
+/// Implemented on the service itself because [`Service::override_protocol`] hands back a
+/// borrow of `&self`. ROUTING stays the generated entry's — `protocol_id` and `routing_key`
+/// are read off the model's own protocol, whose table is the model's — so no second routing
+/// table can drift from the model, while every modelled body goes through the one corrected
+/// codec this service holds, successes and modelled failures alike.
 impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
     type Request = RtRequest;
     type Response = RtResponse;
@@ -511,7 +538,9 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         request: &'a RtRequest,
         input_schema: &Schema,
     ) -> Result<Box<dyn aws_smithy_schema::serde::ShapeDeserializer + 'a>, ProtocolError> {
-        self.entry.protocol().deserialize_input(request, input_schema)
+        // Read through the same codec the answer is written with, so a `date-time` a
+        // request carries is parsed in the form this model declares for it.
+        self.body_codec.deserialize_input(request, input_schema)
     }
 
     fn serialize_output(
@@ -521,7 +550,7 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         operation_name: &str,
         success_status: u16,
     ) -> Result<RtResponse, ProtocolError> {
-        let response = self.entry.protocol().serialize_output(
+        let response = self.body_codec.serialize_output(
             output,
             output_schema,
             operation_name,
@@ -542,10 +571,9 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         error_code: &str,
         http_status: u16,
     ) -> Result<RtResponse, ProtocolError> {
-        let response = self
-            .entry
-            .protocol()
-            .serialize_error(error, error_schema, error_code, http_status)?;
+        let response =
+            self.body_codec
+                .serialize_error(error, error_schema, error_code, http_status)?;
         // Every modelled failure of this service carries a message and no failure of it is
         // modelled at the no-content status, so this is the same pass-through the shared
         // rule makes for any answer that carries content; it goes through the same function

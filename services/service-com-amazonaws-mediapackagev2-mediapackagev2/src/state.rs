@@ -35,7 +35,10 @@
 //! read and the list projection all report the same concrete value. That reaches INSIDE a
 //! configured block too: the members the model documents the service as supplying within
 //! an endpoint's `Segment.Encryption` and its SCTE blocks are materialised with the rest
-//! of the segment ([`materialized_segment`]).
+//! of the segment ([`materialized_segment`]), and it reaches the members only one manifest
+//! family models — the DASH family's bandwidth reporting mode and its
+//! `availabilityStartTime` block
+//! ([`materialized_dash_availability_start_time_configuration`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -45,7 +48,8 @@ use sha2::{Digest, Sha256};
 use crate::ops::types::{
     CdnAuthConfiguration, ConflictException, CreateDashManifestConfiguration,
     CreateHlsManifestConfiguration, CreateLowLatencyHlsManifestConfiguration,
-    CreateMssManifestConfiguration, Destination, Encryption, EncryptionMethod,
+    CreateMssManifestConfiguration, DashAvailabilityStartTimeConfiguration, Destination,
+    Encryption, EncryptionMethod,
     FilterConfiguration, ForceEndpointErrorConfiguration,
     GetDashManifestConfiguration, GetHlsManifestConfiguration,
     GetLowLatencyHlsManifestConfiguration, GetMssManifestConfiguration, HarvestedManifests,
@@ -183,6 +187,17 @@ pub const DEFAULT_URI_PATH_TYPE: &str = "LEAF";
 /// MediaPackage reports the average bitrate of the source video track. This is the
 /// default", from the modelled `DashBandwidthReportingMode` enum (`AVERAGE` | `MAX`).
 pub const DEFAULT_DASH_BANDWIDTH_REPORTING_MODE: &str = "AVERAGE";
+
+/// The DASH `availabilityStartTime` MediaPackage applies to a DASH manifest configuration
+/// that sends no `AvailabilityStartTimeConfiguration`, as epoch seconds.
+///
+/// The model states the default on the create shape's own member: "If you don't specify a
+/// value, MediaPackage uses the default availability start time of
+/// `2024-01-01T00:00:00Z`." That instant is 1704067200 seconds after the epoch, and it is
+/// also the earliest value the reported union's `FixedAvailabilityStartTime` admits ("The
+/// value must be on or after `2024-01-01T00:00:00Z`"), on the hourly granularity the same
+/// doc requires.
+pub const DEFAULT_DASH_AVAILABILITY_START_TIME_SECS: i64 = 1_704_067_200;
 
 /// The URI separator MediaPackage applies to an origin endpoint created without one —
 /// the value the recorded service reports for such an endpoint, from the modelled
@@ -2219,6 +2234,24 @@ pub fn materialized_scte_dash(submitted: Option<ScteDash>) -> Option<ScteDash> {
     Some(scte)
 }
 
+/// The DASH manifest's availability-start-time block as it is stored: the union the
+/// request submitted, else the fixed start time the service applies
+/// ([`DEFAULT_DASH_AVAILABILITY_START_TIME_SECS`]).
+///
+/// The model documents the default on the submitted member in the same form as the DASH
+/// family's other server-applied settings, so — like the manifest window and the bandwidth
+/// reporting mode — it is materialised once, by the write, and every later projection of
+/// the endpoint reports the same concrete block rather than an absent member.
+pub fn materialized_dash_availability_start_time_configuration(
+    submitted: Option<DashAvailabilityStartTimeConfiguration>,
+) -> DashAvailabilityStartTimeConfiguration {
+    submitted.unwrap_or_else(|| {
+        DashAvailabilityStartTimeConfiguration::FixedAvailabilityStartTime(
+            ::aws_smithy_types::DateTime::from_secs(DEFAULT_DASH_AVAILABILITY_START_TIME_SECS),
+        )
+    })
+}
+
 /// The segment target duration an origin endpoint is stored with: the one the request's
 /// segment configuration named, or the service's own
 /// ([`DEFAULT_SEGMENT_DURATION_SECONDS`]) — for a request that named no duration or no
@@ -3169,8 +3202,9 @@ pub fn stored_low_latency_hls_manifest(
 
 /// The stored form of a submitted DASH manifest. The window and the URI path type are
 /// the same server-applied settings the HLS families carry, and the bandwidth reporting
-/// mode is the DASH family's own one ([`DEFAULT_DASH_BANDWIDTH_REPORTING_MODE`]);
-/// everything else is reported only when it was configured.
+/// mode ([`DEFAULT_DASH_BANDWIDTH_REPORTING_MODE`]) and the `availabilityStartTime` block
+/// ([`materialized_dash_availability_start_time_configuration`]) are the DASH family's own
+/// ones; everything else is reported only when it was configured.
 pub fn stored_dash_manifest(
     submitted: CreateDashManifestConfiguration,
     at: ManifestLocation<'_>,
@@ -3207,7 +3241,11 @@ pub fn stored_dash_manifest(
                 .uri_path_type
                 .unwrap_or_else(|| DEFAULT_URI_PATH_TYPE.to_string()),
         ),
-        availability_start_time_configuration: submitted.availability_start_time_configuration,
+        availability_start_time_configuration: Some(
+            materialized_dash_availability_start_time_configuration(
+                submitted.availability_start_time_configuration,
+            ),
+        ),
     }
 }
 
