@@ -13,7 +13,7 @@
 //! * a retry of a run in one of those statuses is ACCEPTED, answers that run's own ARN and
 //!   re-runs the work the run did not finish: a step that already succeeded keeps the run
 //!   that performed it, and every other step is performed again — a later step run, starting
-//!   after the previous attempt ended and counting one attempt more;
+//!   after the previous attempt ended and reporting its own first attempt;
 //! * `ClientRequestToken` makes the retry idempotent: the same token re-runs nothing further,
 //!   a new one re-runs the run again;
 //! * a retry of an execution nothing holds is the modelled `ResourceNotFound`.
@@ -346,9 +346,9 @@ async fn an_action_outside_a_runs_status_is_refused_with_the_statuses_it_admits(
 /// RULE: a retry of a run in one of the statuses it acts on is ACCEPTED, answers that run's
 /// own ARN and re-runs the work the run did not finish — a step that already succeeded keeps
 /// the run that performed it, and a step that did not is performed again, as a later step run
-/// starting after the previous attempt ended and counting one attempt more. A retry presenting
-/// the token of the call that already re-ran the run completes no more than once; a new token
-/// re-runs it again.
+/// starting after the previous attempt ended and reporting its own first attempt. A retry
+/// presenting the token of the call that already re-ran the run completes no more than once; a
+/// new token re-runs it again.
 #[tokio::test]
 async fn a_retry_re_runs_the_work_the_run_did_not_finish() {
     let emulator = Emulator::new();
@@ -389,8 +389,16 @@ async fn a_retry_re_runs_the_work_the_run_did_not_finish() {
     );
 
     // Each round retries the run once, under the token of that round: the run is re-run, and
-    // the steps it did not finish are performed again.
-    let mut expected_attempts = attempt_count("first-attempt", &first_fail);
+    // the steps it did not finish are performed again, each on the FIRST attempt of its own
+    // fresh dispatch — "the current attempt of the execution step" counts the attempts made
+    // of one dispatch, and nothing re-attempts a dispatched step, so every step run of this
+    // pipeline reports attempt one.
+    let expected_attempts = 1;
+    assert_eq!(
+        attempt_count("first-attempt", &first_fail),
+        expected_attempts,
+        "case \"first-attempt\": a dispatched step reports its first attempt, got {first_fail}"
+    );
     let mut previous_fail = first_fail.clone();
     let mut previous_report = failed;
     for round in 1..=2_i64 {
@@ -433,7 +441,6 @@ async fn a_retry_re_runs_the_work_the_run_did_not_finish() {
         let steps = emulator.steps(&execution_arn).await;
         let gate_step = step_named(&case, &steps, "Check");
         let fail = step_named(&case, &steps, "StopHere");
-        expected_attempts += 1;
 
         // The step that already succeeded is not run again: the retry resumes from the
         // failure, so that step keeps the run that performed it.
@@ -448,8 +455,8 @@ async fn a_retry_re_runs_the_work_the_run_did_not_finish() {
                 attempt_count(&case, &fail),
             ),
             ("Failed".to_string(), expected_attempts),
-            "case {case:?}: the step the run did not finish is performed again, one attempt \
-             further, got {fail}"
+            "case {case:?}: the step the run did not finish is performed again, as a step run \
+             of its own reporting its first attempt, got {fail}"
         );
         let started_again = instant(&case, &fail, "StartTime");
         assert!(

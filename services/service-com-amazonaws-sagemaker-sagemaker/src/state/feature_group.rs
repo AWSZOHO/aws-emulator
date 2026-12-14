@@ -32,6 +32,31 @@ pub const FEATURE_GROUP_CREATED_AFTER: Duration = Duration::from_millis(300);
 /// InMemory StorageType", so the span is compressed, never zero.
 pub const FEATURE_GROUP_RELEASED_AFTER: Duration = FEATURE_GROUP_CREATED_AFTER;
 
+/// How long after an `UpdateFeatureGroup` the clock owes the update's
+/// `InProgress` -> `Successful` outcome, i.e. when `LastUpdateStatus` reaches its terminal
+/// value.
+///
+/// "Updating a feature group is an asynchronous operation. When you get an HTTP 200
+/// response, you've made a valid request. It takes some time after you've made a valid
+/// request for Feature Store to update the feature group" (`UpdateFeatureGroup$FeatureAdditions`):
+/// the outcome is owed by the clock rather than reported by the call, so a caller that
+/// describes the group straight after updating it still observes `InProgress` and one that
+/// polls observes the terminal value. The same compressed, never-zero span as
+/// [`FEATURE_GROUP_CREATED_AFTER`]: AWS documents no duration for an update at all ("it
+/// takes some time"), so the span is this emulator's own compression of it, chosen to match
+/// the one every other feature-group transition here runs on rather than to claim a figure
+/// the service publishes.
+pub const FEATURE_GROUP_UPDATED_AFTER: Duration = FEATURE_GROUP_CREATED_AFTER;
+
+/// `LastUpdateStatusValue`'s members a feature group's last update moves through
+/// (`smithy_query(query="shape",shape="LastUpdateStatusValue")` also declares `Failed`,
+/// which this slice does not reach: every update this emulator cannot apply is refused
+/// SYNCHRONOUSLY, so no accepted update fails later). Named once here so no handler
+/// compares a bare string literal.
+pub const LAST_UPDATE_STATUS_IN_PROGRESS: &str = "InProgress";
+/// See [`LAST_UPDATE_STATUS_IN_PROGRESS`].
+pub const LAST_UPDATE_STATUS_SUCCESSFUL: &str = "Successful";
+
 /// See [`MODEL_QUOTA`]. `CreateFeatureGroup`'s doc points at the published quota
 /// ("Check Amazon Web Services service quotas to see the FeatureGroups quota for your
 /// Amazon Web Services account"), which is per-account and adjustable, so this is the
@@ -272,6 +297,18 @@ pub fn feature_group_not_updatable(name: &str, status: &str) -> String {
     )
 }
 
+/// How SageMaker words an `UpdateFeatureGroup` REFUSED because an addition names a feature
+/// the group's schema already holds: the `Validation Error:` prefix, then the feature named
+/// in brackets, and the fact about it — a sentence that ends with a period.
+///
+/// "Features cannot be removed from a feature group" (`UpdateFeatureGroup`), and a group's
+/// schema is a map from feature name to type, so a name it already holds cannot be added
+/// again: the addition would have neither a single type nor a single column in the record it
+/// describes. The feature is named as the REQUEST spelled it.
+pub fn feature_already_exists(feature_name: &str) -> String {
+    format!("Validation Error: Feature [{feature_name}] already exists.")
+}
+
 /// The feature names a `FeatureGroup` may not declare, from `FeatureDefinitions`' own
 /// doc: "FeatureNames cannot be any of the following: is_deleted, write_time,
 /// api_invocation_time" — Feature Store writes those three columns itself.
@@ -317,6 +354,20 @@ pub struct FeatureGroup {
     /// WHEN the `Created` status falls due, not when the group was created — that is
     /// `creation_time`. Named the way [`Endpoint::in_service_at`] names the same thing.
     pub created_due_at: SystemTime,
+    /// The status of the LAST update made to this group — "a value indicating whether the
+    /// update made to the feature group was successful"
+    /// (`DescribeFeatureGroup$LastUpdateStatus`) — spelled as `LastUpdateStatusValue`
+    /// spells it, or `None` while no `UpdateFeatureGroup` has been accepted for this group:
+    /// there is no last update to report the outcome of.
+    ///
+    /// Once an update has been accepted the member is reported for every later read, which
+    /// is how a client learns the asynchronous update landed.
+    pub last_update_status: Option<String>,
+    /// WHEN the last update's terminal `LastUpdateStatus` falls due, the way
+    /// [`FeatureGroup::created_due_at`] carries the same fact for the provisioning: stored,
+    /// never slept on, and materialised by whichever reporting call first runs at or after
+    /// it ([`FeatureGroup::settle_status`]). `None` while no update has been accepted.
+    pub last_update_due_at: Option<SystemTime>,
     /// The instant the clock owes this group's removal, set by
     /// [`FeatureGroup::begin_deletion`]; `None` while no `DeleteFeatureGroup` has asked
     /// for one. Past it the group is gone for every caller
@@ -335,7 +386,13 @@ impl FeatureGroup {
     /// not anybody described the group.
     ///
     /// Answers whether the transition happened on this call, so the caller can record it.
+    ///
+    /// The outcome of the group's last UPDATE is owed by the same clock
+    /// ([`Self::settle_last_update_status`]) and is materialised here too, so every
+    /// reporting path that already settles the provisioning reports an accepted update's
+    /// outcome without a second call of its own.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
+        let settled_update = self.settle_last_update_status(now);
         if self.status == FEATURE_GROUP_STATUS_CREATING && now >= self.created_due_at {
             self.status = if self.failure_reason.is_some() {
                 FEATURE_GROUP_STATUS_CREATE_FAILED.to_string()
@@ -345,7 +402,76 @@ impl FeatureGroup {
             self.last_modified_time = self.created_due_at;
             return true;
         }
-        false
+        settled_update
+    }
+
+    /// Record the FEATURE ADDITIONS this call just applied: the group's `LastUpdateStatus`
+    /// is [`LAST_UPDATE_STATUS_IN_PROGRESS`] from now, and the clock owes its terminal value
+    /// [`FEATURE_GROUP_UPDATED_AFTER`] later.
+    ///
+    /// "Updating a feature group is an asynchronous operation. When you get an HTTP 200
+    /// response, you've made a valid request. It takes some time after you've made a valid
+    /// request for Feature Store to update the feature group"
+    /// (`UpdateFeatureGroup$FeatureAdditions`): the 200 says the request was valid, and
+    /// `LastUpdateStatus` is what says the update landed, so the outcome of THIS update is
+    /// owed as an instant rather than reported by the updating call itself.
+    pub fn begin_asynchronous_update(&mut self, now: SystemTime) {
+        self.last_update_status = Some(LAST_UPDATE_STATUS_IN_PROGRESS.to_string());
+        self.last_update_due_at = Some(now + FEATURE_GROUP_UPDATED_AFTER);
+    }
+
+    /// Record an update the updating call itself APPLIED: the group reports the successful
+    /// outcome from that call on, with no transient status in between.
+    ///
+    /// The asynchrony is documented of the member that changes the group's SCHEMA
+    /// ([`Self::begin_asynchronous_update`]) and of no other: a group's online store
+    /// configuration ("Updates the feature group online store configuration") and its
+    /// throughput configuration ("The new throughput configuration for the feature group")
+    /// are settings of the group, in force as soon as the call that states them is
+    /// accepted.
+    pub fn record_applied_update(&mut self) {
+        self.last_update_status = Some(LAST_UPDATE_STATUS_SUCCESSFUL.to_string());
+        self.last_update_due_at = None;
+    }
+
+    /// Materialise the `InProgress` -> `Successful` outcome of the last update the clock
+    /// already owes.
+    ///
+    /// The one write a reporting operation may make, for the reason spelled out on
+    /// [`Endpoint::settle_status`]: the outcome was due at [`Self::last_update_due_at`]
+    /// whether or not anybody described the group. Every update this emulator accepts has
+    /// already been APPLIED to the stored group, so the outcome the clock owes is the
+    /// successful one.
+    ///
+    /// Answers whether the outcome was materialised on this call, so the caller can record
+    /// it.
+    pub fn settle_last_update_status(&mut self, now: SystemTime) -> bool {
+        let in_progress =
+            self.last_update_status.as_deref() == Some(LAST_UPDATE_STATUS_IN_PROGRESS);
+        if !in_progress || self.last_update_due_at.is_none_or(|due| now < due) {
+            return false;
+        }
+        self.last_update_status = Some(LAST_UPDATE_STATUS_SUCCESSFUL.to_string());
+        true
+    }
+
+    /// This group's `LastUpdateStatus` as a reader reports it: the outcome of the last
+    /// update made to the group, and `None` for a group no update has been made to — "a
+    /// value indicating whether the update made to the feature group was successful" is a
+    /// fact about an update that HAPPENED.
+    ///
+    /// The `FailureReason` beside the status is "if the update wasn't successful, indicates
+    /// the reason why it failed" (`LastUpdateStatus$FailureReason`), and no update this
+    /// emulator accepts fails — one it cannot apply is refused synchronously — so no status
+    /// it reports carries one.
+    #[must_use]
+    pub fn reported_last_update_status(&self) -> Option<crate::ops::types::LastUpdateStatus> {
+        self.last_update_status
+            .as_ref()
+            .map(|status| crate::ops::types::LastUpdateStatus {
+                status: status.clone(),
+                failure_reason: None,
+            })
     }
 
     /// This group's `FailureReason` as a reader reports it: the reason its offline store

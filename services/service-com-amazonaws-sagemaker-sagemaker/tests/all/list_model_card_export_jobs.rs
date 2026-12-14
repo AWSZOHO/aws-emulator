@@ -189,9 +189,8 @@ async fn list_model_card_export_jobs_honours_every_documented_sort_and_filter() 
 }
 
 /// RULE: every `ModelCardExportJobSummary` replays the stored job — its name, its minted
-/// ARN, its status, the card and version it exports and the instants the service recorded
-/// — so the listing and `DescribeModelCardExportJob` report the same job at the same
-/// instant.
+/// ARN, its status, the card it exports and the instants the service recorded — so the
+/// listing and `DescribeModelCardExportJob` report the same job at the same instant.
 #[tokio::test]
 async fn export_job_summaries_replay_what_describe_reports() {
     let emulator = Emulator::new();
@@ -248,7 +247,7 @@ async fn export_job_summaries_replay_what_describe_reports() {
                  {summary:?} and {described:?}"
             );
         }
-        for member in ["ModelCardVersion", "CreatedAt", "LastModifiedAt"] {
+        for member in ["CreatedAt", "LastModifiedAt"] {
             assert_eq!(
                 number_field(summary, member),
                 number_field(&described, member),
@@ -256,6 +255,11 @@ async fn export_job_summaries_replay_what_describe_reports() {
                  {summary:?} and {described:?}"
             );
         }
+        // `ModelCardVersion` is the one member the two readers report two different facts
+        // under — the version the job was REQUESTED for here, the version its export
+        // RESOLVED there — which
+        // `a_summary_reports_the_requested_version_and_the_describe_the_exported_one`
+        // pins, so it is deliberately not compared between them.
     }
 
     // The same holds for every shape the modelled `EntityName` admits for a job name:
@@ -296,8 +300,111 @@ async fn export_job_summaries_replay_what_describe_reports() {
     }
 }
 
+/// RULE: the two readers of one export job report two different facts under
+/// `ModelCardVersion`: the card's export-job LISTING reports the version the job was
+/// REQUESTED for — zero for a request that named none — while the job's own
+/// `DescribeModelCardExportJob` reports the version its export RESOLVED, the one whose
+/// document was rendered. Neither changes when the card gains further versions.
+#[tokio::test]
+async fn a_summary_reports_the_requested_version_and_the_describe_the_exported_one() {
+    let emulator = Emulator::new();
+    // The card holds several versions, so "the version the request named" and "the version
+    // the export resolved" are different numbers for a job that named none.
+    with_card(&emulator, CARD, 3).await;
+
+    // Rows differ along what the rule generalises over: whether the request named a version
+    // at all, and which of the card's versions it named.
+    let cases: [(&str, Option<i32>, i32, i32); 4] = [
+        // (case, requested version, version the summary reports, version the describe reports)
+        ("names-no-version", None, 0, 3),
+        ("names-the-first-version", Some(1), 1, 1),
+        ("names-the-middle-version", Some(2), 2, 2),
+        ("names-the-latest-version", Some(3), 3, 3),
+    ];
+
+    for (index, (case, requested, summarised, exported)) in cases.into_iter().enumerate() {
+        let job = JOB_NAMES[index % JOB_NAMES.len()];
+        emulator
+            .ok(
+                "CreateModelCardExportJob",
+                &export_body(CARD, job, OUTPUT_PATHS[0], requested),
+            )
+            .await;
+
+        let described = emulator
+            .ok(
+                "DescribeModelCardExportJob",
+                &json!({ "ModelCardExportJobArn": job_arn("us-east-1", CARD, job) }),
+            )
+            .await;
+        assert_eq!(
+            number_field(&described, "ModelCardVersion"),
+            f64::from(exported),
+            "case {case}: the describe reports the version the export resolved, got \
+             {described:?}"
+        );
+
+        let listed = emulator
+            .ok(
+                "ListModelCardExportJobs",
+                &json!({ "ModelCardName": CARD, "ModelCardExportJobNameContains": job }),
+            )
+            .await;
+        let summary = summaries(&listed)
+            .into_iter()
+            .find(|summary| str_field(summary, "ModelCardExportJobName") == job)
+            .unwrap_or_else(|| panic!("case {case}: a summary for {job}, got {listed:?}"));
+        assert_eq!(
+            number_field(&summary, "ModelCardVersion"),
+            f64::from(summarised),
+            "case {case}: the summary reports the version the job was requested for, got \
+             {summary:?}"
+        );
+    }
+
+    // A version appended to the card afterwards changes neither number.
+    emulator
+        .ok(
+            "UpdateModelCard",
+            &json!({
+                "ModelCardName": CARD,
+                "Content": content_with_description("appended after the exports"),
+            }),
+        )
+        .await;
+    for (index, (case, _, summarised, exported)) in cases.into_iter().enumerate() {
+        let job = JOB_NAMES[index % JOB_NAMES.len()];
+        let described = emulator
+            .ok(
+                "DescribeModelCardExportJob",
+                &json!({ "ModelCardExportJobArn": job_arn("us-east-1", CARD, job) }),
+            )
+            .await;
+        let listed = emulator
+            .ok(
+                "ListModelCardExportJobs",
+                &json!({ "ModelCardName": CARD, "ModelCardExportJobNameContains": job }),
+            )
+            .await;
+        let summary = summaries(&listed)
+            .into_iter()
+            .find(|summary| str_field(summary, "ModelCardExportJobName") == job)
+            .unwrap_or_else(|| panic!("case {case}: a summary for {job}, got {listed:?}"));
+        assert_eq!(
+            (
+                number_field(&described, "ModelCardVersion"),
+                number_field(&summary, "ModelCardVersion"),
+            ),
+            (f64::from(exported), f64::from(summarised)),
+            "case {case}: a newer card version changes neither number, got {described:?} and \
+             {summary:?}"
+        );
+    }
+}
+
 /// RULE: `ModelCardVersion` lists the export jobs of that version of the card — the
-/// version each job's create resolved — and a version the card never had selects none.
+/// version each job's create NAMED, which is zero for a job that named none — and a version
+/// no job was requested for selects none.
 /// `ModelCardName` scopes the result to one card, so a card with no export jobs, and a
 /// card the store does not hold, both list nothing (this operation models no error).
 #[tokio::test]
@@ -316,8 +423,8 @@ async fn export_job_listings_are_scoped_to_one_card_and_version() {
         )
         .await;
 
-    // One job per pinned version, plus one that pinned none and so exported the card's
-    // latest (3) — two jobs then share a version, which the filter must report together.
+    // One job per pinned version, plus one that pinned none and so reports the
+    // unnamed-version zero the filter below selects it by.
     let pinned: [(&str, Option<i32>); 4] = [
         ("pins-version-1", Some(1)),
         ("pins-version-2", Some(2)),
@@ -352,13 +459,13 @@ async fn export_job_listings_are_scoped_to_one_card_and_version() {
         ("first-version", CARD, Some(1), vec!["pins-version-1"]),
         ("middle-version", CARD, Some(2), vec!["pins-version-2"]),
         (
-            "latest-version-covers-the-pinned-and-the-resolved-job",
+            "latest-version-selects-only-the-job-that-pinned-it",
             CARD,
             Some(3),
-            vec!["pins-no-version", "pins-version-3"],
+            vec!["pins-version-3"],
         ),
         ("version-the-card-never-had", CARD, Some(4), vec![]),
-        ("version-zero", CARD, Some(0), vec![]),
+        ("version-zero-selects-the-job-that-named-none", CARD, Some(0), vec!["pins-no-version"]),
         ("the-other-card-holds-only-its-own-job", OTHER_CARD, Some(1), vec!["pins-version-1"]),
         ("the-other-card-has-no-job-of-version-2", OTHER_CARD, Some(2), vec![]),
         ("a-card-with-no-export-jobs", "card-without-jobs", None, vec![]),

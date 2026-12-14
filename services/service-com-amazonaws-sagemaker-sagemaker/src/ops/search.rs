@@ -1298,8 +1298,12 @@ fn pipeline_entity(pipeline: &crate::state::Pipeline) -> Pipeline {
     }
 }
 
-/// The pipeline execution as `SearchRecord$PipelineExecution` carries it.
-fn pipeline_execution_entity(execution: &crate::state::PipelineExecution) -> PipelineExecution {
+/// The pipeline execution as `SearchRecord$PipelineExecution` carries it, with
+/// `version_display_name` the display name of the pipeline version this run performed.
+fn pipeline_execution_entity(
+    execution: &crate::state::PipelineExecution,
+    version_display_name: Option<String>,
+) -> PipelineExecution {
     PipelineExecution {
         pipeline_arn: Some(execution.pipeline_arn.clone()),
         pipeline_execution_arn: Some(execution.arn.clone()),
@@ -1316,8 +1320,12 @@ fn pipeline_execution_entity(execution: &crate::state::PipelineExecution) -> Pip
         pipeline_parameters: (!execution.parameters.is_empty())
             .then(|| execution.parameters.clone()),
         pipeline_version_id: Some(execution.pipeline_version_id),
+        // "The display name of the pipeline version" the run performed, which every version
+        // a pipeline holds carries (`crate::state::Pipeline::version_display_name`), and
+        // `None` where the pipeline that held it is gone.
+        pipeline_version_display_name: version_display_name,
         // The experiment an execution creates on the caller's behalf, which nothing here
-        // creates, and the display name of a named pipeline version.
+        // creates.
         ..Default::default()
     }
 }
@@ -1354,8 +1362,11 @@ fn feature_group_entity(group: &crate::state::FeatureGroup) -> FeatureGroup {
         // reported from the group's own record, exactly as `DescribeFeatureGroup` reports it,
         // so a failed group reads the same here as there.
         failure_reason: group.reported_failure_reason(),
-        // An update status, which only an update produces.
-        ..Default::default()
+        // "A value indicating whether the update made to the feature group was successful":
+        // the outcome of the group's last update, reported from the group's own record
+        // exactly as `DescribeFeatureGroup` reports it, so a group an update has been made
+        // to reads the same here as there.
+        last_update_status: group.reported_last_update_status(),
     }
 }
 
@@ -1627,7 +1638,16 @@ fn candidates(
         }
         "PipelineExecution" => {
             for execution in store.pipeline_executions.values() {
-                let entity = pipeline_execution_entity(execution);
+                // The display name of the version this run performed is the PIPELINE's to
+                // answer, so it is resolved against the pipeline the run belongs to; a run
+                // whose pipeline has since been deleted resolves none.
+                let version_display_name = store
+                    .pipelines
+                    .get(crate::state::name_from_arn_or_name(&execution.pipeline_arn))
+                    .and_then(|pipeline| {
+                        pipeline.version_display_name(execution.pipeline_version_id)
+                    });
+                let entity = pipeline_execution_entity(execution, version_display_name);
                 candidates.push(Candidate {
                     key: execution.arn.clone(),
                     document: rendered(PIPELINE_EXECUTION_SCHEMA, &entity)?,

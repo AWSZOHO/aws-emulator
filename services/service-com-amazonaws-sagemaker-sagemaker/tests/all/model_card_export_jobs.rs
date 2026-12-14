@@ -113,8 +113,8 @@ pub(crate) async fn with_card(emulator: &Emulator, card: &str, versions: i32) {
 /// RULE: `CreateModelCardExportJob` registers the job against the card version it
 /// resolves — the requested one, or the card's latest when the request names none — under
 /// the ARN `<card ARN>/export-job/<job name>`, and `DescribeModelCardExportJob` replays
-/// exactly what was stored: the job's name, that card and version, the `OutputConfig` as
-/// given, and the `InProgress` status it starts in.
+/// exactly what was stored: the job's name, that card, the version its export rendered the
+/// document of, the `OutputConfig` as given, and the `InProgress` status it starts in.
 #[tokio::test]
 async fn created_export_jobs_round_trip_through_describe() {
     // Rows differ along what the rule generalises over: the job name's shape, the output

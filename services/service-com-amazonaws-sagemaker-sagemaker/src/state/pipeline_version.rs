@@ -58,3 +58,33 @@ impl PipelineVersion {
         }
     }
 }
+
+/// The display name a pipeline version is shown under when no call has named one: the
+/// letter `V` and the version's own id, which is how SageMaker labels the versions of a
+/// pipeline.
+///
+/// A version is identified to a client by this name ("the display name of the pipeline
+/// version", `DescribePipeline$PipelineVersionDisplayName`, a `PipelineVersionName` of
+/// length 1..82), so every version a pipeline holds carries one from the moment it is
+/// minted — the same way a pipeline whose create named no `PipelineDisplayName` is still
+/// displayed under a name ([`Pipeline::display_name`]). The id is the only thing that
+/// distinguishes one version of a pipeline from another, so the default name is derived
+/// from it.
+#[must_use]
+pub fn default_pipeline_version_display_name(version: i64) -> String {
+    format!("V{version}")
+}
+
+impl Pipeline {
+    /// The display name the version `version` of this pipeline is shown under, or `None`
+    /// for a version id this pipeline does not hold.
+    ///
+    /// Every version it DOES hold has one: a version no call has named is shown under the
+    /// default name its id gives it ([`default_pipeline_version_display_name`]).
+    #[must_use]
+    pub fn version_display_name(&self, version: i64) -> Option<String> {
+        self.versions
+            .contains_key(&version)
+            .then(|| default_pipeline_version_display_name(version))
+    }
+}

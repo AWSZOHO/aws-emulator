@@ -387,6 +387,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 creation_time: now,
                 last_modified_time: now,
                 created_due_at: now + crate::state::FEATURE_GROUP_CREATED_AFTER,
+                // No update has been made to this group yet, so there is no last update
+                // whose outcome a reader could report ("a value indicating whether the
+                // update made to the feature group was successful").
+                last_update_status: None,
+                last_update_due_at: None,
                 // Nothing has asked for this group's deletion yet.
                 removal_due_at: None,
             },

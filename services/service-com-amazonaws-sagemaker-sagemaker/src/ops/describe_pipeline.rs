@@ -258,8 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by: Some(pipeline.created_by.clone()),
             last_modified_by: Some(pipeline.last_modified_by.clone()),
             parallelism_configuration: pipeline.parallelism_configuration.clone(),
-            // Set by the pipeline-version operations, none of which runs yet.
-            pipeline_version_display_name: None,
+            // "The display name of the pipeline version" this call describes — resolved
+            // just above — which every version a pipeline holds carries
+            // (`crate::state::Pipeline::version_display_name`), and the description
+            // `UpdatePipelineVersion` sets, which that operation does not write yet.
+            pipeline_version_display_name: pipeline.version_display_name(version),
             pipeline_version_description: None,
             // The aliases the version this call describes holds, as the call that minted
             // that version assigned them; a version with no alias reports none.

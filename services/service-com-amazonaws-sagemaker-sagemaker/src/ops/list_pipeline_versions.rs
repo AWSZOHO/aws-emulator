@@ -217,12 +217,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     pipeline_arn: Some(pipeline.arn.clone()),
                     pipeline_version_id: Some(*id),
                     creation_time: Some(crate::state::timestamp(version.creation_time)),
-                    // "The description" and "the display name of the pipeline version" are
-                    // what `UpdatePipelineVersion` sets, and that operation is not written
-                    // yet, so no version holds either and none is reported — the same
-                    // members `DescribePipeline` leaves absent for the same reason.
+                    // "The description" of a pipeline version is what
+                    // `UpdatePipelineVersion` sets, and that operation is not written yet,
+                    // so no version holds one. "The display name of the pipeline version"
+                    // every version carries from the moment it is minted
+                    // (`crate::state::Pipeline::version_display_name`), exactly as
+                    // `DescribePipeline` reports it for the same version.
                     pipeline_version_description: None,
-                    pipeline_version_display_name: None,
+                    pipeline_version_display_name: pipeline.version_display_name(*id),
                     // "The most recent pipeline execution created from this pipeline
                     // version", as the start that performed it recorded on the version, so
                     // a version nothing ran reports none.

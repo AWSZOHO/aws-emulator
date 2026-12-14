@@ -176,6 +176,22 @@ fn stated_from_request<O: Operation>(
     // member's own value, and the value half of a clause about a collection member is that
     // collection, neither of which a violation carries.
     let (refusing, submitted) = refusing_violations_with_mapped_echoes::<O>(protocol, req);
+    // Only the WALK above is about the operation's input type. What follows reads the
+    // violations it found and the operation's own input SCHEMA, both of which are values, so
+    // it is compiled once for this service rather than once per operation — the same reason
+    // `::service_common::validation` splits its own walk that way.
+    stated_from_collected(O::INPUT_SCHEMA, refusing, submitted, req)
+}
+
+/// The tail of [`stated_from_request`]: the refusal this service states from the violations
+/// one walk found, the renderings it collected and the request, under the input schema
+/// `input`.
+fn stated_from_collected(
+    input: &'static Schema,
+    refusing: Vec<(Violation, SubmittedEcho)>,
+    submitted: HashMap<String, String>,
+    req: &RtRequest,
+) -> Option<(Vec<Violation>, Refused)> {
     let (found, echoes): (Vec<Violation>, Vec<SubmittedEcho>) = refusing.into_iter().unzip();
     let stated_at_the_list = found
         .iter()
@@ -183,7 +199,7 @@ fn stated_from_request<O: Operation>(
     // The maps a clause stated at a MAP member quotes, read back out of the request the
     // same way the lists above are: a map reaches the validating walk as the built input's
     // own unordered map, so the member's own value is in the REQUEST and nowhere else.
-    let maps = submitted_maps::<O>(&found, req);
+    let maps = submitted_maps(input, &found, req);
     let violations = super::validation::quoting_collections(found.clone(), &echoes);
     // Only these classes are reworded here. A refusal this layer restored nothing for
     // is handed back to the centralized seam untouched — an absent required member, a bound
@@ -193,8 +209,7 @@ fn stated_from_request<O: Operation>(
         return None;
     }
     let quoted = super::list_element_refusals::quotable_lists(&violations, submitted);
-    let stated =
-        super::validation::refusal(&violations, &[O::INPUT_SCHEMA], &quoted, &maps)?;
+    let stated = super::validation::refusal(&violations, &[input], &quoted, &maps)?;
     Some((violations, stated))
 }
 
@@ -223,7 +238,8 @@ const MAX_PARSED_MAP_MEMBERS: usize = 16;
 /// all; and only [`MAX_PARSED_MAP_MEMBERS`] distinct members are read. The entries come
 /// from the shared reader, which reads the body the server has already buffered, over that
 /// one member, through the codec's own parser.
-fn submitted_maps<O: Operation>(
+fn submitted_maps(
+    input: &'static Schema,
     violations: &[Violation],
     req: &RtRequest,
 ) -> HashMap<String, String> {
@@ -233,7 +249,7 @@ fn submitted_maps<O: Operation>(
         .filter(|violation| !violation.sensitive)
         .filter_map(|violation| violation.path.split_once('.'))
         .map(|(member, _)| member)
-        .filter(|member| element_constraint_set(&[O::INPUT_SCHEMA], member).is_some())
+        .filter(|member| element_constraint_set(&[input], member).is_some())
         .collect();
     members.sort_unstable();
     members.dedup();

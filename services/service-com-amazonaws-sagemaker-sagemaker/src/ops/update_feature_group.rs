@@ -235,15 +235,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each applier validates the whole update BEFORE it writes anything, so a refused
         // update leaves the group exactly as it was — and only one of the three can be
-        // stated on a call, so there is no half-applied combination to reach.
+        // stated on a call, so there is no half-applied combination to reach. Each records
+        // the outcome of the update it applied, which is the group's `LastUpdateStatus`:
+        // "updating a feature group is an asynchronous operation … it takes some time after
+        // you've made a valid request for Feature Store to update the feature group" is
+        // documented of `FeatureAdditions` and of no other member, so the schema change is
+        // the one whose outcome the clock owes and the two configuration changes are in
+        // force as soon as this call is accepted.
         if let Some(additions) = input.feature_additions {
             apply_feature_additions(group, additions)?;
+            group.begin_asynchronous_update(now);
         }
         if let Some(online_store) = input.online_store_config {
             apply_online_store_config(group, online_store)?;
+            group.record_applied_update();
         }
         if let Some(throughput) = input.throughput_config {
             apply_throughput_config(group, throughput)?;
+            group.record_applied_update();
         }
         // "A timestamp indicating when the feature group was last updated"
         // (`DescribeFeatureGroup`'s `LastModifiedTime`): this call is the update, so the
@@ -352,12 +361,9 @@ fn apply_feature_additions(
             )));
         }
         if !declared.insert(addition.feature_name.as_str()) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "FeatureAdditions.FeatureName: '{}' is already a Feature of FeatureGroup \
-                 {}; each feature name must be unique within a FeatureGroup and features \
-                 cannot be removed from a feature group.",
-                addition.feature_name, group.name
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::feature_already_exists(&addition.feature_name),
+            ));
         }
     }
 

@@ -221,10 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|job| job.card_name == input.model_card_name)
             .filter(|job| {
                 // `ModelCardVersion` lists "export jobs for the model card with the
-                // specified version" — the version each job's create RESOLVED.
+                // specified version" — matched against the version each job's create
+                // NAMED, which is the number this listing reports for it, so a filter on
+                // the version a client asked an export for selects the jobs that report it.
                 input
                     .model_card_version
-                    .is_none_or(|version| job.card_version == version)
+                    .is_none_or(|version| job.requested_card_version == version)
             })
             .filter(|job| {
                 input
@@ -304,10 +306,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     model_card_export_job_arn: job.arn.clone(),
                     status: job.status.clone(),
                     model_card_name: job.card_name.clone(),
-                    // The version the create RESOLVED, replayed rather than recomputed, so
-                    // a card that has gained versions since does not change what this job
-                    // reports exporting.
-                    model_card_version: job.card_version,
+                    // The `ModelCardVersion` the create NAMED, replayed unchanged: the
+                    // summary reports the version the job was REQUESTED for, which is the
+                    // number the client that asked for the export holds, and zero for a job
+                    // that named none.
+                    model_card_version: job.requested_card_version,
                     created_at: crate::state::timestamp(job.created_at),
                     last_modified_at: crate::state::timestamp(job.last_modified_at),
                 })

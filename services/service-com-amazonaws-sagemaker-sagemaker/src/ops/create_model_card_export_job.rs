@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to export, the job's name, and the store's bound. The name is resolved once more
         // under the guard the record is written with, so when two callers race on one
         // export-job name exactly one creates it and the other reads the conflict.
-        let (card_name, card_version, card_status, card_content, key, arn) = {
+        let (card_name, exported_version, card_status, card_content, key, arn) = {
             let mut store = state.lock();
 
             // An export job exports a card that exists: a job naming a card the store
@@ -199,9 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
             // "If a version is not provided, then the latest version of the model card is
-            // exported" (`ModelCardVersion`'s model doc). The version is RESOLVED here and
-            // stored, so a later read reports the version this job exports rather than
-            // whichever is the latest by then.
+            // exported" (`ModelCardVersion`'s model doc). The version is RESOLVED here, so
+            // the document this job renders is the one the request asked for even if the
+            // card gains another before the render runs. What the job REPORTS is the
+            // version the request named, which is a different fact (see the record below).
             let exported = match input.model_card_version {
                 Some(requested) => card.version(requested),
                 None => card.latest_version(),
@@ -209,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(exported) = exported else {
                 return Err(not_found().into());
             };
-            let card_version = exported.version;
+            let exported_version = exported.version;
             // The version's own stored status and content: what the export RENDERS, taken
             // while the card is resolved so the document is the version this job exports
             // even if the card gains another before the render runs.
@@ -281,7 +282,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     name: input.model_card_export_job_name.clone(),
                     arn: arn.clone(),
                     card_name: card_name.clone(),
-                    card_version,
+                    // The `ModelCardVersion` the request NAMED, which is what every read of
+                    // this job reports back; a request that named none leaves the
+                    // unnamed-version value
+                    // (`crate::state::MODEL_CARD_EXPORT_VERSION_UNSPECIFIED`) rather than
+                    // the concrete version the export above resolved.
+                    requested_card_version: input
+                        .model_card_version
+                        .unwrap_or(crate::state::MODEL_CARD_EXPORT_VERSION_UNSPECIFIED),
+                    // The version the create RESOLVED, which is the version whose document
+                    // the export above rendered: what the job's own describe reports, so a
+                    // card that gains versions later does not change what this job exported.
+                    exported_card_version: exported_version,
                     status: crate::state::MODEL_CARD_EXPORT_STATUS_IN_PROGRESS.to_string(),
                     output_config: input.output_config.clone(),
                     failure_reason: None,
@@ -296,7 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             );
 
-            (card_name, card_version, card_status, card_content, key, arn)
+            (card_name, exported_version, card_status, card_content, key, arn)
         };
 
         // The job's own work: the card version is rendered as the model card PDF and
@@ -309,7 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ExportedCardVersion {
                 card_name: &card_name,
                 job_name: &input.model_card_export_job_name,
-                version: card_version,
+                version: exported_version,
                 status: &card_status,
                 content: &card_content,
             },

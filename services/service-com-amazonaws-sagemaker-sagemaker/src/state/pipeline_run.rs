@@ -172,8 +172,10 @@ pub struct PipelineStepRun {
     pub start_time: SystemTime,
     /// When the step stopped executing; `None` while it still is.
     pub end_time: Option<SystemTime>,
-    /// "The current attempt of the execution step" — one, because nothing here retries a
-    /// step.
+    /// "The current attempt of the execution step" — one: it counts the attempts the
+    /// executor makes of one dispatch of a step under that step's own retry policy, and
+    /// nothing here re-attempts a dispatched step. A step a retry of the run dispatches
+    /// again is a step run of its own, on its first attempt ([`PipelineExecution::retry`]).
     pub attempt_count: i32,
     pub callback: Option<CallbackGrant>,
     /// The metadata this step reports for its OWN kind of work, where its kind has any: the
@@ -795,10 +797,12 @@ impl PipelineExecution {
     /// A retry resumes the run rather than starting a second one: the execution keeps its
     /// ARN, its definition and its parameters, and a step that already SUCCEEDED keeps the
     /// run that performed it — its instants, its status and its own metadata — because that
-    /// work is done. Every other step of the run is performed again: its step run is the
-    /// fresh one the dispatch made, starting now (so after the instant the previous attempt
-    /// ended) and counting one attempt more than the attempt it replaces
-    /// (`PipelineExecutionStep$AttemptCount`, "the current attempt of the execution step").
+    /// work is done. Every other step of the run is performed again, as a step run of its
+    /// own starting now (so after the instant the previous attempt ended) and reporting its
+    /// FIRST attempt: "the current attempt of the execution step"
+    /// (`PipelineExecutionStep$AttemptCount`) counts the attempts the executor makes of one
+    /// dispatch of that step under its own retry policy, and a re-dispatch is a fresh
+    /// dispatch rather than a further attempt of the one it replaces.
     ///
     /// The run itself returns to [`PIPELINE_EXECUTION_STATUS_EXECUTING`] with no failure
     /// reason, and the clock owes its terminal status
@@ -820,16 +824,12 @@ impl PipelineExecution {
             .collect();
         let mut rerun: BTreeSet<String> = BTreeSet::new();
         let mut steps: Vec<PipelineStepRun> = Vec::with_capacity(runs.len());
-        for mut run in runs {
+        for run in runs {
             match performed.get(&run.name) {
                 Some(previous) if previous.status == STEP_STATUS_SUCCEEDED => {
                     steps.push(previous.clone());
                 }
-                previous => {
-                    run.attempt_count = previous
-                        .map_or(run.attempt_count, |previous| {
-                            previous.attempt_count.saturating_add(1)
-                        });
+                _ => {
                     rerun.insert(run.name.clone());
                     steps.push(run);
                 }

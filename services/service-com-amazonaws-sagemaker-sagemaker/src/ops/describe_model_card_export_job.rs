@@ -204,9 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             model_card_export_job_arn: job.arn.clone(),
             status: job.status.clone(),
             model_card_name: job.card_name.clone(),
-            // The version the create RESOLVED, replayed rather than recomputed, so a card
-            // that has gained versions since does not change what this job exported.
-            model_card_version: job.card_version,
+            // The version the create RESOLVED, replayed rather than recomputed: this read is
+            // about the export this job RAN, so it reports the version whose document was
+            // rendered, and a card that has gained versions since does not change it.
+            model_card_version: job.exported_card_version,
             output_config: job.output_config.clone(),
             created_at: crate::state::timestamp(job.created_at),
             last_modified_at: crate::state::timestamp(job.last_modified_at),

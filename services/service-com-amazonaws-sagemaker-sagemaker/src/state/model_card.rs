@@ -162,6 +162,16 @@ pub const MODEL_CARD_EXPORT_STATUS_COMPLETED: &str = "Completed";
 /// instant is stored rather than slept on.
 pub const MODEL_CARD_EXPORT_JOB_SETTLES_AFTER: Duration = Duration::from_millis(300);
 
+/// The `ModelCardVersion` an export job reports when its create NAMED no version.
+///
+/// "If a version is not provided, then the latest version of the model card is exported"
+/// (`CreateModelCardExportJob$ModelCardVersion`): such a job was requested against no
+/// version of its own, so what every read of it reports is this unnamed-version value
+/// rather than the concrete version the export happened to resolve — a client that
+/// correlates jobs with the version it asked an export for, or re-requests one for the same
+/// version, keys off the number it sent.
+pub const MODEL_CARD_EXPORT_VERSION_UNSPECIFIED: i32 = 0;
+
 /// The store key one model card export job is held under: the card it exports and the
 /// job's own name.
 ///
@@ -196,9 +206,13 @@ pub fn model_card_export_job_key_from_arn(arn: &str, region: &str) -> Option<Str
 /// A model card export job created by `CreateModelCardExportJob`, as
 /// `DescribeModelCardExportJob` replays it.
 ///
-/// `card_version` is the version the create RESOLVED (the requested one, or the card's
-/// latest when the request named none), so a later read reports the version that was
-/// exported rather than whichever is latest by then. `ends_at` is the instant the clock
+/// `requested_card_version` is the `ModelCardVersion` the create NAMED, which is what the
+/// card's export-job LISTING reports for the job ([`MODEL_CARD_EXPORT_VERSION_UNSPECIFIED`]
+/// for a create that named none), so a client correlates a job with the version it asked the
+/// export for; `exported_card_version` is the version that create RESOLVED (the requested
+/// one, or the card's latest when the request named none), which is what the job's own
+/// `DescribeModelCardExportJob` reports — the version whose document the export rendered,
+/// unchanged by versions the card gains afterwards. `ends_at` is the instant the clock
 /// owes the move out of `InProgress`; it is stored, never slept on, and materialised by
 /// whichever reporting call first runs at or after it ([`ModelCardExportJob::settle_status`]).
 ///
@@ -212,7 +226,8 @@ pub struct ModelCardExportJob {
     pub name: String,
     pub arn: String,
     pub card_name: String,
-    pub card_version: i32,
+    pub requested_card_version: i32,
+    pub exported_card_version: i32,
     pub status: String,
     pub output_config: ModelCardExportOutputConfig,
     pub failure_reason: Option<String>,

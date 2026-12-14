@@ -274,8 +274,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::offline_store_status`).
             offline_store_status: None,
             // "A value indicating whether the update made to the feature group was
-            // successful": absent until an update has been made to this group.
-            last_update_status: None,
+            // successful": the outcome of the group's LAST update, which
+            // `UpdateFeatureGroup` records and the clock settles
+            // (`crate::state::FeatureGroup::reported_last_update_status`) — absent until an
+            // update has been made to this group.
+            last_update_status: group.reported_last_update_status(),
             // "The reason that the FeatureGroup failed to be replicated in the
             // OfflineStore. This is failure can occur because: The FeatureGroup could not be
             // created in the OfflineStore": reported once the clock has settled a group whose
