@@ -36,12 +36,15 @@
 //!   composes is one this deployment serves. A deployment that could open no contribute plane
 //!   announces NO contribute address, because there is no address to announce.
 //! * a plane served at this emulator's own FRONT DOOR — the playback plane, which answers the
-//!   HTTP a player fetches — is announced the `host[:port]` the request reached this emulator
-//!   at ([`announced_authority`]), its host read the same way, with the whole
-//!   identity of the resource in the PATH ([`playback_path`]) and the scheme that front door
-//!   answers on. A player GETs that URL verbatim, so it keeps the port the emulator is reached
-//!   on — the one the playlist is really served at — and the host that player's own addressing
-//!   already reached this emulator at, which is the one host it can resolve and fetch from.
+//!   HTTP a player fetches — is announced the `scheme://host[:port]` the request reached this
+//!   emulator at ([`announced_playback_base`]), its host read the same way, with the whole
+//!   identity of the resource in the PATH ([`playback_path`]). A player GETs that URL
+//!   verbatim, so every part of its base is the one that caller reaches this emulator by: the
+//!   port it was reached on — the one the playlist is really served at — the host that
+//!   player's own addressing already reached this emulator at, which is the one host it can
+//!   resolve and fetch from, and the SCHEME that address is dialled over, which is this
+//!   process's own except where a forwarding front end states the client reached IT over the
+//!   other one, because the fetch a player makes ends at that front end.
 //!
 //! Neither member is modelled with a form (`Channel$ingestEndpoint`, `Channel$playbackUrl`
 //! and `Srt$endpoint` are plain strings with no `@length` and no `@pattern`,
@@ -68,11 +71,11 @@
 //!   and RTMPS there and nothing else, and no plane of this deployment is found at the port
 //!   an SRT ingest URL names.
 //! * `playbackUrl` is a URL a player FETCHES ("URL of the master playlist, required by the
-//!   video player to play the HLS stream", `Stream$playbackUrl`), so it keeps the `https`
-//!   scheme and the playlist path a channel's manifest is laid out at ([`playback_path`]:
-//!   the Region, the account and the channel id, all three read off the channel's own ARN) —
-//!   and its AUTHORITY is the one this emulator is reached at ([`announced_authority`]), the
-//!   one address a client of this emulator resolves. What ANSWERS that URL is this
+//!   video player to play the HLS stream", `Stream$playbackUrl`), so it keeps the playlist
+//!   path a channel's manifest is laid out at ([`playback_path`]: the Region, the account and
+//!   the channel id, all three read off the channel's own ARN) — and its SCHEME and AUTHORITY
+//!   are the ones this emulator is reached at ([`announced_playback_base`]), the one address a
+//!   client of this emulator resolves. What ANSWERS that URL is this
 //!   deployment's own playback plane ([`super::playback_plane`]), claimed by the PATH the URL
 //!   carries — the whole identity of the channel is in that path, which is what survives
 //!   moving the value off AWS's own hostname and onto the address this process serves.
@@ -93,10 +96,6 @@
 //! it reports leads off this machine.
 
 use super::*;
-
-/// The scheme-and-separator prefix a playback URL carries: playback is fetched over TLS, and
-/// every listener of this process presents the core's certificate.
-const PLAYBACK_URL_PREFIX: &str = "https://";
 
 /// The path AWS serves a channel's HLS master playlist at, which is what a `playbackUrl`
 /// carries after its authority.
@@ -183,12 +182,12 @@ pub fn announced_stream(
 
 /// The absolute URL a player fetches the channel `channel_arn` names at, or `None` when
 /// that ARN names no channel, and when this emulator can state no address of its own for the
-/// caller being answered ([`announced_authority`]) — in both cases there is nothing to
+/// caller being answered ([`announced_playback_base`]) — in both cases there is nothing to
 /// compose a fetchable URL from and the member is reported as absent rather than as a URL to
 /// nowhere.
 ///
-/// AWS's own scheme and path layout, on the authority this emulator is reached at
-/// ([`announced_authority`]): the whole identity of the channel is in the path
+/// AWS's own path layout, on the base this emulator is reached at
+/// ([`announced_playback_base`]): the whole identity of the channel is in the path
 /// ([`playback_path`]), which is what survives moving the value off AWS's hostname and onto
 /// the address this process really serves the playlist on.
 #[must_use]
@@ -198,30 +197,37 @@ pub fn announced_playback_url(
 ) -> Option<String> {
     let (region, account, channel_id) = channel_of_arn(channel_arn)?;
     Some(format!(
-        "{PLAYBACK_URL_PREFIX}{}{}",
-        announced_authority(ctx)?,
+        "{}{}",
+        announced_playback_base(ctx)?,
         playback_path(region, account, channel_id)
     ))
 }
 
-/// The `host[:port]` this emulator ANSWERS a fetched URL at, for the request in `ctx`, with
-/// its host read for this caller ([`announced_host`]) — because a player resolves that host
-/// and fetches the URL from it — and the port it was reached
-/// on kept, because the player fetches the URL exactly as it stands. `None` where that
-/// reading states no address of this emulator at all.
+/// The BASE — `scheme://host[:port]`, no path — this emulator ANSWERS a fetched URL at, for
+/// the request in `ctx`, with its host read for this caller ([`announced_host`]) — because a
+/// player resolves that host and fetches the URL from it — and the port it was reached on
+/// kept, because the player fetches the URL exactly as it stands. `None` where that reading
+/// states no address of this emulator at all.
 ///
-/// The address itself is the workspace's one composition of that reading
-/// ([`::service_common::data_plane_addressing::announced_emulator_authority`]): the
-/// emulator's own endpoint this request addressed, else the address this process is served
-/// at, else the base an emulator served on no port at all reports — the order every data
-/// plane served at this emulator's front door announces an address in.
-fn announced_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Option<String> {
-    named_authority(
-        &::service_common::data_plane_addressing::announced_emulator_authority(
-            ctx.parts(),
-            ctx.endpoint().as_str(),
-        ),
-    )
+/// The whole base is the workspace's one composition of that reading
+/// ([`::service_common::data_plane_addressing::announced_emulator_base`]): the emulator's own
+/// endpoint this request addressed, else the address this process is served at, else the base
+/// an emulator served on no port at all reports — the order every data plane served at this
+/// emulator's front door announces an address in — over the SCHEME that address is dialled
+/// over. Every listener of this process presents the core's certificate, so that scheme is
+/// `https` for every address of this process itself; the one address that is not this
+/// process's — the one a forwarding front end states the client dialled IT at — is dialled
+/// over the scheme that front end states, because a player's fetch ends at the front end and
+/// this process's own scheme has nothing to say about the hop before it.
+fn announced_playback_base(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Option<String> {
+    let base = ::service_common::data_plane_addressing::announced_emulator_base(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    );
+    let (scheme, authority) = base.split_once("://")?;
+    Some(format!("{scheme}://{}", named_authority(authority)?))
 }
 
 /// `authority` with its host read for this caller ([`announced_host`]) and the port it

@@ -171,6 +171,25 @@ impl Ivs {
         host: Option<&str>,
         authorization: &str,
     ) -> Reply {
+        self.call_with(operation, body, host, authorization, &[])
+            .await
+    }
+
+    /// The same call carrying `headers` beside the rest — the fields a forwarding FRONT END
+    /// adds when it re-addresses a client's request to this process.
+    ///
+    /// A front end replaces the `Host` the client wrote with its own upstream, so what that
+    /// client dialled survives the hop in those fields alone; they are therefore part of the
+    /// addressing a response ANNOUNCES an address for, and a suite about announced addresses
+    /// drives a forwarded caller through this.
+    pub(crate) async fn call_with(
+        &self,
+        operation: &str,
+        body: &Value,
+        host: Option<&str>,
+        authorization: &str,
+        headers: &[(&str, &str)],
+    ) -> Reply {
         let mut builder = http::Request::builder()
             .method("POST")
             .uri(format!("https://ivs.us-east-1.amazonaws.com/{operation}"))
@@ -178,6 +197,9 @@ impl Ivs {
             .header("authorization", authorization);
         if let Some(host) = host {
             builder = builder.header("host", host);
+        }
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
         }
         let request = builder
             .body(bytes::Bytes::from(body.to_string()))

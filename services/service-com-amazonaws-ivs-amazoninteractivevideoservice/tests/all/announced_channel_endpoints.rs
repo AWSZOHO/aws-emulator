@@ -16,13 +16,16 @@
 //!    no scheme and no path — so a broadcaster composes
 //!    `rtmps://<ingestEndpoint>:443/app/<streamKey>` with the protocol's own port, as AWS's
 //!    publish recipe does, and gets one authority carrying one port.
-//! 2. A member that carries a URL the client FETCHES exactly as it stands keeps the `https`
-//!    scheme and the playlist path `/api/video/v1/<region>.<account>.channel.<id>.m3u8`,
+//! 2. A member that carries a URL the client FETCHES exactly as it stands keeps the playlist
+//!    path `/api/video/v1/<region>.<account>.channel.<id>.m3u8`,
 //!    with the Region, the account and the channel id read off the channel's own ARN, and its
-//!    AUTHORITY is one this emulator ANSWERS this caller on: the address the caller reached
-//!    this emulator at, with the port it was reached on — the whole of what a client of this
+//!    SCHEME and AUTHORITY are ones this emulator ANSWERS this caller on: the address the
+//!    caller reached this emulator at, with the port it was reached on and the scheme that
+//!    address is dialled over — the whole of what a client of this
 //!    emulator resolves and fetches.
-//! 3. That authority comes from the CALLER's own addressing: the address the request carried
+//! 3. That base comes from the CALLER's own addressing: the address and scheme a forwarding
+//!    FRONT END states the client dialled IT at, which is the only statement of that address
+//!    surviving the hop; else the address the request carried
 //!    for a client that reached this emulator directly, the address this process is SERVED at
 //!    for a client that addressed one of AWS's own hosts instead, and the base an emulator
 //!    served on no port at all reports when there is neither — never a host AWS publishes its
@@ -1264,6 +1267,173 @@ fn playback_url_for(authority: &str, region: &str, account: &str, channel_id: &s
         "https://{authority}{PLAYBACK_PATH_PREFIX}/{region}.{account}.channel.{channel_id}\
          {PLAYBACK_PATH_SUFFIX}"
     )
+}
+
+/// One forwarded caller a row of that suite drives: the case, the fields the front end states
+/// (name and value, as it writes them) and the `scheme://host[:port]` every URL announced to
+/// that client must carry.
+type ForwardedCaller = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
+/// Rules 2 and 3 for a caller that reached this emulator THROUGH A FORWARDING FRONT END: a
+/// front end re-addresses the request to this process and replaces the `Host` the client
+/// wrote, so the fields it states the address and the SCHEME the client dialled IT at in are
+/// the only statement of where that client reaches this emulator that survives the hop — and
+/// the whole base of a URL the client FETCHES is read off that statement, because the client
+/// fetches the value exactly as it stands and its own hop ends at the front end.
+///
+/// Rows differ along what the statement generalises over: a front end that terminates TLS for
+/// the client, one that serves it in the clear (where the announced scheme is the front end's,
+/// not this process's), one that states the port separately from the host, a CHAIN of front
+/// ends (the client's own hop is the first entry), one that states no scheme at all, one that
+/// states a scheme no address of this emulator is dialled over, and one pointed at a host AWS
+/// publishes its own endpoints at — which states no address of this emulator and leaves the
+/// address the request itself reached standing.
+/// The INGEST members are not forwarded addresses: the contribute plane is a socket of this
+/// deployment that a publisher dials directly, so every row announces the host that socket is
+/// published at, whatever hop carried the control-plane call.
+#[tokio::test]
+async fn a_caller_reached_through_a_front_end_is_announced_the_address_it_dialled() {
+    /// The base this process itself is served at ("the data port's published URL"), which is
+    /// the address a caller is announced when it reached this emulator directly.
+    const SERVED_AT: &str = "https://127.0.0.1:40305";
+    /// The `Host` the front end writes when it re-addresses the request to this process: its
+    /// upstream, which is this process's own address rather than the client's.
+    const UPSTREAM: &str = "127.0.0.1:40305";
+
+    // (case, the fields the front end states, the `scheme://host[:port]` every URL announced
+    // to that client must carry)
+    let rows: &[ForwardedCaller] = &[
+        (
+            "a front end that terminates TLS for the client",
+            &[
+                ("x-forwarded-host", "203.0.113.9:8443"),
+                ("x-forwarded-proto", "https"),
+            ],
+            "https://203.0.113.9:8443",
+        ),
+        (
+            "a front end that serves the client in the clear",
+            &[
+                ("x-forwarded-host", "203.0.113.9:8080"),
+                ("x-forwarded-proto", "http"),
+            ],
+            "http://203.0.113.9:8080",
+        ),
+        (
+            "a front end that states the port beside the host",
+            &[
+                ("x-forwarded-host", "203.0.113.9"),
+                ("x-forwarded-port", "8080"),
+                ("x-forwarded-proto", "http"),
+            ],
+            "http://203.0.113.9:8080",
+        ),
+        (
+            "a chain of front ends, the client's own hop first",
+            &[
+                ("x-forwarded-host", "203.0.113.9:8443, 10.0.0.2"),
+                ("x-forwarded-proto", "https, http"),
+            ],
+            "https://203.0.113.9:8443",
+        ),
+        (
+            // Every listener of this process presents the core's certificate, so the scheme
+            // an address of this emulator is dialled over is `https` unless a front end
+            // states otherwise.
+            "a front end that states no scheme",
+            &[("x-forwarded-host", "127.0.0.1:8443")],
+            "https://127.0.0.1:8443",
+        ),
+        (
+            "a front end that states a scheme no address of this emulator is dialled over",
+            &[
+                ("x-forwarded-host", "localhost:8443"),
+                ("x-forwarded-proto", "gopher"),
+            ],
+            "https://localhost:8443",
+        ),
+        (
+            // Announcing it would send the player out of the emulated environment, so the
+            // statement is not taken and the address the request reached is announced.
+            "a front end pointed at a host AWS publishes its own endpoints at",
+            &[
+                ("x-forwarded-host", "ivs.us-east-1.amazonaws.com"),
+                ("x-forwarded-proto", "https"),
+            ],
+            SERVED_AT,
+        ),
+    ];
+
+    let ivs = Ivs::served_at(SERVED_AT);
+    for (case, stated, expected_base) in rows {
+        let created = ivs
+            .call_with(
+                "CreateChannel",
+                &json!({ "name": "forwarded" }),
+                Some(UPSTREAM),
+                AUTHORIZATION,
+                stated,
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreateChannel must answer HTTP 200, got {} {}",
+            created.status, created.body
+        );
+        let channel = &created.body["channel"];
+        let arn = text(channel, "arn");
+        let (region, account, id) = channel_of_arn(&arn);
+        let url = text(channel, "playbackUrl");
+        assert_eq!(
+            url,
+            format!(
+                "{expected_base}{PLAYBACK_PATH_PREFIX}/{region}.{account}.channel.{id}\
+                 {PLAYBACK_PATH_SUFFIX}"
+            ),
+            "case {case:?}: playbackUrl must be the base this caller reaches this emulator at \
+             and the playlist path of this channel, got {url:?}"
+        );
+
+        // And the URL as announced is this emulator's to answer, whatever address it was
+        // fetched at: the plane claims the PATH the URL carries.
+        assert_served_by_the_playback_plane(case, &ivs, &url).await;
+
+        // The contribute members are the socket's, not the hop's.
+        let (ingest_host, _) = announced_contribute_server(&ivs);
+        assert_announced_ingest(case, "CreateChannel $.channel", channel, &ingest_host);
+
+        // Every projection of that channel announces the same pair for the same caller.
+        let read = ivs
+            .call_with(
+                "GetChannel",
+                &json!({ "arn": arn }),
+                Some(UPSTREAM),
+                AUTHORIZATION,
+                stated,
+            )
+            .await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: GetChannel must answer HTTP 200, got {} {}",
+            read.status, read.body
+        );
+        assert_eq!(
+            text(&read.body["channel"], "playbackUrl"),
+            url,
+            "case {case:?}: a read must announce the playback URL the create did, got {}",
+            read.body["channel"]
+        );
+        assert_announced_ingest(
+            case,
+            "GetChannel $.channel",
+            &read.body["channel"],
+            &ingest_host,
+        );
+    }
 }
 
 /// Rule 1 on the projection itself, over the addresses a contribute plane of this emulator
