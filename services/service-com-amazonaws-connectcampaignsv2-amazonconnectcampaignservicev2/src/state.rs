@@ -1391,16 +1391,68 @@ pub trait OptionalMembersOnly {
     fn holds_no_member(&self) -> bool;
 }
 
-impl OptionalMembersOnly for ChannelSubtypeConfig {
-    /// Every member of `ChannelSubtypeConfig` is a channel block, and the model marks
-    /// none of them `@required`, so a config holding no block is configured for no
-    /// channel.
-    fn holds_no_member(&self) -> bool {
-        self.email.is_none()
-            && self.sms.is_none()
-            && self.telephony.is_none()
-            && self.whats_app.is_none()
-    }
+/// State, once, which member of `ChannelSubtypeConfig` carries the block of which
+/// `ChannelSubtype` catalog value, and derive from that one table everything this
+/// service decides about a channel's block.
+///
+/// Three things are asked of the structure — whether it holds a given channel's block
+/// ([`StoredCampaign::channel_subtypes`], which `ListCampaigns` reports a campaign's
+/// configuration by and `PutOutboundRequestBatch` weighs a request's channel against),
+/// whether it holds no block at all ([`OptionalMembersOnly::holds_no_member`], the one
+/// emptiness test every writer and the removal of a block decide by), and taking one
+/// block out ([`StoredCampaign::clear_channel_subtype_config`]) — and naming each
+/// member here ONCE is what keeps them answering about the same set of channels: a block
+/// the structure gains, or a catalog value that comes to name one, is a row added here
+/// and all three follow it.
+macro_rules! channel_subtype_blocks {
+    ($($channel_subtype:literal => $block:ident),+ $(,)?) => {
+        impl OptionalMembersOnly for ChannelSubtypeConfig {
+            /// Every member of `ChannelSubtypeConfig` is a channel block, and the model
+            /// marks none of them `@required`, so a config holding no block is
+            /// configured for no channel.
+            fn holds_no_member(&self) -> bool {
+                $(self.$block.is_none())&&+
+            }
+        }
+
+        /// Whether `config` holds the block of the channel `channel_subtype` names.
+        ///
+        /// A catalog value with no block on `ChannelSubtypeConfig` is a channel this
+        /// emulator cannot be configured for, so it is never held to be configured.
+        fn channel_subtype_is_configured(
+            config: &ChannelSubtypeConfig,
+            channel_subtype: &str,
+        ) -> bool {
+            match channel_subtype {
+                $($channel_subtype => config.$block.is_some(),)+
+                _ => false,
+            }
+        }
+
+        /// Take the block of the channel `channel_subtype` names out of `config`,
+        /// reporting whether it held one.
+        ///
+        /// A catalog value with no block on `ChannelSubtypeConfig` holds nothing to
+        /// remove, so it takes nothing out.
+        fn take_channel_subtype_block(
+            config: &mut ChannelSubtypeConfig,
+            channel_subtype: &str,
+        ) -> bool {
+            match channel_subtype {
+                $($channel_subtype => config.$block.take().is_some(),)+
+                _ => false,
+            }
+        }
+    };
+}
+
+// The values are the model's own `ChannelSubtype` catalog (`CHANNEL_SUBTYPE_VALUES` in
+// [`crate::ops::types`]); the members are the whole of `ChannelSubtypeConfig`.
+channel_subtype_blocks! {
+    "EMAIL" => email,
+    "SMS" => sms,
+    "TELEPHONY" => telephony,
+    "WHATSAPP" => whats_app,
 }
 
 impl OptionalMembersOnly for CommunicationLimitsConfig {
@@ -1781,25 +1833,19 @@ impl StoredCampaign {
     /// `ChannelSubtype` values.
     ///
     /// Derived from the stored `channelSubtypeConfig`: one entry per channel block
-    /// present. The values AND their order come from the model's own catalog,
-    /// `CHANNEL_SUBTYPE_VALUES` in [`crate::ops::types`], so the list is
-    /// deterministic and satisfies `ChannelSubtypeList`'s `@uniqueItems`.
+    /// present, each read through the shared member table (`channel_subtype_blocks!`),
+    /// so what this reports as configured and what a removal takes out cannot name
+    /// different blocks. The values AND their order come
+    /// from the model's own catalog, `CHANNEL_SUBTYPE_VALUES` in [`crate::ops::types`],
+    /// so the list is deterministic and satisfies `ChannelSubtypeList`'s
+    /// `@uniqueItems`.
     pub fn channel_subtypes(&self) -> Vec<String> {
         let Some(config) = self.channel_subtype_config.as_ref() else {
             return Vec::new();
         };
         crate::ops::types::CHANNEL_SUBTYPE_VALUES
             .iter()
-            .filter(|subtype| match **subtype {
-                "EMAIL" => config.email.is_some(),
-                "SMS" => config.sms.is_some(),
-                "TELEPHONY" => config.telephony.is_some(),
-                "WHATSAPP" => config.whats_app.is_some(),
-                // A catalog value with no block on `ChannelSubtypeConfig` is a
-                // channel this emulator cannot be configured for, so it is not
-                // reported as configured.
-                _ => false,
-            })
+            .filter(|subtype| channel_subtype_is_configured(config, subtype))
             .map(|subtype| (*subtype).to_string())
             .collect()
     }
@@ -1936,10 +1982,12 @@ impl StoredCampaign {
     /// nothing.
     ///
     /// Only the named channel's block goes: every other channel keeps the block it
-    /// was configured with, so [`Self::channel_subtypes`] still reports those. A
-    /// campaign that held no block for the named channel, and one carrying no channel
-    /// subtype config at all, are left exactly as they were, which is what makes the
-    /// operation idempotent, as the model declares.
+    /// was configured with, so [`Self::channel_subtypes`] still reports those — the
+    /// block taken out is the one the shared member table (`channel_subtype_blocks!`)
+    /// names for the channel, the same table that reader reports by. A campaign that
+    /// held no block for the named channel, and one carrying no channel subtype config
+    /// at all, are left exactly as they were, which is what makes the operation
+    /// idempotent, as the model declares.
     ///
     /// A campaign configured for a channel always keeps at least ONE configured channel
     /// subtype, so a removal that would leave it configured for no channel at all is
@@ -1954,35 +2002,27 @@ impl StoredCampaign {
         channel_subtype: &str,
         now: SystemTime,
     ) -> Result<(), LastChannelSubtype> {
-        if self.channel_subtype_config.is_none() {
+        let Some(config) = self.channel_subtype_config.as_ref() else {
+            return Ok(());
+        };
+        // The removal is made on the config the campaign WOULD be left holding and
+        // written back only once that config has been judged, so a refusal leaves the
+        // stored config exactly as it was: the campaign keeps this block when it is the
+        // only one it holds.
+        let mut remaining = config.clone();
+        if !take_channel_subtype_block(&mut remaining, channel_subtype) {
+            // Nothing was configured for the named channel, so there is nothing to
+            // remove: the record — the stamp included — is left exactly as it was.
             return Ok(());
         }
-        // Judged BEFORE anything is taken out, so a refusal leaves the config exactly
-        // as it was: the campaign keeps this block when it is the only one it holds.
-        if self.channel_subtypes() == [channel_subtype] {
+        if remaining.holds_no_member() {
             return Err(LastChannelSubtype);
         }
-        let Some(config) = self.channel_subtype_config.as_mut() else {
-            return Ok(());
-        };
-        let removed = match channel_subtype {
-            "EMAIL" => config.email.take().is_some(),
-            "SMS" => config.sms.take().is_some(),
-            "TELEPHONY" => config.telephony.take().is_some(),
-            "WHATSAPP" => config.whats_app.take().is_some(),
-            // A catalog value with no block on `ChannelSubtypeConfig` is a channel
-            // this emulator cannot be configured for, so it holds nothing to remove.
-            _ => false,
-        };
-        // The guard above leaves a removal with a channel still configured, so the
-        // config this left behind still holds a block and the record never comes to
-        // carry the empty structure.
-        //
-        // Only a removal writes anything, so a call that found no block for the named
-        // channel leaves the record — the stamp included — exactly as it was.
-        if removed {
-            self.mark_modified(now);
-        }
+        // Only a removal writes anything, and the guard above leaves this one with a
+        // channel still configured, so the record never comes to carry the empty
+        // structure and a call that found no block never moves the stamp.
+        self.channel_subtype_config = Some(remaining);
+        self.mark_modified(now);
         Ok(())
     }
 

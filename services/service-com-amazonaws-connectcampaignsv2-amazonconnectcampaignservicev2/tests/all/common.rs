@@ -460,6 +460,50 @@ pub async fn describe_campaign(
     body["campaign"].clone()
 }
 
+/// The `channelSubtypes` `ListCampaigns` derives for the campaign `id`, asserting the
+/// listing succeeded and reported that campaign.
+///
+/// Here rather than in a suite of its own so a suite that needs the derived list asks for
+/// it: `campaign_config_configuring_nothing.rs` and `campaign_channel_subtype_config_update.rs`
+/// still carry their own copies of this read, and pointing each here is that suite's own
+/// change to make.
+pub async fn listed_channel_subtypes(
+    router: &MultiServiceRouter,
+    region: &str,
+    id: &str,
+    case: &str,
+) -> Vec<String> {
+    let (status, listed) = call(
+        router,
+        region,
+        "POST",
+        "/v2/campaigns-summary",
+        &serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListCampaigns expected 200, got {status} {listed}"
+    );
+    let summaries = listed["campaignSummaryList"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: ListCampaigns returned no list: {listed}"));
+    let summary = summaries
+        .iter()
+        .find(|summary| summary["id"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("case {case:?}: no summary for {id}: {listed}"));
+    summary["channelSubtypes"]
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A telephony-and-SMS channel-subtype config in the minimal form each block's own shape
 /// requires: `outboundMode` and `defaultOutboundConfig` on both, `connectContactFlowId`
 /// on the telephony block, `connectSourcePhoneNumberArn` with `wisdomTemplateArn` on the
