@@ -1349,6 +1349,29 @@ pub fn invalid_group_not_found<E>(group: &str) -> crate::scaffolded::Scaffolded<
     )
 }
 
+/// Refuse a network interface's group set that named a security group ID no group of the
+/// account has, the way EC2 does: HTTP 400 [`INVALID_SECURITY_GROUP_ID_NOT_FOUND`].
+///
+/// The sentence is AWS's own for that class — fixed text around the ID the REQUEST sent, which
+/// is the thing the caller has to fix — and it names the member by the wire spelling EC2 uses
+/// for a security group id. The by-NAME class [`invalid_group_not_found`] carries the other
+/// half of the pair: a caller that named a group by id is told the ID does not exist, and one
+/// that named it by name is told the GROUP does not.
+///
+/// The echo is held to [`MAX_ECHOED_RESOURCE_ID_CHARS`] ([`echoed_resource_id`]), the ceiling
+/// this crate repeats every caller-chosen id back under, so a caller-sized value cannot grow
+/// the refusal it earned.
+pub fn invalid_security_group_id_not_found<E>(group_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_SECURITY_GROUP_ID_NOT_FOUND,
+        400,
+        format!(
+            "The securityGroup ID '{echoed}' does not exist",
+            echoed = echoed_resource_id(group_id),
+        ),
+    )
+}
+
 /// Refuse a request that named a security group NAME no group of the account's default VPC
 /// answers to, the way EC2 does: HTTP 400 `InvalidGroup.NotFound`, naming the VPC the name
 /// was looked up in beside the name the request sent.

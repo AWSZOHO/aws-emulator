@@ -401,7 +401,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeNetworkInterfacesOutput {
             network_interfaces: Some(
                 page.iter()
-                    .map(|interface| reported_network_interface(interface))
+                    .map(|interface| {
+                        // What the interface's VPC resolves of the Amazon-provided private DNS
+                        // hostnames, asked of the one reading of those VPC attributes: a VPC
+                        // resolving none reports no private DNS name on the interface or on any
+                        // address it holds.
+                        reported_network_interface(
+                            interface,
+                            store.vpc_resolves_private_hostnames(interface.vpc_id.as_deref()),
+                        )
+                    })
                     .collect(),
             ),
             next_token,

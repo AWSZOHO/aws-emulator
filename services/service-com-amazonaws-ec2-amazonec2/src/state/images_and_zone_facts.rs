@@ -848,9 +848,14 @@ pub fn require_service_state<Eng: Send + Sync + 'static, E>(
     crate::scaffolded::Scaffolded<E>,
 > {
     service_state(engine).ok_or_else(|| {
-        crate::scaffolded::Scaffolded::internal_error(
-            "the EC2 emulator is mounted on an engine that holds no state",
-        )
+        // The refusal is built on the non-generic error itself, so the sentence every
+        // operation of this service would answer here is compiled once rather than inside
+        // each operation's own error type.
+        crate::scaffolded::Scaffolded::ServiceError(crate::scaffolded::ServiceError::new(
+            "InternalError",
+            500,
+            "the EC2 emulator is mounted on an engine that holds no state".to_string(),
+        ))
     })
 }
 

@@ -235,6 +235,23 @@ pub struct ServiceError {
 }
 
 impl ServiceError {
+    /// One service error, built where the code, the status and the message are all settled.
+    ///
+    /// Every named constructor below and every one on [`Scaffolded`] reaches the wire through
+    /// this, so a refusal is assembled in ONE place. It is deliberately NOT generic: the error
+    /// channel it is lifted into is generic over each operation's own modelled error
+    /// ([`Scaffolded<E>`]), and a message built inside that generic body is compiled again for
+    /// every operation of this service, which is hundreds of copies of one sentence. The
+    /// sentences are built here instead, once, and the generic constructors are thin wrappers
+    /// that carry one of these into the channel.
+    pub fn new(code: &'static str, status: u16, message: String) -> Self {
+        Self {
+            code,
+            message,
+            status,
+        }
+    }
+
     /// `TagLimitExceeded` (HTTP 400) as the service error ITSELF: the refusal a write past
     /// a tag or stored-byte bound carries, reported as data rather than through an
     /// operation's error channel.
@@ -245,11 +262,192 @@ impl ServiceError {
     /// per resource (the Resource Groups Tagging API's `FailedResourcesMap`) carry exactly
     /// the code, status and sentence this service would have answered.
     pub fn tag_limit_exceeded(message: impl Into<String>) -> Self {
-        Self {
-            code: "TagLimitExceeded",
-            message: message.into(),
-            status: 400,
-        }
+        Self::new("TagLimitExceeded", 400, message.into())
+    }
+
+    /// The `InvalidInstanceID.NotFound` sentence for a LIST of instance ids, agreeing in
+    /// number with the list and ending with `stop` — the one place it is built
+    /// ([`Scaffolded::invalid_instance_ids_not_found`] carries the reasoning).
+    pub fn instance_ids_not_found(instance_ids: &[&str], stop: &str) -> Self {
+        let named = instance_ids
+            .iter()
+            .map(|instance_id| crate::state::echoed_resource_id(instance_id))
+            .collect::<Vec<String>>()
+            .join(", ");
+        let message = if instance_ids.len() == 1 {
+            format!("The instance ID '{named}' does not exist{stop}")
+        } else {
+            format!("The instance IDs '{named}' do not exist{stop}")
+        };
+        Self::new("InvalidInstanceID.NotFound", 400, message)
+    }
+
+    /// The `InvalidInstanceID.Malformed` sentence of the request BOUNDARY's id parser
+    /// ([`Scaffolded::invalid_instance_id_malformed`]).
+    pub fn invalid_instance_id_malformed(instance_id: &str) -> Self {
+        Self::new(
+            "InvalidInstanceID.Malformed",
+            400,
+            crate::state::invalid_id_message(instance_id),
+        )
+    }
+
+    /// The `InvalidInstanceID.Malformed` sentence of the operations that resolve the ONE
+    /// instance they were given ([`Scaffolded::instance_id_is_malformed`]).
+    pub fn instance_id_is_malformed(instance_id: &str) -> Self {
+        Self::new(
+            "InvalidInstanceID.Malformed",
+            400,
+            format!(
+                "The instance ID '{}' is malformed",
+                crate::state::echoed_resource_id(instance_id)
+            ),
+        )
+    }
+
+    /// The `InvalidID` sentence ([`Scaffolded::invalid_id`]).
+    pub fn invalid_id(resource_id: &str) -> Self {
+        Self::new(
+            "InvalidID",
+            400,
+            format!(
+                "The ID '{}' is not valid",
+                crate::state::echoed_resource_id(resource_id)
+            ),
+        )
+    }
+
+    /// The `IncorrectInstanceState` sentence that names the ACTION a state does not admit,
+    /// opening with the noun phrase `subject` ([`Scaffolded::incorrect_instance_state`]).
+    pub fn instance_state_does_not_admit(subject: &str, instance_id: &str, action: &str) -> Self {
+        Self::new(
+            "IncorrectInstanceState",
+            400,
+            format!("{subject} '{instance_id}' is not in a state from which it can be {action}."),
+        )
+    }
+
+    /// The sentence that names the ONE state an operation acts from, under the code the
+    /// operation answers it with ([`Scaffolded::incorrect_instance_state_requires`]).
+    pub fn instance_is_not_in_state(code: &'static str, instance_id: &str, required: &str) -> Self {
+        Self::new(
+            code,
+            400,
+            format!(
+                "The instance '{}' is not in the '{required}' state.",
+                crate::state::echoed_resource_id(instance_id)
+            ),
+        )
+    }
+
+    /// The `InvalidInstanceState` sentence about WHAT cannot be changed
+    /// ([`Scaffolded::attribute_requires_instance_state`]).
+    pub fn attribute_requires_instance_state(subject: &str, required: &str) -> Self {
+        Self::new(
+            "InvalidInstanceState",
+            400,
+            format!("{subject} can only be changed for instances in the '{required}' state."),
+        )
+    }
+
+    /// The `InvalidState` sentence naming the states an operation does admit
+    /// ([`Scaffolded::instance_state_not_allowed`]).
+    pub fn instance_state_not_allowed(instance_id: &str, allowed: &str) -> Self {
+        Self::new(
+            "InvalidState",
+            400,
+            format!(
+                "The instance '{}' is not in an allowed state: {allowed}",
+                crate::state::echoed_resource_id(instance_id)
+            ),
+        )
+    }
+
+    /// The `FilterLimitExceeded` sentence ([`Scaffolded::filter_limit_exceeded`]).
+    pub fn filter_limit_exceeded() -> Self {
+        Self::new(
+            "FilterLimitExceeded",
+            400,
+            format!(
+                "The maximum number of filter values specified on a single call is {}",
+                crate::state::MAX_FILTER_VALUES
+            ),
+        )
+    }
+
+    /// The `InvalidParameterDependency` sentence
+    /// ([`Scaffolded::invalid_parameter_dependency`]).
+    pub fn invalid_parameter_dependency(dependent: &str, required: &str) -> Self {
+        Self::new(
+            "InvalidParameterDependency",
+            400,
+            format!("The parameter {dependent} requires the parameter {required} to be set."),
+        )
+    }
+
+    /// The `InvalidParameterValue` sentence for a value that is no Region's name
+    /// ([`Scaffolded::invalid_region_name`]).
+    pub fn invalid_region_name(region_name: &str) -> Self {
+        Self::new(
+            "InvalidParameterValue",
+            400,
+            format!(
+                "Region name '{}' is invalid.",
+                crate::state::echoed_resource_id(region_name)
+            ),
+        )
+    }
+
+    /// The `InvalidIPAddress.InUse` sentence naming the address
+    /// ([`Scaffolded::invalid_ip_address_in_use`]).
+    pub fn invalid_ip_address_in_use(address: &str) -> Self {
+        Self::new(
+            "InvalidIPAddress.InUse",
+            400,
+            format!("Address {address} is in use."),
+        )
+    }
+
+    /// The `UnsupportedHibernationConfiguration` sentence naming the instance
+    /// ([`Scaffolded::unsupported_hibernation_configuration`]).
+    pub fn unsupported_hibernation_configuration(instance_id: &str) -> Self {
+        Self::new(
+            "UnsupportedHibernationConfiguration",
+            400,
+            format!("The instance '{instance_id}' was not launched with hibernation enabled"),
+        )
+    }
+
+    /// The `UnsupportedHibernationConfiguration` sentence naming the instance TYPE
+    /// ([`Scaffolded::hibernation_not_supported_by_instance_type`]).
+    pub fn hibernation_not_supported_by_instance_type(instance_type: &str) -> Self {
+        Self::new(
+            "UnsupportedHibernationConfiguration",
+            400,
+            format!("Hibernation is not supported for instance type '{instance_type}'."),
+        )
+    }
+
+    /// The `DryRunOperation` answer ([`Scaffolded::dry_run_operation`]).
+    pub fn dry_run_operation() -> Self {
+        Self::new(
+            crate::state::DRY_RUN_OPERATION,
+            crate::state::DRY_RUN_OPERATION_STATUS,
+            crate::state::DRY_RUN_OPERATION_MESSAGE.to_string(),
+        )
+    }
+
+    /// The `UnknownResource` sentence ([`Scaffolded::unknown_resource`]).
+    pub fn unknown_resource(resource_id: &str) -> Self {
+        Self::new(
+            "UnknownResource",
+            400,
+            format!(
+                "User ({}) does not own a resource {} .",
+                ::engine::emulator_account_id(),
+                crate::state::echoed_resource_id(resource_id)
+            ),
+        )
     }
 }
 
@@ -325,11 +523,7 @@ impl<E> Scaffolded<E> {
     /// rather than calling this with a fresh literal, so one code is worded one way
     /// across every operation.
     pub fn service_error(code: &'static str, status: u16, message: impl Into<String>) -> Self {
-        Self::ServiceError(ServiceError {
-            code,
-            message: message.into(),
-            status,
-        })
+        Self::ServiceError(ServiceError::new(code, status, message.into()))
     }
 
     /// `InvalidInstanceID.NotFound` (HTTP 400): the request named an instance id this
@@ -367,17 +561,7 @@ impl<E> Scaffolded<E> {
     /// and verb a list of one takes. `stop` is what the sentence ends with — nothing, or the
     /// full stop the operations recorded with one answer.
     fn instance_ids_not_found_worded(instance_ids: &[&str], stop: &str) -> Self {
-        let named = instance_ids
-            .iter()
-            .map(|instance_id| crate::state::echoed_resource_id(instance_id))
-            .collect::<Vec<String>>()
-            .join(", ");
-        let message = if instance_ids.len() == 1 {
-            format!("The instance ID '{named}' does not exist{stop}")
-        } else {
-            format!("The instance IDs '{named}' do not exist{stop}")
-        };
-        Self::service_error("InvalidInstanceID.NotFound", 400, message)
+        Self::ServiceError(ServiceError::instance_ids_not_found(instance_ids, stop))
     }
 
     /// `InvalidInstanceID.Malformed` (HTTP 400): the request named something that is
@@ -391,11 +575,7 @@ impl<E> Scaffolded<E> {
     /// RESOLVES the one instance it was given answers
     /// [`Self::instance_id_is_malformed`] instead.
     pub fn invalid_instance_id_malformed(instance_id: &str) -> Self {
-        Self::service_error(
-            "InvalidInstanceID.Malformed",
-            400,
-            crate::state::invalid_id_message(instance_id),
-        )
+        Self::ServiceError(ServiceError::invalid_instance_id_malformed(instance_id))
     }
 
     /// `InvalidInstanceID.NotFound` (HTTP 400), in the wording that ENDS THE SENTENCE: "The
@@ -446,14 +626,7 @@ impl<E> Scaffolded<E> {
     /// The describes that DECODE a long-form id first keep the boundary wording above, on
     /// their own recorded refusals ([`crate::state::require_decoded_instance_record`]).
     pub fn instance_id_is_malformed(instance_id: &str) -> Self {
-        Self::service_error(
-            "InvalidInstanceID.Malformed",
-            400,
-            format!(
-                "The instance ID '{}' is malformed",
-                crate::state::echoed_resource_id(instance_id)
-            ),
-        )
+        Self::ServiceError(ServiceError::instance_id_is_malformed(instance_id))
     }
 
     /// `InvalidInstanceID.Malformed` (HTTP 400), in the wording of an operation whose
@@ -479,14 +652,7 @@ impl<E> Scaffolded<E> {
     /// ([`Self::instance_id_is_malformed`], [`crate::state::invalid_id_message`]) — so this
     /// sentence cannot be made to carry an arbitrary payload either.
     pub fn invalid_id(resource_id: &str) -> Self {
-        Self::service_error(
-            "InvalidID",
-            400,
-            format!(
-                "The ID '{}' is not valid",
-                crate::state::echoed_resource_id(resource_id)
-            ),
-        )
+        Self::ServiceError(ServiceError::invalid_id(resource_id))
     }
 
     /// `IncorrectInstanceState` (HTTP 400): the instance exists, but its current
@@ -505,11 +671,11 @@ impl<E> Scaffolded<E> {
     /// is the caller's to choose through the two named constructors below and the sentence
     /// is built once here.
     fn instance_state_does_not_admit(subject: &str, instance_id: &str, action: &str) -> Self {
-        Self::service_error(
-            "IncorrectInstanceState",
-            400,
-            format!("{subject} '{instance_id}' is not in a state from which it can be {action}."),
-        )
+        Self::ServiceError(ServiceError::instance_state_does_not_admit(
+            subject,
+            instance_id,
+            action,
+        ))
     }
 
     /// The [`Self::instance_state_does_not_admit`] refusal in the wording that opens
@@ -544,14 +710,11 @@ impl<E> Scaffolded<E> {
     /// is the caller's to choose through the three named constructors below — the sentence
     /// itself is built once here.
     fn instance_is_not_in_state(code: &'static str, instance_id: &str, required: &str) -> Self {
-        Self::service_error(
+        Self::ServiceError(ServiceError::instance_is_not_in_state(
             code,
-            400,
-            format!(
-                "The instance '{}' is not in the '{required}' state.",
-                crate::state::echoed_resource_id(instance_id)
-            ),
-        )
+            instance_id,
+            required,
+        ))
     }
 
     /// `IncorrectInstanceState` (HTTP 400) in the "not in the '<state>' state" wording of
@@ -571,13 +734,9 @@ impl<E> Scaffolded<E> {
     /// sentence `ModifyInstancePlacement` is recorded answering for a placement it cannot
     /// change from the state the instance is in.
     pub fn attribute_requires_instance_state(subject: &str, required: &str) -> Self {
-        Self::service_error(
-            "InvalidInstanceState",
-            400,
-            format!(
-                "{subject} can only be changed for instances in the '{required}' state."
-            ),
-        )
+        Self::ServiceError(ServiceError::attribute_requires_instance_state(
+            subject, required,
+        ))
     }
 
     /// `InvalidState` (HTTP 400): the operation acts on an instance only from the states
@@ -588,14 +747,10 @@ impl<E> Scaffolded<E> {
     /// `ModifyInstanceNetworkPerformanceOptions` is recorded answering. `allowed` is the
     /// state, or the comma-separated states, the operation admits.
     pub fn instance_state_not_allowed(instance_id: &str, allowed: &str) -> Self {
-        Self::service_error(
-            "InvalidState",
-            400,
-            format!(
-                "The instance '{}' is not in an allowed state: {allowed}",
-                crate::state::echoed_resource_id(instance_id)
-            ),
-        )
+        Self::ServiceError(ServiceError::instance_state_not_allowed(
+            instance_id,
+            allowed,
+        ))
     }
 
     /// `InvalidState` (HTTP 400): the instance's lifecycle state is not one the operation
@@ -634,14 +789,7 @@ impl<E> Scaffolded<E> {
     /// carried, only the ceiling itself — so every operation of this service that takes
     /// `Filters` refuses an over-long one with exactly this sentence.
     pub fn filter_limit_exceeded() -> Self {
-        Self::service_error(
-            "FilterLimitExceeded",
-            400,
-            format!(
-                "The maximum number of filter values specified on a single call is {}",
-                crate::state::MAX_FILTER_VALUES
-            ),
-        )
+        Self::ServiceError(ServiceError::filter_limit_exceeded())
     }
 
     /// `InvalidParameterCombination` (HTTP 400): each parameter is valid alone, but
@@ -659,11 +807,9 @@ impl<E> Scaffolded<E> {
     /// answers the dependency code for it. Both parameters are named with the member names
     /// the model declares, so the sentence reads as the API documents the pair.
     pub fn invalid_parameter_dependency(dependent: &str, required: &str) -> Self {
-        Self::service_error(
-            "InvalidParameterDependency",
-            400,
-            format!("The parameter {dependent} requires the parameter {required} to be set."),
-        )
+        Self::ServiceError(ServiceError::invalid_parameter_dependency(
+            dependent, required,
+        ))
     }
 
     /// `MissingParameter` (HTTP 400): a parameter the operation needs was not given.
@@ -715,10 +861,7 @@ impl<E> Scaffolded<E> {
     /// is bounded by [`crate::state::echoed_resource_id`] the way every refusal of this crate
     /// that echoes a caller-chosen value is.
     pub fn invalid_region_name(region_name: &str) -> Self {
-        Self::invalid_parameter_value(format!(
-            "Region name '{}' is invalid.",
-            crate::state::echoed_resource_id(region_name)
-        ))
+        Self::ServiceError(ServiceError::invalid_region_name(region_name))
     }
 
     /// `InvalidIPAddress.InUse` (HTTP 400): the address the request asked for is already
@@ -729,11 +872,7 @@ impl<E> Scaffolded<E> {
     /// AWS's sentence for this class is `Address <address> is in use.`, the trailing period
     /// included, with the address taken from the request or from state.
     pub fn invalid_ip_address_in_use(address: &str) -> Self {
-        Self::service_error(
-            "InvalidIPAddress.InUse",
-            400,
-            format!("Address {address} is in use."),
-        )
+        Self::ServiceError(ServiceError::invalid_ip_address_in_use(address))
     }
 
     /// `InvalidIPAddress.InUse` (HTTP 400) for the CREATE of a network interface: the
@@ -755,11 +894,9 @@ impl<E> Scaffolded<E> {
     /// `UnsupportedHibernationConfiguration` (HTTP 400): the instance was not
     /// launched with hibernation enabled, so it cannot be hibernated.
     pub fn unsupported_hibernation_configuration(instance_id: &str) -> Self {
-        Self::service_error(
-            "UnsupportedHibernationConfiguration",
-            400,
-            format!("The instance '{instance_id}' was not launched with hibernation enabled"),
-        )
+        Self::ServiceError(ServiceError::unsupported_hibernation_configuration(
+            instance_id,
+        ))
     }
 
     /// `UnsupportedHibernationConfiguration` (HTTP 400): a launch asked to enable hibernation
@@ -786,11 +923,9 @@ impl<E> Scaffolded<E> {
     /// (`InstanceTypeInfo$HibernationSupported`), so the sentence names the type the launch
     /// asked for — the one value of the request this refusal is about.
     pub fn hibernation_not_supported_by_instance_type(instance_type: &str) -> Self {
-        Self::service_error(
-            "UnsupportedHibernationConfiguration",
-            400,
-            format!("Hibernation is not supported for instance type '{instance_type}'."),
-        )
+        Self::ServiceError(ServiceError::hibernation_not_supported_by_instance_type(
+            instance_type,
+        ))
     }
 
     /// `UnsupportedHibernationConfiguration` (HTTP 400): a launch asked to enable hibernation
@@ -828,11 +963,7 @@ impl<E> Scaffolded<E> {
     /// answers the flag and the gate that answers it for an operation nobody has written
     /// ([`crate::service::dry_run`]) word one verdict one way.
     pub fn dry_run_operation() -> Self {
-        Self::service_error(
-            crate::state::DRY_RUN_OPERATION,
-            crate::state::DRY_RUN_OPERATION_STATUS,
-            crate::state::DRY_RUN_OPERATION_MESSAGE,
-        )
+        Self::ServiceError(ServiceError::dry_run_operation())
     }
 
     /// `UnknownResource` (HTTP 400): the request named a resource this account holds none
@@ -851,15 +982,7 @@ impl<E> Scaffolded<E> {
     /// and the id is bounded by the one echo every refusal of this crate quotes a request
     /// value through.
     pub fn unknown_resource(resource_id: &str) -> Self {
-        Self::service_error(
-            "UnknownResource",
-            400,
-            format!(
-                "User ({}) does not own a resource {} .",
-                ::engine::emulator_account_id(),
-                crate::state::echoed_resource_id(resource_id)
-            ),
-        )
+        Self::ServiceError(ServiceError::unknown_resource(resource_id))
     }
 
     /// `RequestLimitExceeded` (HTTP 503): the request asked for more work than the

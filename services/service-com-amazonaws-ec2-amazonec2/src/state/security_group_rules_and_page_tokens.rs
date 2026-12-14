@@ -1345,6 +1345,33 @@ fn tags_from_specifications_of<E>(
     operation: &str,
     sets_aws_managed_tags: bool,
 ) -> Result<Vec<Tag>, Scaffolded<E>> {
+    specified_tags(
+        specifications,
+        resource_type,
+        operation,
+        sets_aws_managed_tags,
+    )
+    .map_err(Scaffolded::ServiceError)
+}
+
+/// The walk itself, answering the refusal it earns rather than an operation's error channel.
+///
+/// Non-generic on purpose: every create of this service that takes `TagSpecifications` calls
+/// the readings above, and a walk compiled inside their generic bodies is compiled again for
+/// each operation's own modelled error type — hundreds of copies of one loop. The channel is
+/// put on in the thin wrappers above ([`crate::scaffolded::ServiceError::new`] carries the
+/// reason).
+fn specified_tags(
+    specifications: Option<&[TagSpecification]>,
+    resource_type: &str,
+    operation: &str,
+    sets_aws_managed_tags: bool,
+) -> Result<Vec<Tag>, crate::scaffolded::ServiceError> {
+    let refused = |message: String| crate::scaffolded::ServiceError::new(
+        INVALID_PARAMETER_VALUE,
+        400,
+        message,
+    );
     let mut tags: Vec<Tag> = Vec::new();
     for specification in specifications.unwrap_or_default() {
         match specification.resource_type.as_deref() {
@@ -1352,19 +1379,21 @@ fn tags_from_specifications_of<E>(
                 tags.extend(specification.tags.clone().unwrap_or_default());
             }
             Some(other) => {
-                return Err(invalid_parameter_value(format!(
+                return Err(refused(format!(
                     "'{other}' is not a valid resource type for tagging on {operation}"
                 )))
             }
             None => {
-                return Err(missing_parameter(
-                    "Tag specification resource type must have a value",
+                return Err(crate::scaffolded::ServiceError::new(
+                    MISSING_PARAMETER,
+                    400,
+                    "Tag specification resource type must have a value".to_string(),
                 ))
             }
         }
     }
     if tags.len() > MAX_TAGS_PER_RESOURCE {
-        return Err(Scaffolded::tag_limit_exceeded(format!(
+        return Err(crate::scaffolded::ServiceError::tag_limit_exceeded(format!(
             "The request carries {} tags, above the maximum of {max} per resource",
             tags.len(),
             max = MAX_TAGS_PER_RESOURCE,
@@ -1374,20 +1403,22 @@ fn tags_from_specifications_of<E>(
     for tag in &tags {
         let key = tag.key.as_deref().unwrap_or_default();
         if key.is_empty() {
-            return Err(invalid_parameter_value("A tag key cannot be empty"));
+            return Err(refused("A tag key cannot be empty".to_string()));
         }
         if !sets_aws_managed_tags && key.starts_with(RESERVED_TAG_PREFIX) {
-            return Err(invalid_parameter_value(format!(
+            return Err(refused(format!(
                 "Tag key '{key}' is invalid: the '{prefix}' prefix is reserved",
                 prefix = RESERVED_TAG_PREFIX,
             )));
         }
         if !keys_seen.insert(key) {
-            return Err(invalid_parameter_value(format!(
+            return Err(refused(format!(
                 "Tag key '{key}' is given more than once; tag keys must be unique"
             )));
         }
-        validate_tag_size(key, tag.value.as_deref().unwrap_or_default())?;
+        if let Some(refusal) = tag_size_problem(key, tag.value.as_deref().unwrap_or_default()) {
+            return Err(refusal);
+        }
     }
     Ok(tags)
 }
@@ -1598,11 +1629,24 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// `None` means NOTHING was stored because the store is full — at
     /// [`MAX_NETWORK_INTERFACES`] interfaces or at [`MAX_STORED_RECORDS_PER_STORE`] records
-    /// — so a writer that forgets to ask [`Self::has_network_interface_capacity`] cannot
-    /// grow the store without bound either.
+    /// — or because the spec asks for more addresses or delegated prefixes than ONE interface
+    /// may hold ([`MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE`]) — so a writer that forgets to ask
+    /// [`Self::has_network_interface_capacity`] or to hold its request to that ceiling cannot
+    /// grow the store, or the in-use pool each prefix fills, without bound either.
     pub fn insert_network_interface(&mut self, spec: NetworkInterfaceSpec) -> Option<String> {
         if !self.has_network_interface_capacity()
             || self.network_interfaces.len() >= MAX_STORED_RECORDS_PER_STORE
+        {
+            return None;
+        }
+        // The per-interface ceiling, asked HERE and not only by each caller: every delegated
+        // prefix puts every address it covers into the VPC's in-use pool
+        // ([`interface_ipv4_prefix_addresses`]), so a spec past the ceiling is refused before
+        // any of that work is done rather than expanded.
+        if spec.private_ip_addresses.len() > MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE
+            || spec.ipv4_prefixes.len() > MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE
+            || spec.ipv6_addresses.len() > MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE
+            || spec.ipv6_prefixes.len() > MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE
         {
             return None;
         }
@@ -2602,8 +2646,11 @@ pub const ANY_IP_PROTOCOL_KEYWORD: &str = "all";
 /// `IpPermission$IpProtocol`), so a name is stored folded to it the way a CIDR is stored
 /// canonicalised: one rule then has one stored form however the request spelled it, and a
 /// duplicate is recognised as one. The word for every protocol ([`ANY_IP_PROTOCOL_KEYWORD`])
-/// is folded onto the number the model gives for it. A protocol NUMBER has only one spelling
-/// and is kept as it was written.
+/// is folded onto the number the model gives for it, and the NUMBER of a protocol the model
+/// names is folded onto that name ([`NAMED_IP_PROTOCOL_NUMBERS`]) — "the IP protocol name
+/// (`tcp`, `udp`, `icmp`, `icmpv6`) or number" (`IpPermission$IpProtocol`) are two spellings
+/// of one protocol, so a rule authorized under either reads back under the name. A number no
+/// name is modelled for has only one spelling and is kept as it was written.
 pub fn canonical_ip_protocol(protocol: &str) -> String {
     let protocol = protocol.trim();
     if protocol.eq_ignore_ascii_case(ANY_IP_PROTOCOL_KEYWORD) {
@@ -2619,8 +2666,29 @@ pub fn canonical_ip_protocol(protocol: &str) -> String {
             return named.to_string();
         }
     }
+    if let Ok(number) = protocol.parse::<i32>() {
+        if let Some((_, named)) = NAMED_IP_PROTOCOL_NUMBERS
+            .iter()
+            .find(|(numbered, _)| *numbered == number)
+        {
+            return (*named).to_string();
+        }
+    }
     protocol.to_string()
 }
+
+/// The protocol numbers the model gives a NAME for, each beside that name: the four of
+/// "the IP protocol name (`tcp`, `udp`, `icmp`, `icmpv6`) or number (see Protocol Numbers)"
+/// (`IpPermission$IpProtocol`), whose numbers are the ones a network ACL entry names the
+/// same protocols by ([`NETWORK_ACL_PROTOCOL_TCP`] and its neighbours). A rule authorized by
+/// one of these numbers is a rule on that protocol, so it is stored and reported under the
+/// name; every other protocol number has no name to be reported under.
+pub const NAMED_IP_PROTOCOL_NUMBERS: [(i32, &str); 4] = [
+    (NETWORK_ACL_PROTOCOL_TCP, IP_PROTOCOL_TCP),
+    (NETWORK_ACL_PROTOCOL_UDP, IP_PROTOCOL_UDP),
+    (NETWORK_ACL_PROTOCOL_ICMP, IP_PROTOCOL_ICMP),
+    (NETWORK_ACL_PROTOCOL_ICMPV6, IP_PROTOCOL_ICMPV6),
+];
 
 /// A requested IPv4 CIDR range of a security group rule in the canonical form AWS stores
 /// it in, with NO rule on the prefix length.

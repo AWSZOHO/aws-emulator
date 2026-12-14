@@ -961,7 +961,8 @@ async fn a_create_is_refused_with_the_code_the_request_earns() {
                 param("SecurityGroupId.1", "sg-00000000000000fff"),
             ],
             400,
-            "InvalidGroup.NotFound",
+            // A group named by ID that resolves to nothing earns the ID class.
+            "InvalidSecurityGroupID.NotFound",
         ),
         (
             "a security group of another VPC",

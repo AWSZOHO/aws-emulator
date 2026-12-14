@@ -38,8 +38,8 @@
 //! * `InvalidParameterValue` (400) — "The specified interface is currently in use and
 //!   cannot be deleted or attached to another instance", so an interface something already
 //!   holds is refused.
-//! * `InvalidParameterValue` (400) — an interface in another Availability Zone than the
-//!   instance.
+//! * `InvalidParameterCombination` (400) — an interface in another Availability Zone than
+//!   the instance: two parameters that are each valid on their own but may not be combined.
 //! * `AttachmentLimitExceeded` (400) — the attach would take the instance past the network
 //!   interfaces its instance type can hold, which a device index outside that range does too.
 //! * `InvalidParameterValue` (400) — a device index the instance already has an interface
@@ -118,6 +118,14 @@ use super::types::*;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `AttachNetworkInterfaceError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
+
+/// How EC2 states that an interface and an instance of two Availability Zones may not be
+/// attached to one another: fixed text with no variable part at all — it names neither the
+/// resources nor the zones they sit in, because what is wrong is the pair rather than either
+/// of the two parameters.
+const CROSS_ZONE_ATTACH_MESSAGE: &str =
+    "You may not attach a network interface to an instance if they are not in the same \
+     availability zone";
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -268,14 +276,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "You can attach a network interface to an instance in the same Availability Zone"
         // (the EC2 User Guide's "Elastic network interfaces"): an interface lives in one
-        // zone's subnet and an instance runs in one zone, so an attach across two is refused
-        // naming both.
+        // zone's subnet and an instance runs in one zone, so an attach across two is refused.
+        //
+        // Each parameter names a resource that exists and is fine on its own — what cannot
+        // hold is the COMBINATION of the two, which is the class EC2 answers it under, with the
+        // sentence it words that condition in: fixed text with no variable part, naming neither
+        // the resources nor their zones.
         if interface_zone != instance_zone {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({network_interface_id}) for parameter networkInterfaceId is invalid. \
-                 The network interface is in the Availability Zone {interface_zone} and the \
-                 instance is in {instance_zone}"
-            )));
+            return Err(state::invalid_parameter_combination(
+                CROSS_ZONE_ATTACH_MESSAGE,
+            ));
         }
 
         // What the instance's TYPE can hold, read off the one derivation of a type's facts

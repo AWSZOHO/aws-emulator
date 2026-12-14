@@ -526,16 +526,25 @@ async fn a_group_the_interfaces_vpc_does_not_hold_is_refused() {
     )
     .expect("a created VPC reports its id");
     let foreign = create_group(&router, "a group of another vpc", &other_vpc, "foreign").await;
-    for (case, group) in [
-        ("a group that does not exist", "sg-0000000000000beef"),
-        ("a group of another vpc", foreign.as_str()),
+    // A group named by ID that resolves to NO group earns the id class, while a group that
+    // exists in another network is refused as the cross-network pair it is.
+    for (case, group, expected_code) in [
+        (
+            "a group that does not exist",
+            "sg-0000000000000beef",
+            "InvalidSecurityGroupID.NotFound",
+        ),
+        (
+            "a group of another vpc",
+            foreign.as_str(),
+            INVALID_GROUP_NOT_FOUND,
+        ),
     ] {
         let (status, body) = modify(&router, &eni, &indexed("SecurityGroupId", &[group])).await;
         let (code, message) = refused(case, status, &body, 400);
         assert_eq!(
-            code, INVALID_GROUP_NOT_FOUND,
-            "case {case:?}: expected {INVALID_GROUP_NOT_FOUND}, got {code} with message \
-             {message:?}"
+            code, expected_code,
+            "case {case:?}: expected {expected_code}, got {code} with message {message:?}"
         );
     }
     assert_eq!(

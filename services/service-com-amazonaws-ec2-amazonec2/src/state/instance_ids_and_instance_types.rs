@@ -204,12 +204,25 @@ pub fn unresolvable_tagged_arn<E>(resource_id: &str) -> crate::scaffolded::Scaff
 /// scheduled event notification tag key registration names keys alone — checks exactly the
 /// key rule rather than passing a value it does not have.
 pub fn validate_tag_key<E>(key: &str) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    if key.chars().count() > MAX_TAG_KEY_CHARS {
-        return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
-            "A tag key accepts at most {MAX_TAG_KEY_CHARS} characters"
-        )));
-    }
-    Ok(())
+    tag_key_problem(key).map_or(Ok(()), |refusal| {
+        Err(crate::scaffolded::Scaffolded::ServiceError(refusal))
+    })
+}
+
+/// What is wrong with the tag key `key`, as the refusal it earns — and `None` for a key within
+/// the documented length.
+///
+/// The check and its sentence live on the non-generic refusal, so they are compiled ONCE
+/// rather than per operation error type ([`crate::scaffolded::ServiceError::new`] carries the
+/// reason).
+pub fn tag_key_problem(key: &str) -> Option<crate::scaffolded::ServiceError> {
+    (key.chars().count() > MAX_TAG_KEY_CHARS).then(|| {
+        crate::scaffolded::ServiceError::new(
+            crate::state::INVALID_PARAMETER_VALUE,
+            400,
+            format!("A tag key accepts at most {MAX_TAG_KEY_CHARS} characters"),
+        )
+    })
 }
 
 /// Refuse a tag whose key or value is longer than EC2 documents.
@@ -217,13 +230,24 @@ pub fn validate_tag_size<E>(
     key: &str,
     value: &str,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    validate_tag_key(key)?;
-    if value.chars().count() > MAX_TAG_VALUE_CHARS {
-        return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
-            "The value of tag key '{key}' accepts at most {MAX_TAG_VALUE_CHARS} characters"
-        )));
+    tag_size_problem(key, value).map_or(Ok(()), |refusal| {
+        Err(crate::scaffolded::Scaffolded::ServiceError(refusal))
+    })
+}
+
+/// What is wrong with the tag `key`/`value` pair, as the refusal it earns — the non-generic
+/// half of [`validate_tag_size`], for the same reason [`tag_key_problem`] is one.
+pub fn tag_size_problem(key: &str, value: &str) -> Option<crate::scaffolded::ServiceError> {
+    if let Some(refusal) = tag_key_problem(key) {
+        return Some(refusal);
     }
-    Ok(())
+    (value.chars().count() > MAX_TAG_VALUE_CHARS).then(|| {
+        crate::scaffolded::ServiceError::new(
+            crate::state::INVALID_PARAMETER_VALUE,
+            400,
+            format!("The value of tag key '{key}' accepts at most {MAX_TAG_VALUE_CHARS} characters"),
+        )
+    })
 }
 
 /// How many hexadecimal digits the LONG EC2 resource id form carries, the form every

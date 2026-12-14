@@ -1025,11 +1025,11 @@ async fn an_attach_makes_the_attachment_a_detach_takes_down() {
 async fn attach_refuses_what_it_cannot_attach_and_writes_nothing() {
     let (router, _engine) = super::ec2_query::emulator();
     let subnets = default_subnets(&router).await;
-    let (subnet_id, zone) = subnets
+    let (subnet_id, _zone) = subnets
         .first()
         .cloned()
         .expect("a fresh account has a default subnet per zone");
-    let (other_subnet_id, other_zone) = subnets
+    let (other_subnet_id, _other_zone) = subnets
         .get(1)
         .cloned()
         .expect("a fresh account has a default subnet in every zone of the Region");
@@ -1135,7 +1135,9 @@ async fn attach_refuses_what_it_cannot_attach_and_writes_nothing() {
             &elsewhere,
             &instance_id,
             2,
-            "InvalidParameterValue",
+            // Two parameters that are each valid on their own and may not be combined, which
+            // is the class EC2 answers a cross-zone attach under.
+            "InvalidParameterCombination",
         ),
     ];
     for row in &rows {
@@ -1166,15 +1168,14 @@ async fn attach_refuses_what_it_cannot_attach_and_writes_nothing() {
         );
     }
 
-    // The zone mismatch names both zones, which is what tells the caller what to fix.
+    // The zone mismatch is a refusal about the PAIR of parameters rather than about either of
+    // them, so the sentence EC2 answers it with names neither the resources nor their zones.
     let (_, body) = attach(&router, &elsewhere, &instance_id, 2, &[]).await;
     assert_eq!(
         error_message(&body),
-        format!(
-            "Value ({elsewhere}) for parameter networkInterfaceId is invalid. The network \
-             interface is in the Availability Zone {other_zone} and the instance is in {zone}"
-        ),
-        "the zone mismatch must name the interface's zone and the instance's, got {body}"
+        "You may not attach a network interface to an instance if they are not in the same \
+         availability zone",
+        "the zone mismatch must carry the sentence EC2 words that combination with, got {body}"
     );
 
     // The limit refusal names the interfaces the instance WOULD then hold and the type whose

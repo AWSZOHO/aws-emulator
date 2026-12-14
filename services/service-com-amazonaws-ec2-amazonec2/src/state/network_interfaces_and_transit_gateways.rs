@@ -396,12 +396,21 @@ pub fn network_interface_payload_bytes(interface: &NetworkInterface) -> usize {
         None => interface.private_ip_address.as_deref().map_or(0, str::len),
     };
     // The delegated prefixes the record retains, charged as the addresses are: each one is a
-    // string the request chose.
+    // string the request chose, AND each one puts every address it covers into the VPC's
+    // in-use pool ([`interface_ipv4_prefix_addresses`]) — entries the store holds for as long
+    // as the interface does, so the pool a prefix fills is charged here beside the prefix's
+    // own text ([`INTERFACE_IPV4_PREFIX_POOL_BYTES`]).
     let prefix_bytes: usize = interface
         .ipv4_prefixes
         .iter()
         .flatten()
-        .map(|prefix| prefix.ipv4_prefix.as_deref().map_or(0, str::len))
+        .map(|prefix| {
+            prefix
+                .ipv4_prefix
+                .as_deref()
+                .map_or(0, str::len)
+                .saturating_add(INTERFACE_IPV4_PREFIX_POOL_BYTES)
+        })
         .sum();
     tag_list_bytes(interface.tag_set.as_deref().unwrap_or_default())
         .saturating_add(interface.description.as_deref().map_or(0, str::len))
@@ -419,7 +428,12 @@ pub fn network_interface_spec_bytes(spec: &NetworkInterfaceSpec) -> usize {
     tag_list_bytes(&spec.tags)
         .saturating_add(spec.description.len())
         .saturating_add(spec.private_ip_addresses.iter().map(String::len).sum())
-        .saturating_add(spec.ipv4_prefixes.iter().map(String::len).sum())
+        .saturating_add(
+            spec.ipv4_prefixes
+                .iter()
+                .map(|prefix| prefix.len().saturating_add(INTERFACE_IPV4_PREFIX_POOL_BYTES))
+                .sum(),
+        )
 }
 
 impl ComAmazonawsEc2Amazonec2State {
@@ -960,11 +974,55 @@ pub fn interface_public_ip_dns_name_options(
 /// releases a public address — which is what keeps the two from disagreeing. The same
 /// derivation the instance's projection of an interface takes
 /// ([`instance_network_interface_view`]).
-pub fn reported_network_interface(interface: &NetworkInterface) -> NetworkInterface {
+///
+/// `resolves_private_hostnames` is the VPC's answer to whether it resolves Amazon-provided
+/// private DNS hostnames at all
+/// ([`ComAmazonawsEc2Amazonec2State::vpc_resolves_private_hostnames`]): a name it resolves
+/// none of is reported NOWHERE, through the one filter every private-hostname member of this
+/// report passes ([`resolved_private_dns_name`]).
+pub fn reported_network_interface(
+    interface: &NetworkInterface,
+    resolves_private_hostnames: bool,
+) -> NetworkInterface {
     NetworkInterface {
         public_ip_dns_name_options: interface_public_ip_dns_name_options(interface),
+        private_dns_name: resolved_private_dns_name(
+            interface.private_dns_name.as_deref(),
+            resolves_private_hostnames,
+        ),
+        private_ip_addresses: interface.private_ip_addresses.as_ref().map(|addresses| {
+            addresses
+                .iter()
+                .map(|address| NetworkInterfacePrivateIpAddress {
+                    private_dns_name: resolved_private_dns_name(
+                        address.private_dns_name.as_deref(),
+                        resolves_private_hostnames,
+                    ),
+                    ..address.clone()
+                })
+                .collect()
+        }),
         ..interface.clone()
     }
+}
+
+/// The private DNS name a report carries for a resource whose stored name is `stored`, given
+/// whether its VPC resolves Amazon-provided private DNS hostnames at all
+/// ([`ComAmazonawsEc2Amazonec2State::vpc_resolves_private_hostnames`]).
+///
+/// A name is what the VPC's own DNS answers with, so a VPC that resolves none reports NO name:
+/// the member is left out entirely rather than emptied. What is left out is a name there is —
+/// an address with no name of its own reports the EMPTY name either way, which is how a
+/// secondary private address of an interface reports the member (`insert_network_interface`):
+/// that emptiness says the address has no name, not that the VPC resolves none, so a VPC's
+/// attributes never take it away.
+///
+/// The ONE filter behind every private-hostname member of an interface's reports, so the
+/// interface's own shape and the projection an instance carries of it cannot disagree.
+pub fn resolved_private_dns_name(stored: Option<&str>, resolves: bool) -> Option<String> {
+    stored
+        .filter(|name| resolves || name.is_empty())
+        .map(str::to_string)
 }
 
 /// One stored network interface as the CREATE that minted it answers with it.
@@ -976,10 +1034,13 @@ pub fn reported_network_interface(interface: &NetworkInterface) -> NetworkInterf
 /// writer and reader: the create reports the interface at the instant it came into being, and
 /// an interface is up by the time any later call can ask about it, so no read of this service
 /// can be answered the minting status.
-pub fn created_network_interface(interface: &NetworkInterface) -> NetworkInterface {
+pub fn created_network_interface(
+    interface: &NetworkInterface,
+    resolves_private_hostnames: bool,
+) -> NetworkInterface {
     NetworkInterface {
         status: Some(NETWORK_INTERFACE_STATUS_PENDING.to_string()),
-        ..reported_network_interface(interface)
+        ..reported_network_interface(interface, resolves_private_hostnames)
     }
 }
 
@@ -995,6 +1056,7 @@ pub(super) fn instance_network_interface_view(
     interface: &NetworkInterface,
     attachment: &NetworkInterfaceAttachment,
     holds_public_hostname: bool,
+    resolves_private_hostnames: bool,
 ) -> InstanceNetworkInterface {
     // The public hostname of the address this interface holds, and the public-hostname
     // options naming it, are members of the interface's OWN shape
@@ -1069,7 +1131,15 @@ pub(super) fn instance_network_interface_view(
         mac_address: interface.mac_address.clone(),
         network_interface_id: interface.network_interface_id.clone(),
         owner_id: interface.owner_id.clone(),
-        private_dns_name: interface.private_dns_name.clone(),
+        // The private DNS name of the interface and of each address it holds is the one the
+        // interface's OWN report carries ([`reported_network_interface`]), through the same
+        // filter ([`resolved_private_dns_name`]): a VPC that resolves no Amazon-provided
+        // private hostname answers with none here either, so the two reports of one interface
+        // cannot disagree about the name it answers to.
+        private_dns_name: resolved_private_dns_name(
+            interface.private_dns_name.as_deref(),
+            resolves_private_hostnames,
+        ),
         private_ip_address: interface.private_ip_address.clone(),
         private_ip_addresses: interface.private_ip_addresses.as_ref().map(|addresses| {
             addresses
@@ -1077,7 +1147,10 @@ pub(super) fn instance_network_interface_view(
                 .map(|address| InstancePrivateIpAddress {
                     association: address.association.as_ref().map(interface_association),
                     primary: address.primary,
-                    private_dns_name: address.private_dns_name.clone(),
+                    private_dns_name: resolved_private_dns_name(
+                        address.private_dns_name.as_deref(),
+                        resolves_private_hostnames,
+                    ),
                     private_ip_address: address.private_ip_address.clone(),
                 })
                 .collect()

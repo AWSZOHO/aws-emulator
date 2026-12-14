@@ -1194,6 +1194,15 @@ pub const INVALID_GROUP_ID_MALFORMED: &str = "InvalidGroupId.Malformed";
 /// account has (EC2 API error codes, "InvalidSecurityGroupRuleId.NotFound").
 pub const INVALID_SECURITY_GROUP_RULE_ID_NOT_FOUND: &str = "InvalidSecurityGroupRuleId.NotFound";
 
+/// EC2's error code for a network interface's group set naming a security group ID no group
+/// of the account has (EC2 API "Error codes": `InvalidSecurityGroupID.NotFound`, "the
+/// specified security group ID does not exist").
+///
+/// The ID counterpart of [`INVALID_GROUP_NOT_FOUND`], which is the class a group named by NAME
+/// earns: a caller that named an id is told that the ID resolves to nothing, so error mapping
+/// keyed on the id class matches the refusal its own request earned.
+pub const INVALID_SECURITY_GROUP_ID_NOT_FOUND: &str = "InvalidSecurityGroupID.NotFound";
+
 /// EC2's error code for a request that named an address-pool id no pool of the account
 /// has — the code the customer-owned-IP surface answers with (`InvalidPoolID.NotFound`,
 /// as recorded for a `CoipPoolId` that names no pool).

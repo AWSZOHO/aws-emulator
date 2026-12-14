@@ -40,7 +40,9 @@
 //! 7. A RESOLVED PRIVATE DNS NAME BELONGS TO AN INTERFACE'S PRIMARY PRIVATE ADDRESS: inside
 //!    `privateIpAddressesSet` only the primary entry carries a name, and every secondary
 //!    entry carries the member EMPTY — whichever call put the address on the interface and
-//!    whichever operation reports it.
+//!    whichever operation reports it. A name is one the VPC's own DNS resolves, so the VPC
+//!    these rows run in has DNS hostnames turned on; which attributes a name depends on is
+//!    `tests/all/private_dns_names_follow_vpc_dns_attributes.rs`.
 //! 8. A FLOW LOG THAT PUBLISHES TO AMAZON S3 REPORTS ITS DESTINATION OPTIONS, each member at
 //!    the value in force for it: the value the create asked for, or the default its own
 //!    documentation gives it. A flow log of any other destination type reports none — the
@@ -1059,6 +1061,26 @@ struct ReportedAddress {
     private_dns_name: Option<String>,
 }
 
+/// Turn the VPC `vpc_id` into one that resolves Amazon-provided private DNS hostnames.
+///
+/// "The Amazon-provided DNS server resolves Amazon-provided private DNS hostnames if you've
+/// enabled DNS resolution and DNS hostnames in your VPC" (`Instance$PrivateDnsName`), and
+/// `enableDnsHostnames` is off on a VPC a caller creates (Amazon VPC User Guide, "DNS
+/// attributes in your VPC") — so a suite that asserts the name an address answers to turns the
+/// attribute on first.
+async fn resolve_private_hostnames(router: &MultiServiceRouter, case: &str, vpc_id: &str) {
+    ok(
+        router,
+        case,
+        "ModifyVpcAttribute",
+        &vec![
+            p("VpcId", vpc_id),
+            p("EnableDnsHostnames.Value", "true"),
+        ],
+    )
+    .await;
+}
+
 /// The private IPv4 DNS hostname AWS resolves for the PRIMARY private address of an
 /// interface in [`REGION`]: `ip-<dash-separated address>` under the Region's private DNS
 /// domain, which is `<region>.compute.internal` outside `us-east-1` (Amazon VPC User Guide,
@@ -1155,6 +1177,7 @@ async fn only_the_primary_private_address_of_an_interface_carries_a_name() {
     )
     .await;
     let vpc_id = element(&vpc, "vpcId").expect("the create reports the VPC it minted");
+    resolve_private_hostnames(&router, "the interfaces' VPC", &vpc_id).await;
     let vpc_options =
         element(&vpc, "dhcpOptionsId").expect("a created VPC is associated with an option set");
     let subnet_id = create_subnet(
@@ -1264,6 +1287,7 @@ async fn an_instance_reports_its_interface_addresses_under_the_same_rule() {
     )
     .await;
     let vpc_id = element(&vpc, "vpcId").expect("the create reports the VPC it minted");
+    resolve_private_hostnames(&router, "the instance's VPC", &vpc_id).await;
     let vpc_options =
         element(&vpc, "dhcpOptionsId").expect("a created VPC is associated with an option set");
     let subnet_id = create_subnet(

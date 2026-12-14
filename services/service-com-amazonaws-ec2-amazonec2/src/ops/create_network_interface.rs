@@ -344,12 +344,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::Instant::now();
         let mut groups: Vec<GroupIdentifier> = Vec::with_capacity(requested_groups.len());
         for group_id in &requested_groups {
-            if !store.security_group_usable_in_vpc(group_id, &vpc_id, now) {
-                return Err(state::invalid_group_not_found(group_id));
-            }
+            // A group is named here BY ITS ID, so an id that resolves to no group of the
+            // account is refused under the ID class rather than the by-name one
+            // ([`state::invalid_security_group_id_not_found`]).
             let Some(group) = store.security_groups.get(group_id) else {
-                return Err(state::invalid_group_not_found(group_id));
+                return Err(state::invalid_security_group_id_not_found(group_id));
             };
+            // A group that EXISTS but that this interface's VPC cannot use is a cross-network
+            // pair rather than a missing group: the request named two resources of two
+            // networks, which is how EC2 words that refusal
+            // ([`state::resources_in_different_networks`]).
+            if !store.security_group_usable_in_vpc(group_id, &vpc_id, now) {
+                return Err(state::resources_in_different_networks());
+            }
             groups.push(GroupIdentifier {
                 group_id: group.group_id.clone(),
                 group_name: group.group_name.clone(),
@@ -473,8 +480,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if input.dry_run.unwrap_or(false) {
                 return Err(state::dry_run_operation());
             }
+            let resolves_private_hostnames =
+                store.vpc_resolves_private_hostnames(stored.vpc_id.as_deref());
             return Ok(CreateNetworkInterfaceOutput {
-                network_interface: Some(state::created_network_interface(&stored)),
+                network_interface: Some(state::created_network_interface(
+                    &stored,
+                    resolves_private_hostnames,
+                )),
                 client_token: input.client_token.clone(),
             });
         }
@@ -668,8 +680,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the network interface just created could not be read back",
             ));
         };
+        // Whether the interface's VPC resolves Amazon-provided private DNS hostnames at all,
+        // asked of the one reading of those VPC attributes: the create answers the names a read
+        // of the same interface answers, and none where the VPC resolves none.
+        let resolves_private_hostnames = store.vpc_resolves_private_hostnames(Some(&vpc_id));
         Ok(CreateNetworkInterfaceOutput {
-            network_interface: Some(state::created_network_interface(&interface)),
+            network_interface: Some(state::created_network_interface(
+                &interface,
+                resolves_private_hostnames,
+            )),
             client_token: input.client_token.clone(),
         })
     }

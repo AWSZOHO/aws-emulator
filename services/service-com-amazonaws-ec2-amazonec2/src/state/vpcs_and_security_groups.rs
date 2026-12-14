@@ -405,6 +405,27 @@ impl ComAmazonawsEc2Amazonec2State {
         })
     }
 
+    /// Whether the VPC `vpc_id` resolves the Amazon-provided PRIVATE DNS hostnames of the
+    /// resources in it.
+    ///
+    /// "The Amazon-provided DNS server resolves Amazon-provided private DNS hostnames if
+    /// you've enabled DNS resolution and DNS hostnames in your VPC" (`Instance$PrivateDnsName`):
+    /// a private hostname is answered by the VPC's own DNS, so a VPC with either attribute off
+    /// — which is every VPC a caller creates, `enableDnsHostnames` being off on one
+    /// ([`VpcAttributes::for_vpc`]) — resolves none, and a resource in it reports no private DNS
+    /// name at all. A resource this store holds no VPC for sits under no VPC's DNS attributes,
+    /// so it keeps the name of its address.
+    ///
+    /// A READ ONLY, and the ONE reading of those attributes every private-hostname report of
+    /// this crate takes.
+    pub fn vpc_resolves_private_hostnames(&self, vpc_id: Option<&str>) -> bool {
+        vpc_id.is_none_or(|vpc_id| {
+            self.vpc_attributes_of(vpc_id).is_none_or(|attributes| {
+                attributes.enable_dns_support && attributes.enable_dns_hostnames
+            })
+        })
+    }
+
     /// The public DNS hostname a resource of the VPC `vpc_id` reports for the public IPv4
     /// address `public_ip` it HOLDS — the ONE reading of that name, which every report of such
     /// a name is answered from: the instance's own `dnsName`, its interface's `publicDnsName`,

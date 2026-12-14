@@ -49,6 +49,22 @@ pub const INTERFACE_IPV4_PREFIX_LENGTH: u8 = 28;
 /// Derived from the prefix length rather than written as a number, so the two cannot drift.
 pub const ADDRESSES_PER_INTERFACE_IPV4_PREFIX: u32 = 1 << (32 - INTERFACE_IPV4_PREFIX_LENGTH);
 
+/// The longest text an IPv4 address is written as (`255.255.255.255`), which is what ONE entry
+/// of the in-use pool holds.
+const MAX_IPV4_ADDRESS_CHARS: usize = 15;
+
+/// The stored bytes ONE delegated IPv4 prefix retains BESIDE its own text: a prefix puts every
+/// address it covers into the VPC's in-use pool ([`interface_ipv4_prefix_addresses`]), and
+/// those entries live for as long as the interface does.
+///
+/// Charged against the store's byte budget with the interface's own payload
+/// (`network_interface_spec_bytes` and `network_interface_payload_bytes`), so the pool a
+/// caller's prefixes fill is accounted rather than invisible — the ceiling on prefixes per
+/// interface bounds how many such pools one request can ask for, and this bounds what each one
+/// costs.
+pub const INTERFACE_IPV4_PREFIX_POOL_BYTES: usize =
+    ADDRESSES_PER_INTERFACE_IPV4_PREFIX as usize * MAX_IPV4_ADDRESS_CHARS;
+
 /// What one interface's IPv4 prefix members resolved to.
 #[derive(Debug, Clone, Default)]
 pub struct RequestedInterfaceIpv4Prefixes {

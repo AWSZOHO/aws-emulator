@@ -2837,7 +2837,14 @@ impl ComAmazonawsEc2Amazonec2State {
                 let attachment = interface.attachment.as_ref()?;
                 Some((
                     attachment.device_index.unwrap_or_default(),
-                    instance_network_interface_view(interface, attachment, holds_public_hostname),
+                    instance_network_interface_view(
+                        interface,
+                        attachment,
+                        holds_public_hostname,
+                        // Whether the interface's VPC resolves Amazon-provided private DNS
+                        // hostnames at all, asked of the one reading of those attributes.
+                        self.vpc_resolves_private_hostnames(interface.vpc_id.as_deref()),
+                    ),
                 ))
             })
             .collect();

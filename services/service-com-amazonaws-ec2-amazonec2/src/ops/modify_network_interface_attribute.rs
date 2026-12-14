@@ -530,13 +530,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let now = ::std::time::Instant::now();
                 let mut groups: Vec<GroupIdentifier> = Vec::with_capacity(requested.len());
                 for group_id in &requested {
-                    let Some(group) = store
-                        .security_groups
-                        .get(group_id)
-                        .filter(|_| store.security_group_usable_in_vpc(group_id, &vpc_id, now))
-                    else {
-                        return Err(state::invalid_group_not_found(group_id));
+                    // The same reading `CreateNetworkInterface` makes of the same member: an
+                    // id naming no group of the account is refused under the ID class
+                    // ([`crate::state::invalid_security_group_id_not_found`]), and a group of
+                    // another network is refused as the cross-network pair it is
+                    // ([`crate::state::resources_in_different_networks`]).
+                    let Some(group) = store.security_groups.get(group_id) else {
+                        return Err(state::invalid_security_group_id_not_found(group_id));
                     };
+                    if !store.security_group_usable_in_vpc(group_id, &vpc_id, now) {
+                        return Err(state::resources_in_different_networks());
+                    }
                     groups.push(GroupIdentifier {
                         group_id: group.group_id.clone(),
                         group_name: group.group_name.clone(),
