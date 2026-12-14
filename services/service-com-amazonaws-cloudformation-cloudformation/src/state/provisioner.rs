@@ -3539,3 +3539,13 @@ pub(in crate::state) use application_services::ECS_SIGNING_NAME;
 /// create and a changed declaration send the SAME translated request, so the template's
 /// spelling is read in ONE place and the two halves cannot drift apart.
 pub(in crate::state) use data_and_storage::{declared_website_configuration, WEBSITE_CONFIGURATION};
+
+/// The TRANSFER ACCELERATION state and the SERVER ACCESS LOGGING an `AWS::S3::Bucket` declares,
+/// read by that same UPDATE half and by the schema catalogue that judges which members those
+/// containers have at all ([`super::provisioning::model_validation`]): the create and a changed
+/// declaration send the SAME translated request, and the member names are read in ONE place, so
+/// the halves cannot drift apart.
+pub(in crate::state) use data_and_storage::{
+    declared_accelerate_configuration, declared_logging_status, ACCELERATE_CONFIGURATION,
+    DESTINATION_BUCKET_NAME, LOGGING_CONFIGURATION, LOG_FILE_PREFIX, TARGET_OBJECT_KEY_FORMAT,
+};

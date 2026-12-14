@@ -20,6 +20,14 @@ mod bucket_access_controls;
 /// The STATIC-WEBSITE configuration that same type declares, whose translation out of the
 /// template's spelling into Amazon S3's request shape is a concern of its own.
 mod bucket_website;
+
+/// The TRANSFER ACCELERATION state that same type declares, applied by the one call Amazon S3
+/// publishes for it, as a concern of its own beside the other sub-resources.
+mod bucket_acceleration;
+
+/// The SERVER ACCESS LOGGING that same type declares, whose translation out of the template's
+/// spelling into Amazon S3's own logging status is a concern of its own.
+mod bucket_logging;
 /// The `AWS::ECR::Repository` arms — the PRIVATE registry's repositories, which carry
 /// settings Amazon ECR writes through a call of its own — as one concern of their own.
 mod ecr_repositories;
@@ -49,6 +57,13 @@ pub(in crate::state) use bucket_replication::{
     declared_replication_configuration, REPLICATION_CONFIGURATION,
 };
 pub(in crate::state) use bucket_website::{declared_website_configuration, WEBSITE_CONFIGURATION};
+pub(in crate::state) use bucket_acceleration::{
+    declared_accelerate_configuration, ACCELERATE_CONFIGURATION,
+};
+pub(in crate::state) use bucket_logging::{
+    declared_logging_status, DESTINATION_BUCKET_NAME, LOGGING_CONFIGURATION, LOG_FILE_PREFIX,
+    TARGET_OBJECT_KEY_FORMAT,
+};
 
 /// Amazon Data Firehose's signing name and `X-Amz-Target` prefix, from its model
 /// (`sigv4Name: firehose`, service shape `Firehose_20150804`), which speaks
@@ -2355,7 +2370,11 @@ pub(super) const NO_SUCH_BUCKET: &str = "NoSuchBucket";
 /// ([`declared_website_configuration`]) — the one call Amazon S3 publishes for a bucket's
 /// static-website configuration — so a stack that declares an index document deploys a bucket
 /// whose website configuration reads back rather than one the website endpoint serves nothing
-/// for.
+/// for. `AccelerateConfiguration` is a `PutBucketAccelerateConfiguration`
+/// ([`declared_accelerate_configuration`]) and `LoggingConfiguration` a `PutBucketLogging`
+/// ([`declared_logging_status`]), each the one call that service publishes for the state the
+/// property names, so a bucket a template accelerates or asks access logs of really carries
+/// that state afterwards.
 ///
 /// `CreateBucket` takes no tag set at all, so the bucket's tags are a `PutBucketTagging` of
 /// its own — "sets the tags for a bucket", the one call S3 publishes for them — carrying
@@ -2630,6 +2649,38 @@ async fn configure_bucket(
                 .put_bucket_website()
                 .bucket(bucket)
                 .website_configuration(configuration)
+                .send(),
+        )
+        .await
+        .map_err(|error| s3_refusal_of(&error))?;
+    }
+    // "AccelerateConfiguration — configures the transfer acceleration state for an Amazon S3
+    // bucket" (this type's own property): the state is ONE
+    // `PutBucketAccelerateConfiguration`, the call Amazon S3 publishes for it ("sets the
+    // accelerate configuration of an existing bucket"), so a bucket a template turns Transfer
+    // Acceleration on for really is accelerated afterwards — which is what
+    // `GetBucketAccelerateConfiguration` reports.
+    if let Some(configuration) = declared_accelerate_configuration(&resource.properties)? {
+        Box::pin(
+            client
+                .put_bucket_accelerate_configuration()
+                .bucket(bucket)
+                .accelerate_configuration(configuration)
+                .send(),
+        )
+        .await
+        .map_err(|error| s3_refusal_of(&error))?;
+    }
+    // "LoggingConfiguration — settings that define where logs are stored" (this type's own
+    // property): the whole status is ONE `PutBucketLogging`, the call Amazon S3 publishes for
+    // a bucket's server access logging, so a bucket a template asks logging for really
+    // delivers its access logs to the destination the declaration names.
+    if let Some(status) = declared_logging_status(bucket, &resource.properties)? {
+        Box::pin(
+            client
+                .put_bucket_logging()
+                .bucket(bucket)
+                .bucket_logging_status(status)
                 .send(),
         )
         .await

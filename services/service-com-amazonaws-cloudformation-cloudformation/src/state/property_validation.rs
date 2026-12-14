@@ -36,7 +36,9 @@
 //!   ([`nested_required_members::NESTED_REQUIRED_MEMBERS`]), which is the same sentence
 //!   reported at the pointer of the structure that lacks the member;
 //! * a member the contract states NO property for, over the types whose property set this
-//!   emulator holds in full ([`declared_properties`]), which is the
+//!   emulator holds in full ([`declared_properties`]), and the same question asked of a
+//!   structure NESTED inside a property the declaration states, over the structures whose
+//!   member set it holds in full ([`nested_declared_members`]), which is the
 //!   `Unsupported property [<member>]` the stage reports
 //!   ([`declared_properties::unsupported_property_reason`]);
 //! * a property whose contract states the TYPE of its value, carrying a scalar that spells no
@@ -151,6 +153,10 @@ use super::StoredResource;
 /// Which properties a type HAS at all, which is the other question its schema makes
 /// decidable here.
 pub mod declared_properties;
+
+/// Which members a NESTED property structure HAS at all, which is that same question asked of
+/// the structures inside a declaration rather than of the document itself.
+pub mod nested_declared_members;
 
 /// Which members a NESTED property structure requires, which is the required-property
 /// question asked of the structures inside a declaration rather than of the document itself.
@@ -827,6 +833,11 @@ fn resource_failures(resource: &StoredResource) -> Vec<PropertyFailure> {
         return missing;
     }
     if let Some(structural) = declared_properties::undeclared_property(resource)
+        .or_else(|| {
+            nested_declared_members::undeclared_nested_members(resource)
+                .into_iter()
+                .next()
+        })
         .or_else(|| matched_several_subschemas(resource))
         .or_else(|| structured_properties::value_of_another_structure(resource))
         .or_else(|| typed_properties::value_of_another_type(resource))

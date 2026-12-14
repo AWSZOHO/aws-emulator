@@ -26,6 +26,10 @@
 //! * `WebsiteConfiguration` is a `PutBucketWebsite`, or the `DeleteBucketWebsite` that leaves
 //!   a bucket whose declaration dropped the property with no website configuration at all
 //!   ([`put_website`]);
+//! * `AccelerateConfiguration` is a `PutBucketAccelerateConfiguration`, the one call that
+//!   writes the Transfer Acceleration state of a bucket that exists, and
+//!   `LoggingConfiguration` a `PutBucketLogging` — or the EMPTY `BucketLoggingStatus` that
+//!   stops the log delivery a declaration dropped;
 //! * and so is every other SUB-RESOURCE configuration the create installs
 //!   ([`write_subresource`]): the whole `NotificationConfiguration` is a
 //!   `PutBucketNotificationConfiguration` (an EMPTY one being how Amazon S3 is asked to remove
@@ -66,16 +70,16 @@ use ::serde_json::Value;
 
 use super::{Created, Refusal};
 use crate::state::provisioner::{
-    declared_analytics_configurations, declared_bucket_encryption,
-    declared_intelligent_tiering_configurations, declared_inventory_configurations,
-    declared_lifecycle_configuration, declared_metrics_configurations,
-    declared_notification_configuration, declared_ownership_controls,
-    declared_public_access_block, declared_replication_configuration,
-    declared_website_configuration, s3_client, tags_of, ANALYTICS_CONFIGURATIONS,
-    BUCKET_ENCRYPTION, INTELLIGENT_TIERING_CONFIGURATIONS, INVENTORY_CONFIGURATIONS,
-    LIFECYCLE_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
-    OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION,
-    WEBSITE_CONFIGURATION,
+    declared_accelerate_configuration, declared_analytics_configurations,
+    declared_bucket_encryption, declared_intelligent_tiering_configurations,
+    declared_inventory_configurations, declared_lifecycle_configuration, declared_logging_status,
+    declared_metrics_configurations, declared_notification_configuration,
+    declared_ownership_controls, declared_public_access_block, declared_replication_configuration,
+    declared_website_configuration, s3_client, tags_of, ACCELERATE_CONFIGURATION,
+    ANALYTICS_CONFIGURATIONS, BUCKET_ENCRYPTION, INTELLIGENT_TIERING_CONFIGURATIONS,
+    INVENTORY_CONFIGURATIONS, LIFECYCLE_CONFIGURATION, LOGGING_CONFIGURATION,
+    METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION, OWNERSHIP_CONTROLS,
+    PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION, WEBSITE_CONFIGURATION,
 };
 use crate::state::StoredResource;
 
@@ -96,6 +100,8 @@ const APPLIED_PROPERTIES: &[&str] = &[
     TAGS,
     VERSIONING_CONFIGURATION,
     WEBSITE_CONFIGURATION,
+    ACCELERATE_CONFIGURATION,
+    LOGGING_CONFIGURATION,
     NOTIFICATION_CONFIGURATION,
     BUCKET_ENCRYPTION,
     LIFECYCLE_CONFIGURATION,
@@ -409,6 +415,40 @@ async fn write_subresource(
                     .map_err(|error| refusal_of(&error))?;
             }
         }
+        // "PutBucketAccelerateConfiguration — sets the accelerate configuration of an existing
+        // bucket", whose payload names the state to put it in. Amazon S3 publishes no call
+        // that UN-sets one — the two states a bucket can be put in are `Enabled` and
+        // `Suspended` — so a declaration that dropped the property has nothing sent for it and
+        // the bucket keeps the state it is in, exactly as a dropped `VersioningConfiguration`
+        // does ([`put_versioning`]).
+        ACCELERATE_CONFIGURATION => {
+            if let Some(configuration) = declared_accelerate_configuration(declared)? {
+                client
+                    .put_bucket_accelerate_configuration()
+                    .bucket(bucket)
+                    .accelerate_configuration(configuration)
+                    .send()
+                    .await
+                    .map_err(|error| refusal_of(&error))?;
+            }
+        }
+        // "To enable logging, you use `LoggingEnabled` and its children request elements. To
+        // disable logging, you use an empty `BucketLoggingStatus` request element"
+        // (`PutBucketLogging`), so the call that installs the declared configuration is also
+        // the call that stops the delivery a declaration dropped: the empty status is what is
+        // sent for a declaration that carries none.
+        LOGGING_CONFIGURATION => {
+            let status = declared_logging_status(bucket, declared)?.unwrap_or_else(|| {
+                ::aws_sdk_s3::types::BucketLoggingStatus::builder().build()
+            });
+            client
+                .put_bucket_logging()
+                .bucket(bucket)
+                .bucket_logging_status(status)
+                .send()
+                .await
+                .map_err(|error| refusal_of(&error))?;
+        }
         // Applied beside this, by the call that writes that one property.
         _ => {}
     }
@@ -709,6 +749,32 @@ mod tests {
             (
                 "a website configuration dropped",
                 ::serde_json::json!({"WebsiteConfiguration": {"IndexDocument": "index.html"}}),
+                ::serde_json::json!({}),
+                true,
+            ),
+            (
+                "the Transfer Acceleration state flipped",
+                ::serde_json::json!({"AccelerateConfiguration": {"AccelerationStatus": "Enabled"}}),
+                ::serde_json::json!({
+                    "AccelerateConfiguration": {"AccelerationStatus": "Suspended"}
+                }),
+                true,
+            ),
+            (
+                "a logging configuration repointed at another destination",
+                ::serde_json::json!({
+                    "LoggingConfiguration": {"DestinationBucketName": "first-logs"}
+                }),
+                ::serde_json::json!({
+                    "LoggingConfiguration": {"DestinationBucketName": "second-logs"}
+                }),
+                true,
+            ),
+            (
+                "a logging configuration dropped",
+                ::serde_json::json!({
+                    "LoggingConfiguration": {"DestinationBucketName": "first-logs"}
+                }),
                 ::serde_json::json!({}),
                 true,
             ),

@@ -62,6 +62,16 @@ pub struct EnumProperty {
     pub values: &'static [&'static str],
 }
 
+/// The `enum` the registry schema of `AWS::S3::Bucket` states for the Transfer Acceleration
+/// state its `AccelerateConfiguration` names, in the order that schema states them.
+///
+/// These are the two states a bucket can be put in — "Enabled – Enables accelerated data
+/// transfers to the bucket. Suspended – Disables accelerated data transfers to the bucket"
+/// (`PutBucketAccelerateConfiguration`'s own documentation), which is Amazon S3's own
+/// `BucketAccelerateStatus` (`smithy_query(query="shape", shape="BucketAccelerateStatus")` of
+/// the `s3` model). The order below is the order a refusal lists the set back in.
+pub const S3_BUCKET_ACCELERATION_STATUS_VALUES: &[&str] = &["Enabled", "Suspended"];
+
 /// The `enum` the registry schema of `AWS::LakeFormation::PrincipalPermissions` states for
 /// the items of its two permission lists, in the order that schema states them.
 ///
@@ -255,7 +265,9 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// that service's own API publishes today ([`LAKEFORMATION_PERMISSIONS_VALUES`] says where
 /// the two differ for the rows below).
 ///
-/// The first two rows are the permission lists an
+/// The first row is the Transfer Acceleration state an `AWS::S3::Bucket`'s
+/// `AccelerateConfiguration` names ([`S3_BUCKET_ACCELERATION_STATUS_VALUES`]), a member nested
+/// one level down in that structured property. The next two rows are the permission lists an
 /// `AWS::LakeFormation::PrincipalPermissions` grants with: `Permissions`, "the permissions
 /// granted … on the resource", and `PermissionsWithGrantOption`, "indicates a list of the
 /// granted permissions that the principal may pass to other users" — each a `PermissionList`
@@ -310,6 +322,19 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// and the compression an import reads its source in, and which keys its Contributor Insights
 /// reports on.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
+    // The Transfer Acceleration state an `AWS::S3::Bucket` is put in, which its schema states
+    // as an `enum` on the one member its `AccelerateConfiguration` publishes
+    // ([`S3_BUCKET_ACCELERATION_STATUS_VALUES`]): the member sits one level down, inside that
+    // structure, and a value outside the set names a state no handler of the type could be
+    // given — so the schema validation refuses the operation before any bucket is created.
+    EnumProperty {
+        resource_type: crate::state::template::S3_BUCKET,
+        property: &[
+            crate::state::provisioner::ACCELERATE_CONFIGURATION,
+            super::nested_declared_members::ACCELERATION_STATUS,
+        ],
+        values: S3_BUCKET_ACCELERATION_STATUS_VALUES,
+    },
     EnumProperty {
         resource_type:
             crate::state::provisioner::lake_formation_permissions::LAKEFORMATION_PRINCIPAL_PERMISSIONS,
