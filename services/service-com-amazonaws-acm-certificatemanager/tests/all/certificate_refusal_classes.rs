@@ -12,8 +12,8 @@
 //!    validity window — with `ValidationException` (HTTP 400) under the fixed sentence
 //!    naming the defect and the member it was found in; the invalid-parameter class is
 //!    for the request's own parameters, not for its material.
-//! 2. `UpdateCertificateOptions` applies to a certificate ACM has ISSUED, and which
-//!    class a record in any other status is refused with is decided per `Options`
+//! 2. A CHANGE to a certificate's options applies to a certificate ACM has ISSUED, and
+//!    which class a record in any other status is refused with is decided per `Options`
 //!    member: a member directing issuance work still to come draws
 //!    `ValidationException` (HTTP 400) under one fixed sentence, a request asking only
 //!    about the record draws `InvalidStateException` (HTTP 400) under its own, and a
@@ -310,7 +310,7 @@ async fn import_material_defects_are_one_class_under_their_own_sentence() {
 /// for, and the modelled error and sentence the refusal must carry.
 type OptionsCase<'a> = (&'a str, Value, bool, &'a str, Value, &'a str, &'a str);
 
-/// RULE 2: `UpdateCertificateOptions` is served only for a certificate ACM has ISSUED,
+/// RULE 2: a CHANGE to a certificate's options is served only for one ACM has ISSUED,
 /// and `Export` can never be changed — each refused under its OWN fixed sentence, with
 /// the record left exactly as it was, and the class decided by what the request asks
 /// for: a constraint failure of the request (`ValidationException`) for a member
@@ -320,9 +320,10 @@ type OptionsCase<'a> = (&'a str, Value, bool, &'a str, Value, &'a str, &'a str);
 /// AND asks for a different `Export` is told about `Export`.
 #[tokio::test]
 async fn options_update_refusals_carry_the_sentence_of_the_rule_they_break() {
-    // Rows differ along the status the certificate is in, the `Options` member the
-    // request names (and how many at once), and whether the value asked for is the one
-    // in force.
+    // Rows differ along the status the certificate is in and the `Options` member the
+    // request asks to change (and how many at once). Every row asks for a change: a
+    // request naming only values already in force asks for none and is served, which
+    // [`crate::options_update_without_a_change`] covers.
     let cases: Vec<OptionsCase<'_>> = vec![
         (
             "a pending EMAIL request asked to migrate to DNS validation",
@@ -341,17 +342,6 @@ async fn options_update_refusals_carry_the_sentence_of_the_rule_they_break() {
             json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),
             "InvalidStateException",
             NOT_ISSUED_OR_VALID,
-        ),
-        (
-            // The export value in force asks for no change, so it passes the Export
-            // rule and the status is what refuses the call.
-            "a pending request asked for the export value it already has",
-            json!({ "DomainName": "noop.probe-domain.net", "ValidationMethod": "HTTP" }),
-            false,
-            "PENDING_VALIDATION",
-            json!({ "Export": "DISABLED" }),
-            "ValidationException",
-            NOT_ISSUED,
         ),
         (
             "a pending request asked to enable export",

@@ -12,8 +12,8 @@
 //!    this service did not issue — with one code, `ValidationException` (HTTP 400).
 //!    A well-formed ARN no record answers to is a different class and keeps
 //!    `ResourceNotFoundException`.
-//! 2. `UpdateCertificateOptions` applies only to a certificate ACM has ISSUED, and
-//!    which class a request naming one in any other status draws is decided per
+//! 2. A CHANGE to a certificate's options applies only to a certificate ACM has ISSUED,
+//!    and which class a request naming one in any other status draws is decided per
 //!    `Options` member: a member directing issuance work still to come fails a
 //!    constraint of the REQUEST (`ValidationException`), while one that asks only about
 //!    the issued certificate's own record draws the certificate's processing state
@@ -266,8 +266,8 @@ async fn bad_parameters_of_a_domain_validation_listing_are_one_validation_except
     );
 }
 
-/// RULE 2: `UpdateCertificateOptions` applies only to a certificate ACM has ISSUED, and
-/// which class a request naming one in any other status draws is decided per `Options`
+/// RULE 2: a request that CHANGES the options of a certificate ACM has not issued is
+/// refused, and which class it draws is decided per `Options`
 /// member — a member that directs issuance work ACM has yet to perform fails a
 /// constraint of the REQUEST (`ValidationException`), one that asks only about the
 /// issued certificate's own record reports the certificate's processing state
@@ -275,8 +275,8 @@ async fn bad_parameters_of_a_domain_validation_listing_are_one_validation_except
 #[tokio::test]
 async fn updating_the_options_of_a_certificate_that_is_not_issued_is_refused_per_member() {
     // The rows differ along the statuses a stored certificate can be in other than
-    // ISSUED, along the `Options` member the request asks for, and so along the class
-    // the refusal carries.
+    // ISSUED, along the `Options` member the request asks to CHANGE, and so along the
+    // class the refusal carries.
     let cases: &[(&str, Value, bool, &str, Value, &str, &str)] = &[
         (
             "a public certificate still being validated",
@@ -296,7 +296,7 @@ async fn updating_the_options_of_a_certificate_that_is_not_issued_is_refused_per
             }),
             true,
             "PENDING_VALIDATION",
-            json!({ "CertificateTransparencyLoggingPreference": "ENABLED" }),
+            json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),
             "InvalidStateException",
             NOT_ISSUED_OR_VALID_MESSAGE,
         ),
@@ -306,15 +306,6 @@ async fn updating_the_options_of_a_certificate_that_is_not_issued_is_refused_per
             false,
             "VALIDATION_TIMED_OUT",
             json!({ "ValidationMethod": "HTTP" }),
-            "ValidationException",
-            NOT_ISSUED_MESSAGE,
-        ),
-        (
-            "a failed certificate asked for the export option it already has",
-            json!({ "DomainName": "failed.classify.invalid", "ValidationMethod": "EMAIL" }),
-            false,
-            "FAILED",
-            json!({ "Export": "DISABLED" }),
             "ValidationException",
             NOT_ISSUED_MESSAGE,
         ),

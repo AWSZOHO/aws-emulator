@@ -4,17 +4,19 @@
 //! ISSUED with, decided per `Options` member — end to end over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: for a certificate ACM has not issued, the class of the refusal is
-//! decided by what the request asks for and not by the status it is in. An `Options`
-//! member that directs issuance work ACM has yet to perform — the method it validates
-//! the names by (`CertificateOptions$ValidationMethod`: "the domain validation method
-//! for the certificate"), the export it permits (`CertificateOptions$Export`) — cannot
-//! be asked of a record ACM has not issued, so the REQUEST fails a constraint of this
-//! operation and draws `ValidationException` (HTTP 400). A request that asks only about
-//! the issued certificate's own record — the deprecated transparency-logging preference
-//! — is admissible, so what rules it out is the certificate's processing state, and it
-//! draws `InvalidStateException` (HTTP 400). Each class carries one fixed sentence, and
-//! neither refusal writes anything.
+//! RULE under test: for a certificate ACM has not issued, a request that asks for a
+//! CHANGE is refused in the class what it asks for decides, and not in the one its status
+//! decides. An `Options` member that directs issuance work ACM has yet to perform — the
+//! method it validates the names by (`CertificateOptions$ValidationMethod`: "the domain
+//! validation method for the certificate"), the export it permits
+//! (`CertificateOptions$Export`) — cannot be asked of a record ACM has not issued, so the
+//! REQUEST fails a constraint of this operation and draws `ValidationException` (HTTP
+//! 400). A request that asks only about the issued certificate's own record — the
+//! deprecated transparency-logging preference — is admissible, so what rules it out is
+//! the certificate's processing state, and it draws `InvalidStateException` (HTTP 400).
+//! Each class carries one fixed sentence, and neither refusal writes anything. A request
+//! that names only values already in force changes nothing, so no precondition applies
+//! to it and it is served — the rule [`crate::options_update_without_a_change`] covers.
 //!
 //! The table spans what the rule generalises over: every non-ISSUED status a stored
 //! certificate can be in (a request held inside its validation window, a public request
@@ -164,26 +166,32 @@ fn not_issued_fixtures() -> Vec<NotIssued<'static>> {
 }
 
 /// Every `Options` shape a request can send, each with the class and sentence the rule
-/// says it draws from a certificate that is not issued. `export_in_force` is the value
-/// an `Export` row names, so no row collides with the separate rule that `Export` can
-/// never be changed.
-fn option_shapes(export_in_force: &str) -> Vec<(String, Value, &'static str, &'static str)> {
-    let mut shapes: Vec<(String, Value, &'static str, &'static str)> = Vec::new();
+/// says it draws from a certificate that is not issued — or `None` where the shape names
+/// only values already in force, which asks for no change and is served. `export_in_force`
+/// is the value an `Export` row names, so no row collides with the separate rule that
+/// `Export` can never be changed.
+type ShapeVerdict = Option<(&'static str, &'static str)>;
 
+fn option_shapes(export_in_force: &str) -> Vec<(String, Value, ShapeVerdict)> {
+    let mut shapes: Vec<(String, Value, ShapeVerdict)> = Vec::new();
+
+    // Naming a method stores it in `Options.ValidationMethod`, which a certificate whose
+    // request named no `Options` reports no value for — so every method is a change.
     for method in VALIDATION_METHODS {
         shapes.push((
             format!("ValidationMethod {method} alone"),
             json!({ "ValidationMethod": method }),
-            REQUEST_CONSTRAINT_ERROR,
-            NOT_ISSUED,
+            Some((REQUEST_CONSTRAINT_ERROR, NOT_ISSUED)),
         ));
     }
     for preference in LOGGING_PREFERENCES {
+        // The preference in force is the one these certificates report, so naming it
+        // asks for no change; naming the other one does.
+        let logging_change = *preference != LOGGING_DEFAULT;
         shapes.push((
             format!("CertificateTransparencyLoggingPreference {preference} alone"),
             json!({ "CertificateTransparencyLoggingPreference": preference }),
-            PROCESSING_STATE_ERROR,
-            NOT_ISSUED_OR_VALID,
+            logging_change.then_some((PROCESSING_STATE_ERROR, NOT_ISSUED_OR_VALID)),
         ));
         shapes.push((
             format!("CertificateTransparencyLoggingPreference {preference} beside a method"),
@@ -191,8 +199,7 @@ fn option_shapes(export_in_force: &str) -> Vec<(String, Value, &'static str, &'s
                 "CertificateTransparencyLoggingPreference": preference,
                 "ValidationMethod": "DNS",
             }),
-            REQUEST_CONSTRAINT_ERROR,
-            NOT_ISSUED,
+            Some((REQUEST_CONSTRAINT_ERROR, NOT_ISSUED)),
         ));
         shapes.push((
             format!("CertificateTransparencyLoggingPreference {preference} beside the export in force"),
@@ -200,21 +207,18 @@ fn option_shapes(export_in_force: &str) -> Vec<(String, Value, &'static str, &'s
                 "CertificateTransparencyLoggingPreference": preference,
                 "Export": export_in_force,
             }),
-            REQUEST_CONSTRAINT_ERROR,
-            NOT_ISSUED,
+            logging_change.then_some((REQUEST_CONSTRAINT_ERROR, NOT_ISSUED)),
         ));
     }
     shapes.push((
         format!("the Export value {export_in_force} already in force, alone"),
         json!({ "Export": export_in_force }),
-        REQUEST_CONSTRAINT_ERROR,
-        NOT_ISSUED,
+        None,
     ));
     shapes.push((
         "an Options naming no member at all".to_string(),
         json!({}),
-        PROCESSING_STATE_ERROR,
-        NOT_ISSUED_OR_VALID,
+        None,
     ));
 
     shapes
@@ -268,7 +272,8 @@ async fn issued_certificate(
 /// RULE: for a certificate that is not issued the class of the refusal is decided by the
 /// `Options` the request names — the request-constraint class for a member that directs
 /// issuance work still to come, the processing-state class for a request that asks only
-/// about the record — over every non-ISSUED status, and the refusal writes nothing.
+/// about the record — over every non-ISSUED status, and the refusal writes nothing; a
+/// shape that names only values already in force asks for no change and is served.
 #[tokio::test]
 async fn the_refusal_class_of_a_certificate_that_is_not_issued_follows_the_member_asked_for() {
     for fixture in not_issued_fixtures() {
@@ -282,11 +287,26 @@ async fn the_refusal_class_of_a_certificate_that_is_not_issued_follows_the_membe
             fixture.status
         );
 
-        for (shape, options, expected_code, expected_message) in
-            option_shapes(fixture.export_in_force)
-        {
+        for (shape, options, verdict) in option_shapes(fixture.export_in_force) {
             let case = format!("{} asked for {shape}", fixture.case);
             let (status, response) = update_options(&router, &arn, &options).await;
+            let Some((expected_code, expected_message)) = verdict else {
+                // The shape names only values already in force: it asks for no change,
+                // so no precondition of this operation applies to it.
+                assert_eq!(
+                    (status, &response),
+                    (200, &json!({})),
+                    "case {case}: a request that changes nothing must be served with an \
+                     empty body, got {status} {response}"
+                );
+                let after = describe(&router, &arn).await;
+                assert_eq!(
+                    after, before,
+                    "case {case}: a served no-change request must leave the record \
+                     untouched, got {after}"
+                );
+                continue;
+            };
             let code = error_code(&response);
             let message = error_message(&response);
             assert_eq!(
@@ -381,7 +401,7 @@ async fn the_same_requests_are_served_once_issued_and_refused_for_an_imported_ce
     });
     let arn = import(&router, "an imported certificate", &import_body(&generated)).await;
     let before = describe(&router, &arn).await;
-    for (shape, options, _, _) in option_shapes("DISABLED") {
+    for (shape, options, _) in option_shapes("DISABLED") {
         let case = format!("an imported certificate asked for {shape}");
         let (status, response) = update_options(&router, &arn, &options).await;
         assert_eq!(
@@ -433,11 +453,18 @@ async fn a_requested_certificate_reports_the_logging_preference_its_request_name
             Some(expected),
             "case {case}: the certificate must report {expected}, got {detail}"
         );
-        // The refusal of a change to that preference does not alter it.
+        // The refusal of a CHANGE to that preference does not alter it: the row asks for
+        // the preference the certificate does NOT carry, since asking for the one in
+        // force would change nothing and be served.
+        let change = if expected == "ENABLED" {
+            "DISABLED"
+        } else {
+            "ENABLED"
+        };
         let (status, response) = update_options(
             &router,
             &arn,
-            &json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),
+            &json!({ "CertificateTransparencyLoggingPreference": change }),
         )
         .await;
         assert_eq!(

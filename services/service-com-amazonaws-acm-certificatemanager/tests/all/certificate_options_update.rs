@@ -616,13 +616,15 @@ async fn export_cannot_be_updated_after_creation() {
     }
 }
 
-/// RULE: only a certificate ACM has ISSUED can be reconfigured — a request still being
+/// RULE: only a certificate ACM has ISSUED can be RECONFIGURED — a request still being
 /// validated has produced no certificate yet, one whose validation timed out or failed
-/// never will — so either is refused HTTP 400 under the sentence ACM words that
+/// never will — so a request that changes an option is refused HTTP 400 under the
+/// sentence ACM words that
 /// precondition with, in the class the `Options` the request names decides (a member
 /// directing issuance work still to come fails the request's own constraints, a request
 /// asking only about the record reports the certificate's processing state), and nothing
-/// is written.
+/// is written. A request that names only values already in force changes nothing and is
+/// served, the rule [`crate::options_update_without_a_change`] covers.
 #[tokio::test]
 async fn options_cannot_be_updated_unless_the_certificate_is_issued() {
     // Rows: the request, whether its validation outcome is held off (leaving the
@@ -664,20 +666,11 @@ async fn options_cannot_be_updated_unless_the_certificate_is_issued() {
             NOT_ISSUED_MESSAGE,
         ),
         (
-            "a failed certificate, asked for the export option it already has",
-            json!({ "DomainName": "failed.invalid", "ValidationMethod": "EMAIL" }),
-            false,
-            "FAILED",
-            json!({ "Export": "DISABLED" }),
-            "ValidationException",
-            NOT_ISSUED_MESSAGE,
-        ),
-        (
-            "a failed certificate, asked for the transparency logging preference",
+            "a failed certificate, asked for a transparency logging preference it does not have",
             json!({ "DomainName": "failed.localhost", "ValidationMethod": "HTTP" }),
             false,
             "FAILED",
-            json!({ "CertificateTransparencyLoggingPreference": "ENABLED" }),
+            json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),
             "InvalidStateException",
             NOT_ISSUED_OR_VALID_MESSAGE,
         ),

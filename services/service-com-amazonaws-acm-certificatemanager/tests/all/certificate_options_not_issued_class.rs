@@ -4,10 +4,10 @@
 //! ISSUED with — end to end over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: the options this operation changes are those of a certificate ACM
+//! RULE under test: the options this operation CHANGES are those of a certificate ACM
 //! has ISSUED, and for a `CertificateArn` naming a record in any other
-//! `CertificateStatus` the class of the refusal follows what the request asks for: a
-//! member that directs issuance work ACM has yet to perform — the method it validates
+//! `CertificateStatus` the class of the refusal follows what the request asks to change:
+//! a member that directs issuance work ACM has yet to perform — the method it validates
 //! the names by, the export it permits — is input this operation's constraints do not
 //! admit, refused as a constraint failure of the REQUEST, `ValidationException` (HTTP
 //! 400), while a request that asks only about the issued certificate's own record — the
@@ -21,9 +21,11 @@
 //! The table spans what the rule generalises over: every non-ISSUED status a stored
 //! certificate can be in, reached the way a request reaches it (a public request held
 //! in its validation window, a name the public DNS delegates to nobody, a recorded
-//! revocation), crossed with each `Options` member a request can name, several at once,
-//! and an `Options` naming none. Every row reads the record back with
-//! `DescribeCertificate` before and after the refusal, so nothing here can pass on a
+//! revocation), crossed with each `Options` member a request can name and several at
+//! once — each of them asking for a CHANGE, since a request that names only values
+//! already in force asks for none and is served, the rule
+//! [`crate::options_update_without_a_change`] covers. Every row reads the record back
+//! with `DescribeCertificate` before and after the refusal, so nothing here can pass on a
 //! response the store does not back.
 
 use serde_json::{json, Value};
@@ -138,7 +140,7 @@ fn not_issued_cases() -> Vec<NotIssuedCase<'static>> {
         cases.push((
             match *method {
                 "DNS" => "a pending EMAIL request asked to migrate to DNS",
-                "EMAIL" => "a pending EMAIL request asked for EMAIL again",
+                "EMAIL" => "a pending EMAIL request asked to record EMAIL in its options",
                 _ => "a pending EMAIL request asked to migrate to HTTP",
             },
             json!({
@@ -163,30 +165,6 @@ fn not_issued_cases() -> Vec<NotIssuedCase<'static>> {
         Fixture::HeldPending,
         "PENDING_VALIDATION",
         json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),
-        PROCESSING_STATE_ERROR,
-        NOT_ISSUED_OR_VALID,
-    ));
-    cases.push((
-        "a pending request asked for the export value already in force",
-        json!({
-            "DomainName": "pending-export.probe-domain.net",
-            "ValidationMethod": "HTTP",
-        }),
-        Fixture::HeldPending,
-        "PENDING_VALIDATION",
-        json!({ "Export": "DISABLED" }),
-        REQUEST_CONSTRAINT_ERROR,
-        NOT_ISSUED,
-    ));
-    cases.push((
-        "a pending request whose Options names no member at all",
-        json!({
-            "DomainName": "pending-empty.probe-domain.net",
-            "ValidationMethod": "DNS",
-        }),
-        Fixture::HeldPending,
-        "PENDING_VALIDATION",
-        json!({}),
         PROCESSING_STATE_ERROR,
         NOT_ISSUED_OR_VALID,
     ));
@@ -222,7 +200,7 @@ fn not_issued_cases() -> Vec<NotIssuedCase<'static>> {
         json!({ "DomainName": "failed-logging.invalid", "ValidationMethod": "DNS" }),
         Fixture::Settled,
         "FAILED",
-        json!({ "CertificateTransparencyLoggingPreference": "ENABLED" }),
+        json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),
         PROCESSING_STATE_ERROR,
         NOT_ISSUED_OR_VALID,
     ));

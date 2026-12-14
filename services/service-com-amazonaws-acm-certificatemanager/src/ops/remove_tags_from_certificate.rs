@@ -190,10 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A reserved pair is refused here exactly as the tagging path refuses it, so a
-        // request naming one never reaches the stored record.
+        // The `aws:` prefix is reserved for Amazon Web Services' own tags, and a tag it
+        // owns is identified by its KEY: naming one here would ask ACM to change an
+        // internal tag, which this API does not do. The VALUE half of a pair carries no
+        // such claim on this path — "the tag is removed only if it is associated with the
+        // specified value", so the value only selects which stored pair to drop and is
+        // never written — so it is not screened here, and a pair that matches nothing
+        // removes nothing and succeeds.
         for tag in &input.tags {
-            crate::state::check_tag_not_reserved(tag).map_err(|message| {
+            crate::state::check_tag_key_not_reserved(&tag.key).map_err(|message| {
                 RemoveTagsFromCertificateErrorModeled::InvalidTagException(InvalidTagException {
                     message: Some(message),
                 })

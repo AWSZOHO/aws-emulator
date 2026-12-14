@@ -401,8 +401,11 @@ async fn a_removed_tag_can_be_added_again() {
 /// RULE: a request `RemoveTagsFromCertificate` refuses is refused before the stored
 /// map is touched — an ARN that is not an ACM certificate ARN draws
 /// `InvalidArnException`, a well-formed ARN with no record draws
-/// `ResourceNotFoundException`, and a reserved `aws:` pair draws
-/// `InvalidTagException`, each HTTP 400.
+/// `ResourceNotFoundException`, and a KEY in the reserved `aws:` namespace — the half of
+/// a pair that identifies a tag Amazon Web Services owns — draws `InvalidTagException`,
+/// each HTTP 400. (The VALUE half of a pair is only a filter over the stored map on this
+/// path and carries no such screen, which
+/// [`crate::tag_removal_value_is_a_filter`] covers.)
 #[tokio::test]
 async fn a_refused_removal_leaves_the_stored_tags_alone() {
     let router = router();
@@ -461,11 +464,11 @@ async fn a_refused_removal_leaves_the_stored_tags_alone() {
                 .to_string(),
         ),
         (
-            "a reserved tag value beside a removable key",
+            "a reserved tag key beside a removable key",
             arn.clone(),
-            json!([{ "Key": "env" }, { "Key": "team", "Value": "aws:platform" }]),
+            json!([{ "Key": "env" }, { "Key": "aws:platform" }]),
             "InvalidTagException",
-            "Invalid Tag Value: \"aws:platform\". AWS internal tags cannot be changed with this \
+            "Invalid Tag Key: \"aws:platform\". AWS internal tags cannot be changed with this \
              API."
                 .to_string(),
         ),

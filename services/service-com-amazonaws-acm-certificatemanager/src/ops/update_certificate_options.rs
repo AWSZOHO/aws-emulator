@@ -13,7 +13,12 @@
 //! [`crate::state::domain_validation_record`], the one `RequestCertificate` uses, so
 //! both paths store the same record for the same certificate, domain and method.
 //!
-//! Two refusals are the operation's own:
+//! Two refusals are the operation's own, and both are about a change the request
+//! actually asks for: a request whose `Options` names only values the certificate
+//! already reports — the empty structure included, since every member of
+//! `CertificateOptions` is optional — reconfigures nothing, so neither rule applies to
+//! it and it is served whatever status the certificate is in
+//! ([`crate::state::options_ask_for_no_change`]).
 //!
 //! * a certificate ACM has not issued — one whose validation is still running, one
 //!   whose request failed or timed out, one that has been revoked — has no issued
@@ -253,6 +258,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // Every `CertificateOptions` member is optional, so a request may name any
+        // subset of them — including none at all. One that names only values the
+        // certificate already reports asks ACM to reconfigure nothing, and so meets no
+        // precondition: there is no change for the certificate's processing state, or
+        // for the rule that fixes `Export` at creation, to rule out. The call is served
+        // and the record is left exactly as it is, which is what a client re-asserting
+        // the options it just read relies on.
+        if crate::state::options_ask_for_no_change(certificate, &input.options) {
+            return Ok(UpdateCertificateOptionsOutput);
         }
 
         // "You cannot update the value of Export after the the certificate is created"

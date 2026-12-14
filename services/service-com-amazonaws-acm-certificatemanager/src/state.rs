@@ -4245,10 +4245,12 @@ pub fn tag_map(tags: &[Tag]) -> Result<BTreeMap<String, String>, String> {
 /// `Ok(())` for a tag any caller may name, or the `InvalidTagException` message for
 /// one it may not.
 ///
-/// The `aws:` prefix is reserved on both halves of the pair, which is what
-/// `InvalidTagException` names ("you cannot specify a tag value that begins with
-/// aws:"). Shared by every operation that takes tags from a request, so the tagging
-/// and the untagging paths refuse the same pairs with the same sentence.
+/// The `aws:` prefix is reserved on both halves of a pair a caller WRITES, which is
+/// what `InvalidTagException` names ("you cannot specify a tag value that begins with
+/// aws:"). Shared by every operation that STORES tags from a request, so each of them
+/// refuses the same pairs with the same sentence; a removal path screens the key half
+/// alone ([`check_tag_key_not_reserved`]), because the value it names is matched against
+/// the stored map rather than written to it.
 pub fn check_tag_not_reserved(tag: &Tag) -> Result<(), String> {
     check_tag_key_not_reserved(&tag.key)?;
     if let Some(value) = tag
@@ -4264,9 +4266,10 @@ pub fn check_tag_not_reserved(tag: &Tag) -> Result<(), String> {
 /// `Ok(())` for a tag key any caller may name, or the reserved-tag message for one it
 /// may not.
 ///
-/// The operation that removes tags BY KEY (`UntagResource`) carries no value to check,
-/// so the key half of the rule is reachable on its own; it is the same rule and the
-/// same sentence either way.
+/// The key is what identifies a tag Amazon Web Services owns, so this half of the rule
+/// holds wherever a request NAMES a tag — including the removal paths, which write no
+/// value and so screen none (`RemoveTagsFromCertificate`, and `UntagResource`, which
+/// carries keys alone). It is the same rule and the same sentence either way.
 pub fn check_tag_key_not_reserved(key: &str) -> Result<(), String> {
     if key.starts_with(RESERVED_TAG_PREFIX) {
         return Err(reserved_tag_message(TAG_KEY_HALF, key));
@@ -4393,6 +4396,29 @@ pub fn certificate_options(cert: &Certificate) -> CertificateOptions {
             .as_ref()
             .and_then(|options| options.validation_method.clone()),
     }
+}
+
+/// Whether an `UpdateCertificateOptions` request asks for NO change to a certificate:
+/// every `CertificateOptions` member it names already carries the value a read of the
+/// certificate reports ([`certificate_options`]), and a request naming no member asks
+/// for nothing at all.
+///
+/// Every member of `CertificateOptions` is optional, so any subset of them — the empty
+/// structure included — is a well-formed request. One that names only values already in
+/// force reconfigures nothing: every response a later reader sees is the one it would
+/// have seen had the call never been made.
+pub fn options_ask_for_no_change(cert: &Certificate, requested: &CertificateOptions) -> bool {
+    let in_force = certificate_options(cert);
+    let unchanged = |asked: &Option<String>, reported: &Option<String>| {
+        asked
+            .as_deref()
+            .is_none_or(|value| reported.as_deref() == Some(value))
+    };
+    unchanged(
+        &requested.certificate_transparency_logging_preference,
+        &in_force.certificate_transparency_logging_preference,
+    ) && unchanged(&requested.export, &in_force.export)
+        && unchanged(&requested.validation_method, &in_force.validation_method)
 }
 
 /// `CertificateDetail$Subject`: the subject distinguished name of a certificate whose
