@@ -42,6 +42,12 @@ mod service_actions;
 
 pub use service_actions::*;
 
+/// The ASSOCIATION of a self-service action with a product version: its own concern, in
+/// its own file, shared by the single-triple operations and the batch ones alike.
+mod service_action_associations;
+
+pub use service_action_associations::*;
+
 /// What a FAILED call to another emulated service says about the work this service asked it
 /// for: its own concern, in its own file, shared by every seam that submits work.
 mod relayed_failure;
@@ -1145,6 +1151,15 @@ pub struct PlanExecution {
     /// The instant the plan was executed, which is the instant the plan record was last
     /// written.
     pub executed_at: SystemTime,
+    /// The `RecordType` that request's own response reported for the record it created.
+    ///
+    /// Executing a plan answers the PLAN's provisioning, while the record it creates is
+    /// stored as the update of the provisioned product it is
+    /// (`crate::ops::execute_provisioned_product_plan`), so the type the response carried
+    /// is kept here: `IdempotencyToken` is `@idempotencyToken`, and a repeat of that
+    /// request answers the same response as the request it repeats rather than a second,
+    /// differently-typed one.
+    pub answered_record_type: String,
 }
 
 /// What CloudFormation answered when it was asked to compute the change set a plan is.
@@ -1714,13 +1729,13 @@ pub const MAX_SERVICE_ACTIONS: usize = 500;
 /// here.
 pub const MAX_TAG_OPTIONS_PER_RESOURCE: usize = 25;
 
-/// The most budgets one resource — a portfolio or a product — can carry, bounding
-/// every resource record and answered with the `LimitExceededException` that
-/// `AssociateBudgetWithResource` models. The emulator's own bound, finite and small,
-/// checked before every association is stored; no AWS figure is quoted here. Without
-/// it a caller could grow one resource's record without bound by associating fresh
-/// budget names.
-pub const MAX_BUDGETS_PER_RESOURCE: usize = 25;
+/// The most budgets one resource — a portfolio or a product — can carry.
+///
+/// A Service Catalog resource carries AT MOST ONE budget: AWS refuses a second
+/// association on the same resource as a duplicate ASSOCIATION, naming the resource and
+/// no budget, so what the resource already holds is the whole of its budget association
+/// set and a reader of it reports one entry at most.
+pub const MAX_BUDGETS_PER_RESOURCE: usize = 1;
 
 /// The most TagOptions this account can hold, which also bounds this store.
 ///

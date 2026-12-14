@@ -141,36 +141,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut state = state.lock();
 
-        // The version the association hangs off has to exist before anything can be
-        // removed from it, and a version lives ON its product: an id no stored product
-        // answers to resolves no version at all.
-        let Some(product) = state.products.get_mut(&input.product_id) else {
-            return Err(not_found(crate::state::product_not_found_message(
-                &input.product_id,
-            )));
-        };
-        let Some(artifact) = product
-            .provisioning_artifacts
-            .get_mut(&input.provisioning_artifact_id)
-        else {
-            return Err(not_found(crate::state::not_found_message(
-                crate::state::KIND_PROVISIONING_ARTIFACT,
-                &input.provisioning_artifact_id,
-            )));
-        };
-
-        // What this call removes is the (version, action) PAIR, so a pair the store does
-        // not hold is the not-found: there is no association to remove, whether the
+        // What removing an association does is the store's own rule
+        // (`crate::state::disassociate_service_action_from_artifact`): the version the
+        // association hangs off has to exist, and what is removed is the (version,
+        // action) PAIR, so a pair the store does not hold is the not-found — whether the
         // action was never associated with this version or has already been
-        // disassociated from it.
-        if !artifact.service_action_ids.remove(&input.service_action_id) {
-            return Err(not_found(format!(
-                "Service action {} is not associated with provisioning artifact {}",
-                input.service_action_id, input.provisioning_artifact_id
-            )));
+        // disassociated from it. The batch operation removes the same pair through the
+        // same rule, so all this handler does is lift a refusal into the error THIS
+        // operation models for it; every refusal of that rule reachable here is a
+        // not-found, there being nothing to duplicate or exceed in a removal.
+        match state.disassociate_service_action_from_artifact(
+            &input.product_id,
+            &input.provisioning_artifact_id,
+            &input.service_action_id,
+        ) {
+            Ok(()) => Ok(DisassociateServiceActionFromProvisioningArtifactOutput {}),
+            Err(refusal) => Err(not_found(refusal.message)),
         }
-
-        Ok(DisassociateServiceActionFromProvisioningArtifactOutput {})
     }
 }
 

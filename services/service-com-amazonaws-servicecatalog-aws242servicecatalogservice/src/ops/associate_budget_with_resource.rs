@@ -162,11 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // An association IS the (resource, budget) pair, so a pair already stored is
-        // what `DuplicateResourceException` ("The specified resource is a duplicate")
-        // refuses; the association already made stands unchanged. The duplicate is the
-        // ASSOCIATION, which is what the refusal names, on the resource that holds it.
-        if associated.contains(&budget_name) {
+        // A resource carries AT MOST ONE budget
+        // ([`crate::state::MAX_BUDGETS_PER_RESOURCE`]), so a resource that already holds
+        // an association is what `DuplicateResourceException` ("The specified resource is
+        // a duplicate") refuses a further one for, whichever budget that one names; the
+        // association already made stands unchanged. The duplicate is the ASSOCIATION,
+        // which is what the refusal names, on the resource that holds it — no budget
+        // name, the resource being allowed no second budget at all.
+        if !associated.is_empty() {
             return Err(
                 AssociateBudgetWithResourceErrorModeled::DuplicateResourceException(
                     DuplicateResourceException {
@@ -180,27 +183,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The resource's quota, consulted for the pair that would grow the set and
-        // refused before it is stored, so a caller cannot grow one resource's
-        // associations without bound by repeating the call with fresh names.
-        if associated.len() >= crate::state::MAX_BUDGETS_PER_RESOURCE {
-            return Err(
-                AssociateBudgetWithResourceErrorModeled::LimitExceededException(
-                    LimitExceededException {
-                        message: Some(format!(
-                            "A resource cannot hold more than {} associated budgets.",
-                            crate::state::MAX_BUDGETS_PER_RESOURCE
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
         // What is stored here is the ASSOCIATION, which a `BudgetDetail` reports by
         // name and nothing else. `InvalidParametersException` has nothing left to
         // refuse — every modelled constraint on `BudgetName` and `ResourceId` is
-        // already enforced before this handler runs.
+        // already enforced before this handler runs — and neither has
+        // `LimitExceededException`: the one-budget bound is reached by the FIRST
+        // association, and the refusal of a second is the duplicate above.
         associated.insert(budget_name);
 
         Ok(AssociateBudgetWithResourceOutput {})

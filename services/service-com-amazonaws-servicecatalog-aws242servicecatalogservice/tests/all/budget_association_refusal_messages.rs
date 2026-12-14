@@ -156,14 +156,13 @@ async fn a_pair_the_store_does_not_hold_is_refused_whatever_the_budget_name() {
         (ResourceKind::Portfolio, "msgp"),
         (ResourceKind::Product, "msgr"),
     ] {
-        let resource_id = seed_resource(&router, kind, token).await;
-        // A second resource of the same kind, so one row can hold a budget that the row
-        // under test does NOT hold: the refusal is keyed on the PAIR, not on the budget
-        // name existing somewhere.
-        let elsewhere = seed_resource(&router, kind, &format!("{token}2")).await;
-
-        for (row, budget) in budget_names() {
+        for (index, (row, budget)) in budget_names().into_iter().enumerate() {
             let case = format!("{kind:?} / {row}");
+            // A resource carries ONE budget, so each row gets its own pair of resources:
+            // the one under test and a second holding that row's budget, so the refusal
+            // is keyed on the PAIR, not on the budget name existing somewhere.
+            let resource_id = seed_resource(&router, kind, &format!("{token}{index}")).await;
+            let elsewhere = seed_resource(&router, kind, &format!("{token}{index}x")).await;
 
             // Never associated anywhere.
             assert_pair_not_found(&router, &case, &resource_id, &budget).await;
@@ -193,36 +192,39 @@ async fn a_pair_the_store_does_not_hold_is_refused_whatever_the_budget_name() {
 
             // And having been removed, the same pair is the same refusal again.
             assert_pair_not_found(&router, &case, &resource_id, &budget).await;
-        }
 
-        // Every refused disassociation left the OTHER resource's associations alone.
-        assert_eq!(
-            listed_names(&router, "untouched resource", &elsewhere).await,
-            budget_names().into_iter().map(|(_, name)| name).collect(),
-            "case {kind:?}: a refused disassociation must change nothing"
-        );
-        assert!(
-            listed_names(&router, "emptied resource", &resource_id)
-                .await
-                .is_empty(),
-            "case {kind:?}: every pair removed must leave no budget"
-        );
+            // Every refused disassociation left the OTHER resource's association alone,
+            // and the resource under test is left carrying nothing.
+            assert_eq!(
+                listed_names(&router, "untouched resource", &elsewhere).await,
+                BTreeSet::from([budget.clone()]),
+                "case {case:?}: a refused disassociation must change nothing"
+            );
+            assert!(
+                listed_names(&router, "emptied resource", &resource_id)
+                    .await
+                    .is_empty(),
+                "case {case:?}: the pair removed must leave no budget"
+            );
+        }
     }
 }
 
 #[tokio::test]
-async fn a_pair_already_stored_is_the_duplicate_named_on_its_resource() {
+async fn a_further_association_is_the_duplicate_named_on_its_resource() {
     let router = emulator();
 
     for (kind, token) in [
         (ResourceKind::Portfolio, "dupp"),
         (ResourceKind::Product, "dupr"),
     ] {
-        let resource_id = seed_resource(&router, kind, token).await;
         let mut messages = BTreeSet::new();
 
-        for (row, budget) in budget_names() {
+        for (index, (row, budget)) in budget_names().into_iter().enumerate() {
             let case = format!("{kind:?} / {row}");
+            // One resource per row, each carrying the one budget that row names, so what
+            // is refused below is this row's own resource answering a second association.
+            let resource_id = seed_resource(&router, kind, &format!("{token}{index}")).await;
             associate(&router, &case, &resource_id, &budget).await;
 
             let (status, refused) = call(
@@ -233,7 +235,8 @@ async fn a_pair_already_stored_is_the_duplicate_named_on_its_resource() {
             .await;
             assert_eq!(
                 status, 400,
-                "case {case:?}: a pair already stored must be refused, got {status} with {refused}"
+                "case {case:?}: a resource that carries a budget must take no second one, got \
+                 {status} with {refused}"
             );
             assert_eq!(
                 error_code(&refused),
@@ -246,23 +249,24 @@ async fn a_pair_already_stored_is_the_duplicate_named_on_its_resource() {
                 "case {case:?}: the duplicate is the association, named on the resource that \
                  holds it, got {refused}"
             );
-            messages.insert(message(&refused));
+            messages.insert(message(&refused).replace(resource_id.as_str(), "<resource>"));
+
+            // The refusal changed nothing: the resource still carries that one name.
+            assert_eq!(
+                listed_names(&router, "after duplicates", &resource_id).await,
+                BTreeSet::from([budget.clone()]),
+                "case {case:?}: a refused association must leave the stored pair alone"
+            );
         }
 
         // The budget name is not a variable part of this template: every row above sent a
-        // different one and the resource answered all of them with the one sentence.
+        // different one and each resource answered with the one sentence, that resource's
+        // own identifier aside.
         assert_eq!(
             messages.len(),
             1,
             "case {kind:?}: the duplicate refusal must not vary with the budget name, got \
              {messages:?}"
-        );
-
-        // The refusals changed nothing: each name is stored exactly once.
-        assert_eq!(
-            listed_names(&router, "after duplicates", &resource_id).await,
-            budget_names().into_iter().map(|(_, name)| name).collect(),
-            "case {kind:?}: a refused association must leave each pair stored once"
         );
     }
 }

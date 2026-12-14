@@ -146,89 +146,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut state = state.lock();
 
-        // Every one of the three resources this association is made out of must exist
-        // before anything is stored, so a refused association records nothing. The
-        // action is checked first: it is the subject of the call, and the account has to
-        // hold one before any version can carry it.
-        if !state.service_actions.contains_key(&input.service_action_id) {
-            return Err(not_found(crate::state::service_action_not_found_message(
-                &input.service_action_id,
-            )));
+        // What an association IS, and what making one does, is the store's own rule
+        // (`crate::state::associate_service_action_with_artifact`): every one of the
+        // three resources it is made out of must exist before anything is stored, a pair
+        // already stored is the duplicate — the association is addressed by that pair
+        // rather than by the `IdempotencyToken` the request may carry, and mints no id of
+        // its own — and a version already carrying its full set is the limit. The batch
+        // operation stores the same pair through the same rule, so an association is the
+        // same association however it was made; all this handler does is lift a refusal
+        // into the error THIS operation models for it.
+        //
+        // `InvalidParametersException` has nothing left to refuse: every modelled
+        // constraint on the three ids is already enforced before this handler runs.
+        match state.associate_service_action_with_artifact(
+            &input.product_id,
+            &input.provisioning_artifact_id,
+            &input.service_action_id,
+        ) {
+            Ok(()) => Ok(AssociateServiceActionWithProvisioningArtifactOutput {}),
+            Err(refusal) => Err(refused(refusal)),
         }
-
-        // A version lives ON its product, so the product is resolved first: an id no
-        // stored product answers to resolves no version at all.
-        let Some(product) = state.products.get_mut(&input.product_id) else {
-            return Err(not_found(crate::state::product_not_found_message(
-                &input.product_id,
-            )));
-        };
-        let Some(artifact) = product
-            .provisioning_artifacts
-            .get_mut(&input.provisioning_artifact_id)
-        else {
-            return Err(not_found(crate::state::not_found_message(
-                crate::state::KIND_PROVISIONING_ARTIFACT,
-                &input.provisioning_artifact_id,
-            )));
-        };
-
-        // An association IS the (version, action) pair, so a pair already stored is what
-        // `DuplicateResourceException` ("The specified resource is a duplicate") refuses;
-        // the association already made stands unchanged. The association is addressed by
-        // that pair rather than by the `IdempotencyToken` the request may carry, and it
-        // mints no id of its own, so there is nothing a token could name instead.
-        if artifact
-            .service_action_ids
-            .contains(&input.service_action_id)
-        {
-            return Err(
-                AssociateServiceActionWithProvisioningArtifactErrorModeled::DuplicateResourceException(
-                    DuplicateResourceException {
-                        message: Some(format!(
-                            "Service action {} is already associated with provisioning artifact {}",
-                            input.service_action_id, input.provisioning_artifact_id
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
-        // The version's quota, consulted for the pair that would grow the set and refused
-        // before it is stored, so a caller cannot grow one version's associations without
-        // bound by repeating the call.
-        if artifact.service_action_ids.len()
-            >= crate::state::MAX_SERVICE_ACTIONS_PER_PROVISIONING_ARTIFACT
-        {
-            return Err(
-                AssociateServiceActionWithProvisioningArtifactErrorModeled::LimitExceededException(
-                    LimitExceededException {
-                        message: Some(format!(
-                            "A provisioning artifact cannot hold more than {} associated service \
-                             actions.",
-                            crate::state::MAX_SERVICE_ACTIONS_PER_PROVISIONING_ARTIFACT
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
-        artifact.service_action_ids.insert(input.service_action_id);
-
-        Ok(AssociateServiceActionWithProvisioningArtifactOutput {})
     }
 }
 
-/// The modelled not-found for one of the three resources this association is made out
-/// of, already worded by the caller: the three are refused through the one error, so the
-/// lift into this operation's error channel is spelled once.
-fn not_found(message: String) -> AssociateServiceActionWithProvisioningArtifactError {
-    AssociateServiceActionWithProvisioningArtifactErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: Some(message),
-        },
-    )
+/// Lift a refusal of the store's association rule into the error this operation models
+/// for it: the three resources the association is made out of are refused with
+/// `ResourceNotFoundException`, a pair already stored with `DuplicateResourceException`
+/// ("The specified resource is a duplicate"), and a version past its quota with
+/// `LimitExceededException`. The sentence is the rule's own, so the single-triple
+/// operation and the batch one report one wording.
+fn refused(
+    refusal: crate::state::ServiceActionAssociationRefusal,
+) -> AssociateServiceActionWithProvisioningArtifactError {
+    let message = Some(refusal.message);
+    match refusal.kind {
+        crate::state::ServiceActionAssociationRefusalKind::NotFound => {
+            AssociateServiceActionWithProvisioningArtifactErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException { message },
+            )
+        }
+        crate::state::ServiceActionAssociationRefusalKind::Duplicate => {
+            AssociateServiceActionWithProvisioningArtifactErrorModeled::DuplicateResourceException(
+                DuplicateResourceException { message },
+            )
+        }
+        crate::state::ServiceActionAssociationRefusalKind::LimitExceeded => {
+            AssociateServiceActionWithProvisioningArtifactErrorModeled::LimitExceededException(
+                LimitExceededException { message },
+            )
+        }
+    }
     .into()
 }

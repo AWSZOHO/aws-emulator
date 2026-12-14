@@ -7,14 +7,15 @@
 //! pair, so every later read of that resource — `ListBudgetsForResource` and the
 //! `Budgets` member of each reader of a portfolio or a product — reports exactly the
 //! stored set and nothing else, a disassociation removes exactly that pair and a pair the
-//! store does not hold is `ResourceNotFoundException` naming it, a pair already
-//! stored is the modelled `DuplicateResourceException`, a resource identifier naming
+//! store does not hold is `ResourceNotFoundException` naming it, a resource that already
+//! carries a budget takes no second one — the resource's whole quota is ONE association
+//! ([`MAX_BUDGETS_PER_RESOURCE`]), so a further association is the modelled
+//! `DuplicateResourceException` naming that resource — and a resource identifier naming
 //! neither a portfolio nor a product is `ResourceNotFoundException` naming the kind that
-//! identifier carries, and a resource past the per-resource quota is
-//! `LimitExceededException`.
+//! identifier carries.
 //!
-//! Each row varies what the rule generalises over: the KIND of resource, how many budgets
-//! one resource carries, how many resources one budget reaches, the SHAPE of the budget
+//! Each row varies what the rule generalises over: the KIND of resource, whether a resource
+//! carries a budget at all, how many resources one budget reaches, the SHAPE of the budget
 //! name (`smithy_query query="shape" shape="BudgetName"`: a string of length 1..100 with
 //! no pattern, so the rows span the minimum length, the maximum length, spaces and
 //! punctuation, and non-ASCII text), and the page size a walk asks for. Every assertion is
@@ -81,15 +82,17 @@ fn budget_names() -> Vec<String> {
 }
 
 /// One association row: the kind of resource, and which budget names it carries by index
-/// into [`budget_names`].
+/// into [`budget_names`] — at most one, a resource's whole quota
+/// ([`MAX_BUDGETS_PER_RESOURCE`]).
 struct AssociationCase {
     case: &'static str,
     kind: ResourceKind,
     budgets: &'static [usize],
 }
 
-/// The rows: both resource kinds, from no association through a single one to every seeded
-/// name, with index 0 shared by several rows so one budget reaches several resources.
+/// The rows: both resource kinds, each with no association or with one of the seeded
+/// names, spanning the shapes a `BudgetName` takes, with index 0 shared by two rows so one
+/// budget reaches several resources.
 const ASSOCIATION_CASES: &[AssociationCase] = &[
     AssociationCase {
         case: "portfolio with no budget",
@@ -102,9 +105,14 @@ const ASSOCIATION_CASES: &[AssociationCase] = &[
         budgets: &[0],
     },
     AssociationCase {
-        case: "portfolio with a punctuated and a longest name",
+        case: "portfolio with a punctuated name",
         kind: ResourceKind::Portfolio,
-        budgets: &[2, 3],
+        budgets: &[2],
+    },
+    AssociationCase {
+        case: "portfolio with a longest name",
+        kind: ResourceKind::Portfolio,
+        budgets: &[3],
     },
     AssociationCase {
         case: "product with no budget",
@@ -117,9 +125,9 @@ const ASSOCIATION_CASES: &[AssociationCase] = &[
         budgets: &[0],
     },
     AssociationCase {
-        case: "product with every seeded budget",
+        case: "product with a non-ascii name",
         kind: ResourceKind::Product,
-        budgets: &[0, 1, 2, 3, 4],
+        budgets: &[4],
     },
 ];
 
@@ -339,7 +347,7 @@ async fn one_budget_reaches_every_resource_it_is_associated_with() {
 }
 
 #[tokio::test]
-async fn associating_a_stored_pair_again_is_the_duplicate() {
+async fn a_resource_that_carries_a_budget_takes_no_second_one() {
     let router = emulator();
     let budget = "monthly-cloud-spend";
     let other = "quarterly-cloud-spend";
@@ -351,37 +359,45 @@ async fn associating_a_stored_pair_again_is_the_duplicate() {
         ("duplicate on a product", &product_id),
     ] {
         associate(&router, case, resource_id, budget).await;
-        let (status, refused) = call(
-            &router,
-            "AssociateBudgetWithResource",
-            &json!({"ResourceId": resource_id, "BudgetName": budget}),
-        )
-        .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: a pair already stored must be refused, got {status} with {refused}"
-        );
-        assert_eq!(
-            error_code(&refused),
-            "DuplicateResourceException",
-            "case {case:?}: expected DuplicateResourceException, got {refused}"
-        );
-        // The duplicate is the ASSOCIATION, and the refusal names it on the resource
-        // that already holds it — the one variable part is that resource's identifier,
-        // taken from the request.
-        assert_eq!(
-            message(&refused),
-            format!("BudgetAssociation already exists on resource {resource_id}"),
-            "case {case:?}: expected the duplicate association's own wording, got {refused}"
-        );
 
-        // The refusal changed nothing, and another budget still associates.
-        associate(&router, case, resource_id, other).await;
+        // Both the budget the resource already carries and ANOTHER budget are refused:
+        // what the refusal is about is the resource's one association, so the budget the
+        // second request names makes no difference to it.
+        for (row, second) in [("the same budget", budget), ("another budget", other)] {
+            let (status, refused) = call(
+                &router,
+                "AssociateBudgetWithResource",
+                &json!({"ResourceId": resource_id, "BudgetName": second}),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} ({row}): a resource that carries a budget must take no second \
+                 one, got {status} with {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "DuplicateResourceException",
+                "case {case:?} ({row}): expected DuplicateResourceException, got {refused}"
+            );
+            // The duplicate is the ASSOCIATION, and the refusal names it on the resource
+            // that already holds it — the one variable part is that resource's identifier,
+            // taken from the request, and not the budget the request named.
+            assert_eq!(
+                message(&refused),
+                format!("BudgetAssociation already exists on resource {resource_id}"),
+                "case {case:?} ({row}): expected the duplicate association's own wording, got \
+                 {refused}"
+            );
+        }
+
+        // The refusals changed nothing: the resource still carries exactly the one
+        // association it was given.
         let listed = listed_budgets(&router, case, resource_id).await;
         assert_eq!(
             reported_names(case, &listed),
-            BTreeSet::from([budget.to_string(), other.to_string()]),
-            "case {case:?}: expected both budgets once each, got {listed:?}"
+            BTreeSet::from([budget.to_string()]),
+            "case {case:?}: expected the one stored budget, got {listed:?}"
         );
     }
 }
@@ -459,7 +475,7 @@ async fn a_resource_takes_budgets_up_to_the_quota_and_no_more() {
     let router = emulator();
     let portfolio_id = create_portfolio(&router, "quota-portfolio", "acme", &[], "quota-p").await;
 
-    // Every association up to the quota the emulator enforces is stored, and the first one
+    // Every association up to the quota a resource carries is stored, and the first one
     // past it is refused: the bound itself and the first value outside it.
     let mut associated = BTreeSet::new();
     for index in 0..MAX_BUDGETS_PER_RESOURCE {
@@ -478,10 +494,12 @@ async fn a_resource_takes_budgets_up_to_the_quota_and_no_more() {
         status, 400,
         "case \"past the quota\": expected a 400 refusal, got {status} with {refused}"
     );
+    // A resource's whole budget quota is ONE association, so the association past it is
+    // the duplicate association on that resource rather than any other refusal.
     assert_eq!(
         error_code(&refused),
-        "LimitExceededException",
-        "case \"past the quota\": expected LimitExceededException, got {refused}"
+        "DuplicateResourceException",
+        "case \"past the quota\": expected DuplicateResourceException, got {refused}"
     );
 
     let listed = listed_budgets(&router, "past the quota", &portfolio_id).await;
@@ -541,36 +559,51 @@ async fn walk_pages(
 #[tokio::test]
 async fn a_paged_walk_reports_every_budget_exactly_once() {
     let router = emulator();
-    let portfolio_id = create_portfolio(&router, "page-portfolio", "acme", &[], "page-p").await;
     let names = budget_names();
-    for budget in &names {
+    // One resource per budget name: a resource carries one association, so the walk of
+    // each resource is the walk of its own one-entry set, over every name shape.
+    let mut resources = Vec::new();
+    for (index, budget) in names.iter().enumerate() {
+        let portfolio_id = create_portfolio(
+            &router,
+            &format!("page-portfolio-{index}"),
+            "acme",
+            &[],
+            &format!("page-p-{index}"),
+        )
+        .await;
         associate(&router, "paged walk", &portfolio_id, budget).await;
+        resources.push((portfolio_id, budget.clone()));
     }
 
-    // The one unbounded page is the whole stored set, and every page size walks exactly
-    // that set once: one budget per page up to the modelled `PageSize` maximum of 20, plus
-    // the default 0, which asks for no caller-imposed bound.
-    let whole: Vec<String> = listed_budgets(&router, "paged walk", &portfolio_id)
-        .await
-        .iter()
-        .map(|detail| detail["BudgetName"].as_str().unwrap_or_default().to_string())
-        .collect();
-    assert_eq!(
-        whole.iter().cloned().collect::<BTreeSet<String>>(),
-        names.iter().cloned().collect::<BTreeSet<String>>(),
-        "case \"paged walk\": the unbounded page must report every associated budget, got {whole:?}"
-    );
-
-    for page_size in [0, 1, 2, 3, 5, 20] {
-        let case = format!("walk at PageSize={page_size}");
-        let walked = walk_pages(&router, &case, &portfolio_id, page_size).await;
+    for (portfolio_id, budget) in &resources {
+        // The one unbounded page is the whole stored set, and every page size walks exactly
+        // that set once: one budget per page up to the modelled `PageSize` maximum of 20,
+        // plus the default 0, which asks for no caller-imposed bound.
+        let whole: Vec<String> = listed_budgets(&router, "paged walk", portfolio_id)
+            .await
+            .iter()
+            .map(|detail| detail["BudgetName"].as_str().unwrap_or_default().to_string())
+            .collect();
         assert_eq!(
-            walked, whole,
-            "case {case:?}: a paged walk must report every budget exactly once, in one order: \
-             expected {whole:?}, got {walked:?}"
+            whole,
+            vec![budget.clone()],
+            "case \"paged walk\": the unbounded page must report the associated budget, got \
+             {whole:?}"
         );
+
+        for page_size in [0, 1, 2, 3, 5, 20] {
+            let case = format!("walk at PageSize={page_size}");
+            let walked = walk_pages(&router, &case, portfolio_id, page_size).await;
+            assert_eq!(
+                walked, whole,
+                "case {case:?}: a paged walk must report every budget exactly once, in one \
+                 order: expected {whole:?}, got {walked:?}"
+            );
+        }
     }
 
+    let portfolio_id = &resources[0].0;
     // `PageSize` is modelled `range 0..20`: the bounds are served above, and the first
     // value past the maximum is refused before the handler runs.
     let (status, refused) = call(
@@ -621,24 +654,32 @@ async fn disassociating_removes_exactly_that_pair() {
     let unknown = "never-associated-budget";
     let portfolio_id = create_portfolio(&router, "dis-portfolio", "acme", &[], "dis-p").await;
     let product_id = create_product(&router, "dis-product", "dis-r").await;
+    // A second resource of each kind, carrying the budget this case removes from the
+    // first: a resource carries ONE association, so "only that pair" is read off the
+    // other resource the same budget reaches.
+    let other_portfolio_id =
+        create_portfolio(&router, "dis-portfolio-2", "acme", &[], "dis-p2").await;
+    let other_product_id = create_product(&router, "dis-product-2", "dis-r2").await;
 
-    for (case, kind, resource_id) in [
+    for (case, kind, resource_id, kept_elsewhere) in [
         (
             "disassociate on a portfolio",
             ResourceKind::Portfolio,
             &portfolio_id,
+            &other_portfolio_id,
         ),
         (
             "disassociate on a product",
             ResourceKind::Product,
             &product_id,
+            &other_product_id,
         ),
     ] {
-        associate(&router, case, resource_id, kept).await;
         associate(&router, case, resource_id, dropped).await;
+        associate(&router, case, kept_elsewhere, kept).await;
         disassociate(&router, case, resource_id, dropped).await;
 
-        let listed = listed_budgets(&router, case, resource_id).await;
+        let listed = listed_budgets(&router, case, kept_elsewhere).await;
         assert_eq!(
             reported_names(case, &listed),
             BTreeSet::from([kept.to_string()]),
@@ -672,26 +713,29 @@ async fn disassociating_removes_exactly_that_pair() {
                  {refused}"
             );
         }
-        let listed = listed_budgets(&router, case, resource_id).await;
-        assert_eq!(
-            reported_names(case, &listed),
-            BTreeSet::from([kept.to_string()]),
-            "case {case:?}: a refused disassociation changes nothing, got {listed:?}"
-        );
 
-        // The last association removed leaves both readers reporting nothing.
-        disassociate(&router, case, resource_id, kept).await;
+        // The pair removed leaves both readers of that resource reporting nothing.
         let listed = listed_budgets(&router, case, resource_id).await;
         assert!(
             listed.is_empty(),
-            "case {case:?}: every pair removed must leave no budget, got {listed:?}"
+            "case {case:?}: the pair removed must leave no budget, got {listed:?}"
         );
         let described =
             described_budgets(&router, case, kind.reader(), &json!({"Id": resource_id})).await;
         assert!(
             described.is_empty(),
-            "case {case:?}: every pair removed must leave {} reporting none, got {described:?}",
+            "case {case:?}: the pair removed must leave {} reporting none, got {described:?}",
             kind.reader()
+        );
+
+        // ...and the resource takes an association again: a disassociation frees the
+        // resource's one slot rather than spending it.
+        associate(&router, case, resource_id, kept).await;
+        let listed = listed_budgets(&router, case, resource_id).await;
+        assert_eq!(
+            reported_names(case, &listed),
+            BTreeSet::from([kept.to_string()]),
+            "case {case:?}: the freed resource must take a budget again, got {listed:?}"
         );
     }
 }

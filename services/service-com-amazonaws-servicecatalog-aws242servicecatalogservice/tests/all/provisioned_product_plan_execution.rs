@@ -152,8 +152,12 @@ struct ExecutionCase {
     /// holds MODIFIES it.
     provisioned_first: bool,
     tags: &'static [(&'static str, &'static str)],
-    /// The `RecordType` the execution's record must carry.
-    record_type: &'static str,
+    /// The `RecordType` the execution's own RESPONSE must carry: executing a plan
+    /// answers the provisioning the plan planned, so a plan that registered the
+    /// provisioned product itself is answered as a provisioning of it. The record it
+    /// creates is STORED as the update of the provisioned product it is, which is what
+    /// every read of that record reports ([`UPDATE_PROVISIONED_PRODUCT`]).
+    answered_record_type: &'static str,
 }
 
 /// The launch one row plans a provisioning of.
@@ -409,7 +413,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: false,
             tags: &[],
-            record_type: PROVISION_PRODUCT,
+            answered_record_type: PROVISION_PRODUCT,
         },
         ExecutionCase {
             case: "a plan for a new provisioned product, two declared buckets, two tags",
@@ -418,7 +422,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: false,
             tags: &[("env", "prod"), ("owner", "platform")],
-            record_type: PROVISION_PRODUCT,
+            answered_record_type: PROVISION_PRODUCT,
         },
         ExecutionCase {
             case: "a plan for a provisioned product this account already holds",
@@ -427,7 +431,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: true,
             tags: &[("env", "stage")],
-            record_type: UPDATE_PROVISIONED_PRODUCT,
+            answered_record_type: UPDATE_PROVISIONED_PRODUCT,
         },
         ExecutionCase {
             case: "a Marketplace product's plan for a new provisioned product",
@@ -436,7 +440,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             product_type: "MARKETPLACE",
             provisioned_first: false,
             tags: &[("tier", "2")],
-            record_type: PROVISION_PRODUCT,
+            answered_record_type: PROVISION_PRODUCT,
         },
     ];
 
@@ -547,7 +551,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
         );
         assert_eq!(
             detail["RecordType"].as_str(),
-            Some(case.record_type),
+            Some(case.answered_record_type),
             "case {:?}: expected the record type of the operation the execution is, got \
              {executed}",
             case.case
@@ -605,8 +609,9 @@ async fn executing_a_plan_carries_the_planned_change_out() {
         let settled = record_settles_to(&router, case.case, &record_id, SUCCEEDED).await;
         assert_eq!(
             settled["RecordType"].as_str(),
-            Some(case.record_type),
-            "case {:?}: expected the settled record to be the same operation, got {settled}",
+            Some(UPDATE_PROVISIONED_PRODUCT),
+            "case {:?}: a plan's execution is recorded as the change it makes to the \
+             provisioned product it was planned against, got {settled}",
             case.case
         );
         // Service Catalog records what it provisioned once it HAS provisioned it, so the
@@ -782,6 +787,13 @@ async fn a_plan_is_executed_once() {
     assert_eq!(
         again["RecordDetail"]["RecordId"], executed["RecordDetail"]["RecordId"],
         "expected the repeat to replay the execution's own record, got {again}"
+    );
+    // ...and to replay the RESPONSE that request answered, the record type it reported
+    // included: what the repeat answers is the execution already made, not a second,
+    // differently-typed reading of its record.
+    assert_eq!(
+        again["RecordDetail"]["RecordType"], executed["RecordDetail"]["RecordType"],
+        "expected the repeat to replay the record type the execution answered, got {again}"
     );
 
     // Any OTHER execution of that plan is refused on the status the plan is now in, which

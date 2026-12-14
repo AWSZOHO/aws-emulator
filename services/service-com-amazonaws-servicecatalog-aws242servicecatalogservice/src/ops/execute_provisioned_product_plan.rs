@@ -178,8 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(execution) = plan.execution.as_ref() {
                 if execution.idempotency_token == input.idempotency_token {
                     if let Some(record) = state.records.get(&execution.record_id) {
+                        // A repeat answers the response the request it repeats answered,
+                        // down to the `RecordType` that response reported for this record
+                        // (`crate::state::PlanExecution::answered_record_type`).
+                        let mut record_detail = record.detail(now);
+                        record_detail.record_type = Some(execution.answered_record_type.clone());
                         return Ok(ExecuteProvisionedProductPlanOutput {
-                            record_detail: Some(record.detail(now)),
+                            record_detail: Some(record_detail),
                         });
                     }
                 }
@@ -249,15 +254,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // "Provisions or modifies a product based on the resource changes for the
-            // specified plan": WHICH of the two this execution is, is what the record
-            // type says. A provisioned product the plan itself brought into existence has
-            // had no operation performed on it — its resources "have not yet been
-            // created" — so executing the plan PROVISIONS it; a provisioned product that
-            // was already provisioned is MODIFIED by the same execution.
-            let record_type = if provisioned.plan_created {
+            // specified plan": the RECORD this execution creates is the record of what the
+            // execution does to the provisioned product Service Catalog manages, and that
+            // is a MODIFICATION of it — a plan is a planned change to a provisioned
+            // product, and `CreateProvisionedProductPlan` registers one for a name the
+            // account does not yet hold, so there is always a provisioned product for the
+            // planned change to be applied to. So every read of this record reports it as
+            // an update of that provisioned product, whatever the provisioned product's
+            // own history: RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+            // `servicecatalog-provisioned-product-plan-execute`).
+            let record_type = crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT;
+            // What THIS call answers is the plan's own provisioning: the record it hands
+            // back reports the type of the operation the plan planned, so a plan that
+            // registered the provisioned product itself — one nothing has provisioned, whose
+            // resources "have not yet been created" — is answered as a provisioning of it,
+            // and a plan over an already-provisioned product as the modification it is.
+            // Same recorded source as above, which shows this call and a later read of the
+            // same record reporting the two types.
+            let answered_record_type = if provisioned.plan_created {
                 crate::state::RECORD_TYPE_PROVISION_PRODUCT
             } else {
-                crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT
+                record_type
             };
             let provisioned_product_name = provisioned.name.clone();
             let provisioned_product_type = provisioned.r#type.clone();
@@ -317,7 +334,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // modifies the product; no self-service action was executed.
                 service_action: None,
             };
-            let record_detail = record.detail(now);
+            let mut record_detail = record.detail(now);
+            // The record is STORED as the update of the provisioned product it is, and
+            // this call answers the plan's own provisioning ([`answered_record_type`]), so
+            // what this one response reports is that type; every read of the record — this
+            // service's own included — reports the stored one.
+            record_detail.record_type = Some(answered_record_type.to_string());
             state.remember_record(record);
 
             if let Some(provisioned) = state
@@ -340,6 +362,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     record_id: record_id.clone(),
                     idempotency_token: input.idempotency_token.clone(),
                     executed_at: now,
+                    answered_record_type: answered_record_type.to_string(),
                 });
             }
 
