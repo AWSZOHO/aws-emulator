@@ -717,6 +717,19 @@ pub const STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS: &str = "DrainingDurable
 pub const STATE_REASON_DRAINING_DURABLE_EXECUTIONS: &str =
     "The function's durable executions are being drained.";
 
+/// The `StateReason` a function placed on a capacity provider's MANAGED INSTANCES carries
+/// beside [`STATE_DELETING`], while the environments it holds on that provider's compute are
+/// released.
+///
+/// The model's `StateReasonCode` enum declares no value for that phase, so a function in it
+/// reports this reason and no code at all
+/// ([`FunctionTeardown::reported_reason`]). EMULATOR-CHOSEN fixed text, in
+/// the same form as the two reasons beside it — no recording of this service carries the
+/// sentence AWS words this phase with: it names the PHASE the function is in and carries
+/// nothing of the request.
+pub const STATE_REASON_RELEASING_MANAGED_INSTANCES: &str =
+    "The function's execution environments are being released.";
+
 /// The `State` a published VERSION reports when the work that had to succeed before it could
 /// serve did not, from that same `State` enum: a SnapStart version whose snapshot could not be
 /// taken ([`VersionLifecycle`]).
@@ -832,13 +845,49 @@ pub const DEFAULT_MEMORY_SIZE_MB: i32 = 128;
 /// the member (the model carries only its 1..5400 range).
 pub const DEFAULT_TIMEOUT_SECONDS: i32 = 3;
 
-/// The longest `Timeout` a function may carry, in seconds: AWS's published Lambda quota
-/// "Function timeout: 900 seconds (15 minutes)".
+/// The longest `Timeout` a function that runs on Lambda's OWN compute may carry, in
+/// seconds, which the member's own documentation states: "The amount of time (in seconds)
+/// that Lambda allows a function to run before stopping it. The default is 3 seconds, and
+/// the maximum allowed value is 1,800 seconds. For functions using Lambda Managed Instances,
+/// asynchronous invocations and event source mapping invocations (except Amazon MQ and
+/// Amazon DocumentDB) support a maximum allowed value of 5,400 seconds (90 minutes)"
+/// (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`).
 ///
-/// The model's `Timeout` range is wider (1..5400), so this is the narrower of the two and
-/// the one a request is refused against — the same way the recorded service refuses a
-/// larger value, naming the member and the bound it failed.
-pub const MAX_TIMEOUT_SECONDS: i32 = 900;
+/// So the model's `Timeout` range (`@range(min: 1, max: 5400)`) is the ceiling of the
+/// configuration that reaches furthest ([`MAX_MANAGED_INSTANCES_TIMEOUT_SECONDS`]) rather
+/// than of every configuration: a function Lambda places itself is held to this shorter
+/// span, and the service refuses a larger value naming the member and the ceiling that
+/// applies to the configuration asked for ([`configuration_quota_refusal`]).
+pub const MAX_TIMEOUT_SECONDS: i32 = 1800;
+
+/// The longest `Timeout` a function placed on a capacity provider's MANAGED INSTANCES may
+/// carry, in seconds: the "maximum allowed value of 5,400 seconds (90 minutes)" the same
+/// member documentation states for them, which is also the maximum its range admits
+/// (`@range(min: 1, max: 5400)`).
+///
+/// `CapacityProviderConfig` is "Configuration for the capacity provider that manages compute
+/// resources for Lambda functions", whose one required
+/// `LambdaManagedInstancesCapacityProviderConfig` names the provider the function's execution
+/// environments run on, so a configuration carrying one is a function using Lambda Managed
+/// Instances and reaches this ceiling.
+pub const MAX_MANAGED_INSTANCES_TIMEOUT_SECONDS: i32 = 5400;
+
+/// The longest `Timeout` the configuration `capacity_provider_config` describes may carry, in
+/// seconds: [`MAX_MANAGED_INSTANCES_TIMEOUT_SECONDS`] for a function placed on a capacity
+/// provider's managed instances, and [`MAX_TIMEOUT_SECONDS`] for one Lambda places itself.
+///
+/// It is the ONE reading of that ceiling: every operation that accepts a `Timeout` refuses a
+/// larger value against it ([`configuration_quota_refusal`]) and every default derived from a
+/// span of the function's own is held to it ([`created_timeout_seconds`]), so the bound a
+/// request is judged against and the bound a stored value is held to cannot drift.
+#[must_use]
+pub fn max_timeout_seconds(capacity_provider_config: Option<&CapacityProviderConfig>) -> i32 {
+    if capacity_provider_config.is_some() {
+        MAX_MANAGED_INSTANCES_TIMEOUT_SECONDS
+    } else {
+        MAX_TIMEOUT_SECONDS
+    }
+}
 
 /// The largest `MemorySize` a function may carry, in MB: AWS's published Lambda quota
 /// "Function memory allocation: 128 MB to 10,240 MB, in 1-MB increments".
@@ -850,15 +899,18 @@ pub const MAX_MEMORY_SIZE_MB: i32 = 10_240;
 
 /// How one over-quota member is refused: the sentence it carries.
 ///
-/// All three quotas are NARROWER than the ranges this model declares (`Timeout` 1..5400,
-/// `MemorySize` 128..32768, `EphemeralStorageSize` 512..32768), so the request walk's
-/// boundary validator lets an over-quota value through and the handler is the only place that
-/// can refuse it: every operation that accepts any of these members judges it here, before
-/// anything is stored, so a configuration no function could run is never persisted and a
-/// later read never reports one.
+/// Each ceiling is NARROWER than the range this model declares for its member (`Timeout`
+/// 1..5400, `MemorySize` 128..32768, `EphemeralStorageSize` 512..32768) for at least the
+/// configurations it is judged on, so the request walk's boundary validator lets an
+/// over-quota value through and the handler is the only place that can refuse it: every
+/// operation that accepts any of these members judges it here, before anything is stored, so
+/// a configuration no function could run is never persisted and a later read never reports
+/// one.
 ///
 /// Each member keeps the wording the service answers for its own ceiling: the `Timeout`
-/// clause quotes the rejected value and names the member path and the bound, while the
+/// clause quotes the rejected value and names the member path and the bound that APPLIES to
+/// the configuration asked for ([`max_timeout_seconds`], read off
+/// `capacity_provider_config`), while the
 /// `MemorySize` and `EphemeralStorage.Size` sentences name the member. None carries the
 /// `N validation error(s) detected: ` envelope the boundary walk builds when it aggregates
 /// the violations of one request, because none of these is a bound the model declares for
@@ -871,13 +923,15 @@ pub const MAX_MEMORY_SIZE_MB: i32 = 10_240;
 #[must_use]
 pub fn configuration_quota_refusal(
     timeout: Option<i32>,
+    capacity_provider_config: Option<&CapacityProviderConfig>,
     memory_size: Option<i32>,
     ephemeral_storage: Option<&EphemeralStorage>,
 ) -> Option<String> {
-    if let Some(timeout) = timeout.filter(|seconds| *seconds > MAX_TIMEOUT_SECONDS) {
+    let ceiling = max_timeout_seconds(capacity_provider_config);
+    if let Some(timeout) = timeout.filter(|seconds| *seconds > ceiling) {
         return Some(format!(
             "Value '{timeout}' at 'timeout' failed to satisfy constraint: Member must have \
-             value less than or equal to {MAX_TIMEOUT_SECONDS}"
+             value less than or equal to {ceiling}"
         ));
     }
     if memory_size.is_some_and(|megabytes| megabytes > MAX_MEMORY_SIZE_MB) {
@@ -2530,7 +2584,7 @@ pub use execution_slot::{
 /// HOLDS the records ([`ComAmazonawsLambdaAwsgirapiserviceState::functions`]) stays here,
 /// as do the records one function carries and the ARN and message helpers it reads.
 pub mod function_record;
-pub use function_record::{FunctionRecord, ServingDeployment};
+pub use function_record::{FunctionRecord, FunctionTeardown, ServingDeployment};
 
 /// The REGION a function belongs to: which functions a request can reach and how a
 /// `FunctionName` is resolved against them; see the module's own header. It states the
@@ -3191,6 +3245,12 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
     /// `$LATEST` configuration and every published version's count as a user of the
     /// provider.
     ///
+    /// A function whose delete has already been ACCEPTED does NOT: that delete released the
+    /// execution environments it held on the provider's compute, and the record only stands
+    /// until the removal the clock owes falls due
+    /// ([`FunctionRecord::begin_teardown`]), so it no longer runs on the
+    /// provider and no longer holds it open.
+    ///
     /// The order is by function name, `$LATEST` before the published versions of the
     /// same function and those in ascending numeric order, which is the order the store's
     /// maps already yield: it is the order
@@ -3199,7 +3259,7 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
     #[must_use]
     pub fn capacity_provider_users(&self, provider_arn: &str) -> Vec<CapacityProviderVersion> {
         let mut users = Vec::new();
-        for function in self.functions.values() {
+        for function in self.functions.values().filter(|f| !f.is_tearing_down()) {
             if configured_capacity_provider(&function.config) == Some(provider_arn) {
                 users.push(function.capacity_provider_version(VERSION_LATEST));
             }

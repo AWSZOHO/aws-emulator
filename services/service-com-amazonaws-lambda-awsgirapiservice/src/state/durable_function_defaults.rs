@@ -8,12 +8,12 @@
 //! timeout applies to the entire durable execution, not individual function invocations"
 //! (`smithy_query(query="shape", shape="DurableConfig")`, `@range(min: 1, max: 31622400)`).
 //! The invocations such an execution is made of are its STEPS, so the per-invocation `Timeout`
-//! a durable function starts at is the span its whole execution may take — held to the
-//! published function-timeout quota ([`MAX_TIMEOUT_SECONDS`]), which is what an execution
-//! timeout above that quota, and a durable configuration naming no timeout at all
-//! ([`MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`]), both come to. RECORDED from AWS's own answers
-//! to a `CreateFunction` carrying a `DurableConfig` and no `Timeout`: an execution timeout of
-//! 600 seconds answers `Timeout` 600, and one of 900 answers 900.
+//! a durable function starts at is the span its whole execution may take — held to the longest
+//! `Timeout` the configuration being created may carry ([`max_timeout_seconds`]), which is what
+//! an execution timeout above that ceiling, and a durable configuration naming no timeout at
+//! all ([`MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS`]), both come to. RECORDED from AWS's own
+//! answers to a `CreateFunction` carrying a `DurableConfig` and no `Timeout`: an execution
+//! timeout of 600 seconds answers `Timeout` 600, and one of 900 answers 900.
 //!
 //! The records such a function writes are STRUCTURED: a durable function whose create states
 //! no `LoggingConfig` starts on the JSON log format, so every read of its configuration
@@ -39,10 +39,16 @@ pub const MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS: i32 = 31_622_400;
 /// The `Timeout` a create STORES for the function it is making, in seconds.
 ///
 /// The one the request `stated`, when it stated one; otherwise the span the durable
-/// configuration it carries allows an execution, held to [`MAX_TIMEOUT_SECONDS`]; otherwise
+/// configuration it carries allows an execution, held to `ceiling` — the longest `Timeout`
+/// the configuration being created may carry ([`max_timeout_seconds`]), so the default a
+/// function starts at is one the same create would have accepted as a stated value; otherwise
 /// the documented [`DEFAULT_TIMEOUT_SECONDS`] of a function that runs no durable execution.
 #[must_use]
-pub fn created_timeout_seconds(stated: Option<i32>, durable: Option<&DurableConfig>) -> i32 {
+pub fn created_timeout_seconds(
+    stated: Option<i32>,
+    durable: Option<&DurableConfig>,
+    ceiling: i32,
+) -> i32 {
     if let Some(stated) = stated {
         return stated;
     }
@@ -50,7 +56,7 @@ pub fn created_timeout_seconds(stated: Option<i32>, durable: Option<&DurableConf
         Some(durable) => durable
             .execution_timeout
             .unwrap_or(MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS)
-            .min(MAX_TIMEOUT_SECONDS),
+            .min(ceiling),
         None => DEFAULT_TIMEOUT_SECONDS,
     }
 }
@@ -86,33 +92,49 @@ mod tests {
         }
     }
 
+    /// One row of the timeout table: the case, the `Timeout` the request states, the durable
+    /// configuration it carries, the ceiling its placement allows and the `Timeout` stored.
+    type TimeoutRow = (&'static str, Option<i32>, Option<DurableConfig>, i32, i32);
+
     /// RULE: the `Timeout` a create stores is the stated one, else the durable execution
-    /// timeout held to the published quota, else the documented default.
+    /// timeout held to the ceiling the configuration being created may carry, else the
+    /// documented default.
     ///
     /// The rows span what the rule generalises over: whether the request states a `Timeout`,
-    /// whether it configures durable execution at all, and where the execution timeout sits
-    /// against the function-timeout quota — at each published bound of the member
-    /// (`@range(min: 1, max: 31622400)`), below the quota, at it, above it, and absent.
+    /// whether it configures durable execution at all, which ceiling the configuration's own
+    /// placement carries ([`max_timeout_seconds`], both of its values), and where the
+    /// execution timeout sits against that ceiling — at each published bound of the member
+    /// (`@range(min: 1, max: 31622400)`), below the ceiling, at it, above it, and absent.
     #[test]
     fn a_created_timeout_is_the_stated_one_or_the_durable_default() {
-        let rows: Vec<(&str, Option<i32>, Option<DurableConfig>, i32)> = vec![
-            ("a function configured for nothing durable", None, None, DEFAULT_TIMEOUT_SECONDS),
+        let managed = MAX_MANAGED_INSTANCES_TIMEOUT_SECONDS;
+        let rows: Vec<TimeoutRow> = vec![
+            (
+                "a function configured for nothing durable",
+                None,
+                None,
+                MAX_TIMEOUT_SECONDS,
+                DEFAULT_TIMEOUT_SECONDS,
+            ),
             (
                 "a stated timeout on a function configured for nothing durable",
                 Some(42),
                 None,
+                MAX_TIMEOUT_SECONDS,
                 42,
             ),
             (
                 "a stated timeout stands whatever the durable configuration allows",
                 Some(42),
                 Some(durable(Some(600))),
+                MAX_TIMEOUT_SECONDS,
                 42,
             ),
             (
-                "a stated timeout at the published quota",
+                "a stated timeout at the ceiling",
                 Some(MAX_TIMEOUT_SECONDS),
                 Some(durable(Some(1))),
+                MAX_TIMEOUT_SECONDS,
                 MAX_TIMEOUT_SECONDS,
             ),
             (
@@ -120,40 +142,67 @@ mod tests {
                 None,
                 Some(durable(None)),
                 MAX_TIMEOUT_SECONDS,
+                MAX_TIMEOUT_SECONDS,
+            ),
+            (
+                "a durable configuration naming no execution timeout on managed instances",
+                None,
+                Some(durable(None)),
+                managed,
+                managed,
             ),
             (
                 "an execution timeout at the member's floor",
                 None,
                 Some(durable(Some(1))),
+                MAX_TIMEOUT_SECONDS,
                 1,
             ),
             (
-                "an execution timeout below the quota",
+                "an execution timeout below the ceiling",
                 None,
                 Some(durable(Some(600))),
+                MAX_TIMEOUT_SECONDS,
                 600,
             ),
             (
-                "an execution timeout at the quota",
+                "an execution timeout at the ceiling",
                 None,
                 Some(durable(Some(MAX_TIMEOUT_SECONDS))),
                 MAX_TIMEOUT_SECONDS,
+                MAX_TIMEOUT_SECONDS,
             ),
             (
-                "an execution timeout one second past the quota",
+                "an execution timeout one second past the ceiling",
                 None,
                 Some(durable(Some(MAX_TIMEOUT_SECONDS + 1))),
                 MAX_TIMEOUT_SECONDS,
+                MAX_TIMEOUT_SECONDS,
+            ),
+            (
+                "an execution timeout past the standard ceiling on managed instances",
+                None,
+                Some(durable(Some(MAX_TIMEOUT_SECONDS + 1))),
+                managed,
+                MAX_TIMEOUT_SECONDS + 1,
             ),
             (
                 "an execution timeout at the member's ceiling",
                 None,
                 Some(durable(Some(MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS))),
                 MAX_TIMEOUT_SECONDS,
+                MAX_TIMEOUT_SECONDS,
+            ),
+            (
+                "an execution timeout at the member's ceiling on managed instances",
+                None,
+                Some(durable(Some(MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS))),
+                managed,
+                managed,
             ),
         ];
-        for (case, stated, configured, expected) in rows {
-            let actual = created_timeout_seconds(stated, configured.as_ref());
+        for (case, stated, configured, ceiling, expected) in rows {
+            let actual = created_timeout_seconds(stated, configured.as_ref(), ceiling);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected Timeout {expected}, got {actual}"

@@ -8,8 +8,9 @@
 //! The output's `StatusCode` member carries `@httpResponseCode`, so the status this answer
 //! reports is the PATH the delete took: a delete whose work is finished when the call returns
 //! answers 204 No Content, and one whose teardown outlives the answer — a function configured
-//! for durable execution, whose executions have to be drained — is only ACCEPTED, with 202,
-//! and the function reports `Deleting` until its removal falls due
+//! for durable execution, whose executions have to be drained, or one placed on a capacity
+//! provider's managed instances, whose execution environments have to be released — is only
+//! ACCEPTED, with 202, and the function reports `Deleting` until its removal falls due
 //! ([`crate::state::FunctionRecord::begin_teardown`]).
 //!
 //! ## Shape of an operation
@@ -301,15 +302,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             record.versions.remove(&number);
             Vec::new()
-        } else if record.is_configured_for_durable_execution() {
-            // "Otherwise, all versions and aliases are deleted" — and for a function
-            // configured for durable execution that is not all this delete has to remove: it
-            // holds the executions it has started and the history they wrote, which are torn
-            // down after this call has answered. So the delete is only ACCEPTED: the function
-            // moves into `Deleting` with the `StateReasonCode` the model declares for exactly
-            // this phase, its removal becomes due a span later, and a client polls the
+        } else if let Some(teardown) = record.accepted_teardown() {
+            // "Otherwise, all versions and aliases are deleted" — and for a function that
+            // holds something beside its own record that is not all this delete has to
+            // remove: the executions a durable function started and the history they wrote,
+            // or the execution environments a function placed on a capacity provider's
+            // managed instances holds on that provider's compute, are torn down after this
+            // call has answered ([`crate::state::FunctionRecord::accepted_teardown`]). So the
+            // delete is only ACCEPTED: the function moves into `Deleting` with the reason that
+            // teardown carries, its removal becomes due a span later, and a client polls the
             // function until it is gone ([`crate::state::FunctionRecord::begin_teardown`]).
-            record.begin_teardown(now);
+            record.begin_teardown(now, teardown);
             accepted = true;
             // The elastic network interfaces go back with the attachment the delete removed:
             // they carry the traffic of a function no invocation reaches from this call on.
@@ -366,5 +369,7 @@ const DELETE_COMPLETE_STATUS: i32 = 204;
 /// the function were already gone. Recorded behaviour: corpus `simparity-wire-aws-v1`, where
 /// the `DeleteFunction` of the fixture
 /// `lambda-update-function-configuration-durable-execution-timeout-bounds` — a function whose
-/// configuration carries durable-execution settings — answers 202 with no body.
+/// configuration carries durable-execution settings — answers 202 with no body, and the
+/// `DeleteFunction` of the managed-instances function of
+/// `create-function-timeout-ceiling-standard-and-managed-instances` answers 202 the same way.
 const DELETE_ACCEPTED_STATUS: i32 = 202;

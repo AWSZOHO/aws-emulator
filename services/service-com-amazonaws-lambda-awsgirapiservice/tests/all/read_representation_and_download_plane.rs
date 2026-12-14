@@ -40,11 +40,12 @@ use crate::function_lifecycle::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The `Timeout` the model documents as the default ("The default is 3 seconds") and the
-/// one it documents as the maximum ("the maximum allowed value is 900 seconds"), from
+/// one it documents as the maximum for a function Lambda places itself ("the maximum allowed
+/// value is 1,800 seconds"), from
 /// `smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`.
 const DEFAULT_TIMEOUT_SECONDS: i64 = 3;
 /// See [`DEFAULT_TIMEOUT_SECONDS`].
-const MAX_TIMEOUT_SECONDS: i64 = 900;
+const MAX_TIMEOUT_SECONDS: i64 = 1800;
 
 /// The `RetentionPeriodInDays` a durable-execution configuration that states none is
 /// reported with. Inside the member's modelled range (1..90), from

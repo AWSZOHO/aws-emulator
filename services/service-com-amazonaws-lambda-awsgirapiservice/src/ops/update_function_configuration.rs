@@ -128,7 +128,7 @@
 //! * `SnapStart` (SnapStart) — The function's SnapStart setting.
 //! * `Timeout` (Timeout, range 1..5400) — The amount of time (in seconds) that Lambda allows
 //!   a function to run before stopping it. The default is 3 seconds, and the maximum allowed
-//!   value is 900 seconds. For functions using Lambda Managed Instances, asynchronous
+//!   value is 1,800 seconds. For functions using Lambda Managed Instances, asynchronous
 //!   invocations and event source mapping invocations (except Amazon MQ and Amazon
 //!   DocumentDB) support a maximum allowed value of 5,400 seconds (90 minutes). For more
 //!   information, see Lambda execution environment.
@@ -380,17 +380,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // AWS's published Lambda quotas on `Timeout` (900 seconds), `MemorySize`
-        // (10,240 MB) and `EphemeralStorage.Size` (10,240 MB) are narrower than the ranges
-        // this model declares, so an over-quota value reaches the handler and is refused
-        // here by the single rule every operation that accepts these members applies —
-        // judged on the REQUEST, before the record is read or touched, so a configuration no
-        // function could run is never applied and the refusal does not depend on what the
-        // function's state happens to be. Every clause states a bound on the VALUE of a
-        // member, so all are answered the way the framework's own constraint walk answers
-        // one.
+        // AWS's published Lambda quotas on `MemorySize` (10,240 MB) and
+        // `EphemeralStorage.Size` (10,240 MB), and the `Timeout` ceiling of the compute the
+        // function is configured to run on, are narrower than the ranges this model declares,
+        // so an over-quota value reaches the handler and is refused here by the single rule
+        // every operation that accepts these members applies — judged on the REQUEST, before
+        // the record is read or touched, so a configuration no function could run is never
+        // applied and the refusal does not depend on what the function's state happens to be.
+        // Every clause states a bound on the VALUE of a member, so all are answered the way
+        // the framework's own constraint walk answers one.
+        //
+        // The `Timeout` ceiling is the one the configuration this update WOULD LEAVE may
+        // carry (`crate::state::max_timeout_seconds`): the placement this request states, or
+        // the one the function already runs on where it states none — read here without
+        // changing anything, so a function already on a capacity provider's managed instances
+        // is judged by the ceiling it runs under even when this request restates no placement
+        // of its own.
+        let placement = match input.capacity_provider_config.clone() {
+            stated @ Some(_) => stated,
+            None => {
+                let store = state.lock();
+                store
+                    .function(&crate::state::request_region(ctx), &reference.name)
+                    .and_then(|record| record.config.capacity_provider_config.clone())
+            }
+        };
         if let Some(message) = crate::state::configuration_quota_refusal(
             input.timeout,
+            placement.as_ref(),
             input.memory_size,
             input.ephemeral_storage.as_ref(),
         ) {

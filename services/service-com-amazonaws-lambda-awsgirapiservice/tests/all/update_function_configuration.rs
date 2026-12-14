@@ -248,8 +248,9 @@ struct Case {
 /// count of settings named at once. The recorded defect named `Description` and
 /// `MemorySize`; every other row is the same rule on a different member.
 ///
-/// The published bounds are the narrower of the model's range and AWS's published quota:
-/// `Timeout` is `@range(min: 1, max: 5400)` under a 900-second quota and `MemorySize` is
+/// The published bounds are the narrower of the model's range and the documented ceiling:
+/// `Timeout` is `@range(min: 1, max: 5400)` under a documented 1,800-second ceiling for a
+/// function Lambda places itself and `MemorySize` is
 /// `@range(min: 128, max: 32768)` under a 10,240 MB quota, so both are exercised at each
 /// end of what the service admits (`function_configuration_quotas.rs` covers the refusals
 /// past the quota).

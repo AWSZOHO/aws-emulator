@@ -557,8 +557,8 @@ pub fn run_memory_claim_mb(memory_size: i32) -> u32 {
 /// The longest a CALLER waits for the RUN of a handler, and the most of THIS HOST's own time
 /// one run may be held for, whatever the function's own timeout says.
 ///
-/// This is the HOST's ceiling, not the function's: a `Timeout` of up to 900 seconds would
-/// otherwise hold a request open for a quarter of an hour. The span the run is JUDGED against
+/// This is the HOST's ceiling, not the function's: a `Timeout` reaching the hours the member
+/// admits would otherwise hold a request open for that long. The span the run is JUDGED against
 /// is the function's own clamped `Timeout` ([`run_budget`]) — which is what a run that really
 /// spends it is reported to have run past — while this is the host time it may really take, so
 /// a handler configured for a longer span is still stopped here, under the bound that ended it
@@ -656,9 +656,10 @@ pub const RUN_STACK_BYTES: usize = 16 * 1024 * 1024;
 /// bounds a run.
 const MIN_TIMEOUT_SECONDS: i64 = 1;
 
-/// The largest `Timeout` the model allows for a function (AWS publishes 900 seconds, which
-/// is the maximum `CreateFunction` accepts), which a stored value is clamped down to.
-const MAX_TIMEOUT_SECONDS: i64 = 900;
+/// The largest `Timeout` the model allows for a function (`smithy_query(query="shape",
+/// shape="Timeout")`: `@range(max: 5400)`, which the ceiling of a function placed on a
+/// capacity provider's managed instances reaches), which a stored value is clamped down to.
+const MAX_TIMEOUT_SECONDS: i64 = 5400;
 
 /// The smallest `MemorySize` the model allows (`smithy_query(query="shape",
 /// shape="MemorySize")`: `@range(min: 128, max: 32768)`), which a stored value is clamped
@@ -3405,7 +3406,7 @@ mod tests {
     /// The rows differ along how much of the configured span the run had when the deadline
     /// fell: none of it, part of it, all of it, and past it — spanning both sides of the one
     /// bound, with the span itself at each published end of what a `Timeout` may be
-    /// (`FunctionConfiguration$Timeout`, `@range(min: 1)`, "Function timeout: 900 seconds").
+    /// (`FunctionConfiguration$Timeout`, `@range(min: 1, max: 5400)`).
     #[test]
     fn a_fallen_deadline_names_the_bound_that_really_ended_the_run() {
         // (case, how much of its own span the run had, what its `Timeout` allows, the bound)
@@ -3841,7 +3842,8 @@ mod tests {
             (29, 29),
             (HOST_WAIT_CEILING.as_secs() as i32 + 1, HOST_WAIT_CEILING.as_secs() + 1),
             (900, 900),
-            (100_000, 900),
+            (MAX_TIMEOUT_SECONDS as i32, MAX_TIMEOUT_SECONDS as u64),
+            (100_000, MAX_TIMEOUT_SECONDS as u64),
         ];
         for (configured, expected) in cases {
             let actual = run_budget(

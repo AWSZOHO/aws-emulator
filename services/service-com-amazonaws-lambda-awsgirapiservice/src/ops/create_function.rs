@@ -518,29 +518,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // AWS's published Lambda quotas "Function timeout: 900 seconds (15 minutes)" and
-        // "Function memory allocation: 128 MB to 10,240 MB" are narrower than the model's
-        // `Timeout` (1..5400) and `MemorySize` (128..32768) ranges, so the wider bounds the
-        // boundary validator checked are not the whole constraint; the request is refused
-        // here against the published ones by the single rule both operations that accept
-        // these members apply (`crate::state::configuration_quota_refusal`), before
-        // anything is written.
+        // AWS's published Lambda quotas "Function memory allocation: 128 MB to 10,240 MB"
+        // and the `Timeout` ceiling of the compute the function is configured to run on are
+        // narrower than the model's `MemorySize` (128..32768) and `Timeout` (1..5400)
+        // ranges, so the wider bounds the boundary validator checked are not the whole
+        // constraint; the request is refused here against the ones that apply, by the single
+        // rule both operations that accept these members share
+        // (`crate::state::configuration_quota_refusal`), before anything is written. The
+        // `Timeout` ceiling is the one the configuration this create describes may carry
+        // (`crate::state::max_timeout_seconds`): a function placed on a capacity provider's
+        // managed instances reaches the maximum the member itself admits, and one Lambda
+        // places itself the shorter span.
         //
         // A function the request configures for DURABLE execution starts at the span its
         // whole execution may take rather than the documented 3 seconds: a durable
         // function's own invocations are the steps of that execution, so the
-        // per-invocation timeout it starts at is its execution timeout held to the
-        // published maximum (see [`crate::state::created_timeout_seconds`], which carries
-        // what is recorded for it). A caller that states a `Timeout` gets the one it
-        // stated, either way.
+        // per-invocation timeout it starts at is its execution timeout held to that same
+        // ceiling (see [`crate::state::created_timeout_seconds`], which carries what is
+        // recorded for it). A caller that states a `Timeout` gets the one it stated, either
+        // way.
         let timeout = crate::state::created_timeout_seconds(
             input.timeout,
             input.durable_config.as_ref(),
+            crate::state::max_timeout_seconds(input.capacity_provider_config.as_ref()),
         );
         // Both clauses state a bound on the VALUE of a member, so both are answered the
         // way the framework's own constraint walk answers one.
         if let Some(message) = crate::state::configuration_quota_refusal(
             Some(timeout),
+            input.capacity_provider_config.as_ref(),
             input.memory_size,
             input.ephemeral_storage.as_ref(),
         ) {

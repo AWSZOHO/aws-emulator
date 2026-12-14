@@ -121,12 +121,14 @@ struct TimeoutCase {
     accepted: bool,
 }
 
-/// `CreateFunction` admits a `Timeout` up to AWS's published Lambda quota — "Function
-/// timeout: 900 seconds (15 minutes)" — and refuses one past it with the modelled 400,
-/// naming the member and the bound it failed.
+/// `CreateFunction` admits a `Timeout` up to the ceiling the member documents for a function
+/// Lambda places itself — "The default is 3 seconds, and the maximum allowed value is 1,800
+/// seconds" (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`) —
+/// and refuses one past it with the modelled 400, naming the member and the bound it failed.
 ///
-/// The model's own `Timeout` range is wider (1..5400), so the boundary validator does not
-/// enforce the published bound and the handler is the only place that can. The table
+/// The model's own `Timeout` range is wider (1..5400, the ceiling of a function placed on a
+/// capacity provider's managed instances), so the boundary validator does not enforce the
+/// ceiling of this configuration and the handler is the only place that can. The table
 /// walks the published bounds and one value past each.
 #[tokio::test]
 async fn create_function_refuses_a_timeout_past_the_published_quota() {
@@ -147,12 +149,12 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
         },
         TimeoutCase {
             name: "the published maximum",
-            timeout: 900,
+            timeout: 1800,
             accepted: true,
         },
         TimeoutCase {
             name: "one second past the published maximum",
-            timeout: 901,
+            timeout: 1801,
             accepted: false,
         },
         TimeoutCase {
@@ -219,7 +221,7 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
                 .or_else(|| answer.string("message"))
                 .unwrap_or_default();
             assert!(
-                message.contains("timeout") && message.contains("900"),
+                message.contains("timeout") && message.contains("1800"),
                 "case {}: the refusal must name the member and the bound it failed, got \
                  {message:?}",
                 case.name

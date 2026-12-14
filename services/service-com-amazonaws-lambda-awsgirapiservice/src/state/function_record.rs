@@ -42,9 +42,41 @@ use super::{
     SNAP_START_OPTIMIZATION_STATUS_ON, STATE_ACTIVE, STATE_ACTIVE_NON_INVOCABLE, STATE_DELETING,
     STATE_PENDING, STATE_REASON_CODE_CREATING,
     STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS, STATE_REASON_CREATING,
-    STATE_REASON_DRAINING_DURABLE_EXECUTIONS, FUNCTION_TEARDOWN_DELAY, UPDATE_DELAY,
+    STATE_REASON_DRAINING_DURABLE_EXECUTIONS, STATE_REASON_RELEASING_MANAGED_INSTANCES,
+    FUNCTION_TEARDOWN_DELAY, UPDATE_DELAY,
     VERSION_LATEST, VERSION_LATEST_PUBLISHED,
 };
+
+/// What a delete of a function still has to tear down AFTER it has answered, which is why
+/// such a delete can only be ACCEPTED ([`FunctionRecord::accepted_teardown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionTeardown {
+    /// The durable executions the function has started, and the history they wrote.
+    DurableExecutions,
+    /// The execution environments the function holds on the compute of the capacity provider
+    /// its `CapacityProviderConfig` names.
+    ManagedInstances,
+}
+
+impl FunctionTeardown {
+    /// The `(StateReason, StateReasonCode)` a function reports while this teardown runs.
+    ///
+    /// Draining durable executions is the one phase the model's `StateReasonCode` enum
+    /// declares a value for ([`STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS`]); releasing
+    /// the environments held on a capacity provider's instances is a phase that enum carries
+    /// no value for, so such a function reports the phase it is in as its `StateReason` and
+    /// no code at all rather than a code that names work it is not doing.
+    #[must_use]
+    pub fn reported_reason(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::DurableExecutions => (
+                STATE_REASON_DRAINING_DURABLE_EXECUTIONS,
+                Some(STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS),
+            ),
+            Self::ManagedInstances => (STATE_REASON_RELEASING_MANAGED_INSTANCES, None),
+        }
+    }
+}
 
 /// The deployment a code update replaced, kept while that update is still being applied.
 ///
@@ -346,27 +378,63 @@ impl FunctionRecord {
                 .any(|version| version.config.durable_config.is_some())
     }
 
+    /// Whether this function is placed on a capacity provider's MANAGED INSTANCES, read over
+    /// the unpublished configuration and every published version the same way
+    /// [`Self::is_configured_for_durable_execution`] reads its own configuration.
+    ///
+    /// `CapacityProviderConfig` names the provider whose compute the function's execution
+    /// environments run on, so such a function holds resources of a RESOURCE OF ANOTHER
+    /// LIFECYCLE beside its own configuration.
+    #[must_use]
+    pub fn runs_on_managed_instances(&self) -> bool {
+        configured_capacity_provider(&self.config).is_some()
+            || self
+                .versions
+                .values()
+                .any(|version| configured_capacity_provider(&version.config).is_some())
+    }
+
+    /// What a delete of the WHOLE function still has to tear down after it has answered, and
+    /// `None` for a function whose delete is finished when the call returns.
+    ///
+    /// Both kinds hold something beside the function's own record: a function configured for
+    /// durable execution holds the executions it has started and the history they wrote, and
+    /// one placed on a capacity provider's managed instances holds execution environments on
+    /// that provider's compute. Either is why `DeleteFunction` can only ACCEPT the delete, so
+    /// the one reading of that question lives here and the status the operation answers
+    /// follows from it.
+    #[must_use]
+    pub fn accepted_teardown(&self) -> Option<FunctionTeardown> {
+        if self.is_configured_for_durable_execution() {
+            Some(FunctionTeardown::DurableExecutions)
+        } else if self.runs_on_managed_instances() {
+            Some(FunctionTeardown::ManagedInstances)
+        } else {
+            None
+        }
+    }
+
     /// Accept a delete of this function whose TEARDOWN outlives the answer, and report the
     /// instant the removal becomes due.
     ///
     /// What the call persists is the state a client polls for — [`STATE_DELETING`] with the
-    /// `StateReasonCode` the model declares for this phase
-    /// ([`STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS`]) — and the instant the removal
-    /// becomes due ([`FUNCTION_TEARDOWN_DELAY`]). The removal itself is owed by the CLOCK and
-    /// applied by
+    /// reason the `teardown` still running carries ([`FunctionTeardown::reported_reason`]) —
+    /// and the instant the removal becomes due ([`FUNCTION_TEARDOWN_DELAY`]). The removal
+    /// itself is owed by the CLOCK and applied by
     /// [`crate::state::ComAmazonawsLambdaAwsgirapiserviceState::drop_torn_down_functions`];
     /// nothing sleeps for it.
     ///
     /// A teardown already under way is NOT restarted: the instant already stored stands, so a
     /// second delete of the same function reports the teardown it joined rather than holding
     /// the function open.
-    pub fn begin_teardown(&mut self, now: SystemTime) -> SystemTime {
+    pub fn begin_teardown(&mut self, now: SystemTime, teardown: FunctionTeardown) -> SystemTime {
         if let Some(due) = self.teardown_due {
             return due;
         }
         self.state = STATE_DELETING.to_string();
-        self.state_reason = Some(STATE_REASON_DRAINING_DURABLE_EXECUTIONS.to_string());
-        self.state_reason_code = Some(STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS.to_string());
+        let (reason, code) = teardown.reported_reason();
+        self.state_reason = Some(reason.to_string());
+        self.state_reason_code = code.map(str::to_string);
         let due = now + FUNCTION_TEARDOWN_DELAY;
         self.teardown_due = Some(due);
         due

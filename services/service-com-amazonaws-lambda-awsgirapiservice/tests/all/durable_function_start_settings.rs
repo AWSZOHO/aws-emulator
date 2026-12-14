@@ -8,7 +8,8 @@
 //! (`smithy_query(query="shape", shape="DurableConfig")`, `@range(min: 1, max: 31622400)`),
 //! and the invocations such an execution is made of are its steps — so a durable function
 //! whose create states no `Timeout` of its own starts at the span its whole execution may
-//! take, held to AWS's published function-timeout quota of 900 seconds, and one whose create
+//! take, held to the ceiling the `Timeout` member documents for the configuration being
+//! created (1,800 seconds for a function Lambda places itself), and one whose create
 //! states no `LoggingConfig` starts on the structured JSON format, whose two level filters
 //! then report their own documented `INFO` default. A function the create does not configure
 //! for durable execution starts at the documented 3-second `Timeout` and on the plain-text
@@ -42,9 +43,11 @@ use crate::function_lifecycle::{
 /// Where the function operations are bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// AWS's published Lambda quota "Function timeout: 900 seconds (15 minutes)", in seconds,
-/// which is the ceiling a durable function's own timeout is held to.
-const QUOTA_TIMEOUT_SECONDS: i64 = 900;
+/// The documented ceiling on the `Timeout` of a function Lambda places itself ("the maximum
+/// allowed value is 1,800 seconds", `smithy_query(query="doc",
+/// shape="CreateFunctionRequest", member="Timeout")`), in seconds, which is the ceiling a
+/// durable function's own timeout is held to.
+const QUOTA_TIMEOUT_SECONDS: i64 = 1800;
 
 /// The documented default `Timeout` of a function that runs no durable execution ("The
 /// default is 3 seconds").

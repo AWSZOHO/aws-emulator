@@ -711,98 +711,178 @@ impl<O: Operation> FrontDoor<O> {
     /// This door's answer to `req`, or `None` when it breaks nothing the door refuses —
     /// in which case the operation behind it is served.
     ///
-    /// The body comes first, because that is what a front door stands in front of; a
-    /// value bound to the URI is answered only by the wording the wrapped operation
-    /// carries for it, and otherwise left to the layers behind the door.
-    ///
-    /// The protocol is read, used and dropped inside this one function, so nothing
-    /// borrowed from the service definition is held across the caller's await.
+    /// The decision itself is [`door_refusal`], which is not generic: what the OPERATION
+    /// decides is the three reads of the request, which travel to it as [`OperationWalks`].
     fn refusal(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
-        // The codec the request is SERVED in, resolved the way the framework's own
-        // dispatch resolves it: the author's `override_protocol` when the service replaces
-        // the model-derived one, else the one the definition selects FOR THIS REQUEST. A
-        // door that read the request with a different codec from the operation behind it
-        // would find a different violation set — or none at all, for a service whose own
-        // codec is what reads its bodies. The selection is per request because a service
-        // may declare several protocols and serves each request in the one it names, so the
-        // service's first-declared codec is only its own for a service that declares one.
-        let protocol = svc
-            .override_protocol()
-            .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-        // A door that quotes no value at all reads the cheaper walk: the fixed sentence
-        // names neither the member nor the value, so no echo has to be restored.
-        if self.wording.is_none()
-            && self.answer.is_none()
-            && self.uri_wording.is_none()
-            && self.uri_answer.is_none()
-            && self.applied.is_none()
-        {
-            let refused = body_violations::<O>(protocol, req);
-            return (!refused.is_empty()).then(|| rejection(svc, req, refused));
-        }
-        let (body, uri) = violations_by_binding::<O>(protocol, req);
-        if !body.is_empty() {
-            return self.refusing_body(svc, req, body);
-        }
-        // Nothing the model declares was broken, so the class this service's validator
-        // APPLIES to a member whose model publishes a wider one is still to be measured:
-        // the published expression merely generalises it, so such a value satisfies the
-        // walk above and is refused all the same (`crate::unapplied_patterns`).
-        if let Some(applied) = self.applied {
-            let outside = crate::unapplied_patterns::violations_outside_the_applied_class::<O>(
-                protocol,
-                req,
-                applied.class,
-                applied.nested,
-            );
-            if !outside.is_empty() {
-                return self.refusing_body(svc, req, outside);
-            }
-        }
-        // The answer that states such a refusal WHOLE is asked first, for the same reason
-        // the body half's is: its body carries more than a code and a message.
-        let answered = self
-            .uri_answer
-            .filter(|_| !uri.is_empty())
-            .and_then(|answer| answer(&uri, protocol));
-        if let Some(response) = answered {
-            return Some(response);
-        }
-        let chosen = self.uri_wording?(&uri)?;
-        let violations = uri.into_iter().map(|(violation, _)| violation).collect();
-        Some(worded_rejection(svc, req, violations, chosen))
+        door_refusal(self.wordings(), OperationWalks::of::<O>(), svc, req)
     }
 
-    /// This door's answer to a BODY it refused, whichever stage found the violations: the
-    /// wording this service attached, else the fixed sentence. `None` leaves the request to
-    /// the layers behind the door, which refuse it in the service's own modelled wording.
-    ///
-    /// The one place a refused body is answered, so a clause about one member cannot differ
-    /// with which stage measured it.
-    fn refusing_body(
-        &self,
-        svc: &dyn Service,
-        req: &RtRequest,
-        body: RefusedWithEchoes,
-    ) -> Option<RtResponse> {
-        // A door that answers the body whole is asked first: its refusal is a document
-        // no code and message can state. `None` leaves the request to the layers behind
-        // the door, as every wording here does.
-        if let Some(answer) = self.answer {
-            return answer(&body, req, O::INPUT_SCHEMA);
+    /// The wordings this door carries, without the operation behind it: the half of the
+    /// door the decision reads ([`door_refusal`]).
+    fn wordings(&self) -> DoorWordings {
+        DoorWordings {
+            wording: self.wording,
+            applied: self.applied,
+            answer: self.answer,
+            uri_wording: self.uri_wording,
+            uri_answer: self.uri_answer,
         }
-        let violations: Vec<Violation> = match self.wording {
-            // A service that words its own body rejection is asked first, and leaves
-            // the request to the layers behind the door when it has no wording for it.
-            Some(wording) => {
-                let chosen = wording(&body)?;
-                let violations = body.into_iter().map(|(violation, _)| violation).collect();
-                return Some(worded_rejection(svc, req, violations, chosen));
-            }
-            None => body.into_iter().map(|(violation, _)| violation).collect(),
-        };
-        Some(rejection(svc, req, violations))
     }
+}
+
+/// The wordings one front door carries, read off a [`FrontDoor`] with the operation behind
+/// it left where it is ([`FrontDoor::wordings`]).
+///
+/// Every member is a choice the SERVICE made, so none of them is about one operation: it is
+/// the half of a door [`door_refusal`] decides on.
+#[derive(Clone, Copy)]
+struct DoorWordings {
+    /// [`FrontDoor::wording`].
+    wording: Option<BodyWording>,
+    /// [`FrontDoor::applied`].
+    applied: Option<AppliedBodyClass>,
+    /// [`FrontDoor::answer`].
+    answer: Option<BodyAnswer>,
+    /// [`FrontDoor::uri_wording`].
+    uri_wording: Option<UriWording>,
+    /// [`FrontDoor::uri_answer`].
+    uri_answer: Option<UriAnswer>,
+}
+
+/// The reads one door makes that belong to the OPERATION behind it, as function pointers,
+/// plus that operation's input schema.
+///
+/// Why pointers rather than a body generic in the operation: each read has to be the
+/// operation's own, because each builds that operation's input from the request — but the
+/// DECIDING around them is the same for every operation, and a generic body is one copy of
+/// that deciding per operation of every service that wraps one. The one integration-test
+/// binary of this workspace links every service crate at once, unoptimised, where nothing is
+/// inlined away, so those copies are thousands of bodies of identical branching. This is the
+/// same reason `crate::validation`'s own collecting walk is reached through a macro.
+#[derive(Clone, Copy)]
+struct OperationWalks {
+    /// [`body_violations`] for the operation behind the door.
+    body: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
+    /// [`violations_by_binding`] for it.
+    by_binding: fn(&dyn ServerHttpProtocol, &RtRequest) -> (RefusedWithEchoes, RefusedWithEchoes),
+    /// [`crate::unapplied_patterns::violations_outside_the_applied_class`] for it.
+    outside_applied: fn(
+        &dyn ServerHttpProtocol,
+        &RtRequest,
+        crate::unapplied_patterns::AppliedClass,
+        crate::unapplied_patterns::NestedBodyShapes,
+    ) -> RefusedWithEchoes,
+    /// `O::INPUT_SCHEMA`, the schema a [`BodyAnswer`] is handed.
+    input_schema: &'static Schema,
+}
+
+impl OperationWalks {
+    /// The reads of the operation `O`.
+    fn of<O: Operation>() -> Self {
+        Self {
+            body: body_violations::<O>,
+            by_binding: violations_by_binding::<O>,
+            outside_applied: crate::unapplied_patterns::violations_outside_the_applied_class::<O>,
+            input_schema: O::INPUT_SCHEMA,
+        }
+    }
+}
+
+/// One door's answer to `req`, or `None` when it breaks nothing the door refuses — in which
+/// case the operation behind it is served.
+///
+/// The body comes first, because that is what a front door stands in front of; a
+/// value bound to the URI is answered only by the wording the wrapped operation
+/// carries for it, and otherwise left to the layers behind the door.
+///
+/// The protocol is read, used and dropped inside this one function, so nothing
+/// borrowed from the service definition is held across the caller's await.
+fn door_refusal(
+    door: DoorWordings,
+    walks: OperationWalks,
+    svc: &dyn Service,
+    req: &RtRequest,
+) -> Option<RtResponse> {
+    // The codec the request is SERVED in, resolved the way the framework's own
+    // dispatch resolves it: the author's `override_protocol` when the service replaces
+    // the model-derived one, else the one the definition selects FOR THIS REQUEST. A
+    // door that read the request with a different codec from the operation behind it
+    // would find a different violation set — or none at all, for a service whose own
+    // codec is what reads its bodies. The selection is per request because a service
+    // may declare several protocols and serves each request in the one it names, so the
+    // service's first-declared codec is only its own for a service that declares one.
+    let protocol = svc
+        .override_protocol()
+        .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
+    // A door that quotes no value at all reads the cheaper walk: the fixed sentence
+    // names neither the member nor the value, so no echo has to be restored.
+    if door.wording.is_none()
+        && door.answer.is_none()
+        && door.uri_wording.is_none()
+        && door.uri_answer.is_none()
+        && door.applied.is_none()
+    {
+        let refused = (walks.body)(protocol, req);
+        return (!refused.is_empty()).then(|| rejection(svc, req, refused));
+    }
+    let (body, uri) = (walks.by_binding)(protocol, req);
+    if !body.is_empty() {
+        return door_refusing_body(door, walks, svc, req, body);
+    }
+    // Nothing the model declares was broken, so the class this service's validator
+    // APPLIES to a member whose model publishes a wider one is still to be measured:
+    // the published expression merely generalises it, so such a value satisfies the
+    // walk above and is refused all the same (`crate::unapplied_patterns`).
+    if let Some(applied) = door.applied {
+        let outside = (walks.outside_applied)(protocol, req, applied.class, applied.nested);
+        if !outside.is_empty() {
+            return door_refusing_body(door, walks, svc, req, outside);
+        }
+    }
+    // The answer that states such a refusal WHOLE is asked first, for the same reason
+    // the body half's is: its body carries more than a code and a message.
+    let answered = door
+        .uri_answer
+        .filter(|_| !uri.is_empty())
+        .and_then(|answer| answer(&uri, protocol));
+    if let Some(response) = answered {
+        return Some(response);
+    }
+    let chosen = door.uri_wording?(&uri)?;
+    let violations = uri.into_iter().map(|(violation, _)| violation).collect();
+    Some(worded_rejection(svc, req, violations, chosen))
+}
+
+/// One door's answer to a BODY it refused, whichever stage found the violations: the
+/// wording this service attached, else the fixed sentence. `None` leaves the request to
+/// the layers behind the door, which refuse it in the service's own modelled wording.
+///
+/// The one place a refused body is answered, so a clause about one member cannot differ
+/// with which stage measured it.
+fn door_refusing_body(
+    door: DoorWordings,
+    walks: OperationWalks,
+    svc: &dyn Service,
+    req: &RtRequest,
+    body: RefusedWithEchoes,
+) -> Option<RtResponse> {
+    // A door that answers the body whole is asked first: its refusal is a document
+    // no code and message can state. `None` leaves the request to the layers behind
+    // the door, as every wording here does.
+    if let Some(answer) = door.answer {
+        return answer(&body, req, walks.input_schema);
+    }
+    let violations: Vec<Violation> = match door.wording {
+        // A service that words its own body rejection is asked first, and leaves
+        // the request to the layers behind the door when it has no wording for it.
+        Some(wording) => {
+            let chosen = wording(&body)?;
+            let violations = body.into_iter().map(|(violation, _)| violation).collect();
+            return Some(worded_rejection(svc, req, violations, chosen));
+        }
+        None => body.into_iter().map(|(violation, _)| violation).collect(),
+    };
+    Some(rejection(svc, req, violations))
 }
 
 /// Every modelled constraint `req`'s BODY breaks, for the operation `O`.
