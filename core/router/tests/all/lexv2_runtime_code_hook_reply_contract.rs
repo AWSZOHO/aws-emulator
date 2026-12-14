@@ -220,13 +220,17 @@ pub(crate) struct Bot {
 impl Bot {
     /// Author, build, publish and alias the bot whose [`INTENT`] carries `settings` — the
     /// members of `CreateIntent` beside the name and the sample utterance — declaring one slot
-    /// where `with_slot`.
+    /// under the `slotConstraint` `slot` names, and none where it names nothing.
+    ///
+    /// The ONE authoring of such a bot: every suite whose alias names a code hook reaches it
+    /// here rather than carrying a copy of the control-plane sequence, which is what keeps this
+    /// crate's one integration-test target inside its link budget.
     pub(crate) async fn create(
         router: &MultiServiceRouter,
         bot_name: &str,
         lambda_arn: &str,
         settings: Value,
-        with_slot: bool,
+        slot: Option<&str>,
     ) -> Self {
         let created = lex_ok(
             router,
@@ -272,7 +276,7 @@ impl Bot {
             .unwrap_or_else(|| panic!("setup CreateIntent must mint an intentId, got {authored}"))
             .to_string();
 
-        if with_slot {
+        if let Some(constraint) = slot {
             let slot = lex_ok(
                 router,
                 "CreateSlot",
@@ -282,7 +286,7 @@ impl Bot {
                     "slotName": SLOT,
                     "slotTypeId": BUILT_IN_SLOT_TYPE,
                     "valueElicitationSetting": {
-                        "slotConstraint": "Optional",
+                        "slotConstraint": constraint,
                         "promptSpecification": {
                             "messageGroups": [
                                 {"message": {"plainTextMessage": {"value": "Which size?"}}},
@@ -438,7 +442,9 @@ async fn a_reply_whose_intent_does_not_go_with_its_dialog_action_fails_the_turn(
         "CodeHookPairingBot",
         &arn,
         json!({"dialogCodeHook": {"enabled": true}}),
-        true,
+        // The slot an `ElicitSlot` reply names, declared `Optional` so the dialog engine's own
+        // step is the one the rows' replies answer.
+        Some("Optional"),
     )
     .await;
 
@@ -571,7 +577,7 @@ async fn the_event_reports_the_attributes_sent_and_a_bare_nlu_confidence() {
         "CodeHookEventBot",
         &arn,
         json!({"fulfillmentCodeHook": {"enabled": true}}),
-        false,
+        None,
     )
     .await;
 
@@ -711,7 +717,7 @@ async fn the_reserved_timeout_attribute_bounds_the_code_hook() {
                 },
             },
         }),
-        false,
+        None,
     )
     .await;
 

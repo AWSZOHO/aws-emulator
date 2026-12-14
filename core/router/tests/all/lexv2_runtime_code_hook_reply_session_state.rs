@@ -24,6 +24,11 @@
 //!    hook decided — and the ones the CALLER sent where the reply carried none. Again the rule
 //!    is the reply reader's, so it holds at each door, whether the map travels back as a body
 //!    member or under the gzip-then-base64 header encoding.
+//! 3. Rule 2 holds for EVERY pass of a call, whatever the map holds: a call that takes a dialog
+//!    pass and then the fulfilment pass its delegated dialog is due reports the map the LAST pass
+//!    that answered one carried, whole, with however many keys of whatever size it holds — a pass
+//!    that answered none says nothing about them, so the map the pass before it left stands, and
+//!    the caller's own stands only where no pass answered a map at all.
 //!
 //! Only these three services together can show any of it: the reply is a function's own run,
 //! and the call is the runtime's. The reply reader itself is pinned as a unit in the runtime
@@ -118,7 +123,7 @@ async fn fulfilment_bot(router: &MultiServiceRouter, bot_name: &str, function: &
         bot_name,
         &arn,
         json!({"fulfillmentCodeHook": {"enabled": true}}),
-        false,
+        None,
     )
     .await
 }
@@ -418,103 +423,264 @@ async fn a_reply_that_states_no_dialog_is_refused_at_every_door() {
     }
 }
 
+/// WHICH bot a row addresses, which is what decides which passes its call takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hook {
+    /// The intent hands its FULFILMENT alone to the function, so the call takes one pass.
+    Fulfilment,
+    /// It hands BOTH its dialog and its fulfilment to the function, so the call takes the dialog
+    /// pass and then the fulfilment pass its delegated dialog is due.
+    DialogAndFulfilment,
+}
+
 /// One row of the attributes table below.
 struct AttributeRow {
     case: &'static str,
+    /// Which of the two bots the row calls.
+    hook: Hook,
     door: Door,
+    /// The session the row addresses, whose name selects the reply its function answers — for a
+    /// two-pass row, also how much padding the fulfilment pass's map carries (the digits after
+    /// its last `-`).
     session_id: &'static str,
     /// The attributes the CALLER sends, where it sends any.
     sent: Option<&'static str>,
-    /// Whether the function answers with attributes of its own for this session.
-    hook_answers: bool,
+    /// Whether the DIALOG pass answers a map of its own (two-pass rows only).
+    dialog_answers: bool,
+    /// Whether the FULFILMENT pass answers a map of its own.
+    fulfilment_answers: bool,
+    /// How many bytes of padding a two-pass fulfilment reply's map carries, which is also the
+    /// number of keys it holds: no padding is a two-key map, any padding a three-key one.
+    pad: usize,
 }
 
-/// RULE 2: the attributes a call reports are the ones the FUNCTION answered with where its reply
-/// carried a map, and the caller's own where it did not — at every door that invokes a hook.
+/// RULES 2 and 3: the attributes a call reports are the whole map the LAST pass that answered one
+/// returned — however many keys it holds and however long their values are — at every door that
+/// invokes a hook, with the map an earlier pass answered, and the caller's own, standing only
+/// where no later pass answered one.
 #[tokio::test]
 async fn a_call_reports_the_request_attributes_its_code_hook_answered_with() {
     let router = build_router();
     let bot = fulfilment_bot(&router, "HookAttributesBot", "lex-hook-attributes-hook").await;
+    let two_pass =
+        two_pass_bot(&router, "TwoPassAttributesBot", "lex-two-pass-attributes-hook").await;
 
-    let rows: [AttributeRow; 7] = [
+    let rows: [AttributeRow; 15] = [
         AttributeRow {
             case: "RecognizeText, the hook answers with its own map",
+            hook: Hook::Fulfilment,
             door: Door::Text,
             session_id: "text-answers",
             sent: Some("kf1b50f8dd31d"),
-            hook_answers: true,
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 0,
         },
         AttributeRow {
             // Another value of the same attribute: what the hook answers is computed from what
             // the caller sent, so the rows are the rule rather than one recorded marker.
             case: "RecognizeText, another marker the hook rewrites",
+            hook: Hook::Fulfilment,
             door: Door::Text,
             session_id: "text-answers-2",
             sent: Some("locker-desk-7"),
-            hook_answers: true,
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 0,
         },
         AttributeRow {
             case: "RecognizeText, the hook answers with a map while the caller sent none",
+            hook: Hook::Fulfilment,
             door: Door::Text,
             session_id: "text-answers-3",
             sent: None,
-            hook_answers: true,
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 0,
         },
         AttributeRow {
             case: "RecognizeText, a reply carrying no attributes leaves the caller's",
+            hook: Hook::Fulfilment,
             door: Door::Text,
             session_id: "text-well-formed",
             sent: Some("kept-as-sent"),
-            hook_answers: false,
+            dialog_answers: false,
+            fulfilment_answers: false,
+            pad: 0,
         },
         AttributeRow {
             case: "RecognizeUtterance, the hook answers with its own map",
+            hook: Hook::Fulfilment,
             door: Door::Utterance,
             session_id: "utterance-answers",
             sent: Some("heard-marker"),
-            hook_answers: true,
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 0,
         },
         AttributeRow {
             case: "RecognizeUtterance, a reply carrying no attributes leaves the caller's",
+            hook: Hook::Fulfilment,
             door: Door::Utterance,
             session_id: "utterance-well-formed",
             sent: Some("heard-as-sent"),
-            hook_answers: false,
+            dialog_answers: false,
+            fulfilment_answers: false,
+            pad: 0,
         },
         AttributeRow {
             case: "PutSession delegating to a fulfilment, the hook answers with its own map",
+            hook: Hook::Fulfilment,
             door: Door::Session,
             session_id: "session-answers",
             sent: Some("seeded-marker"),
-            hook_answers: true,
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 0,
+        },
+        AttributeRow {
+            case: "RecognizeText over two passes, the fulfilment pass answers a two-key map",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Text,
+            session_id: "text-two-pass-0",
+            sent: Some("kf1b50f8dd31d"),
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 0,
+        },
+        AttributeRow {
+            // The same reply with one byte of padding: a third key, and the smallest value that
+            // key can carry.
+            case: "RecognizeText over two passes, a three-key map padded by one byte",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Text,
+            session_id: "text-two-pass-1",
+            sent: Some("locker.desk.7"),
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 1,
+        },
+        AttributeRow {
+            // A map of some SIZE, which is the dimension a client sets a request attribute for
+            // what the function computed over.
+            case: "RecognizeText over two passes, a map padded to kilobytes, the caller sending \
+                   none",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Text,
+            session_id: "text-two-pass-2048",
+            sent: None,
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 2048,
+        },
+        AttributeRow {
+            case: "RecognizeText, both passes answer a map, so the fulfilment's is the turn's",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Text,
+            session_id: "text-two-pass-dialogmap-32",
+            sent: Some("both-passes"),
+            dialog_answers: true,
+            fulfilment_answers: true,
+            pad: 32,
+        },
+        AttributeRow {
+            case: "RecognizeText, only the dialog pass answers a map, which then stands",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Text,
+            session_id: "text-two-pass-dialogmap-silent-8",
+            sent: Some("dialog-only"),
+            dialog_answers: true,
+            fulfilment_answers: false,
+            pad: 8,
+        },
+        AttributeRow {
+            case: "RecognizeText over two passes, no pass answers a map, so the caller's stands",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Text,
+            session_id: "text-two-pass-silent-0",
+            sent: Some("kept-as-sent"),
+            dialog_answers: false,
+            fulfilment_answers: false,
+            pad: 0,
+        },
+        AttributeRow {
+            // The same rule under the header encoding, where the map travels back gzipped and
+            // base64 encoded.
+            case: "RecognizeUtterance over two passes, the fulfilment pass answers a padded map",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Utterance,
+            session_id: "utterance-two-pass-16",
+            sent: Some("heard-marker"),
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 16,
+        },
+        AttributeRow {
+            // A seeded dialog takes no dialog pass at all: its next step IS the fulfilment.
+            case: "PutSession delegating to the fulfilment, whose pass answers a padded map",
+            hook: Hook::DialogAndFulfilment,
+            door: Door::Session,
+            session_id: "session-two-pass-4",
+            sent: Some("seeded-marker"),
+            dialog_answers: false,
+            fulfilment_answers: true,
+            pad: 4,
         },
     ];
 
     for row in rows {
         let case = row.case;
+        let addressed = match row.hook {
+            Hook::Fulfilment => &bot,
+            Hook::DialogAndFulfilment => &two_pass,
+        };
         let sent = row.sent.map(|marker| json!({CALLER_ATTRIBUTE: marker}));
-        let served = call(&router, &bot, row.door, row.session_id, sent).await;
+        let served = call(&router, addressed, row.door, row.session_id, sent).await;
         assert_eq!(
             served.status, 200,
             "case {case:?}: expected the call to be served, got {} {:?}: {:?}",
             served.status, served.error_code, served.error_message
         );
-        let expected = match (row.hook_answers, row.sent) {
-            // The hook's own answer, which it computed from what the caller sent.
-            (true, sent) => json!({
-                HOOK_ANSWER_ATTRIBUTE: sent
-                    .unwrap_or_default()
-                    .chars()
-                    .rev()
-                    .collect::<String>(),
+        let marker = row.sent.unwrap_or_default();
+        let answered = marker.chars().rev().collect::<String>();
+        let expected = match (row.hook, row.fulfilment_answers, row.dialog_answers) {
+            // The two-pass fulfilment reply's own map, whole: the marker read backwards, the
+            // padding the reply states and the padding itself where it carries any.
+            (Hook::DialogAndFulfilment, true, _) => {
+                let mut map = json!({
+                    HOOK_ANSWER_ATTRIBUTE: answered,
+                    PAD_BYTES_ATTRIBUTE: row.pad.to_string(),
+                });
+                if row.pad > 0 {
+                    map[PAD_ATTRIBUTE] = json!("p".repeat(row.pad));
+                }
+                map
+            }
+            // The map the DIALOG pass answered, which a fulfilment pass that answered none left
+            // exactly as it found it.
+            (Hook::DialogAndFulfilment, false, true) => json!({
+                DIALOG_ATTRIBUTE: DIALOG_ATTRIBUTE_VALUE,
+                DIALOG_ECHO_ATTRIBUTE: marker,
             }),
-            // No function said anything about them, so the caller's own stand.
-            (false, Some(marker)) => json!({CALLER_ATTRIBUTE: marker}),
-            (false, None) => Value::Null,
+            // The one-pass hook's own answer, which it computed from what the caller sent.
+            (Hook::Fulfilment, true, _) => json!({HOOK_ANSWER_ATTRIBUTE: answered}),
+            // No pass said anything about them, so the caller's own stand — and a call that
+            // carried none is reported none at all at the doors that answer on a header. The
+            // one-pass bot takes no dialog pass, so nothing of one bears on its rows.
+            (_, false, _) => match row.sent {
+                Some(marker) => json!({CALLER_ATTRIBUTE: marker}),
+                None => Value::Null,
+            },
         };
         assert_eq!(
-            served.request_attributes, expected,
-            "case {case:?}: the attributes the call reports"
+            served.request_attributes,
+            expected,
+            "case {case:?}: the attributes the call reports (keys {:?})",
+            served
+                .request_attributes
+                .as_object()
+                .map(|map| map.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
         );
     }
 }
@@ -562,3 +728,82 @@ async fn the_attributes_a_hook_returned_carry_into_the_next_turn() {
         read.body["sessionState"]
     );
 }
+
+/// The attribute a two-pass reply states the size of its padding in, so the keys of one map
+/// differ in size as well as in number.
+const PAD_BYTES_ATTRIBUTE: &str = "padBytes";
+/// The padding itself, which such a reply carries only where the row asks for any.
+const PAD_ATTRIBUTE: &str = "pad";
+/// The attribute the DIALOG pass answers with, which is how a row tells one pass's map from the
+/// other's.
+const DIALOG_ATTRIBUTE: &str = "decided";
+/// See [`DIALOG_ATTRIBUTE`].
+const DIALOG_ATTRIBUTE_VALUE: &str = "dialog";
+/// What the dialog pass's own map carries the caller's marker back under.
+const DIALOG_ECHO_ATTRIBUTE: &str = "echo";
+
+/// The handler the TWO-PASS rows deploy: it answers one reply for the dialog invocation and
+/// another for the fulfilment one, and WHICH of them carries a `requestAttributes` map — and how
+/// much padding that map holds — is selected by the SESSION the call addresses, so one function
+/// serves every row and nothing but the reply differs between them.
+///
+/// The dialog reply DELEGATES ("`Delegate`: the next action is determined by Amazon Lex V2",
+/// `DialogAction$type`), so the dialog goes on to the fulfilment the intent hands to this same
+/// function, which is how one call takes both passes.
+fn two_pass_handler_source() -> String {
+    format!(
+        r#"
+def handler(event, context):
+    session = event["sessionId"]
+    name = event["sessionState"]["intent"]["name"]
+    sent = (event.get("requestAttributes") or {{}}).get("{CALLER_ATTRIBUTE}", "")
+    pad = int(session.rsplit("-", 1)[-1])
+    if event["invocationSource"] == "DialogCodeHook":
+        answered = {{
+            "sessionState": {{
+                "dialogAction": {{"type": "Delegate"}},
+                "intent": {{"name": name}},
+            }},
+        }}
+        if "dialogmap" in session:
+            answered["requestAttributes"] = {{
+                "{DIALOG_ATTRIBUTE}": "{DIALOG_ATTRIBUTE_VALUE}",
+                "{DIALOG_ECHO_ATTRIBUTE}": sent,
+            }}
+        return answered
+    answered = {{
+        "sessionState": {{
+            "dialogAction": {{"type": "Close"}},
+            "intent": {{"name": name, "state": "Fulfilled"}},
+        }},
+        "messages": [{{"contentType": "PlainText", "content": "{HOOK_REPLY}"}}],
+    }}
+    if "silent" not in session:
+        decided = {{"{HOOK_ANSWER_ATTRIBUTE}": sent[::-1], "{PAD_BYTES_ATTRIBUTE}": str(pad)}}
+        if pad:
+            decided["{PAD_ATTRIBUTE}"] = "p" * pad
+        answered["requestAttributes"] = decided
+    return answered
+"#
+    )
+}
+
+/// The bot the two-pass rows address: one built locale whose intent hands BOTH its dialog and its
+/// fulfilment to the function the alias names, so a call takes the dialog pass and then the
+/// fulfilment pass the delegated dialog is due.
+async fn two_pass_bot(router: &MultiServiceRouter, bot_name: &str, function: &str) -> Bot {
+    let arn = create_granted_function(router, function, &two_pass_handler_source()).await;
+    Bot::create(
+        router,
+        bot_name,
+        &arn,
+        json!({
+            "dialogCodeHook": {"enabled": true},
+            "fulfillmentCodeHook": {"enabled": true},
+        }),
+        None,
+    )
+    .await
+}
+
+
