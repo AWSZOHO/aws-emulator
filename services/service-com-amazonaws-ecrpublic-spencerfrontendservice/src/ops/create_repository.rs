@@ -304,9 +304,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             logo: record.logo,
         };
         // The repository's URI is composed per answer — this registry's URI, which is the
-        // universal registry prefix scoped by the registry's alias, followed by the name —
-        // rather than stored with the record, so every reader is handed the same value.
-        let registry_uri = store.registry_uri(&crate::state::published_gallery_authority());
+        // address this emulator answers this registry at, scoped by the registry's alias,
+        // followed by the name — rather than stored with the record, so every reader is handed
+        // the address that is answering it.
+        let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
         let output = CreateRepositoryOutput {
             repository: Some(repository.as_repository(&registry_uri)),
             catalog_data: Some(repository.reported_catalog_data()),

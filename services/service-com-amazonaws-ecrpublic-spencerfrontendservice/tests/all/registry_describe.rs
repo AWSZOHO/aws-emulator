@@ -224,9 +224,9 @@ fn assert_registry_record(record: &Value, case: &str) -> String {
     });
 
     // `registryUri` is the prefix a client prepends to a repository name and points a
-    // login at, so it carries the universal prefix AWS documents over the address this emulator
-    // answered the reader at, scoped by the alias shown in a `docker pull` command — the primary
-    // alias — and carrying neither a region nor an account.
+    // login at, so it carries the address this emulator answered the reader at, scoped by the
+    // alias shown in a `docker pull` command — the primary alias — and carrying neither a region
+    // nor an account.
     let registry_uri = text(record, &["registryUri"], case);
     assert_eq!(
         registry_uri,

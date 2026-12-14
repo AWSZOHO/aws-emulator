@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS an ECR Public repository is published at is the service's universal registry
-//! prefix, and it is the same for every principal that reads it — never one that moves with
-//! who asked.
+//! The ADDRESS an ECR Public repository is published at is the address this emulator answered
+//! the call at, and it is the same for every principal that reads it — never one that moves
+//! with who asked.
 //!
 //! The rule under test: `Repository$repositoryUri` is "The URI for the repository. You can
 //! use this URI for container image `push` and `pull` operations"
 //! (`smithy_query(query="shape", shape="Repository")`), and `Registry$registryUri` "contains a
-//! universal prefix and the registry alias", so the value is the UNIVERSAL PREFIX — the fixed
-//! `public`.`ecr` labels over the domain this partition's public gallery is served in, with no
-//! port — followed by the registry's alias and the repository's own name. Which PRINCIPAL
-//! asked reaches none of it, and neither does the endpoint that caller claims to have dialled,
-//! the Region its credential scope names, or the owning account, which is published in
-//! `registryId` instead.
+//! universal prefix and the registry alias", so the value is an ADDRESS a client splits on its
+//! first `/` and DIALS — the `host[:port]` this emulator is answering on — followed by the
+//! registry's alias and the repository's own name. Which PRINCIPAL asked reaches none of it,
+//! and neither does the Region its credential scope names, nor the owning account, which is
+//! published in `registryId` instead.
 //!
 //! Only a cross-service suite can read that part: who a request speaks for lives in
 //! IAM's access-key registry and is published by `sts:GetCallerIdentity`, while `ecr-public`
@@ -28,13 +27,14 @@
 //! a loopback socket, a bracketed IPv6 literal, the public-registry authority AWS's own gallery
 //! is served at, and no endpoint at all), the OPERATION publishing the URI (the create, the
 //! filtered read, the unfiltered page), and the repository-name forms the modelled
-//! `RepositoryName` pattern admits.
+//! `RepositoryName` pattern admits. Every principal reading at ONE endpoint is published one
+//! value: that is this suite's own ground.
 //!
-//! That the published prefix also moves with neither the address this emulator is served at nor
-//! anything a request states has its home in the ecr-public crate's own
-//! `published_gallery_address` suite, which stands up one emulator per address form this
-//! process is served at. It is read here only as the precondition this suite rests on: the new
-//! ground below is that the value does not move with the caller.
+//! Which address a given endpoint claim is answered at — the claim itself where this process
+//! answers on that host, and the socket this emulator is served at otherwise — has its home in
+//! the ecr-public crate's own `published_gallery_address` suite, which stands up one emulator
+//! per address form this process is served at. It is read here only as the precondition this
+//! suite rests on.
 
 use std::sync::Arc;
 
@@ -56,25 +56,18 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 /// credentials are in, which carries no IAM policy and is not refused.
 const ADMIN_KEY: &str = "AKIDECRPUBLICGALLERYADMIN";
 
-/// The fixed labels every public-registry authority leads with, spelled out here rather than
-/// taken from the service crate: every URI this service publishes is composed over them, which
-/// is what tells a public-registry URI from a private `<account>.dkr.ecr.<region>` one.
-const PUBLIC_REGISTRY_PREFIX: &str = "public.ecr.";
-
-/// The authority AWS serves its public gallery at — the fixed labels over the commercial
-/// partition's gallery domain — which is the universal prefix every published URI carries.
+/// The authority AWS serves its public gallery at — a host this emulator neither is nor answers
+/// for, asserted absent from every published value.
 const AWS_GALLERY_HOST: &str = "public.ecr.aws";
 
 /// The address this suite's emulator is served at.
 const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 
-/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket every call below is answered at.
+/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket every call below is answered at,
+/// and so the authority published to every call that states no endpoint this process answers
+/// on. Spelled out rather than derived, so what is asserted is the value itself and not a
+/// recomputation of the implementation's own reading.
 const SERVED_ENDPOINT: &str = "127.0.0.1:9297";
-
-/// The authority published to every call this emulator answers: the ECR Public universal
-/// registry prefix. Spelled out rather than derived, so what is asserted is the value itself
-/// and not a recomputation of the implementation's own reading.
-const PUBLISHED_AUTHORITY: &str = "public.ecr.aws";
 
 /// The grants the creating principal carries: it may create a repository and read one back.
 const AUTHOR_GRANTS: &[&str] = &[
@@ -99,43 +92,44 @@ const REPOSITORY_NAMES: [&str; 4] = ["ab", "nginx", "team.app_v1-2", "project-a/
 struct Addressed {
     case: &'static str,
     host: Option<String>,
-    /// The authority published to a call that stated `host`: the universal registry prefix,
-    /// whatever that claim names, since what a request claims is the caller's own.
+    /// The address this emulator is answering such a call at: the claim itself where this
+    /// process answers on the host it names, and the socket this emulator is served at for a
+    /// claim naming somewhere this emulator is not.
     published: String,
 }
 
 /// The endpoints the readers claim, spanning the forms a client reaches this emulator by.
-/// Each is published the one universal prefix of this service: a `Host` field is the caller's
-/// own claim about where it dialled, so none of these rows moves what is published.
+/// Whatever the claim, every PRINCIPAL reading at one of these rows is published that row's one
+/// address: who asked reaches none of it.
 fn addressed() -> Vec<Addressed> {
     vec![
         Addressed {
             case: "the endpoint host an SDK client sends",
             host: Some(sdk_endpoint_host()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: SERVED_ENDPOINT.to_string(),
         },
         Addressed {
             case: "a loopback socket a client dialled directly",
             host: Some(SERVED_ENDPOINT.to_string()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: SERVED_ENDPOINT.to_string(),
         },
         Addressed {
             case: "a bracketed IPv6 loopback literal on a port nothing here bound",
             host: Some("[::1]:38001".to_string()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: "[::1]:38001".to_string(),
         },
         Addressed {
             // The authority AWS serves its own gallery at, which a client holding a reference
-            // written by hand states — the same value the service publishes, and published
-            // because the service publishes it rather than because the caller named it.
+            // written by hand states: a host this emulator answers nothing at, so the address
+            // it is really served at is published instead.
             case: "the public-registry authority AWS serves its gallery at",
             host: Some(AWS_GALLERY_HOST.to_string()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: SERVED_ENDPOINT.to_string(),
         },
         Addressed {
             case: "no endpoint on the request at all",
             host: None,
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: SERVED_ENDPOINT.to_string(),
         },
     ]
 }
@@ -375,9 +369,9 @@ fn published_uri(case: &str, repository: &Value) -> String {
         .to_string()
 }
 
-/// Assert that `uri` is the value `name` is published at — the universal registry prefix, the
-/// registry's `alias`, then the repository's own name — and that nothing of
-/// WHO asked, or of what that caller claimed to have dialled, reached it.
+/// Assert that `uri` is the value `name` is published at — the address this emulator answered
+/// the call at, the registry's `alias`, then the repository's own name — and that nothing of
+/// WHO asked reached it.
 fn assert_published_uri(
     case: &str,
     uri: &str,
@@ -389,34 +383,23 @@ fn assert_published_uri(
     assert_eq!(
         uri,
         format!("{authority}/{alias}/{name}"),
-        "case {case:?}: expected the universal registry prefix, the registry's alias \
-         and the repository's own name, got {uri:?}"
+        "case {case:?}: expected the address this emulator answered the call at, the registry's \
+         alias and the repository's own name, got {uri:?}"
     );
     let (published, _path) = uri
         .split_once('/')
         .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no path"));
-    // An authority and nothing else: no scheme, no path, no userinfo — and no port, a port
-    // here being a port inside the registry component of an image name.
+    // An authority and nothing else: no scheme, no path and no userinfo, because a client
+    // splits the value on its first `/` and dials what stands before it.
     assert!(
-        !published.is_empty()
-            && !published.contains('@')
-            && !published.contains("//")
-            && !published.contains(':'),
-        "case {case:?}: expected a bare registry host carrying no port, got {published:?}"
+        !published.is_empty() && !published.contains('@') && !published.contains("//"),
+        "case {case:?}: expected a bare registry authority, got {published:?}"
     );
-    // What the authority IS: the fixed public-registry labels over a non-empty domain, which
-    // is how a client tells a public-registry URI from a private one, and the universal prefix
-    // AWS publishes a public registry at.
+    // What the authority is NOT: a host AWS serves, which resolves at the real public gallery
+    // rather than anywhere near this process.
     assert!(
-        published.starts_with(PUBLIC_REGISTRY_PREFIX)
-            && published.len() > PUBLIC_REGISTRY_PREFIX.len(),
-        "case {case:?}: expected {PUBLIC_REGISTRY_PREFIX:?} over a non-empty domain, got \
-         {published:?}"
-    );
-    assert!(
-        published.eq_ignore_ascii_case(AWS_GALLERY_HOST),
-        "case {case:?}: expected the universal prefix {AWS_GALLERY_HOST:?} AWS publishes a \
-         public registry at, got {published:?}"
+        !published.eq_ignore_ascii_case(AWS_GALLERY_HOST),
+        "case {case:?}: expected no authority of AWS's own gallery, got {published:?}"
     );
     // And nothing of WHO asked: the Region its credential scope named, the principal it
     // signed as, or the owning account — which is published in `registryId` instead.
@@ -478,13 +461,16 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
             )
             .await;
         let published = published_uri(&case, &created["repository"]);
-        assert_published_uri(&case, &published, PUBLISHED_AUTHORITY, &alias, name, &author);
+        assert_published_uri(&case, &published, SERVED_ENDPOINT, &alias, name, &author);
 
         // Every principal reading at one endpoint is published that same address — both
         // through the reader that names the repository and through the page that does not —
         // and a reader that reaches the emulator the way the create did is published exactly
         // what the create did.
         for reading in addressed() {
+            // What the FIRST principal of this row read, which every other principal of the
+            // same row has to be published as well.
+            let mut read_first: Option<String> = None;
             for (principal, access_key_id) in [
                 ("the reading IAM user", reader.as_str()),
                 ("the creating IAM user", author.as_str()),
@@ -512,8 +498,8 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
                 let expected = format!("{}/{alias}/{name}", reading.published);
                 assert_eq!(
                     read, expected,
-                    "case {case:?}: expected the universal registry prefix, whoever \
-                     asked and whatever endpoint was claimed, got {read:?}"
+                    "case {case:?}: expected the address this emulator answered the call at, \
+                     whoever asked, got {read:?}"
                 );
 
                 let page = emulator
@@ -531,13 +517,21 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
                     "case {case:?}: expected the page to publish the address the named read \
                      published, got {paged:?}"
                 );
-                // Every reader is published the very value the create was: the authority is
-                // the service's own, so it follows neither the principal nor the endpoint
-                // the caller claimed.
+                // Every principal reading at this endpoint is published ONE value: who asked
+                // reaches neither the authority nor the path. A reader that reaches this
+                // emulator the way the create did is published exactly what the create was.
+                let first = read_first.get_or_insert_with(|| read.clone());
                 assert_eq!(
-                    read, published,
-                    "case {case:?}: expected the address the create published, got {read:?}"
+                    &read, first,
+                    "case {case:?}: expected the address every principal of this endpoint is \
+                     published, got {read:?}"
                 );
+                if reading.published == SERVED_ENDPOINT {
+                    assert_eq!(
+                        read, published,
+                        "case {case:?}: expected the address the create published, got {read:?}"
+                    );
+                }
             }
         }
     }

@@ -421,7 +421,8 @@ fn a_cloudformation_stack_creates_and_deletes_the_ecr_public_repositories_it_dec
             );
             // The provisioned repository's own pullable URI is the registry's URI followed by
             // the repository's name — read from the registry this read was answered by rather
-            // than written out as a host here.
+            // than written out as a host here. That URI is an ADDRESS a client dials, so it is
+            // the `host[:port]` this emulator answered the read at.
             let (_, registries) = ecr_public(
                 &router,
                 &runtime,
@@ -432,9 +433,14 @@ fn a_cloudformation_stack_creates_and_deletes_the_ecr_public_repositories_it_dec
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
+            let (registry_authority, _alias) = registry_uri
+                .split_once('/')
+                .unwrap_or_else(|| panic!("expected an alias behind the registry's address, got {registries}"));
             assert!(
-                registry_uri.starts_with("public.ecr."),
-                "expected a registry URI on the ECR Public universal prefix, got {registries}"
+                service_com_amazonaws_ecrpublic_spencerfrontendservice::state::registry_address::names_this_emulator(
+                    registry_authority
+                ),
+                "expected a registry URI on an address this emulator answers on, got {registries}"
             );
             let (_, tags) = ecr_public(
                 &router,

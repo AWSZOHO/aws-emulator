@@ -218,10 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // named subset, and a name that is not stored is not found. Either way the walk is in
         // the order the repositories were CREATED, which is the order this registry reports a
         // catalogue in and what makes the page token resumable.
-        // Every reported repository is published under this registry's own URI: the universal
-        // registry prefix scoped by the registry's alias, so a client that enumerates
-        // repositories composes a pull reference on each of them exactly as it does on AWS.
-        let registry_uri = store.registry_uri(&crate::state::published_gallery_authority());
+        // Every reported repository is published under this registry's own URI: the address
+        // this emulator answers this registry at, scoped by the registry's alias, so a client
+        // that enumerates repositories composes a pull reference on each of them exactly as it
+        // does on AWS — and EVERY element of a page carries it, not the first alone.
+        let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
         if let Some(names) = input.repository_names.as_ref() {
             // Decided in the order the request named them, so the first name this registry
             // does not hold is the one reported.
