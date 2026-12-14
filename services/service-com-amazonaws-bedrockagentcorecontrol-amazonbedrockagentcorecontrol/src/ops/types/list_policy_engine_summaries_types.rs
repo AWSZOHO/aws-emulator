@@ -25,7 +25,15 @@ pub struct ListPolicyEngineSummariesOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PolicyEngineSummary")]
+/// `PolicyEngineSummary`, the row `ListPolicyEngineSummaries` carries. Its schema and
+/// codec come from [`agentcore_schema_and_codec!`] rather than
+/// `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and `updatedAt` target
+/// `DateTimestamp`, which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",shape="PolicyEngineSummary")`), and the derive does not put
+/// that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same wire names, same order,
+/// same shape types.
 #[derive(Debug, Clone)]
 pub struct PolicyEngineSummary {
     pub policy_engine_id: String,
@@ -36,4 +44,19 @@ pub struct PolicyEngineSummary {
     pub status: String,
     pub encryption_key_arn: Option<String>,
 }
+
+agentcore_schema_and_codec!(
+    PolicyEngineSummary,
+    POLICY_ENGINE_SUMMARY_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#PolicyEngineSummary",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "PolicyEngineSummary",
+    (M_POLICY_ENGINE_ID, policy_engine_id, "policyEngineId", 0, req, string),
+    (M_NAME, name, "name", 1, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 2, req, date_time),
+    (M_UPDATED_AT, updated_at, "updatedAt", 3, req, date_time),
+    (M_POLICY_ENGINE_ARN, policy_engine_arn, "policyEngineArn", 4, req, string),
+    (M_STATUS, status, "status", 5, req, string),
+    (M_ENCRYPTION_KEY_ARN, encryption_key_arn, "encryptionKeyArn", 6, opt, string),
+);
 

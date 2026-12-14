@@ -18,7 +18,15 @@ pub struct GetPolicyGenerationInput {
     pub policy_engine_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#GetPolicyGenerationResponse")]
+/// `GetPolicyGenerationResponse`. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",operation="GetPolicyGeneration")`), and the derive does
+/// not put that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same wire names, same order,
+/// same shape types.
 #[derive(Debug, Clone)]
 pub struct GetPolicyGenerationOutput {
     pub policy_engine_id: String,
@@ -32,4 +40,22 @@ pub struct GetPolicyGenerationOutput {
     pub findings: Option<String>,
     pub status_reasons: Vec<String>,
 }
+
+agentcore_schema_and_codec!(
+    GetPolicyGenerationOutput,
+    GET_POLICY_GENERATION_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#GetPolicyGenerationResponse",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "GetPolicyGenerationResponse",
+    (M_POLICY_ENGINE_ID, policy_engine_id, "policyEngineId", 0, req, string),
+    (M_POLICY_GENERATION_ID, policy_generation_id, "policyGenerationId", 1, req, string),
+    (M_NAME, name, "name", 2, req, string),
+    (M_POLICY_GENERATION_ARN, policy_generation_arn, "policyGenerationArn", 3, req, string),
+    (M_RESOURCE, resource, "resource", 4, req, union_of(Resource)),
+    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
+    (M_UPDATED_AT, updated_at, "updatedAt", 6, req, date_time),
+    (M_STATUS, status, "status", 7, req, string),
+    (M_FINDINGS, findings, "findings", 8, opt, string),
+    (M_STATUS_REASONS, status_reasons, "statusReasons", 9, req, list_of_string),
+);
 
