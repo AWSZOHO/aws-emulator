@@ -168,19 +168,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // Not gated on the domain/distribution Region rule: that restriction is
         // the DNS zone's and the CDN distribution's, and the one Region sentence
         // the certificate documentation carries is about ATTACHING a certificate
         // to a distribution, which is where this crate keeps it
-        // (`crate::ops::attach_certificate_to_distribution`). A certificate is
-        // also what a CONTAINER SERVICE is given its public domain names with,
-        // and that API is served in every Region, so reading one is too — which is
-        // why this handler reads nothing off the request context.
-
-        // A certificate is not addressed per-Region in this store, so one name
-        // names one record of the account.
+        // (`crate::state::certificate_outside_distribution_region`). A
+        // certificate is also what a CONTAINER SERVICE is given its public domain
+        // names with, and that API is served in every Region, so reading one is
+        // too.
+        //
+        // A certificate is a LOCATED record — it belongs to the Region whose
+        // endpoint served the request that asked for it, which its stored location
+        // carries — so the Region this request is signed for is what decides which
+        // of the account's certificates the unfiltered LISTING reports, the same
+        // way every other located record of this service is listed.
+        let region = crate::state::request_region(ctx.parts());
 
         // `certificateStatuses` targets the modelled `CertificateStatus` enum, so
         // the centralized walk refused anything but its members before this body
@@ -206,48 +210,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 wanted.iter().any(|candidate| candidate == status)
             }),
         };
+        // `certificateName` is a FILTER over the certificates this listing
+        // reports, not an addressed read: the member is "the name for the
+        // certificate for which to return information", and "when omitted, the
+        // response includes all of your certificates in the Amazon Web Services
+        // Region where the request is made" — so naming one narrows the same walk
+        // the status list narrows, and a name that matches none of this Region's
+        // certificates reports an empty list rather than refusing.
+        let certificate_name = input.certificate_name;
+        let matches_name = |name: &str| {
+            certificate_name
+                .as_deref()
+                .is_none_or(|wanted| wanted == name)
+        };
 
         crate::state::with_state(&*self.engine, |store| {
-            // A named certificate is one record or a refusal: the caller asked
-            // about that certificate, so an answer with an empty list would say
-            // it exists.
-            if let Some(name) = &input.certificate_name {
-                let certificate = store.certificate(name).ok_or_else(|| {
-                    crate::scaffolded::Scaffolded::resource_does_not_exist(
-                        crate::state::RESOURCE_TYPE_CERTIFICATE,
-                        name,
-                    )
-                })?;
-                // The status filter still applies to the one the name picked:
-                // asking for the ISSUED certificate called X reports nothing
-                // while X is still pending.
-                let reported: Vec<CertificateSummary> =
-                    if matches_status(Some(certificate.status)) {
-                        store
-                            .certificate_view(name, include_details)
-                            .into_iter()
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                return Ok(GetCertificatesOutput {
-                    certificates: Some(reported),
-                    next_page_token: None,
-                });
-            }
-
             let (certificates, next_page_token) = crate::state::resource_page(
-                // The status filter selects which records the listing REPORTS, so
-                // it narrows the walk rather than the page: a page is a full page
-                // of certificates in a wanted status.
-                crate::state::records_from(&store.certificates, page_token.as_deref())
-                    .filter(|(_, certificate)| matches_status(Some(certificate.status))),
+                // Each filter selects which records the listing REPORTS, so they
+                // narrow the walk rather than the page: a page is a full page of
+                // the certificates this request asked about. The Region narrows it
+                // the same way — the store keys certificates by name alone, so
+                // this Region's records are selected on the walk.
+                crate::state::records_in_region_from(
+                    &store.certificates,
+                    &region,
+                    page_token.as_deref(),
+                    |certificate| certificate.location.region_name.as_str(),
+                )
+                .filter(|(name, certificate)| {
+                    matches_name(name) && matches_status(Some(certificate.status))
+                }),
                 page_token.as_deref(),
                 crate::state::CERTIFICATE_PAGE_SIZE,
                 // The page renders each record through the store's ONE
-                // certificate renderer, the same one the named read above
-                // reaches: the record is already in hand, so this is that
-                // helper without the name lookup in front of it.
+                // certificate renderer: the record is already in hand, so this is
+                // that helper without a name lookup in front of it.
                 |name, certificate| {
                     store.certificate_record_view(name, certificate, include_details)
                 },

@@ -442,12 +442,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the domains of.
             let attachment = match &input.certificate_name {
                 None => None,
-                Some(certificate_name) => Some(
-                    store
+                Some(certificate_name) => {
+                    let certificate = store
                         .issued_certificate(certificate_name)
-                        .map_err(|refusal| certificate_refusal(certificate_name, refusal))?
-                        .distribution_attachment(),
-                ),
+                        .map_err(|refusal| certificate_refusal(certificate_name, refusal))?;
+                    // "Only certificates created in the us-east-1 Amazon Web
+                    // Services Region can be attached to Lightsail
+                    // distributions": a certificate requested through another
+                    // Region's endpoint is one this distribution could not serve
+                    // HTTPS traffic with, asked of the crate's one owner of that
+                    // rule BEFORE the write, so no distribution is left naming it.
+                    if let Some(message) =
+                        crate::state::certificate_outside_distribution_region(certificate)
+                    {
+                        return Err(operation_failure(message));
+                    }
+                    Some(certificate.distribution_attachment())
+                }
             };
 
             let id = store.mint_uuid();

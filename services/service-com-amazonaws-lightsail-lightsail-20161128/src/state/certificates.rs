@@ -43,17 +43,36 @@ pub const DOMAIN_VALIDATION_STATUS_SUCCESS: &str = "SUCCESS";
 /// The algorithm a Lightsail certificate's key pair is generated with, as
 /// `Certificate$keyAlgorithm` reports it.
 ///
-/// A Lightsail SSL/TLS certificate is an AWS Certificate Manager certificate,
-/// and AWS documents `RSA_2048` as the key algorithm ACM requests a certificate
-/// with unless the caller asks for another — and Lightsail's `CreateCertificate`
-/// takes no key-algorithm parameter, so there is no other to ask for.
-pub const CERTIFICATE_KEY_ALGORITHM: &str = "RSA_2048";
+/// Lightsail requests a 2048-bit RSA key pair for every certificate — its
+/// `CreateCertificate` takes no key-algorithm parameter, so there is no other to
+/// ask for — and reports the algorithm in the hyphenated form the certificates
+/// of a load balancer report it in
+/// ([`LOAD_BALANCER_TLS_CERTIFICATE_KEY_ALGORITHM`]), which is one answer for
+/// both kinds of certificate this service holds.
+pub const CERTIFICATE_KEY_ALGORITHM: &str = LOAD_BALANCER_TLS_CERTIFICATE_KEY_ALGORITHM;
 
 /// The certificate authority that issued the certificate, as
 /// `Certificate$issuerCA` reports it: Amazon's own, because Lightsail requests
 /// the certificate from AWS Certificate Manager rather than from a CA the caller
 /// names.
 pub const CERTIFICATE_ISSUER_CA: &str = "Amazon";
+
+/// The `EligibleToRenew` of a certificate Lightsail's managed renewal will not
+/// renew yet, as `Certificate$eligibleToRenew` ("The renewal eligibility of the
+/// certificate") reports it.
+pub const CERTIFICATE_INELIGIBLE_TO_RENEW: &str = "INELIGIBLE";
+
+/// The `EligibleToRenew` of a certificate whose managed renewal has come due.
+pub const CERTIFICATE_ELIGIBLE_TO_RENEW: &str = "ELIGIBLE";
+
+/// How long before an issued certificate expires its managed renewal makes it
+/// eligible for renewal.
+///
+/// A DOCUMENTED duration, not a chosen one: AWS documents that the managed
+/// renewal of an ACM certificate — which a Lightsail certificate is — begins 60
+/// days before the certificate expires, so a certificate further from its
+/// expiry than that is not eligible to be renewed.
+pub const CERTIFICATE_RENEWAL_WINDOW_MILLIS: i64 = 60 * 24 * 60 * 60 * 1_000;
 
 /// "Describes the creation state of the canonical name (CNAME) records that are
 /// automatically added by Amazon Lightsail to the DNS of a domain to validate
@@ -83,6 +102,61 @@ pub fn dns_record_creation_state() -> DnsRecordCreationState {
 /// certificate is an ACM certificate.
 pub const CERTIFICATE_VALIDITY_MILLIS: i64 = 395 * 24 * 60 * 60 * 1_000;
 
+/// The `availabilityZone` the operation-log entries of a certificate call name:
+/// every zone of the certificate's Region, as the recorded entries of those calls
+/// spell the collective token.
+///
+/// `ResourceLocation$availabilityZone` is reported for every entry, zonal or not,
+/// and a certificate is held by its Region as a whole. The other Region-wide
+/// records of this service report that collective token in lower case
+/// ([`AVAILABILITY_ZONE_ALL`]); the certificate calls are recorded reporting it in
+/// upper case, and what each call is recorded answering is what it answers.
+pub const CERTIFICATE_AVAILABILITY_ZONE_ALL: &str = "ALL";
+
+/// Where a certificate requested through `region`'s endpoint lives: that Region
+/// as a whole ([`CERTIFICATE_AVAILABILITY_ZONE_ALL`]).
+///
+/// The ONE owner of a certificate's location, so the record and every
+/// operation-log entry about it name the same place.
+pub fn certificate_location(region: &str) -> StoredLocation {
+    StoredLocation {
+        availability_zone: Some(CERTIFICATE_AVAILABILITY_ZONE_ALL.to_string()),
+        region_name: region.to_string(),
+    }
+}
+
+/// Refuse `name` unless it is a domain name a certificate of the account may
+/// cover, answering the constraint it broke.
+///
+/// The rule is [`validate_domain_name`]'s — DNS's own syntax — WIDENED by the
+/// leftmost `*` label (RFC 4592 §2.1.1) a certificate may be requested for: the
+/// recorded service serves a request whose alternate domain is such an entry, and
+/// a certificate covering `*.example.com` secures every name under it, so the
+/// wildcard is part of what a certificate's domain names may be. The label is
+/// only ever the leftmost one, and what follows it has to be a domain name in its
+/// own right.
+///
+/// A certificate of a LOAD BALANCER is not covered: `CreateLoadBalancerTlsCertificate`
+/// documents its own answer ("We do not support wildcards (*.example.com)"), so
+/// that path keeps the narrower rule.
+pub fn validate_certificate_domain_name(name: &str) -> Result<(), String> {
+    match name.strip_prefix("*.") {
+        None => validate_domain_name(name),
+        Some(covered) => validate_domain_name(covered).map_err(|detail| {
+            format!("the '*' wildcard covers '{covered}', which is no domain name: {detail}")
+        }),
+    }
+}
+
+/// The `requestFailureReason` a certificate whose validation has not failed
+/// reports: nothing.
+///
+/// `Certificate$requestFailureReason` is "the validation failure reason, if any,
+/// of the certificate" — a member every certificate reports, empty while there is
+/// no failure to report, rather than one left out of a certificate that is
+/// healthy.
+pub const CERTIFICATE_REQUEST_FAILURE_REASON_NONE: &str = "";
+
 /// The most alternate domains one certificate may carry.
 ///
 /// A DOCUMENTED limit, not a guard: the modelled
@@ -91,31 +165,87 @@ pub const CERTIFICATE_VALIDITY_MILLIS: i64 = 395 * 24 * 60 * 60 * 1_000;
 /// domain name)".
 pub const MAX_SUBJECT_ALTERNATIVE_NAMES: usize = 9;
 
+/// The most domain names one certificate may cover altogether: its primary
+/// domain plus the [`MAX_SUBJECT_ALTERNATIVE_NAMES`] alternate domains it may
+/// carry "in addition to the primary domain name".
+pub const MAX_CERTIFICATE_DOMAIN_NAMES: usize = MAX_SUBJECT_ALTERNATIVE_NAMES + 1;
+
+/// The sentence Lightsail refuses a certificate request covering more domain
+/// names than one certificate may with: fixed text stating the service limit,
+/// with the limit itself as its only variable part.
+pub fn too_many_certificate_domain_names_message() -> String {
+    format!("A maximum of {MAX_CERTIFICATE_DOMAIN_NAMES} domain names are allowed per certificate.")
+}
+
+/// Why the domain names a certificate request named are not ones one certificate
+/// may cover.
+///
+/// Two refusals, because a client repairs them differently and Lightsail reports
+/// them in different classes: the service LIMIT on how many domain names one
+/// certificate covers, and anything else about the list the service does not
+/// accept.
+#[derive(Debug, Clone)]
+pub enum CertificateNamesRefusal {
+    /// The request named more domain names than one certificate may cover
+    /// ([`MAX_CERTIFICATE_DOMAIN_NAMES`]), which Lightsail states in
+    /// [`too_many_certificate_domain_names_message`].
+    TooManyDomainNames,
+    /// Something else about the requested list: an entry that is no domain name,
+    /// or more entries than this service reads for one certificate. The message
+    /// names the member and the constraint.
+    Invalid(String),
+}
+
+impl CertificateNamesRefusal {
+    /// The sentence this refusal is answered with.
+    pub fn message(self) -> String {
+        match self {
+            Self::TooManyDomainNames => too_many_certificate_domain_names_message(),
+            Self::Invalid(message) => message,
+        }
+    }
+}
+
 /// The alternate domains an account's SSL/TLS certificate covers for the
 /// `domainName`/`subjectAlternativeNames` pair a request asked for, or the
-/// refusal message that list earned.
+/// refusal that list earned.
 ///
-/// The rule is [`requested_alternative_domain_names`]' — the one owner of it
-/// for every certificate this store holds — with this certificate kind's own
-/// member name and its own documented maximum: a name the list repeats, and a
-/// name that already IS the certificate's primary domain, add no domain to the
-/// certificate, so the documented maximum is applied to what the de-duping
-/// leaves and what is STORED is that reduced list.
+/// Two rules, and they are asked in the order Lightsail answers them. The LIMIT
+/// is on the domain names the request NAMES — its primary domain and every entry
+/// of the list as it was sent, [`MAX_CERTIFICATE_DOMAIN_NAMES`] of them — so a
+/// request past it is refused with the sentence stating the service limit
+/// whatever the de-duping below would have left. What is STORED is then
+/// [`requested_alternative_domain_names`]' reduction, the one owner of that rule
+/// for every certificate this store holds: a name the list repeats, and a name
+/// that already IS the certificate's primary domain, add no domain to the
+/// certificate.
 ///
 /// The primary domain is validated by the caller, which has its own
 /// `domainName` refusal to answer with.
 pub fn certificate_subject_alternative_names(
     domain_name: &str,
     requested: Vec<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, CertificateNamesRefusal> {
+    // The limit counts the domain names the REQUEST names — its primary domain
+    // and every entry of the list as it was sent — so it is applied before the
+    // de-duping below, which decides what the certificate STORES rather than how
+    // many names the caller asked for. A caller that asks for one domain twice
+    // has asked for two of its ten.
+    if requested.len() >= MAX_CERTIFICATE_DOMAIN_NAMES {
+        return Err(CertificateNamesRefusal::TooManyDomainNames);
+    }
     requested_alternative_domain_names(
         "subjectAlternativeNames",
         domain_name,
         requested,
         MAX_SUBJECT_ALTERNATIVE_NAMES,
+        validate_certificate_domain_name,
     )
+    .map_err(|refusal| match refusal {
+        AlternativeNamesRefusal::TooMany { .. } => CertificateNamesRefusal::TooManyDomainNames,
+        AlternativeNamesRefusal::Invalid(message) => CertificateNamesRefusal::Invalid(message),
+    })
 }
-
 /// The most SSL/TLS certificates this emulator will hold.
 ///
 /// Emulator resource guard, NOT an AWS quota: a create that would exceed it is
@@ -143,6 +273,29 @@ pub fn certificate_arn(region: &str, id: &str) -> String {
         region,
         &format!("{CERTIFICATE_ARN_RESOURCE_PREFIX}{id}"),
     )
+}
+
+/// Why the certificate `certificate` is not one a CDN distribution may serve
+/// HTTPS traffic with, and `None` when it is: a distribution's certificate has
+/// to be one created in the Region every distribution lives in, which the
+/// modelled `CreateCertificate` documentation states — "Only certificates
+/// created in the us-east-1 Amazon Web Services Region can be attached to
+/// Lightsail distributions".
+///
+/// The ONE owner of that rule, asked by every operation that records a
+/// certificate on a distribution, so a certificate requested through another
+/// Region's endpoint is refused there rather than attached to a distribution
+/// that could not serve it.
+pub fn certificate_outside_distribution_region(certificate: &StoredCertificate) -> Option<String> {
+    let region = certificate.location.region_name.clone();
+    (region != DISTRIBUTION_REGION_NAME).then(|| {
+        format!(
+            "The certificate {} was created in {region}: only certificates created in the \
+             {DISTRIBUTION_REGION_NAME} Amazon Web Services Region can be attached to Lightsail \
+             distributions.",
+            certificate.name
+        )
+    })
 }
 
 /// The serial number of the certificate minted as `id`, as
@@ -245,16 +398,19 @@ pub struct StoredCertificate {
     pub support_code: String,
     pub created_at_ms: i64,
     /// Where the certificate lives: the Region the request that asked for it was
-    /// made in ([`certificate_arn`]).
+    /// made in ([`certificate_arn`]), which every Region's endpoint serves (only
+    /// ATTACHING a certificate to a distribution is restricted to one Region —
+    /// see [`certificate_outside_distribution_region`]).
     ///
     /// The record itself is held under its NAME alone, as every certificate
     /// operation addresses it, so one name names one certificate of the account
-    /// whichever Region a later call is made in.
+    /// whichever Region a later call is made in; the unfiltered `GetCertificates`
+    /// listing reports the Region's own.
     ///
     /// Kept on the record rather than re-derived: the modelled `Certificate`
     /// carries no location member, but every operation that LOGS about this
     /// certificate has to locate its entry where the resource is, and this is
-    /// where that location comes from.
+    /// where that location comes from, as is the Region its ARN carries.
     pub location: StoredLocation,
     pub tags: Vec<Tag>,
     /// The domain the certificate is for, kept as the request asked.
@@ -282,6 +438,26 @@ impl StoredCertificate {
     /// Whether the certificate authority has issued this certificate.
     pub fn is_issued(&self) -> bool {
         self.status == CERTIFICATE_STATUS_ISSUED
+    }
+
+    /// The `EligibleToRenew` this certificate reports: whether Lightsail's
+    /// managed renewal of it has come due.
+    ///
+    /// Nothing renews a certificate the authority has not issued, and an issued
+    /// one becomes eligible once it is within
+    /// [`CERTIFICATE_RENEWAL_WINDOW_MILLIS`] of the end of the validity window
+    /// it was issued for \u2014 so the answer is read off this record and the clock
+    /// rather than stored, and no read of it changes anything.
+    pub fn eligible_to_renew(&self) -> &'static str {
+        let renewal_due_at_ms = self
+            .issued_at_ms
+            .saturating_add(CERTIFICATE_VALIDITY_MILLIS)
+            .saturating_sub(CERTIFICATE_RENEWAL_WINDOW_MILLIS);
+        if self.is_issued() && now_ms() >= renewal_due_at_ms {
+            CERTIFICATE_ELIGIBLE_TO_RENEW
+        } else {
+            CERTIFICATE_INELIGIBLE_TO_RENEW
+        }
     }
 
     /// Every domain this certificate covers: the domain it is for, then each
@@ -346,7 +522,18 @@ impl StoredCertificate {
             domain_name: Some(self.domain_name.clone()),
             status: Some(self.status.to_string()),
             serial_number: Some(self.serial_number.clone()),
-            subject_alternative_names: Some(self.subject_alternative_names.clone()),
+            // Every domain the certificate covers, its primary domain first: the
+            // recorded detail of a certificate reports the whole covered set
+            // here, not only what the request listed beside the primary domain,
+            // so a reader of this member alone learns every name the certificate
+            // secures traffic for.
+            subject_alternative_names: Some(self.domain_names()),
+            // Why the validation of this certificate failed, while it has: the
+            // member is reported, carrying nothing, for a certificate that has
+            // not failed — the same way the entries of the operation log report
+            // an empty error channel while nothing has failed — so a caller that
+            // reads the reason gets a value to compare instead of a null.
+            request_failure_reason: Some(CERTIFICATE_REQUEST_FAILURE_REASON_NONE.to_string()),
             // One record per domain the certificate covers. This emulator owns
             // no DNS zone to publish a validation CNAME in, so a record carries
             // the domain it is about and the state its validation is in rather
@@ -372,12 +559,21 @@ impl StoredCertificate {
             in_use_resource_count,
             key_algorithm: Some(CERTIFICATE_KEY_ALGORITHM.to_string()),
             created_at: Some(timestamp(self.created_at_ms)),
+            // The authority the request went to is known as soon as the
+            // certificate is requested — Lightsail asks Amazon's own, whichever
+            // status the request is in — so it is reported from the start,
+            // unlike the issuance members below.
+            issuer_ca: Some(CERTIFICATE_ISSUER_CA.to_string()),
+            // Whether the managed renewal of this certificate has come due:
+            // there is nothing to renew before the certificate authority issues
+            // one, and an issued certificate becomes eligible only inside its
+            // renewal window ([`CERTIFICATE_RENEWAL_WINDOW_MILLIS`]).
+            eligible_to_renew: Some(self.eligible_to_renew().to_string()),
             // Nothing was issued while the certificate was still being
             // validated, so none of the issuance members is reported until it
-            // is: a certificate has no issuer, no validity window and no issue
-            // date before the certificate authority gives it one.
+            // is: a certificate has no validity window and no issue date before
+            // the certificate authority gives it one.
             issued_at: issued.then(|| timestamp(self.issued_at_ms)),
-            issuer_ca: issued.then(|| CERTIFICATE_ISSUER_CA.to_string()),
             not_before: issued.then(|| timestamp(self.issued_at_ms)),
             not_after: issued
                 .then(|| timestamp(self.issued_at_ms.saturating_add(CERTIFICATE_VALIDITY_MILLIS))),

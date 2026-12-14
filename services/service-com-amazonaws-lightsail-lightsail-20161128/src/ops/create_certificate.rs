@@ -167,16 +167,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Not gated on the domain/distribution Region rule. The one Region
-        // sentence the certificate documentation carries is about ATTACHING a
-        // certificate to a distribution — "Only certificates created in the
-        // us-east-1 Amazon Web Services Region can be ATTACHED TO Lightsail
-        // distributions" — and that is where this crate keeps it
-        // (`crate::ops::attach_certificate_to_distribution`). Creating one is
-        // served wherever the request is made: the same call also creates the
-        // certificate "for a container service", and the container service API is
-        // served in every Region. So the certificate is recorded where the
-        // request that asked for it was made.
+        // Lightsail serves the certificate APIs from EVERY Region's endpoint:
+        // the modelled `CreateCertificate` documentation restricts the Region
+        // only for ATTACHING a certificate to a distribution ("Only certificates
+        // created in the us-east-1 Amazon Web Services Region can be attached to
+        // Lightsail distributions"), which is where that restriction is applied
+        // (`crate::state::certificate_outside_distribution_region`). The same
+        // call also creates the certificate "for a container service", whose API
+        // every Region serves — so a certificate is requested wherever the client
+        // is, and is a resource of the Region whose endpoint served the request.
         let region = crate::state::request_region(ctx.parts());
 
         // `certificateName` and `domainName` are modelled `@required` members, so
@@ -184,11 +183,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Neither the modelled `CertificateName` nor the modelled `DomainName`
         // shape carries a pattern, so what is left is what the model cannot
         // express: the name has to be one this record could be addressed by, the
-        // domains have to be domain names (which is also what refuses the
-        // "wildcard domain entries (*.example.com)" the documentation says are
-        // "not supported", because `*` is not a character a DNS label carries),
-        // the alternate domains the de-duping LEAVES have to be within the
-        // documented nine, the tags
+        // domains have to be domain names a certificate may cover (a leftmost
+        // `*` wildcard label among them, which the recorded service serves), the
+        // alternate domains the de-duping LEAVES have to be within the documented
+        // nine, the tags
         // within their bound, and the name has to still be free. Every one of
         // those is checked BEFORE the first write, so a refused request creates
         // nothing.
@@ -201,24 +199,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let domain_name = input.domain_name;
-        crate::state::validate_domain_name(&domain_name).map_err(invalid)?;
+        crate::state::validate_certificate_domain_name(&domain_name)
+            .map_err(|detail| invalid(format!("domainName '{domain_name}' is not a domain name a certificate may cover: {detail}")))?;
         // "Lightsail will de-dupe the names for you": a name the list repeats,
         // and a name that already IS this certificate's domain, add no domain to
         // the certificate — so the documented maximum is applied to what the
         // de-duping LEAVES and the reduced list is what is stored, through the
         // crate's one owner of that rule, shared with the certificates a load
-        // balancer holds.
+        // balancer holds. A list past it covers more domain names than one
+        // certificate may, which Lightsail refuses as the service LIMIT rather
+        // than as a malformed member, so the two classes are answered apart.
         let subject_alternative_names = crate::state::certificate_subject_alternative_names(
             &domain_name,
             input.subject_alternative_names.unwrap_or_default(),
         )
-        .map_err(invalid)?;
+        .map_err(|refusal| match refusal {
+            crate::state::CertificateNamesRefusal::TooManyDomainNames => {
+                too_many_domain_names(refusal.message())
+            }
+            crate::state::CertificateNamesRefusal::Invalid(_) => invalid(refusal.message()),
+        })?;
         // The request's list BECOMES the tags this resource carries, so it is
         // bounded AND collapsed by key here: the tags of a resource obey one
         // rule whether a create or a later tag change put them there.
         let tags = crate::state::tags_created_from(input.tags.as_deref()).map_err(invalid)?;
 
-        let location = crate::state::StoredLocation::regional(&region);
+        let location = crate::state::certificate_location(&region);
         let now = crate::state::now_ms();
 
         crate::state::with_state(&*self.engine, |store| {
@@ -262,13 +268,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `operations` is a list because a Lightsail call can act on several
             // resources at once; this one requests exactly one certificate, so it
             // answers exactly one entry, left non-terminal until the validation
-            // the clock owes it is due.
-            let operation = store.start_operation(
+            // the clock owes it is due. The entry DETAILS the certificate it
+            // requested: the recorded entry of a call whose work is about the
+            // record it names carries that name as the detail, as the entry of a
+            // delete of an alarm does.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_CREATE_CERTIFICATE,
-                crate::state::RESOURCE_TYPE_CERTIFICATE,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_CERTIFICATE,
+                    resource_name: &name,
+                    location: &location,
+                },
                 &name,
-                &location,
                 Some(due.at_ms),
             );
             Ok(CreateCertificateOutput {
@@ -302,6 +314,19 @@ fn invalid(message: String) -> CreateCertificateError {
     CreateCertificateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
     .into()
 }
+
+/// The refusal of a request naming more domain names than one certificate may
+/// cover: the modelled `InvalidInputException` carrying the exception's own name
+/// as the class (`crate::scaffolded::invalid_input_rule`), which is the class
+/// Lightsail reports when it answers a request with the service LIMIT it broke
+/// rather than with a member it could not read.
+fn too_many_domain_names(message: String) -> CreateCertificateError {
+    CreateCertificateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        message,
+    ))
+    .into()
+}
+
 
 /// The store is unreachable — the engine is not the shared in-memory one. A
 /// modelled server fault, never a fresh engine.

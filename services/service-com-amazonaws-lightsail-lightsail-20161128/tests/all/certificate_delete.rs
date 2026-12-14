@@ -19,11 +19,11 @@
 //! distribution cannot be deleted. Use the DetachCertificateFromDistribution
 //! action to detach a certificate from a distribution." — so the delete is
 //! refused with the modelled `InvalidInputException` and removes nothing, and a
-//! name this account holds no certificate under is the service's `DoesNotExist`
-//! rejection rather than a reported deletion that did not happen. The call is
-//! served by the N. Virginia (`us-east-1`) endpoint ALONE, as the modelled
-//! `InvalidInputException` documentation states for the domain and distribution
-//! APIs together.
+//! name this account holds no certificate under is the service's
+//! requested-resource-not-found rejection rather than a reported deletion that
+//! did not happen. The call is served by EVERY Region's endpoint: the modelled
+//! `CreateCertificate` documentation restricts the Region only for attaching a
+//! certificate to a distribution.
 //!
 //! So the cases are TABLES: one row per certificate shape (how many alternate
 //! domains it covers, how many tags it carries, whether the certificate
@@ -31,8 +31,7 @@
 //! stands beside it); the in-use refusal is a table over how many distributions
 //! serve the certificate and how each one took it; the not-found refusal is a
 //! table over the kinds of name that address no certificate; and the Region
-//! restriction is a table over Regions the service serves resources in plus one
-//! it does not.
+//! table spans Regions the service serves resources in plus one it does not.
 
 use std::collections::BTreeSet;
 
@@ -64,10 +63,12 @@ const RESOURCE_TYPE: &str = "Certificate";
 /// returned, from the modelled `OperationStatus` enum.
 const SUCCEEDED: &str = "Succeeded";
 
-/// The Region the DISTRIBUTION API — the one API a certificate's Region matters
-/// to — is served from, from the modelled `CreateCertificate` documentation
-/// ("Only certificates created in the us-east-1 Amazon Web Services Region can be
-/// attached to Lightsail distributions").
+/// The Region a certificate every case here requests through the default
+/// endpoint belongs to — a request carrying no credential scope is served in the
+/// service's default Region — and the Region the DISTRIBUTION API, the one API a
+/// certificate's Region matters to, is served from ("Only certificates created in
+/// the us-east-1 Amazon Web Services Region can be attached to Lightsail
+/// distributions").
 const CERTIFICATE_REGION: &str = "us-east-1";
 
 /// The Availability Zone the origin instance of a distribution is created in:
@@ -82,8 +83,6 @@ const PENDING_VALIDATION: &str = "PENDING_VALIDATION";
 /// that addresses nothing, and the `code` its body carries — which a Lightsail
 /// SDK client branches on rather than on the HTTP status.
 const NOT_FOUND: &str = "NotFoundException";
-/// See [`NOT_FOUND`].
-const DOES_NOT_EXIST: &str = "DoesNotExist";
 
 /// The wire error code of a refusal of a request the model admits but the
 /// service does not serve.
@@ -95,6 +94,19 @@ const INVALID_INPUT: &str = "InvalidInputException";
 /// DetachCertificateFromDistribution action to detach a certificate from a
 /// distribution."
 const DETACH_ACTION: &str = "DetachCertificateFromDistribution";
+
+/// The refusal the modelled `InvalidInputException` documentation states for the
+/// domain and distribution APIs — the one a certificate call must NOT be answered
+/// with, in any Region:
+/// `smithy_query(query="doc",shape="InvalidInputException")` reads "Domain and
+/// distribution APIs are only available in the N. Virginia (us-east-1) Amazon
+/// Web Services Region. Please set your Amazon Web Services Region configuration
+/// to us-east-1 to create, view, or edit these resources."
+const REGION_REFUSAL: &str = "Domain and distribution APIs are only available in the N. Virginia \
+                              (us-east-1) Amazon Web Services Region. Please set your Amazon Web \
+                              Services Region configuration to us-east-1 to create, view, or \
+                              edit these resources.";
+
 
 /// An Amazon Web Services Region the modelled `RegionName` enum does NOT list,
 /// so a case can sit outside the catalog.
@@ -217,49 +229,60 @@ async fn operations_for(emulator: &Emulator, name: &str) -> Vec<Value> {
     panic!("case reading the log of {name}: the walk did not terminate within {MAX_PAGES} pages");
 }
 
-/// The message Lightsail's `DoesNotExist` envelope carries for a name this
-/// account holds no certificate under: the identifier the request carried and
-/// the type it was looked for among
-/// (`crate::scaffolded::Scaffolded::resource_does_not_exist`).
-fn does_not_exist_message(name: &str) -> String {
-    crate::instance_lifecycle::does_not_exist_message(RESOURCE_TYPE, name)
+/// The message `DeleteCertificate` refuses a name that addresses no certificate
+/// with: the fixed sentence of an identifier that resolves to nothing, with the
+/// requested name braced
+/// (`crate::scaffolded::requested_resource_not_found_message`).
+fn requested_resource_not_found_message(name: &str) -> String {
+    format!("Requested resource not found: {{{name}}}")
 }
 
-/// Require that `name` names no certificate of this account: every reader and
-/// writer of a certificate answers HTTP 400, the wire error `NotFoundException`
-/// and `DoesNotExist` in the body, with a message naming the resource type and
-/// the requested name.
+/// Require that `name` names no certificate of this account: the READ reports
+/// none under that name — `certificateName` is a filter over the certificates the
+/// listing reports — and the DELETE is refused with the not-found envelope
+/// stating that the identifier it was handed resolves to nothing.
 async fn assert_does_not_exist(emulator: &Emulator, case: &str, name: &str) {
-    for operation in ["GetCertificates", DELETE] {
-        let (status, body) = emulator
-            .call(operation, json!({"certificateName": name}))
-            .await;
-        assert_eq!(
-            status, 400,
-            "case {case}: expected HTTP 400 from {operation} for {name}, got {status} {body:?}"
-        );
-        let code = error_code(&body);
-        assert_eq!(
-            code, NOT_FOUND,
-            "case {case}: expected {NOT_FOUND} from {operation} for {name}, got {code} {body:?}"
-        );
-        assert_eq!(
-            body["code"].as_str(),
-            Some(DOES_NOT_EXIST),
-            "case {case}: expected the body code {DOES_NOT_EXIST} from {operation}, got {body:?}"
-        );
-        assert_eq!(
-            body["message"].as_str(),
-            Some(does_not_exist_message(name).as_str()),
-            "case {case}: expected the refusal from {operation} to name the resource type and \
-             {name}, got {body:?}"
-        );
-    }
+    let (status, read) = emulator
+        .call("GetCertificates", json!({"certificateName": name}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: expected the read of {name} to be served, got {status} {read:?}"
+    );
+    assert_eq!(
+        read["certificates"].as_array().map(Vec::len),
+        Some(0),
+        "case {case}: expected no certificate under {name}, got {read:?}"
+    );
+
+    let (status, body) = emulator
+        .call(DELETE, json!({"certificateName": name}))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case}: expected HTTP 400 from {DELETE} for {name}, got {status} {body:?}"
+    );
+    let wire = error_code(&body);
+    assert_eq!(
+        wire, NOT_FOUND,
+        "case {case}: expected {NOT_FOUND} from {DELETE} for {name}, got {wire} {body:?}"
+    );
+    assert_eq!(
+        body["code"].as_str(),
+        Some(NOT_FOUND),
+        "case {case}: expected the body code {NOT_FOUND} from {DELETE}, got {body:?}"
+    );
+    assert_eq!(
+        body["message"].as_str(),
+        Some(requested_resource_not_found_message(name).as_str()),
+        "case {case}: expected {DELETE} to state that {name} resolves to nothing, got {body:?}"
+    );
 }
 
 /// Require that the one entry `answered` carries is the terminal
-/// `DeleteCertificate` log entry for `name`, answering its id.
-fn assert_delete_entry(case: &str, answered: &Value, name: &str) -> String {
+/// `DeleteCertificate` log entry for `name`, located in `region`, answering its
+/// id.
+fn assert_delete_entry_in(case: &str, answered: &Value, name: &str, region: &str) -> String {
     let entries = answered["operations"].as_array().unwrap_or_else(|| {
         panic!("case {case}: expected an operations array from {DELETE}, got {answered:?}")
     });
@@ -299,7 +322,7 @@ fn assert_delete_entry(case: &str, answered: &Value, name: &str) -> String {
     );
     assert_eq!(
         entry["location"]["regionName"].as_str(),
-        Some(CERTIFICATE_REGION),
+        Some(region),
         "case {case}: expected the entry located where the certificate was, got {entry:?}"
     );
     assert!(
@@ -495,7 +518,7 @@ async fn deleting_a_certificate_removes_it_and_everything_it_held() {
         let answered = emulator
             .ok(DELETE, json!({"certificateName": row.name}))
             .await;
-        let id = assert_delete_entry(case, &answered, row.name);
+        let id = assert_delete_entry_in(case, &answered, row.name, CERTIFICATE_REGION);
         assert!(
             entry_ids.insert(id.clone()),
             "case {case}: expected a fresh log entry id, got the already seen {id}"
@@ -575,10 +598,11 @@ async fn deleting_a_certificate_removes_it_and_everything_it_held() {
             "case {case}: expected a certificate of its own rather than the deleted one's ARN, \
              got {reborn:?}"
         );
-        assert!(
-            string_list(&reborn["certificateDetail"]["subjectAlternativeNames"]).is_empty(),
-            "case {case}: expected none of the deleted certificate's alternate domains, got \
-             {reborn:?}"
+        assert_eq!(
+            string_list(&reborn["certificateDetail"]["subjectAlternativeNames"]),
+            vec!["reborn.example.com".to_string()],
+            "case {case}: expected the new certificate to cover its own domain alone, with none \
+             of the deleted certificate's alternate domains, got {reborn:?}"
         );
     }
 }
@@ -747,7 +771,7 @@ async fn deleting_a_certificate_a_distribution_serves_is_refused() {
         let answered = emulator
             .ok(DELETE, json!({"certificateName": row.certificate_name}))
             .await;
-        assert_delete_entry(case, &answered, row.certificate_name);
+        assert_delete_entry_in(case, &answered, row.certificate_name, CERTIFICATE_REGION);
         assert_does_not_exist(&emulator, case, row.certificate_name).await;
     }
 }
@@ -785,45 +809,96 @@ async fn deleting_a_name_that_names_no_certificate_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// The Regions a delete is served in
+// Every Region's endpoint serves the delete
 // ---------------------------------------------------------------------------
 
-/// RULE: a certificate is created, read and deleted in every Region — the one
-/// Region restriction Lightsail publishes for a certificate is on ATTACHING one to
-/// a distribution, not on the certificate's own API — so a delete signed for any
-/// Region removes the certificate it names.
+/// RULE: every Region's endpoint serves `DeleteCertificate` — the one Region
+/// restriction Lightsail publishes for a certificate is on ATTACHING one to a
+/// distribution, not on the certificate's own API — so a certificate requested
+/// through one Region's endpoint is deleted through that endpoint, with its log
+/// entry located in that Region, and the call is never answered with the
+/// domain-and-distribution Region refusal.
+///
+/// The rows span Regions the service serves resources in plus one the modelled
+/// `RegionName` enum does not list at all — which is served too, and whose
+/// records are located in the Region a scope the catalog does not name is served
+/// in (`crate::state::request_region`) — and the Region a request carrying no
+/// credential scope is served in.
 #[tokio::test]
-async fn a_delete_is_served_in_every_region() {
-    // A Region per continent the service publishes, a Region outside the modelled
-    // `RegionName` enum, and the Region the distribution API is served from.
-    for region in [
-        "us-west-2",
-        "eu-central-1",
-        "ap-northeast-1",
-        OFF_ENUM_REGION,
-        CERTIFICATE_REGION,
-    ] {
-        let emulator = Emulator::new();
-        create_certificate(&emulator, "region-bound-cert", "region.example.com", &[]).await;
+async fn the_delete_is_served_in_every_region() {
+    let emulator = Emulator::new();
 
-        let answered = emulator
+    // `(case, the credential scope, the Region the record is located in)`.
+    for (case, region, located_in) in [
+        ("no credential scope at all", None, CERTIFICATE_REGION),
+        (
+            "the default Region's scope",
+            Some(CERTIFICATE_REGION),
+            CERTIFICATE_REGION,
+        ),
+        ("another US Region", Some("us-west-2"), "us-west-2"),
+        (
+            "a Region on another continent",
+            Some("eu-central-1"),
+            "eu-central-1",
+        ),
+        (
+            "a Region in Asia Pacific",
+            Some("ap-northeast-1"),
+            "ap-northeast-1",
+        ),
+        (
+            "a Region outside the modelled catalog",
+            Some(OFF_ENUM_REGION),
+            CERTIFICATE_REGION,
+        ),
+    ] {
+        let name = format!("region-cert-{}", region.unwrap_or("unsigned"));
+        let created = emulator
             .ok_at(
                 None,
-                Some(region),
-                DELETE,
-                json!({"certificateName": "region-bound-cert"}),
+                region,
+                "CreateCertificate",
+                json!({"certificateName": name, "domainName": "region.example.com"}),
             )
             .await;
-        assert_delete_entry(
-            &format!("signed for {region}"),
-            &answered,
-            "region-bound-cert",
+        assert!(
+            created["certificate"]["certificateArn"].is_string(),
+            "case {case}: CreateCertificate must be served, got {created:?}"
         );
-        assert_does_not_exist(
-            &emulator,
-            &format!("the certificate deleted in {region}"),
-            "region-bound-cert",
-        )
-        .await;
+
+        let (status, answered) = emulator
+            .call_at(None, region, DELETE, json!({"certificateName": name}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: DeleteCertificate must be served, got {status} {answered:?}"
+        );
+        assert_ne!(
+            answered["message"].as_str(),
+            Some(REGION_REFUSAL),
+            "case {case}: a certificate call is no domain or distribution call, got {answered:?}"
+        );
+        assert_delete_entry_in(case, &answered, &name, located_in);
+
+        // The record is gone, and the delete of it is refused in the same
+        // Region rather than reporting a deletion that did not happen.
+        let (status, body) = emulator
+            .call_at(None, region, DELETE, json!({"certificateName": name}))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected a second delete to be refused, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            NOT_FOUND,
+            "case {case}: expected {NOT_FOUND} for the deleted certificate, got {body:?}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(requested_resource_not_found_message(&name).as_str()),
+            "case {case}: expected the requested-resource sentence, got {body:?}"
+        );
     }
 }

@@ -148,6 +148,11 @@ async fn emulator_with_region_restricted_records() -> Emulator {
 /// all and one that names several members, and the two doors that learn the kind of
 /// record only after resolving the name it was handed (`TagResource` /
 /// `UntagResource`).
+///
+/// A certificate is NOT among them: every Region's endpoint serves the certificate
+/// APIs — pinned by `certificate_region_reach.rs`, `certificate_request.rs` and
+/// `certificate_delete.rs`. The attach itself stays here, because the resource it
+/// acts on is the distribution.
 fn region_restricted_rows() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         ("listing distributions", "GetDistributions", json!({})),

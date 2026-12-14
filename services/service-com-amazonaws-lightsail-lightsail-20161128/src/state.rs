@@ -434,11 +434,13 @@ pub struct ComAmazonawsLightsailLightsail20161128State {
     /// and a page token can name the next distribution.
     pub distributions: BTreeMap<String, StoredDistribution>,
     /// Every SSL/TLS certificate, keyed by its certificate name — the identifier
-    /// every certificate operation takes. NOT keyed by region, for the same
-    /// reason a distribution is not: a Lightsail certificate is addressed from
-    /// the one Region its API is served in (see [`DISTRIBUTION_REGION_NAME`]). A
-    /// `BTreeMap` so `GetCertificates` walks a stable, total order and a page
-    /// token can name the next certificate.
+    /// every certificate operation takes. NOT keyed by region, like a disk and
+    /// unlike a bucket: one name addresses one certificate of the account, and
+    /// the Region the certificate was requested in is carried on its stored
+    /// location, which is what its ARN, its operation-log entries and the
+    /// unfiltered `GetCertificates` listing read it from. A `BTreeMap` so
+    /// `GetCertificates` walks a stable, total order and a page token can name
+    /// the next certificate.
     pub certificates: BTreeMap<String, StoredCertificate>,
     /// Every subdomain, keyed by its subdomain name — the identifier every
     /// subdomain operation takes. NOT keyed by region, for the same reason a
@@ -4483,9 +4485,11 @@ pub fn distribution_region_refusal(parts: &::http::request::Parts) -> Option<Str
 /// a distribution requests the certificate a CONTAINER SERVICE is given its public
 /// domain names with, and that API is served in every Region — the one Region
 /// restriction the certificate documentation states is on ATTACHING a certificate
-/// to a distribution, which the attach operation itself carries. A load balancer's
-/// SSL/TLS certificate is not one either: it is a record of the Region its load
-/// balancer lives in, and the load balancer API is served in every Region.
+/// to a distribution, which the attaching operations carry
+/// ([`certificate_outside_distribution_region`]), and a certificate is a record of
+/// the Region it was requested in. A load balancer's SSL/TLS certificate is not
+/// one either: it is a record of the Region its load balancer lives in, and the
+/// load balancer API is served in every Region.
 pub const DOMAIN_REGION_ONLY_RESOURCE_TYPES: [&str; 3] = [
     RESOURCE_TYPE_DOMAIN,
     RESOURCE_TYPE_DISTRIBUTION,

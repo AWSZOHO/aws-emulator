@@ -214,8 +214,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // for all of the domains that are associated with the certificate."
             let attachment = store
                 .issued_certificate(&certificate_name)
-                .map_err(|refusal| certificate_refusal(&certificate_name, refusal))?
-                .distribution_attachment();
+                .map_err(|refusal| certificate_refusal(&certificate_name, refusal))?;
+            // "Only certificates created in the us-east-1 Amazon Web Services
+            // Region can be attached to Lightsail distributions": a certificate
+            // requested through another Region's endpoint secures no traffic a
+            // distribution serves, asked of the crate's one owner of that rule
+            // BEFORE the write, so a refused request attaches nothing.
+            if let Some(message) =
+                crate::state::certificate_outside_distribution_region(attachment)
+            {
+                return Err(operation_failure(message));
+            }
+            let attachment = attachment.distribution_attachment();
 
             // The attachment itself, on the one distribution the name
             // addresses — a name this account holds no distribution under is

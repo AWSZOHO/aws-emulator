@@ -66,20 +66,15 @@ async fn create_distribution(
 }
 
 /// Every domain the certificate `name` covers, read off the certificate itself:
-/// the domain it is for, then the alternate domains it covers.
+/// its `subjectAlternativeNames`, which report the whole covered set with the
+/// primary domain first.
 ///
 /// Read through `GetCertificates` rather than assumed, so each case compares the
 /// distribution's published domains against what the certificate record itself
 /// says it secures.
 async fn certificate_domains(emulator: &Emulator, name: &str) -> Vec<String> {
     let record = certificate(emulator, name).await;
-    let detail = &record["certificateDetail"];
-    let mut domains: Vec<String> = detail["domainName"]
-        .as_str()
-        .map(|domain| vec![domain.to_string()])
-        .unwrap_or_default();
-    domains.extend(string_list(&detail["subjectAlternativeNames"]));
-    domains
+    string_list(&record["certificateDetail"]["subjectAlternativeNames"])
 }
 
 /// How many resources the certificate `name` reports itself in use by.

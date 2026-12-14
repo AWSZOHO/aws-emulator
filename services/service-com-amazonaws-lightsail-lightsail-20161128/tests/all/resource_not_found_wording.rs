@@ -169,12 +169,11 @@ const RESOURCE_ADDRESSED: &[Row] = &[
         "Distribution",
         MISSING_NAMES,
     ),
-    (
-        "DeleteCertificate",
-        "certificateName",
-        "Certificate",
-        MISSING_NAMES,
-    ),
+    // `DeleteCertificate` is deliberately absent: its recorded refusal states only
+    // that the identifier it was handed resolves to nothing ("Requested resource
+    // not found: {<certificateName>}") rather than naming the resource type, which
+    // is the other wording this service has for the condition — pinned by
+    // `certificate_delete.rs`.
     ("GetDomain", "domainName", "Domain", MISSING_DOMAINS),
     ("DeleteDomain", "domainName", "Domain", MISSING_DOMAINS),
     // `GetBuckets` is deliberately absent: a bucket READER states that the

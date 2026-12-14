@@ -25,7 +25,9 @@
 //!
 //! `domain_region_restriction.rs` pins the same rule for the records' own
 //! operations; this suite adds the two tagging doors onto them, and borrows that
-//! suite's Region table and refusal text rather than restating either.
+//! suite's Region table and refusal text rather than restating either. The
+//! certificate APIs are served from every Region's endpoint, so a certificate is
+//! one of the kinds the restriction does NOT cover here.
 
 use serde_json::{json, Value};
 
@@ -418,7 +420,7 @@ async fn a_tag_change_on_every_other_kind_is_served_in_every_region() {
 }
 
 // ---------------------------------------------------------------------------
-// The third restricted kind, which no tagging request can name
+// The other restricted kind, which no tagging request can name
 // ---------------------------------------------------------------------------
 
 /// RULE: the DNS zone is the other kind the restriction covers, and no tagging

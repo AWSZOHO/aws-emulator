@@ -12,9 +12,10 @@
 //! The rule under test: an entry a certificate's alternative-name list repeats,
 //! and an entry that already IS the certificate's primary domain, add no domain
 //! to the certificate — so what is stored and reported is the list with those
-//! dropped, in the order the request first named them, and the documented
-//! maximum of alternate domains is applied to that reduced list rather than to
-//! the entries the request sent. One certificate therefore never disagrees with
+//! dropped, in the order the request first named them — while the LIMIT on how
+//! many domain names one certificate may cover counts the names the request
+//! NAMES: its primary domain and every entry as sent, whatever the de-duping
+//! would have left. One certificate therefore never disagrees with
 //! itself: it reports one domain-validation record per domain it covers, which is
 //! its primary domain followed by exactly the alternate domains it reports.
 //!
@@ -24,8 +25,9 @@
 
 use serde_json::{json, Value};
 
-// The entry bound the de-duping is affordable under, as the service itself
-// declares it, rather than a second copy of the number in this suite.
+// The entry bound the shared de-duping is affordable under, as the service itself
+// declares it, rather than a second copy of the number in this suite: a list far
+// past the certificate's own domain-name limit.
 use service_com_amazonaws_lightsail_lightsail_20161128::state::MAX_DOMAIN_NAME_LIST_ENTRIES;
 
 // The harness, the wire error code and the certificate read this test target
@@ -34,21 +36,21 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::MAX_DOMAIN_NAME_L
 use crate::distribution_certificate_attachment::certificate_entry;
 use crate::instance_lifecycle::{error_code, Emulator};
 
-/// Assert that `name` names no certificate of this account: the read is refused
-/// with Lightsail's `DoesNotExist` envelope.
+/// Assert that `name` names no certificate of this account: `certificateName` is
+/// a FILTER, so the read is served and reports no certificate under that name.
 async fn assert_nothing_stored(emulator: &Emulator, case: &str, name: &str) {
     let (status, body) = emulator
         .call("GetCertificates", json!({"certificateName": name}))
         .await;
     assert_eq!(
-        status, 400,
-        "case {case}: expected a refused create to store no certificate, and reading {name:?} \
-         answered {status} {body:?}"
+        status, 200,
+        "case {case}: expected reading {name:?} to be served, got {status} {body:?}"
     );
     assert_eq!(
-        body["code"].as_str(),
-        Some(DOES_NOT_EXIST),
-        "case {case}: expected reading {name:?} to answer {DOES_NOT_EXIST}, got {body:?}"
+        body["certificates"].as_array().map(Vec::len),
+        Some(0),
+        "case {case}: expected a refused create to store no certificate, and reading {name:?} \
+         reported {body:?}"
     );
 }
 
@@ -56,15 +58,18 @@ async fn assert_nothing_stored(emulator: &Emulator, case: &str, name: &str) {
 /// does not serve answers with.
 const INVALID_INPUT: &str = "InvalidInputException";
 
-/// The value Lightsail puts in a not-found body's `code` member, which a
-/// Lightsail SDK client branches on rather than on the HTTP status.
-const DOES_NOT_EXIST: &str = "DoesNotExist";
-
 /// The most alternate domains one certificate may cover, from the modelled
 /// `CreateCertificate$subjectAlternativeNames` documentation ("You can specify a
 /// maximum of nine alternate domains (in addition to the primary domain
-/// name)").
+/// name)"), and the most domain names it may cover altogether.
 const MAX_ALTERNATE_DOMAINS: usize = 9;
+/// See [`MAX_ALTERNATE_DOMAINS`].
+const MAX_DOMAIN_NAMES: usize = MAX_ALTERNATE_DOMAINS + 1;
+
+/// The sentence Lightsail refuses a request covering more domain names than one
+/// certificate may with: the primary domain plus the
+/// [`MAX_ALTERNATE_DOMAINS`] alternate domains it may carry.
+const DOMAIN_NAME_LIMIT: &str = "A maximum of 10 domain names are allowed per certificate.";
 
 /// The primary domain every certificate in this suite is for.
 const PRIMARY: &str = "primary.example.com";
@@ -99,7 +104,8 @@ const TEN_DISTINCT: &[&str] = &[
 ];
 
 /// Ten entries naming the nine distinct alternate domains above: the last
-/// repeats the first.
+/// repeats the first, so the request names eleven domain names — one past the
+/// limit — while the de-duping would have left nine.
 const TEN_WITH_NINE_DISTINCT: &[&str] = &[
     "a.primary.example.com",
     "b.primary.example.com",
@@ -114,7 +120,8 @@ const TEN_WITH_NINE_DISTINCT: &[&str] = &[
 ];
 
 /// Eleven entries naming those same nine: one repeat and the certificate's own
-/// domain, neither of which adds a domain to the certificate.
+/// domain, neither of which adds a domain to the certificate — but the request
+/// names twelve domain names.
 const ELEVEN_WITH_NINE_DISTINCT: &[&str] = &[
     "a.primary.example.com",
     "b.primary.example.com",
@@ -158,7 +165,7 @@ enum Outcome {
     /// Served, storing exactly these alternate domains in this order.
     Stored(&'static [&'static str]),
     /// Refused with the modelled `InvalidInputException`, storing nothing: the
-    /// de-duped list names more alternate domains than the documented maximum.
+    /// request names more domain names than one certificate may cover.
     Refused,
 }
 
@@ -233,16 +240,16 @@ const ROWS: &[Row] = &[
         outcome: Outcome::Stored(NINE_DISTINCT),
     },
     Row {
-        case: "ten entries that de-dupe to the nine the maximum admits",
+        case: "ten entries, one a repeat, naming eleven domain names in all",
         certificate_name: "dedupe-ten-entries-cert",
         sent: TEN_WITH_NINE_DISTINCT,
-        outcome: Outcome::Stored(NINE_DISTINCT),
+        outcome: Outcome::Refused,
     },
     Row {
-        case: "eleven entries, a repeat and the primary domain among them, de-duping to nine",
+        case: "eleven entries, a repeat and the primary domain among them",
         certificate_name: "dedupe-eleven-entries-cert",
         sent: ELEVEN_WITH_NINE_DISTINCT,
-        outcome: Outcome::Stored(NINE_DISTINCT),
+        outcome: Outcome::Refused,
     },
     Row {
         // One past the published bound, on the list the de-duping leaves.
@@ -303,17 +310,18 @@ fn validated_domains(detail: &Value) -> Vec<String> {
 }
 
 /// Assert that the certificate `detail` covers exactly `alternates` in addition
-/// to [`PRIMARY`], and that it does not disagree with itself: one
-/// domain-validation record per domain it covers, primary domain first.
+/// to [`PRIMARY`], and that it does not disagree with itself: `subjectAlternativeNames`
+/// reports every domain it covers with the primary domain first, and there is one
+/// domain-validation record per domain, in the same order.
 fn assert_covers(case: &str, detail: &Value, alternates: &[&str]) {
-    assert_eq!(
-        string_list(&detail["subjectAlternativeNames"]),
-        alternates,
-        "case {case}: expected the de-duped alternate domains, got {:?}",
-        detail["subjectAlternativeNames"]
-    );
     let mut covered = vec![PRIMARY.to_string()];
     covered.extend(alternates.iter().map(|name| (*name).to_string()));
+    assert_eq!(
+        string_list(&detail["subjectAlternativeNames"]),
+        covered,
+        "case {case}: expected the de-duped domains the certificate covers, got {:?}",
+        detail["subjectAlternativeNames"]
+    );
     assert_eq!(
         validated_domains(detail),
         covered,
@@ -324,9 +332,10 @@ fn assert_covers(case: &str, detail: &Value, alternates: &[&str]) {
 
 /// RULE: a repeat, and an entry that already is the certificate's own domain, add
 /// no alternate domain — so the stored list is the request's with those dropped,
-/// in the order it first named them — and the documented maximum of nine
-/// alternate domains is applied to that reduced list, so a request past it is
-/// refused with the modelled `InvalidInputException` and stores nothing.
+/// in the order it first named them — while the LIMIT counts the domain names the
+/// request NAMES, its primary domain and every entry as sent, so a request past
+/// it is refused with the modelled `InvalidInputException` and stores nothing
+/// whatever the de-duping would have left.
 #[tokio::test]
 async fn alternate_domains_are_de_duped_before_they_are_stored_and_bounded() {
     let emulator = Emulator::new();
@@ -373,8 +382,9 @@ async fn alternate_domains_are_de_duped_before_they_are_stored_and_bounded() {
             Outcome::Refused => {
                 assert_eq!(
                     status, 400,
-                    "case {case}: more than {MAX_ALTERNATE_DOMAINS} distinct alternate domains is \
-                     refused, got {status} {answer:?}"
+                    "case {case}: {} entries name more than the {MAX_DOMAIN_NAMES} domain names a \
+                     certificate may cover, so the request is refused, got {status} {answer:?}",
+                    row.sent.len()
                 );
                 let code = error_code(&answer);
                 assert_eq!(
@@ -385,8 +395,8 @@ async fn alternate_domains_are_de_duped_before_they_are_stored_and_bounded() {
                 assert!(
                     answer["message"]
                         .as_str()
-                        .is_some_and(|message| message.contains("subjectAlternativeNames")),
-                    "case {case}: expected a message naming subjectAlternativeNames, got \
+                        .is_some_and(|message| message.contains(DOMAIN_NAME_LIMIT)),
+                    "case {case}: expected the service limit sentence {DOMAIN_NAME_LIMIT:?}, got \
                      {answer:?}"
                 );
                 assert_nothing_stored(&emulator, case, row.certificate_name).await;
@@ -395,32 +405,38 @@ async fn alternate_domains_are_de_duped_before_they_are_stored_and_bounded() {
     }
 }
 
-/// RULE: how many ENTRIES an alternative-name list may carry is bounded before
-/// any entry is read — whether an entry is a repeat is only known once it has
-/// been examined — so a list at the bound whose entries all name one domain is
-/// served, storing that one alternate domain, and one entry past the bound is
-/// refused.
+/// RULE: the limit counts the domain names the request NAMES rather than the
+/// distinct domains the de-duping leaves, so a list whose entries all name ONE
+/// domain is refused once the request names more than the limit — and served
+/// while it does not, storing that one alternate domain.
 #[tokio::test]
-async fn the_alternate_domain_list_is_bounded_before_it_is_read() {
+async fn the_limit_counts_the_entries_the_request_carries() {
     let emulator = Emulator::new();
     let only = "www.primary.example.com";
+    // The rows sit either side of the bound, counted on the request: the primary
+    // domain plus the entries.
     let cases = [
         (
-            "the most entries the list may carry",
-            MAX_DOMAIN_NAME_LIST_ENTRIES,
+            "the most entries the request may carry",
+            MAX_ALTERNATE_DOMAINS,
             true,
         ),
         (
             "one entry past the bound",
-            MAX_DOMAIN_NAME_LIST_ENTRIES + 1,
+            MAX_ALTERNATE_DOMAINS + 1,
+            false,
+        ),
+        (
+            "far past the bound",
+            MAX_DOMAIN_NAME_LIST_ENTRIES,
             false,
         ),
     ];
 
     for (index, (case, entries, accepted)) in cases.into_iter().enumerate() {
         let name = format!("entries-cert-{index}");
-        // Every entry names the SAME alternate domain, so the de-duping leaves
-        // one: what decides each case is the entry count alone.
+        // Every entry names the SAME alternate domain, so what decides each case
+        // is the entry count alone.
         let sent = vec![only; entries];
         let (status, answer) = emulator
             .call("CreateCertificate", create_body(&name, &sent))
@@ -428,20 +444,29 @@ async fn the_alternate_domain_list_is_bounded_before_it_is_read() {
         if accepted {
             assert_eq!(
                 status, 200,
-                "case {case}: {entries} entries name one alternate domain, so the certificate is \
-                 created, got {status} {answer:?}"
+                "case {case}: {entries} entries name {} domain names, within the \
+                 {MAX_DOMAIN_NAMES} a certificate may cover, so the certificate is created, got \
+                 {status} {answer:?}",
+                entries + 1
             );
             assert_covers(case, &answer["certificate"]["certificateDetail"], &[only]);
         } else {
             assert_eq!(
                 status, 400,
-                "case {case}: {entries} entries is more than the list may carry, got {status} \
-                 {answer:?}"
+                "case {case}: {entries} entries name more domain names than a certificate may \
+                 cover, got {status} {answer:?}"
             );
             let code = error_code(&answer);
             assert_eq!(
                 code, INVALID_INPUT,
                 "case {case}: expected the wire error code {INVALID_INPUT}, got {code} {answer:?}"
+            );
+            assert!(
+                answer["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(DOMAIN_NAME_LIMIT)),
+                "case {case}: expected the service limit sentence {DOMAIN_NAME_LIMIT:?}, got \
+                 {answer:?}"
             );
             assert_nothing_stored(&emulator, case, &name).await;
         }

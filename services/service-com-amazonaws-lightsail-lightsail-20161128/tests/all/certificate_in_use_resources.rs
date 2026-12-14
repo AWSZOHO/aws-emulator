@@ -43,21 +43,11 @@ use crate::container_service_public_domain_certificate::{
 };
 use crate::disk_attachment::create_running_instance;
 use crate::distribution_certificate_attachment::{certificate, issue_certificate};
-use crate::instance_lifecycle::{error_code, Emulator};
+use crate::instance_lifecycle::Emulator;
 
 /// The operation whose in-use gate is under test, by the name its `X-Amz-Target`
 /// carries.
 const DELETE: &str = "DeleteCertificate";
-
-/// The `ResourceType` a certificate reports, from the modelled enum — what its
-/// `DoesNotExist` refusal names.
-const RESOURCE_TYPE: &str = "Certificate";
-
-/// The wire error code of Lightsail's rejection of a name that addresses
-/// nothing, and the `code` its body carries.
-const NOT_FOUND: &str = "NotFoundException";
-/// See [`NOT_FOUND`].
-const DOES_NOT_EXIST: &str = "DoesNotExist";
 
 /// The one Region a Lightsail certificate and a distribution live in, from the
 /// modelled `CreateCertificate` documentation ("Only certificates created in the
@@ -120,31 +110,20 @@ async fn assert_delete_served(emulator: &Emulator, case: &str, name: &str) {
         "case {case}: expected exactly one log entry for the one certificate deleted, got \
          {answered:?}"
     );
-    // The record is gone, so every later read of it is the service's
-    // `DoesNotExist` rejection rather than a certificate attached to nothing.
-    let (status, refused) = emulator
+    // The record is gone, so every later read of it reports no certificate under
+    // that name rather than a certificate attached to nothing.
+    let (status, read) = emulator
         .call("GetCertificates", json!({"certificateName": name}))
         .await;
     assert_eq!(
-        status, 400,
-        "case {case}: expected reading the deleted certificate {name} to be refused, got \
-         {status} {refused:?}"
-    );
-    let code = error_code(&refused);
-    assert_eq!(
-        code, NOT_FOUND,
-        "case {case}: expected the {NOT_FOUND} wire code for a deleted certificate, got {code} \
-         {refused:?}"
+        status, 200,
+        "case {case}: expected reading the deleted certificate {name} to be served, got \
+         {status} {read:?}"
     );
     assert_eq!(
-        refused["code"].as_str(),
-        Some(DOES_NOT_EXIST),
-        "case {case}: expected the {DOES_NOT_EXIST} body code, got {refused:?}"
-    );
-    let message = refused["message"].as_str().unwrap_or("<no message>");
-    assert!(
-        message.contains(RESOURCE_TYPE) && message.contains(name),
-        "case {case}: expected a message naming the {RESOURCE_TYPE} and '{name}', got {refused:?}"
+        read["certificates"].as_array().map(Vec::len),
+        Some(0),
+        "case {case}: expected no certificate under {name} once it was deleted, got {read:?}"
     );
 }
 

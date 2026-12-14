@@ -244,36 +244,58 @@ pub fn alternative_domain_names(primary: &str, requested: Vec<String>) -> Vec<St
 /// looked at: every validation and every de-dupe comparison below is then
 /// bounded by [`MAX_DOMAIN_NAME_LIST_ENTRIES`] rather than by what the caller
 /// sent.
+///
+/// `validate_entry` is the syntax rule the certificate kind admits for one of its
+/// domain names, so a kind whose recorded service serves a wildcard entry and one
+/// whose documentation refuses it share this walk without sharing that answer.
 pub(super) fn requested_alternative_domain_names(
     member: &str,
     primary: &str,
     requested: Vec<String>,
     max_covered: usize,
-) -> Result<Vec<String>, String> {
+    validate_entry: impl Fn(&str) -> Result<(), String>,
+) -> Result<Vec<String>, AlternativeNamesRefusal> {
     if requested.len() > MAX_DOMAIN_NAME_LIST_ENTRIES {
-        return Err(format!(
+        return Err(AlternativeNamesRefusal::Invalid(format!(
             "{member} carries {} entries, more than the \
              {MAX_DOMAIN_NAME_LIST_ENTRIES} this service reads for one certificate",
             requested.len()
-        ));
+        )));
     }
     for name in &requested {
-        validate_domain_name(name).map_err(|detail| {
-            format!(
+        validate_entry(name).map_err(|detail| {
+            AlternativeNamesRefusal::Invalid(format!(
                 "{member} entry '{name}' is not an alternative domain of this certificate: \
                  {detail}"
-            )
+            ))
         })?;
     }
     let covered = alternative_domain_names(primary, requested);
     if covered.len() > max_covered {
-        return Err(format!(
-            "{member} names {} alternative domains, more than the {max_covered} a \
-             certificate may have in addition to its primary domain",
-            covered.len()
-        ));
+        return Err(AlternativeNamesRefusal::TooMany {
+            covered: covered.len(),
+            max_covered,
+        });
     }
     Ok(covered)
+}
+
+/// Why a requested alternative-name list is not one a certificate may cover.
+///
+/// The LIMIT is a refusal of its own because each certificate kind states it in
+/// its own words — the certificates of the account state the service limit on
+/// how many domain names one certificate covers — while every other fault of the
+/// list is already worded by the rule that found it.
+#[derive(Debug, Clone)]
+pub(super) enum AlternativeNamesRefusal {
+    /// The de-duped list names more alternative domains than this certificate
+    /// kind may carry in addition to its primary domain.
+    TooMany {
+        covered: usize,
+        max_covered: usize,
+    },
+    /// Any other fault of the list, already worded.
+    Invalid(String),
 }
 
 /// The alternative domains a load balancer's SSL/TLS certificate covers for the
@@ -314,7 +336,15 @@ pub fn load_balancer_certificate_alternative_names(
         domain_name,
         requested,
         MAX_LOAD_BALANCER_TLS_CERTIFICATE_ALTERNATIVE_NAMES,
+        validate_domain_name,
     )
+    .map_err(|refusal| match refusal {
+        AlternativeNamesRefusal::TooMany { covered, max_covered } => format!(
+            "certificateAlternativeNames names {covered} alternative domains, more than the \
+             {max_covered} a certificate may have in addition to its primary domain"
+        ),
+        AlternativeNamesRefusal::Invalid(message) => message,
+    })
 }
 
 /// The resource portion an ARN of a load balancer's SSL/TLS certificate carries

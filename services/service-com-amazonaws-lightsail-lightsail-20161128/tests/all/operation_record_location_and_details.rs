@@ -65,6 +65,10 @@ const CERTIFICATE_DOMAIN: &str = "ops-detail.example";
 /// (`crate::state::AVAILABILITY_ZONE_ALL`).
 const EVERY_ZONE: &str = "all";
 
+/// The same token as the CERTIFICATE calls are recorded spelling it
+/// (`crate::state::CERTIFICATE_AVAILABILITY_ZONE_ALL`).
+const EVERY_ZONE_OF_A_CERTIFICATE: &str = "ALL";
+
 /// A Linux/Unix blueprint and the smallest plan: neither selects anything about
 /// a location or an operation detail.
 const BLUEPRINT: &str = "amazon_linux_2023";
@@ -105,8 +109,9 @@ impl Kind {
     /// The Region the row's calls are made in.
     fn region(self) -> &'static str {
         match self {
-            // The certificate API is served in the Region every distribution a
-            // certificate can be attached to lives in, and nowhere else.
+            // Every Region's endpoint serves the certificate API; this row drives
+            // the Region a certificate attachable to a distribution is requested
+            // in (`certificate_region_reach.rs` spans the others).
             Self::Certificate => CERTIFICATE_REGION,
             _ => REGION,
         }
@@ -125,6 +130,7 @@ impl Kind {
     fn reported_zone(self) -> &'static str {
         match self {
             Self::Disk | Self::InstanceHostKeys => ZONE,
+            Self::Certificate => EVERY_ZONE_OF_A_CERTIFICATE,
             _ => EVERY_ZONE,
         }
     }
@@ -169,6 +175,14 @@ impl Kind {
     /// entries detail the call by name and carry the error channel.
     fn is_object_storage(self) -> bool {
         matches!(self, Self::Bucket)
+    }
+
+    /// Whether the row's entries detail the record they name: the recorded
+    /// entries of a call whose work is ABOUT that record — requesting or deleting
+    /// a certificate — carry its name as the detail, so what the member reports
+    /// is decided by the call rather than by a rule against repetition.
+    fn details_itself(self) -> bool {
+        matches!(self, Self::Certificate)
     }
 
     /// The row's first call, as the operation name and the body it is sent.
@@ -374,10 +388,11 @@ fn assert_location(case: &str, row: &Row, what: &str, record: &Value) {
 
 /// Assert `entry` reports the members every entry of this log serves: the detail
 /// of what its call acted WITH — the empty string for a call with no second
-/// party, and the bucket's own name for an object-storage call — and, for an
+/// party, the bucket's own name for an object-storage call, and the record's own
+/// name for a call whose work is about the record it names — and, for an
 /// object-storage call alone, the error channel empty while nothing has failed.
 fn assert_served_members(case: &str, row: &Row, entry: &Value) {
-    let expected = if row.kind.is_object_storage() {
+    let expected = if row.kind.is_object_storage() || row.kind.details_itself() {
         row.name
     } else {
         ""

@@ -64,7 +64,7 @@ const DOES_NOT_EXIST: &str = "DoesNotExist";
 /// The algorithm and the issuing certificate authority of a Lightsail
 /// certificate (`crate::state::CERTIFICATE_KEY_ALGORITHM`,
 /// `crate::state::CERTIFICATE_ISSUER_CA`).
-const KEY_ALGORITHM: &str = "RSA_2048";
+const KEY_ALGORITHM: &str = "RSA-2048";
 /// See [`KEY_ALGORITHM`].
 const ISSUER_CA: &str = "Amazon";
 
@@ -117,17 +117,21 @@ pub(crate) async fn create_certificate(
     emulator.ok("CreateCertificate", body).await["certificate"].clone()
 }
 
-/// The HTTP status `GetCertificates` answers for the certificate `name`, and the
-/// record it reports — `Value::Null` when this account holds no certificate of
-/// that name.
+/// The HTTP status `GetCertificates` answers for the certificate `name` in
+/// `region`, and the record it reports — `Value::Null` when that Region holds no
+/// certificate of that name.
 ///
-/// The certificate API is served by one Region alone, so the call carries no
-/// credential scope: it is served in the default region, which IS that one,
-/// whichever region the resource keyed by the certificate lives in.
-pub(crate) async fn certificate_entry<E: SignedCall>(emulator: &E, name: &str) -> (u16, Value) {
+/// `certificateName` is a FILTER over the certificates of the Region the request
+/// is made in, so a name it holds none under is served with an empty list rather
+/// than refused.
+pub(crate) async fn certificate_entry_in<E: SignedCall>(
+    emulator: &E,
+    region: Option<&str>,
+    name: &str,
+) -> (u16, Value) {
     let (status, body) = emulator
         .call_signed(
-            None,
+            region,
             "GetCertificates",
             json!({"certificateName": name, "includeCertificateDetails": true}),
         )
@@ -138,6 +142,13 @@ pub(crate) async fn certificate_entry<E: SignedCall>(emulator: &E, name: &str) -
         .cloned()
         .unwrap_or(Value::Null);
     (status, record)
+}
+
+/// [`certificate_entry_in`] through the DEFAULT endpoint: the call carries no
+/// credential scope, so it is served in the service's default Region, where every
+/// suite that does not name a Region of its own creates its certificates.
+pub(crate) async fn certificate_entry<E: SignedCall>(emulator: &E, name: &str) -> (u16, Value) {
+    certificate_entry_in(emulator, None, name).await
 }
 
 /// The stored certificate `name`, in full, as `GetCertificates` reports it.
@@ -152,18 +163,22 @@ pub(crate) async fn certificate(emulator: &Emulator, name: &str) -> Value {
     record
 }
 
-/// Poll `GetCertificates` until the certificate `name` reports `ISSUED`,
-/// answering the whole record.
+/// Poll `GetCertificates` in `region` until the certificate `name` reports
+/// `ISSUED`, answering the whole record.
 ///
 /// The issuance is owed by the clock, not by the poll: it arrives without anyone
 /// asking more than once.
 ///
 /// `pub(crate)` so the ONE issuance wait of this test target serves every suite
-/// whose case needs an issued certificate.
-pub(crate) async fn wait_for_issued_certificate<E: SignedCall>(emulator: &E, name: &str) -> Value {
+/// whose case needs an issued certificate, wherever it requested one.
+pub(crate) async fn wait_for_issued_certificate_in<E: SignedCall>(
+    emulator: &E,
+    region: Option<&str>,
+    name: &str,
+) -> Value {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let (_, reported) = certificate_entry(emulator, name).await;
+        let (_, reported) = certificate_entry_in(emulator, region, name).await;
         if reported["certificateDetail"]["status"].as_str() == Some(ISSUED) {
             return reported;
         }
@@ -173,6 +188,11 @@ pub(crate) async fn wait_for_issued_certificate<E: SignedCall>(emulator: &E, nam
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+/// [`wait_for_issued_certificate_in`] through the DEFAULT endpoint.
+pub(crate) async fn wait_for_issued_certificate<E: SignedCall>(emulator: &E, name: &str) -> Value {
+    wait_for_issued_certificate_in(emulator, None, name).await
 }
 
 /// Request the certificate `name` covering `domains`, unless this account holds
@@ -188,9 +208,9 @@ pub(crate) async fn wait_for_issued_certificate<E: SignedCall>(emulator: &E, nam
 /// names are keyed by — stands one up through this one helper.
 pub(crate) async fn issue_certificate<E: SignedCall>(emulator: &E, name: &str, domains: &[&str]) {
     // Whether the account holds it is read off the RECORD, not off the status: a
-    // name nothing was created under answers the `DoesNotExist` envelope with no
-    // certificate in it, and any other answer leaves the record null too, which
-    // the create's own assertion below then reports.
+    // name this Region holds no certificate under answers an empty list, which
+    // leaves the record null, and any other answer leaves it null too — which the
+    // create's own assertion below then reports.
     let (_, held) = certificate_entry(emulator, name).await;
     if held.is_null() {
         let (domain, alternatives) = domains

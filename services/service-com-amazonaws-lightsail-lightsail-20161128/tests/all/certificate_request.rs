@@ -18,9 +18,10 @@
 //! falls due, and answers the one operation-log entry the request appended; so
 //! every later `GetCertificates` reports exactly what the create stored. A
 //! request the service cannot serve — a domain that is not a domain name, more
-//! alternate domains than the documented nine, or a name this account already
+//! domain names than one certificate may cover, or a name this account already
 //! holds a certificate under — is refused with the modelled
-//! `InvalidInputException` and stores nothing.
+//! `InvalidInputException` and stores nothing. Every Region's endpoint serves the
+//! call, and the certificate it stores belongs to the Region it was requested in.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,10 +39,11 @@ use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 const ACCOUNT: &str = "000000000000";
 
 /// The Region the harness's own requests — the ones that carry no credential
-/// scope — are served in, which is this service's default Region, and the Region
-/// the DISTRIBUTION API a certificate may be attached through is served from
-/// ("Only certificates created in the us-east-1 Amazon Web Services Region can be
-/// attached to Lightsail distributions").
+/// scope — are served in, which is this service's default Region, so the Region
+/// the certificates they create belong to; and the Region the DISTRIBUTION API a
+/// certificate may be attached through is served from ("Only certificates created
+/// in the us-east-1 Amazon Web Services Region can be attached to Lightsail
+/// distributions").
 const CERTIFICATE_REGION: &str = "us-east-1";
 
 /// The `CertificateStatus` a freshly requested certificate is in, and the one
@@ -59,9 +61,14 @@ const DOMAIN_SUCCESS: &str = "SUCCESS";
 /// The algorithm a Lightsail certificate's key pair is generated with, as
 /// `Certificate$keyAlgorithm` reports it, and the authority that issues it, as
 /// `Certificate$issuerCA` reports it.
-const KEY_ALGORITHM: &str = "RSA_2048";
+const KEY_ALGORITHM: &str = "RSA-2048";
 /// See [`KEY_ALGORITHM`].
 const ISSUER_CA: &str = "Amazon";
+
+/// The `EligibleToRenew` a certificate that is not within the renewal window of
+/// its managed renewal reports, as `Certificate$eligibleToRenew` ("The renewal
+/// eligibility of the certificate") reports it.
+const INELIGIBLE_TO_RENEW: &str = "INELIGIBLE";
 
 /// How long an issued certificate is valid for, in seconds: AWS documents that
 /// an ACM certificate — which a Lightsail certificate is — is "valid for 13
@@ -74,6 +81,12 @@ const VALIDITY_SECONDS: f64 = 395.0 * 24.0 * 60.0 * 60.0;
 /// name)").
 const MAX_ALTERNATE_DOMAINS: usize = 9;
 
+/// The sentence Lightsail refuses a request covering more domain names than one
+/// certificate may with: fixed text stating the service limit — the primary
+/// domain plus the [`MAX_ALTERNATE_DOMAINS`] alternate domains it may carry "in
+/// addition to the primary domain name".
+const DOMAIN_NAME_LIMIT_MESSAGE: &str = "A maximum of 10 domain names are allowed per certificate.";
+
 /// The `operationType` the log entry of this call carries, from the modelled
 /// `OperationType` enum, and the `ResourceType` a certificate reports.
 const OPERATION_TYPE: &str = "CreateCertificate";
@@ -83,10 +96,6 @@ const RESOURCE_TYPE: &str = "Certificate";
 /// The `Operation$status` of work the clock still owes a terminal status, from
 /// the modelled `OperationStatus` enum.
 const STARTED: &str = "Started";
-
-/// The value Lightsail puts in a not-found body's `code` member, which a
-/// Lightsail SDK client branches on rather than on the HTTP status.
-const DOES_NOT_EXIST: &str = "DoesNotExist";
 
 /// The wire error code of the refusal a request the model admits but the service
 /// does not serve answers with.
@@ -158,21 +167,23 @@ async fn all_certificate_names(emulator: &Emulator) -> Vec<String> {
     names
 }
 
-/// Assert that `name` names no certificate of this account: the read is refused
-/// with the `DoesNotExist` envelope and the listing holds nothing under it.
+/// Assert that `name` names no certificate of this account: `certificateName` is
+/// a FILTER over the certificates the listing reports, so the read is served and
+/// reports none under that name, and the unfiltered listing holds nothing under
+/// it either.
 async fn assert_nothing_stored(emulator: &Emulator, case: &str, name: &str) {
     let (status, body) = emulator
         .call("GetCertificates", json!({"certificateName": name}))
         .await;
     assert_eq!(
-        status, 400,
-        "case {case}: expected a refused create to store no certificate, and reading {name:?} \
-         answered {status} {body:?}"
+        status, 200,
+        "case {case}: expected reading {name:?} to be served, got {status} {body:?}"
     );
     assert_eq!(
-        body["code"].as_str(),
-        Some(DOES_NOT_EXIST),
-        "case {case}: expected reading {name:?} to answer {DOES_NOT_EXIST}, got {body:?}"
+        body["certificates"].as_array().map(Vec::len),
+        Some(0),
+        "case {case}: expected a refused create to store no certificate, and reading {name:?} \
+         reported {body:?}"
     );
     let listed = all_certificate_names(emulator).await;
     assert!(
@@ -256,9 +267,8 @@ struct Requested {
     tags: &'static [(&'static str, Option<&'static str>)],
     /// Every domain the certificate covers, in order: the domain it is for, then
     /// each alternate domain the request named that is not already covered. This
-    /// is what the certificate's domain-validation records are about, and
-    /// everything past the first entry is what `subjectAlternativeNames`
-    /// reports.
+    /// is what the certificate's domain-validation records are about, and what
+    /// `subjectAlternativeNames` reports.
     covered_domains: &'static [&'static str],
 }
 
@@ -393,14 +403,14 @@ async fn requesting_a_certificate_stores_the_record_every_later_read_reports() {
             Some(row.certificate_name),
             "case {case}: expected the detail to carry the same name, got {detail:?}"
         );
-        // The alternate domains the certificate covers are every domain it
-        // covers but its primary one: a repeat and the primary domain itself add
-        // no domain to the certificate.
+        // `subjectAlternativeNames` reports every domain the certificate covers,
+        // its primary domain first: a repeat, and the primary domain named among
+        // the alternates, add no domain to the certificate.
         assert_string_list(
             case,
             "subjectAlternativeNames",
             &detail["subjectAlternativeNames"],
-            &row.covered_domains[1..],
+            row.covered_domains,
         );
 
         // What the service assigns, each computed from the request plus the
@@ -462,12 +472,25 @@ async fn requesting_a_certificate_stores_the_record_every_later_read_reports() {
             "case {case}: expected a freshly requested certificate to be {PENDING_VALIDATION}, \
              got {detail:?}"
         );
-        for member in ["issuedAt", "issuerCA", "notBefore", "notAfter"] {
+        for member in ["issuedAt", "notBefore", "notAfter"] {
             assert!(
                 detail[member].is_null(),
                 "case {case}: expected no {member} before the certificate is issued, got {detail:?}"
             );
         }
+        // The authority the request went to, and the renewal eligibility of a
+        // certificate far from any renewal, are reported from the start.
+        assert_eq!(
+            detail["issuerCA"].as_str(),
+            Some(ISSUER_CA),
+            "case {case}: expected {ISSUER_CA} as the authority the request went to, got {detail:?}"
+        );
+        assert_eq!(
+            detail["eligibleToRenew"].as_str(),
+            Some(INELIGIBLE_TO_RENEW),
+            "case {case}: expected a certificate with no managed renewal due to be \
+             {INELIGIBLE_TO_RENEW}, got {detail:?}"
+        );
         let records = detail["domainValidationRecords"]
             .as_array()
             .cloned()
@@ -675,16 +698,26 @@ async fn requesting_a_certificate_stores_the_record_every_later_read_reports() {
 ///
 /// The rows differ along what the rule generalises over: which member is wrong
 /// (the name, the domain, the alternate domains), and how it is wrong (a domain
-/// that is not a domain name at all, a wildcard, an empty or over-long label, a
-/// label hyphenated at its edge, one entry more than the documented maximum).
+/// that is not a domain name at all, a wildcard that is not the leftmost label or
+/// covers no domain name, an empty or over-long label, a label hyphenated at its
+/// edge, one entry more than the documented maximum).
 struct Refused {
     case: &'static str,
     certificate_name: &'static str,
     domain_name: &'static str,
     subject_alternative_names: &'static [&'static str],
-    /// The request member the refusal must name, so a caller learns what to
-    /// change.
-    names_member: &'static str,
+    /// What the refusal must state, so a caller learns what to change.
+    says: Says,
+}
+
+/// What a refused request's message must state.
+enum Says {
+    /// The request member that is wrong — the refusal names it.
+    Member(&'static str),
+    /// The service LIMIT the request broke: more domain names than one
+    /// certificate may cover, which Lightsail states as a sentence of its own
+    /// naming no member, in the class that carries the exception's own name.
+    DomainNameLimit,
 }
 
 /// A domain label of 64 characters — one past the 63 a DNS label may carry.
@@ -713,64 +746,65 @@ const REFUSED: &[Refused] = &[
         certificate_name: "   ",
         domain_name: "blank.example.com",
         subject_alternative_names: &[],
-        names_member: "certificateName",
+        says: Says::Member("certificateName"),
     },
     Refused {
         case: "a domain name of a single label",
         certificate_name: "one-label-cert",
         domain_name: "example",
         subject_alternative_names: &[],
-        names_member: "domainName",
+        says: Says::Member("domainName"),
     },
     Refused {
-        // "Wildcard domain entries (*.example.com) are not supported."
-        case: "a wildcard domain name",
-        certificate_name: "wildcard-cert",
-        domain_name: "*.example.com",
+        // The `*` wildcard is the LEFTMOST label of a name or no label of it at
+        // all (RFC 4592 §2.1.1).
+        case: "a wildcard that is not the leftmost label",
+        certificate_name: "inner-wildcard-cert",
+        domain_name: "inner.*.example.com",
         subject_alternative_names: &[],
-        names_member: "domainName",
+        says: Says::Member("domainName"),
     },
     Refused {
         case: "a domain name with an empty label",
         certificate_name: "empty-label-cert",
         domain_name: "empty..example.com",
         subject_alternative_names: &[],
-        names_member: "domainName",
+        says: Says::Member("domainName"),
     },
     Refused {
         case: "a domain label that ends with a hyphen",
         certificate_name: "trailing-hyphen-cert",
         domain_name: "trailing-.example.com",
         subject_alternative_names: &[],
-        names_member: "domainName",
+        says: Says::Member("domainName"),
     },
     Refused {
         case: "a domain label one character past the 63 a label may carry",
         certificate_name: "long-label-cert",
         domain_name: OVER_LONG_LABEL,
         subject_alternative_names: &[],
-        names_member: "domainName",
+        says: Says::Member("domainName"),
     },
     Refused {
-        case: "a wildcard among the alternate domains",
-        certificate_name: "wildcard-alternate-cert",
+        case: "a wildcard that covers no domain name",
+        certificate_name: "bare-wildcard-alternate-cert",
         domain_name: "alt.example.com",
-        subject_alternative_names: &["*.alt.example.com"],
-        names_member: "subjectAlternativeNames",
+        subject_alternative_names: &["*.example"],
+        says: Says::Member("subjectAlternativeNames"),
     },
     Refused {
         case: "an alternate domain of a single label",
         certificate_name: "one-label-alternate-cert",
         domain_name: "alt2.example.com",
         subject_alternative_names: &["localhost"],
-        names_member: "subjectAlternativeNames",
+        says: Says::Member("subjectAlternativeNames"),
     },
     Refused {
         case: "one alternate domain more than the documented nine",
         certificate_name: "ten-alternates-cert",
         domain_name: "ten.example.com",
         subject_alternative_names: TEN_ALTERNATE_DOMAINS,
-        names_member: "subjectAlternativeNames",
+        says: Says::DomainNameLimit,
     },
 ];
 
@@ -800,19 +834,34 @@ async fn requesting_a_certificate_the_service_cannot_serve_is_refused_and_stores
             code, INVALID_INPUT,
             "case {case}: expected the wire error code {INVALID_INPUT}, got {code} {answer:?}"
         );
-        let member = refused.names_member;
-        assert!(
-            answer["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(member)),
-            "case {case}: expected a message naming {member}, got {answer:?}"
-        );
+        match refused.says {
+            Says::Member(member) => assert!(
+                answer["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(member)),
+                "case {case}: expected a message naming {member}, got {answer:?}"
+            ),
+            Says::DomainNameLimit => {
+                assert_eq!(
+                    answer["message"].as_str(),
+                    Some(DOMAIN_NAME_LIMIT_MESSAGE),
+                    "case {case}: expected the service limit sentence, got {answer:?}"
+                );
+                assert_eq!(
+                    answer["code"].as_str(),
+                    Some(INVALID_INPUT),
+                    "case {case}: expected the limit refusal to carry the exception's own name as \
+                     its class, got {answer:?}"
+                );
+            }
+        }
         assert_nothing_stored(&emulator, case, refused.certificate_name).await;
     }
 
-    // Nine alternate domains is the documented maximum, so the request the table
-    // refused for carrying ten is served when it carries nine: the bound is
-    // where the refusal starts, not one short of it.
+    // Nine alternate domains beside the primary domain is the documented maximum
+    // of ten domain names, so the request the table refused for naming eleven is
+    // served when it names ten: the bound is where the refusal starts, not one
+    // short of it.
     let nine: Vec<&str> = TEN_ALTERNATE_DOMAINS[..MAX_ALTERNATE_DOMAINS].to_vec();
     let served = emulator
         .ok(
@@ -825,12 +874,88 @@ async fn requesting_a_certificate_the_service_cannot_serve_is_refused_and_stores
         )
         .await["certificate"]
         .clone();
+    let mut covered = vec!["ten.example.com"];
+    covered.extend(nine.iter().copied());
     assert_string_list(
-        "the documented maximum of alternate domains",
+        "the documented maximum of domain names",
         "subjectAlternativeNames",
         &served["certificateDetail"]["subjectAlternativeNames"],
-        &nine,
+        &covered,
     );
+}
+
+/// RULE: a domain name a certificate covers may be a WILDCARD entry whose
+/// leftmost label is `*` — the recorded service serves a request naming one — so
+/// such an entry is stored and reported as the request named it, with its own
+/// validation record, whether it is the certificate's primary domain or one of
+/// its alternate domains.
+#[tokio::test]
+async fn a_wildcard_domain_entry_is_one_a_certificate_may_cover() {
+    let emulator = Emulator::new();
+
+    // The rows span where the wildcard sits: the primary domain, one alternate
+    // domain beside plain ones, and a wildcard of a deeper zone.
+    for (case, name, domain, alternates) in [
+        (
+            "a wildcard primary domain",
+            "wildcard-primary-cert",
+            "*.wild.example.com",
+            vec![],
+        ),
+        (
+            "a wildcard beside plain alternate domains",
+            "wildcard-alternate-cert",
+            "wild2.example.com",
+            vec!["*.wild2.example.com", "www.wild2.example.com"],
+        ),
+        (
+            "a wildcard of a deeper zone",
+            "wildcard-deep-cert",
+            "wild3.example.com",
+            vec!["*.api.wild3.example.com"],
+        ),
+    ] {
+        let mut body = json!({"certificateName": name, "domainName": domain});
+        if !alternates.is_empty() {
+            body["subjectAlternativeNames"] = json!(alternates);
+        }
+        let (status, answer) = emulator.call("CreateCertificate", body).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the wildcard entry to be served, got {status} {answer:?}"
+        );
+        let detail = answer["certificate"]["certificateDetail"].clone();
+        assert_eq!(
+            detail["domainName"].as_str(),
+            Some(domain),
+            "case {case}: expected the domain the request named, got {detail:?}"
+        );
+        let mut covered = vec![domain];
+        covered.extend(alternates.iter().copied());
+        assert_string_list(
+            case,
+            "subjectAlternativeNames",
+            &detail["subjectAlternativeNames"],
+            &covered,
+        );
+
+        // The round trip, including one validation record per domain covered —
+        // the wildcard among them.
+        let read = certificate(&emulator, name).await["certificateDetail"].clone();
+        let records: Vec<&str> = read["domainValidationRecords"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|record| record["domainName"].as_str().unwrap_or("<not a string>"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            records, covered,
+            "case {case}: expected one validation record per domain covered, got {read:?}"
+        );
+    }
 }
 
 /// RULE: a certificate name addresses one certificate of the account, so a
@@ -915,7 +1040,7 @@ async fn requesting_a_certificate_under_a_held_name_is_refused_and_changes_nothi
             case,
             "subjectAlternativeNames",
             &read["certificateDetail"]["subjectAlternativeNames"],
-            &["www.first.example.com"],
+            &["first.example.com", "www.first.example.com"],
         );
     }
 
@@ -928,33 +1053,33 @@ async fn requesting_a_certificate_under_a_held_name_is_refused_and_changes_nothi
     );
 }
 
-/// RULE: the certificate API is served in EVERY Region — the one Region
-/// restriction Lightsail publishes for a certificate is on attaching one to a
-/// distribution ("Only certificates created in the us-east-1 Amazon Web Services
-/// Region can be attached to Lightsail distributions"), not on requesting one, and
-/// the same call requests the certificate a CONTAINER SERVICE is given its public
-/// domain names with — so a request made in any Region stores a certificate,
-/// located where that request was made, and the certificate reads back and
-/// deletes there.
+/// RULE: every Region's endpoint serves `CreateCertificate` — the modelled
+/// `CreateCertificate` documentation restricts the Region only for ATTACHING a
+/// certificate to a distribution — and the certificate it stores is a record of
+/// the Region the request was made in: that Region is what its ARN carries, what
+/// its operation-log entry is located in, and what decides which Region's
+/// unfiltered listing reports it.
+///
+/// `certificate_region_reach.rs` drives the whole surface (the read of the
+/// detail, the delete, the refusals) through those Regions, a Region outside the
+/// modelled catalog among them.
 #[tokio::test]
-async fn requesting_a_certificate_is_served_in_every_region() {
-    // A Region per continent the modelled `RegionName` enum publishes, the Region
-    // the distribution API is served from, and a Region outside the enum
-    // altogether — a scope naming a Region this service holds no resources in,
-    // whose records are located in the service's default Region (the one rule
-    // every resource of this crate is located by).
-    for (region, located_in) in [
-        ("us-west-2", "us-west-2"),
-        ("eu-west-1", "eu-west-1"),
-        ("ap-northeast-1", "ap-northeast-1"),
-        ("ca-central-1", "ca-central-1"),
-        (CERTIFICATE_REGION, CERTIFICATE_REGION),
-        ("il-central-1", CERTIFICATE_REGION),
+async fn a_certificate_is_requested_through_every_region_and_belongs_to_it() {
+    let emulator = Emulator::new();
+
+    // Regions from the modelled `RegionName` enum, one per continent the service
+    // publishes, beside the Region a request carrying no credential scope is
+    // served in.
+    for region in [
+        CERTIFICATE_REGION,
+        "us-west-2",
+        "eu-west-1",
+        "ap-northeast-1",
+        "ca-central-1",
     ] {
-        let emulator = Emulator::new();
         let case = format!("a request made in {region}");
         let name = format!("{region}-cert");
-        let created = emulator
+        let answer = emulator
             .ok_at(
                 None,
                 Some(region),
@@ -963,30 +1088,26 @@ async fn requesting_a_certificate_is_served_in_every_region() {
             )
             .await;
         assert_eq!(
-            created["certificate"]["certificateName"].as_str(),
+            answer["certificate"]["certificateName"].as_str(),
             Some(name.as_str()),
-            "case {case}: expected the certificate to be created, got {created:?}"
+            "case {case}: expected the certificate to be created, got {answer:?}"
         );
-
-        // The record is located where the request was made, which is also the
-        // Region its ARN carries: a certificate is requested wherever its caller
-        // is.
-        assert_eq!(
-            created["operations"][0]["location"]["regionName"].as_str(),
-            Some(located_in),
-            "case {case}: expected the entry located where the request was made, got {created:?}"
-        );
-        let arn = created["certificate"]["certificateArn"]
+        // The ARN of a located record carries the Region it belongs to.
+        let arn_prefix = format!("arn:aws:lightsail:{region}:{ACCOUNT}:Certificate/");
+        let arn = answer["certificate"]["certificateArn"]
             .as_str()
-            .unwrap_or_else(|| panic!("case {case}: expected a certificateArn, got {created:?}"));
+            .unwrap_or_else(|| panic!("case {case}: expected a certificateArn, got {answer:?}"));
         assert!(
-            arn.starts_with(&format!("arn:aws:lightsail:{located_in}:{ACCOUNT}:Certificate/")),
-            "case {case}: expected the ARN to carry the Region the request was made in, got \
-             {arn:?}"
+            arn.starts_with(&arn_prefix),
+            "case {case}: expected an arn under {arn_prefix:?}, got {arn:?}"
+        );
+        assert_eq!(
+            answer["operations"][0]["location"]["regionName"].as_str(),
+            Some(region),
+            "case {case}: expected the entry located where the certificate is, got {answer:?}"
         );
 
-        // And the certificate round-trips through its own reader and delete in
-        // that same Region.
+        // The certificate reads back in that Region.
         let read = emulator
             .ok_at(
                 None,
@@ -1000,25 +1121,37 @@ async fn requesting_a_certificate_is_served_in_every_region() {
             Some(name.as_str()),
             "case {case}: expected the certificate to read back in that Region, got {read:?}"
         );
-        emulator
-            .ok_at(
-                None,
-                Some(region),
-                "DeleteCertificate",
-                json!({"certificateName": &name}),
-            )
-            .await;
-        let gone = emulator
-            .call_in(
-                Some(region),
-                "GetCertificates",
-                json!({"certificateName": &name}),
-            )
-            .await;
-        assert_eq!(
-            (gone.0, gone.1["code"].as_str()),
-            (400, Some(DOES_NOT_EXIST)),
-            "case {case}: expected the delete to remove it, got {gone:?}"
+
+        // The listing of that Region reports it, and no other Region's does.
+        let listed = emulator
+            .ok_at(None, Some(region), "GetCertificates", json!({}))
+            .await["certificates"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            listed
+                .iter()
+                .any(|held| held["certificateName"].as_str() == Some(name.as_str())),
+            "case {case}: expected the Region's listing to report it, got {listed:?}"
+        );
+        let elsewhere = if region == "us-west-2" {
+            "eu-central-1"
+        } else {
+            "us-west-2"
+        };
+        let listed_elsewhere = emulator
+            .ok_at(None, Some(elsewhere), "GetCertificates", json!({}))
+            .await["certificates"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !listed_elsewhere
+                .iter()
+                .any(|held| held["certificateName"].as_str() == Some(name.as_str())),
+            "case {case}: expected {elsewhere} to report none of {region}'s certificates, got \
+             {listed_elsewhere:?}"
         );
     }
 }

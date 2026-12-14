@@ -163,15 +163,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to a distribution ("only certificates created in the us-east-1 Amazon
         // Web Services Region can be attached to Lightsail distributions"),
         // which is where this crate keeps it
-        // (`crate::ops::attach_certificate_to_distribution`). A certificate is
-        // also what a CONTAINER SERVICE is given its public domain names with,
-        // and that API is served in every Region, so deleting one is too — which
-        // is why this handler reads nothing off the request context.
+        // (`crate::state::certificate_outside_distribution_region`). A
+        // certificate is also what a CONTAINER SERVICE is given its public domain
+        // names with, and that API is served in every Region, so deleting one is
+        // too — which is why this handler reads nothing off the request context.
 
         // `certificateName` is a modelled `@required` member, so the centralized
         // walk refused an absent one before this body ran. A certificate is
         // addressed by its name alone, whichever Region the request was signed
-        // for.
+        // for, and the entry this delete logs is located where that certificate
+        // was.
         let name = input.certificate_name;
         let now = crate::state::now_ms();
 
@@ -216,17 +217,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.remove_certificate(&name);
             // `operations` is a list because a Lightsail call can act on several
             // resources at once; this one deletes exactly one certificate, so it
-            // answers exactly one entry, located where that certificate was. The
-            // certificate is gone as this call returns — there is no record left
-            // for a status to settle on — so the entry is terminal, unlike the
-            // create's, which stays outstanding until the issuance the clock
-            // owes a new certificate is due.
-            let operation = store.start_operation(
+            // answers exactly one entry, located where that certificate was and
+            // DETAILING it: the recorded entry of a call whose work is about the
+            // record it names carries that name as the detail, as the entry of a
+            // delete of an alarm does. The certificate is gone as this call
+            // returns — there is no record left for a status to settle on — so
+            // the entry is terminal, unlike the create's, which stays outstanding
+            // until the issuance the clock owes a new certificate is due.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DELETE_CERTIFICATE,
-                crate::state::RESOURCE_TYPE_CERTIFICATE,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_CERTIFICATE,
+                    resource_name: &name,
+                    location: &location,
+                },
                 &name,
-                &location,
                 None,
             );
             Ok(DeleteCertificateOutput {
@@ -246,14 +252,13 @@ fn invalid(message: String) -> DeleteCertificateError {
 }
 
 /// No certificate of that name is stored, so there is nothing for this delete to
-/// remove: Lightsail's `DoesNotExist` rejection — HTTP 400, wire error
-/// `NotFoundException`, body `code` `DoesNotExist` and a message naming the
-/// resource type and the requested name.
+/// remove: Lightsail's rejection of a request whose identifier resolves to
+/// nothing — HTTP 400, wire error `NotFoundException`, the exception's own name
+/// in the body's `code` and the sentence naming the requested identifier
+/// (`crate::scaffolded::requested_resource_not_found_message`), which is the
+/// wording this operation is recorded refusing with.
 fn not_found(name: &str) -> DeleteCertificateError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(
-        crate::state::RESOURCE_TYPE_CERTIFICATE,
-        name,
-    )
+    crate::scaffolded::Scaffolded::requested_resource_not_found(name)
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A
