@@ -329,11 +329,11 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
-        case: "a Redis OSS cache in one subnet, with a usage limit and a snapshot posture",
-        stack_name: "esc-redis-one-subnet",
+        case: "a Redis OSS cache in two subnets, with a usage limit and a snapshot posture",
+        stack_name: "esc-redis-two-subnets",
         cache_name: "cfn-esc-redis",
         engine: "redis",
-        subnets: 1,
+        subnets: 2,
         security_groups: 1,
         extra_properties: r#","SnapshotRetentionLimit":3,"DailySnapshotTime":"04:00","CacheUsageLimits":{"DataStorage":{"Maximum":10,"Unit":"GB"},"ECPUPerSecond":{"Maximum":5000}}"#,
         reported: &[("Engine", "redis"), ("SnapshotRetentionLimit", "3")],
@@ -600,11 +600,17 @@ async fn deleting_the_stack_deletes_the_serverless_cache_it_created() {
     let stack_name = "esc-deleted";
     let cache_name = "cfn-esc-deleted";
     let router = build_router();
-    let network = network(&router, &["us-east-1a"]).await;
+    // Two zones, so the template can name the two subnets a serverless placement holds: a
+    // declaration naming its own `SubnetIds` states two or three, the span ElastiCache selects
+    // for one that names none.
+    let network = network(&router, &["us-east-1a", "us-east-1b"]).await;
 
     let placement = format!(
         r#","Engine":"valkey"{}"#,
-        id_list("SubnetIds", &[network.subnets[0].as_str()])
+        id_list(
+            "SubnetIds",
+            &network.subnets.iter().map(String::as_str).collect::<Vec<_>>()
+        )
     );
     let body = create_and_settle(
         &router,

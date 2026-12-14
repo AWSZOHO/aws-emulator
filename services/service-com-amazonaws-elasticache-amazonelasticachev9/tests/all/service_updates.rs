@@ -387,31 +387,32 @@ async fn one_update_is_read_back_by_its_name() {
             reply.marker()
         );
 
-        // The name and the status filter combine: the update's own status keeps
-        // it, another status leaves the page empty.
-        let mut pairs = params(&[("ServiceUpdateName", &update.name)]);
-        pairs.extend(status_filter(&[update.status.as_str()]));
-        let (_, kept) = describe(&emulator, &case, &pairs).await;
-        assert_eq!(
-            kept.len(),
-            1,
-            "case {case}: filtering on the update's own status must keep it, got {kept:?}"
-        );
-
-        let other = if update.status == state::SERVICE_UPDATE_AVAILABLE {
-            state::SERVICE_UPDATE_EXPIRED
-        } else {
-            state::SERVICE_UPDATE_AVAILABLE
-        };
-        let mut pairs = params(&[("ServiceUpdateName", &update.name)]);
-        pairs.extend(status_filter(&[other]));
-        let (_, dropped) = describe(&emulator, &case, &pairs).await;
-        assert!(
-            dropped.is_empty(),
-            "case {case}: the update is {}, so filtering on {other} must report none, got {:?}",
-            update.status,
-            dropped
-        );
+        // The name and the status filter are NOT served together: the name selects one record
+        // and the filter selects a set, so the pair is refused as the incompatible combination
+        // it is, whichever status the filter names — the update's own included.
+        for (what, status) in [
+            ("the update's own status", update.status.as_str()),
+            (
+                "another status",
+                if update.status == state::SERVICE_UPDATE_AVAILABLE {
+                    state::SERVICE_UPDATE_EXPIRED
+                } else {
+                    state::SERVICE_UPDATE_AVAILABLE
+                },
+            ),
+        ] {
+            let mut pairs = params(&[("ServiceUpdateName", &update.name)]);
+            pairs.extend(status_filter(&[status]));
+            let refused = emulator.call("DescribeServiceUpdates", &pairs).await;
+            assert_eq!(
+                (refused.status, refused.error_code()),
+                (400, "InvalidParameterCombination"),
+                "case {case}: the name beside {what} must be refused as the incompatible pair, \
+                 got {} {}",
+                refused.status,
+                refused.body
+            );
+        }
     }
 }
 

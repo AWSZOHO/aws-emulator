@@ -404,6 +404,38 @@ pub fn default_subnet_count(region: &str) -> usize {
     }
 }
 
+/// Why the `SubnetIds` a request names cannot place a serverless cache, or `None`
+/// when `count` of them can.
+///
+/// The placement of a serverless cache is two or three subnets across Availability
+/// Zones — the same span the service selects for a request that names none
+/// ([`DEFAULT_SUBNETS_IN_TWO_SUBNET_REGION`] in one Region and [`DEFAULT_SUBNETS`]
+/// everywhere else) — so a request that names its own has to name as many as the
+/// service would have selected. `SubnetIdsList` carries no modelled `@length`, so
+/// the bound is stated here, and it is asked BEFORE the ids are resolved: the
+/// count is a fact of the request, while whether each id names a subnet is a
+/// question for the owner of subnets.
+///
+/// A request that names NO subnet is not refused at all: the service selects the
+/// placement for it.
+pub fn serverless_placement_refusal(count: usize) -> Option<String> {
+    if count == 0 || (SERVERLESS_PLACEMENT_MIN..=SERVERLESS_PLACEMENT_MAX).contains(&count) {
+        return None;
+    }
+    // Fixed text around the two ends of the span, which are the counts the service
+    // publishes for the placement it selects itself.
+    Some(format!(
+        "Serverless Cache should have total subnetIds between {SERVERLESS_PLACEMENT_MIN} and \
+         {SERVERLESS_PLACEMENT_MAX}."
+    ))
+}
+
+/// The fewest and the most subnets a serverless cache's placement holds; see
+/// [`serverless_placement_refusal`].
+pub const SERVERLESS_PLACEMENT_MIN: usize = DEFAULT_SUBNETS_IN_TWO_SUBNET_REGION;
+/// See [`SERVERLESS_PLACEMENT_MIN`].
+pub const SERVERLESS_PLACEMENT_MAX: usize = DEFAULT_SUBNETS;
+
 /// The major engine version a serverless cache is created with when the request
 /// names none: the major line of the engine's current version, which is the one
 /// statement this emulator makes about what that version is (see

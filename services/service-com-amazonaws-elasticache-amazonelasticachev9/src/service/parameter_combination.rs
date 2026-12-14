@@ -4,16 +4,17 @@
 //! read.
 //!
 //! Some filters an operation of this API publishes are only served TOGETHER with another
-//! parameter: the request names a narrowing the service cannot answer on its own, so it is
-//! refused as the incompatible set of parameters it is —
-//! `InvalidParameterCombinationException`, "two or more incompatible parameters were
-//! specified", which renders as HTTP 400 `InvalidParameterCombination`
-//! (`smithy_query(query="operation", operation="DescribeUpdateActions")`).
+//! parameter, and some are not served together with another AT ALL: either way the request
+//! names a narrowing the service cannot answer, so it is refused as the incompatible set of
+//! parameters it is — `InvalidParameterCombinationException`, "two or more incompatible
+//! parameters were specified", which renders as HTTP 400 `InvalidParameterCombination`
+//! (`smithy_query(query="operation", operation="DescribeUpdateActions,DescribeServiceUpdates")`).
 //!
 //! That refusal comes FIRST: the combination is a fact about which parameters the request
 //! carries, not about what they hold, so the service answers it whatever the values are —
-//! including a value outside a modelled enum, which the framework's validating walk would
-//! otherwise refuse before any handler ran (see [`super::enum_value`]). A handler cannot
+//! including a value outside a modelled enum or a list longer than the filter takes, which the
+//! framework's validating walk would otherwise refuse before any handler ran (see
+//! [`super::enum_value`], [`super::length_value`]). A handler cannot
 //! decide it for that reason: by the time one runs, a request carrying a bad value has
 //! already been refused. So it is decided here, at the same wrapper the authorization gate
 //! is asked at ([`super::query_error_envelope::RequestIdEnvelopeOperation`]), from the form
@@ -72,8 +73,41 @@ const SERVED_TOGETHER: &[ServedTogether] = &[ServedTogether {
     message: "Update action status needs to be provided together with service update name.",
 }];
 
+/// Two members one operation does not serve TOGETHER.
+///
+/// The mirror image of [`ServedTogether`]: there the filter needs the companion, here the two
+/// exclude each other, and both are facts about which parameters the request carries.
+struct NotTogether {
+    /// The operation this rule belongs to, as its own shape name.
+    operation: &'static str,
+    /// The two members the request may carry one of.
+    members: (&'static str, &'static str),
+    /// The sentence the service refuses the pair with: wholly fixed text, naming the two
+    /// parameters in its own prose rather than by their wire names.
+    message: &'static str,
+}
+
+/// Every such rule this service states.
+///
+/// `DescribeServiceUpdates$ServiceUpdateName` is "the unique ID of the service update", which
+/// names ONE update and is answered with that update whatever status it is in, while
+/// `ServiceUpdateStatus` narrows the catalogue to the updates in the statuses it names: the
+/// first selects a record and the second selects a set, so a request carrying both asks for two
+/// different answers and the service refuses the pair.
+///
+/// `DescribeUpdateActions` takes the same two members and is deliberately absent: an update
+/// ACTION belongs to a resource as well as to an update, and that operation's own rule about
+/// these members is the opposite one ([`SERVED_TOGETHER`]) — what it answers for the pair is not
+/// recorded, so it keeps serving it.
+const NOT_TOGETHER: &[NotTogether] = &[NotTogether {
+    operation: "DescribeServiceUpdates",
+    members: ("ServiceUpdateName", "ServiceUpdateStatus"),
+    message: "Service update name and service update status cannot both be provided.",
+}];
+
 /// This service's refusal for a request that carries one of [`SERVED_TOGETHER`]'s members
-/// without the parameter it is only served with, and `None` for every other request.
+/// without the parameter it is only served with, or both of a [`NOT_TOGETHER`] pair, and `None`
+/// for every other request.
 ///
 /// The operation asked about is taken from the request's routing key and only when the
 /// routing table SERVES that key, so it is always a modelled operation's name: a request
@@ -83,17 +117,30 @@ const SERVED_TOGETHER: &[ServedTogether] = &[ServedTogether {
 pub fn refusal_response(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
     let operation = svc.definition().protocol().routing_key(req).ok()?;
     svc.definition().routing_table().get(operation)?;
-    let mut rules = SERVED_TOGETHER
+    let mut served_together = SERVED_TOGETHER
         .iter()
         .filter(|rule| rule.operation == operation)
         .peekable();
-    rules.peek()?;
+    let mut not_together = NOT_TOGETHER
+        .iter()
+        .filter(|rule| rule.operation == operation)
+        .peekable();
+    if served_together.peek().is_none() && not_together.peek().is_none() {
+        return None;
+    }
 
     let parameters: Vec<(Cow<'_, str>, Cow<'_, str>)> =
         super::authorization::request_parameters(req).collect();
-    let broken = rules.find(|rule| {
-        supplies(&parameters, rule.member) && !supplies(&parameters, rule.together_with)
-    })?;
+    let message = served_together
+        .find(|rule| supplies(&parameters, rule.member) && !supplies(&parameters, rule.together_with))
+        .map(|rule| rule.message)
+        .or_else(|| {
+            not_together
+                .find(|rule| {
+                    supplies(&parameters, rule.members.0) && supplies(&parameters, rule.members.1)
+                })
+                .map(|rule| rule.message)
+        })?;
     Some(::smithy_server_runtime::protocol_error_response_with(
         QUERY_ENVELOPE,
         // The class of failure: a request the declared rules refuse. The status (400) and the
@@ -101,7 +148,7 @@ pub fn refusal_response(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse
         ProtocolError::Invalid(Vec::new()),
         Some(Refused {
             code: INVALID_PARAMETER_COMBINATION.to_string(),
-            message: broken.message.to_string(),
+            message: message.to_string(),
         }),
     ))
 }

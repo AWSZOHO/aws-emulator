@@ -49,8 +49,8 @@ pub const INVALID_USER_ID_FORM: &str = "User id must begin with a letter; must c
 ///
 /// A named record rather than a tuple, so each part says what it is where it is read.
 struct WordedMember {
-    /// The member, as the framework spells the LEADING segment of a violation's path:
-    /// lowerCamel, with the position inside a collection following it.
+    /// The member, as [`super::member_path::member_path`] spells the position the violation is
+    /// at: lowerCamel, with the step into a collection spelled `member`.
     member: &'static str,
     /// The sentence the refusal carries. Fixed text: a form rule is about the shape of a
     /// value, so the service states the rule rather than the value that missed it.
@@ -73,7 +73,9 @@ struct WordedMember {
 /// `UserIdsToRemove`) are deliberately absent: their handlers RESOLVE each id against the
 /// account's users and answer `UserNotFoundFault` for one no user carries, and what the
 /// service words for an element outside the form is not recorded — so they keep the
-/// framework's own diagnosis, which at least names the value and the constraint it missed.
+/// framework's own diagnosis, which at least names the value and the constraint it missed. An
+/// element that is EMPTY misses the member's `@length` minimum as well, and that is the fault
+/// the service states for it ([`super::length_value`]), which is why it is answered first.
 const WORDED_MEMBERS: &[WordedMember] = &[WordedMember {
     member: "userId",
     sentence: INVALID_USER_ID_FORM,
@@ -84,9 +86,9 @@ const WORDED_MEMBERS: &[WordedMember] = &[WordedMember {
 /// answer.
 ///
 /// Only a PATTERN violation is reworded, and only at those members: a request refused for
-/// anything else keeps the diagnosis that names what it failed — including the `@length`
-/// minimum of a LIST member, which is about how many elements the request sent rather than
-/// about the form of any one of them.
+/// anything else is left to the renderer that owns it — a `@length` bound to
+/// [`super::length_value`], and everything else to the framework's own diagnosis, which names
+/// the value and the constraint it failed.
 pub fn pattern_value_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -107,11 +109,7 @@ pub fn pattern_value_refusal(refusal: &Refusal) -> Option<Refused> {
 /// The table row for the member `violation` is at, or `None` when this service words no
 /// sentence of its own for it.
 fn worded_member(violation: &Violation) -> Option<&'static WordedMember> {
-    let member = violation
-        .path
-        .split('.')
-        .next()
-        .unwrap_or(violation.path.as_str());
+    let member = super::member_path::member_path(violation);
     WORDED_MEMBERS
         .iter()
         .find(|worded| worded.member == member)

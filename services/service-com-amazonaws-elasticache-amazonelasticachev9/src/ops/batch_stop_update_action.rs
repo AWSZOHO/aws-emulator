@@ -151,10 +151,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cache_cluster_ids: input.cache_cluster_ids.unwrap_or_default(),
             replication_group_ids: input.replication_group_ids.unwrap_or_default(),
         };
-        // Both id lists are modelled `@length(min: 0, max: 20)`, so a request
-        // that names no resource reaches this handler — and there is then
-        // nothing to stop the update on, which is what the modelled
-        // parameter-value error refuses.
+        // The combined-target bound this call shares with `BatchApplyUpdateAction`:
+        // how many resources one update-action call may name is a fact of the two
+        // id lists together, so it is stated once and asked here, before anything
+        // else the request says (`crate::service::batch_update_targets`).
+        if let Some(message) = crate::service::batch_update_targets::too_many_targets_refusal(
+            request.replication_group_ids.len(),
+            request.cache_cluster_ids.len(),
+        ) {
+            return Err(
+                BatchStopUpdateActionErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The identifier form, as in `BatchApplyUpdateAction`: this call resolves
+        // each id to stop the update on it, so one no resource of this service
+        // could carry is the bad parameter value it is
+        // (`crate::service::batch_update_targets`).
+        if let Some(message) = crate::service::batch_update_targets::target_identifier_refusal(
+            &request.replication_group_ids,
+            &request.cache_cluster_ids,
+        ) {
+            return Err(
+                BatchStopUpdateActionErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+        // Neither id list is required, so a request that names no resource at
+        // all reaches this handler — and there is then nothing to stop the
+        // update on, which is what the modelled parameter-value error refuses.
         if let Some(message) = request.no_resource_refusal(crate::state::UpdateActionCommand::Stop)
         {
             return Err(

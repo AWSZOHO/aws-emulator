@@ -151,11 +151,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cache_cluster_ids: input.cache_cluster_ids.unwrap_or_default(),
             replication_group_ids: input.replication_group_ids.unwrap_or_default(),
         };
-        // `CacheClusterIds` and `ReplicationGroupIds` are both modelled
-        // `@length(min: 0, max: 20)`, so the boundary validator passes a
-        // request that names no resource at all — and there is then nothing to
-        // apply the update to, which is what the modelled parameter-value error
-        // refuses.
+        // How many resources this call may name is a bound over the two id lists
+        // TOGETHER, which no per-member walk can state, so those members carry
+        // no modelled bound into the boundary walk and the rule is applied here
+        // instead — ahead of everything else the request says, because it is
+        // about the request's own size (`crate::service::batch_update_targets`).
+        if let Some(message) = crate::service::batch_update_targets::too_many_targets_refusal(
+            request.replication_group_ids.len(),
+            request.cache_cluster_ids.len(),
+        ) {
+            return Err(
+                BatchApplyUpdateActionErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+        // Every id this call acts on has to be one a resource of this service
+        // could carry: the call resolves each one, so an id outside the identifier
+        // form names nothing it could apply the update to
+        // (`crate::service::batch_update_targets`).
+        if let Some(message) = crate::service::batch_update_targets::target_identifier_refusal(
+            &request.replication_group_ids,
+            &request.cache_cluster_ids,
+        ) {
+            return Err(
+                BatchApplyUpdateActionErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+        // Neither `CacheClusterIds` nor `ReplicationGroupIds` is required, so a
+        // request that names no resource at all reaches this handler — and
+        // there is then nothing to apply the update to, which is what the
+        // modelled parameter-value error refuses.
         if let Some(message) =
             request.no_resource_refusal(crate::state::UpdateActionCommand::Apply)
         {

@@ -432,25 +432,29 @@ async fn a_serverless_cache_is_placed_only_in_subnets_the_owner_of_subnets_repor
     // client-minted subnet, several of them, one deleted again, and one never minted.
     let net = network().await;
     let client = net.client_subnets.clone();
+    // Every row names as many subnets as a serverless placement holds (two or three across
+    // zones, `state::SERVERLESS_PLACEMENT_MIN` ..= `state::SERVERLESS_PLACEMENT_MAX`): a count
+    // outside that span is refused on the COUNT, which is the rule the block below covers, so a
+    // row about WHICH subnets a placement may name stays inside it.
     let rows: Vec<(&str, Vec<String>, bool)> = vec![
         (
-            "one subnet a client minted",
-            vec![client[0].clone()],
-            true,
-        ),
-        (
-            "two client subnets, two zones",
+            "two subnets a client minted",
             vec![client[0].clone(), client[1].clone()],
             true,
         ),
         (
-            "one default subnet of the account",
-            vec![net.default_subnets[0].clone()],
+            "three client subnets, three zones",
+            vec![client[0].clone(), client[1].clone(), client[2].clone()],
             true,
         ),
         (
-            "an id EC2 minted and then deleted",
-            vec![net.deleted_subnet.clone()],
+            "two default subnets of the account",
+            vec![net.default_subnets[0].clone(), net.default_subnets[1].clone()],
+            true,
+        ),
+        (
+            "an id EC2 minted and then deleted, beside a held one",
+            vec![net.deleted_subnet.clone(), client[0].clone()],
             false,
         ),
         (
@@ -505,10 +509,10 @@ async fn a_serverless_cache_is_placed_only_in_subnets_the_owner_of_subnets_repor
         );
     }
 
-    // The placement is bounded before anything is resolved: one past this
-    // service's own bound on how many subnets one placement holds is refused for
-    // the COUNT, naming it, rather than for the ids.
-    let too_many: Vec<String> = (0..=state::SUBNETS_PER_GROUP)
+    // The placement is bounded before anything is resolved: a count outside the span a
+    // serverless placement holds is refused for the COUNT, naming that span, rather than for
+    // the ids.
+    let too_many: Vec<String> = (0..=state::SERVERLESS_PLACEMENT_MAX)
         .map(|index| format!("subnet-{index:017x}"))
         .collect();
     let mut pairs = params(&[("ServerlessCacheName", "owner-placed-wide"), ("Engine", "redis")]);
@@ -519,12 +523,43 @@ async fn a_serverless_cache_is_placed_only_in_subnets_the_owner_of_subnets_repor
         "case one subnet past the bound: must be refused 400, got {} {}",
         refused.status, refused.body
     );
-    assert!(
-        refused
-            .error_message()
-            .contains(&too_many.len().to_string()),
-        "case one subnet past the bound: the refusal must name the count supplied, got {:?}",
+    assert_eq!(
+        refused.error_message(),
+        format!(
+            "Serverless Cache should have total subnetIds between {} and {}.",
+            state::SERVERLESS_PLACEMENT_MIN,
+            state::SERVERLESS_PLACEMENT_MAX
+        ),
+        "case one subnet past the bound: the refusal must state the span a placement holds, got \
+         {:?}",
         refused.error_message()
+    );
+
+    // And a count BELOW the span is no placement either: one subnet the account HAS is still
+    // refused, on the same span, before the id is resolved.
+    let mut pairs = params(&[
+        ("ServerlessCacheName", "owner-placed-narrow"),
+        ("Engine", "redis"),
+    ]);
+    pairs.extend(subnet_pairs("SubnetId", &net.client_subnets[..1]));
+    let too_few = net.emulator.call("CreateServerlessCache", &pairs).await;
+    assert_eq!(
+        (too_few.status, too_few.error_code()),
+        (400, "InvalidParameterValue"),
+        "case one subnet short of the span: must be refused, got {} {}",
+        too_few.status,
+        too_few.body
+    );
+    assert_eq!(
+        too_few.error_message(),
+        format!(
+            "Serverless Cache should have total subnetIds between {} and {}.",
+            state::SERVERLESS_PLACEMENT_MIN,
+            state::SERVERLESS_PLACEMENT_MAX
+        ),
+        "case one subnet short of the span: the refusal must state the span a placement holds, \
+         got {:?}",
+        too_few.error_message()
     );
 }
 

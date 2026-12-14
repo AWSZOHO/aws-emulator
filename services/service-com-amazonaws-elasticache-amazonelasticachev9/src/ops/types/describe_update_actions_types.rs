@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#DescribeUpdateActionsMessage")]
+// `skip_validation` on the two id lists, for the reason
+// `crate::ops::types::batch_apply_update_action_types` states: the bound is over the two
+// together, so the handler applies it (`crate::service::batch_update_targets`). The two status
+// filters keep their constraints, because their bounds ARE per member.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#DescribeUpdateActionsMessage",
+    skip_validation = ["ReplicationGroupIds", "CacheClusterIds"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeUpdateActionsInput {
     pub service_update_name: Option<String>,

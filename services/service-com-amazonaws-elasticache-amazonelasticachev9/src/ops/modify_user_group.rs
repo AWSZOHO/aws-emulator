@@ -217,15 +217,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A modify has to ask for something: with no member named and no engine
         // given there is no change to make, and a 200 would report a
-        // modification that never happened.
+        // modification that never happened. The sentence is the one the service
+        // words for a change that names no user to add or remove, which is the
+        // same answer a request that sends either list EMPTY gets before this
+        // handler runs (`crate::service::length_value::USER_IDENTIFIERS_REQUIRED`).
         if engine.is_none() && to_add.is_empty() && to_remove.is_empty() {
             return Err(
                 ModifyUserGroupErrorModeled::InvalidParameterCombinationException(
                     InvalidParameterCombinationException {
                         message: Some(
-                            "No modifications were requested: name Engine, UserIdsToAdd or \
-                             UserIdsToRemove."
-                                .to_string(),
+                            crate::service::length_value::USER_IDENTIFIERS_REQUIRED.to_string(),
                         ),
                     },
                 )

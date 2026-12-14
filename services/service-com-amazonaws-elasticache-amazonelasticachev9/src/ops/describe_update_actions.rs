@@ -237,7 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let action_statuses = input.update_action_status.unwrap_or_default();
 
         // `CacheClusterIds` / `ReplicationGroupIds` narrow the answer to the
-        // resources they name. Every identifier in this API "is stored as a
+        // resources they name. How many they may name between them is the bound
+        // the batch operations taking the same two members apply, over the two
+        // TOGETHER rather than over either one, so it is asked here as well
+        // (`crate::service::batch_update_targets`) and those members carry no
+        // per-member bound into the boundary walk.
+        if let Some(message) = crate::service::batch_update_targets::too_many_targets_refusal(
+            input.replication_group_ids.as_ref().map_or(0, Vec::len),
+            input.cache_cluster_ids.as_ref().map_or(0, Vec::len),
+        ) {
+            return Err(invalid_parameter_value(message));
+        }
+        // Every identifier in this API "is stored as a
         // lowercase string", so the filter resolves the same way a describe of
         // that resource does. A request that names neither list reports every
         // resource this account holds.

@@ -38,8 +38,9 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 ///
 /// A named record rather than a tuple, so each part says what it is where it is read.
 struct WordedMember {
-    /// The member, as the framework spells the LEADING segment of a violation's path:
-    /// lowerCamel, with the position inside a collection following it.
+    /// The member, as [`super::member_path::member_path`] spells the position the violation is
+    /// at: lowerCamel, a member nested in a structure following its parents, and the step into
+    /// a collection spelled `member`.
     member: &'static str,
     /// The sentence the refusal carries, built from the value the request sent — which a
     /// wholly fixed sentence ignores.
@@ -51,19 +52,27 @@ struct WordedMember {
 /// `sourceType` is `DescribeEvents$SourceType`, the one member targeting the `SourceType`
 /// enum; the two status filters are `ServiceUpdateStatus` and `UpdateActionStatus`, which
 /// `DescribeServiceUpdates` and `DescribeUpdateActions` take as lists of enum members, so a
-/// violation at either arrives at `<member>.<n>.member`.
+/// violation at either arrives at `<member>.member`. `cacheUsageLimits.dataStorage.unit` is
+/// `CreateServerlessCache` and `ModifyServerlessCache`'s `CacheUsageLimits.DataStorage.Unit`,
+/// "the unit that the storage is measured in" — a required member of a nested structure whose
+/// enum holds the single value `GB` (`smithy_query(query="shape", shape="DataStorageUnit")`),
+/// so the service states that one value rather than the request's.
 const WORDED_MEMBERS: &[WordedMember] = &[
     WordedMember {
         member: "sourceType",
         sentence: invalid_event_source_type,
     },
     WordedMember {
-        member: "serviceUpdateStatus",
+        member: "serviceUpdateStatus.member",
         sentence: invalid_service_update_status,
     },
     WordedMember {
-        member: "updateActionStatus",
+        member: "updateActionStatus.member",
         sentence: invalid_update_action_status,
+    },
+    WordedMember {
+        member: "cacheUsageLimits.dataStorage.unit",
+        sentence: invalid_data_storage_unit,
     },
 ];
 
@@ -87,6 +96,17 @@ fn invalid_service_update_status(value: &str) -> String {
 /// update reads. A later recording of this member's own refusal corrects the wording here.
 fn invalid_update_action_status(value: &str) -> String {
     format!("The input update action status {value} is not valid.")
+}
+
+/// `DataStorage$Unit`: fixed text stating the one unit the member takes, naming neither the
+/// value the request sent nor the wire path it arrived at — the same shape of sentence the
+/// service states the other `CacheUsageLimits` rules in
+/// (compare [`crate::state::validate_cache_usage_limits`]).
+fn invalid_data_storage_unit(_value: &str) -> String {
+    format!(
+        "Invalid value for DataStorage unit. Must be {}.",
+        crate::ops::types::DATA_STORAGE_UNIT_VALUES.join(" or ")
+    )
 }
 
 /// How this service words `refusal` when it is a value outside a modelled enum at a member
@@ -117,11 +137,7 @@ pub fn enum_value_refusal(refusal: &Refusal) -> Option<Refused> {
 /// The table row for the member `violation` is at, or `None` when this service words no
 /// sentence of its own for it.
 fn worded_member(violation: &Violation) -> Option<&'static WordedMember> {
-    let member = violation
-        .path
-        .split('.')
-        .next()
-        .unwrap_or(violation.path.as_str());
+    let member = super::member_path::member_path(violation);
     WORDED_MEMBERS
         .iter()
         .find(|worded| worded.member == member)

@@ -311,28 +311,33 @@ async fn the_default_group_a_cache_gets_is_the_one_of_the_vpc_it_is_placed_in() 
         .and_then(::aws_sdk_ec2::types::Vpc::vpc_id)
         .expect("CreateVpc must report the VPC it minted")
         .to_string();
-    let subnet = ec2
-        .create_subnet()
-        .vpc_id(&vpc)
-        .cidr_block("10.40.1.0/24")
-        .availability_zone(format!("{REGION}a"))
-        .send()
-        .await
-        .expect("EC2 must create the subnet")
-        .subnet()
-        .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
-        .expect("CreateSubnet must report the subnet it minted")
-        .to_string();
+    // Two subnets of that VPC, in two zones: a serverless cache's placement is two or three
+    // subnets across Availability Zones, so one is not a placement the service accepts.
+    let mut subnets = Vec::new();
+    for (index, zone) in ["a", "b"].into_iter().enumerate() {
+        subnets.push(
+            ec2.create_subnet()
+                .vpc_id(&vpc)
+                .cidr_block(format!("10.40.{}.0/24", index + 1))
+                .availability_zone(format!("{REGION}{zone}"))
+                .send()
+                .await
+                .expect("EC2 must create the subnet")
+                .subnet()
+                .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
+                .expect("CreateSubnet must report the subnet it minted")
+                .to_string(),
+        );
+    }
 
-    let created = create_cache(
-        &emulator,
-        "own-vpc-cache",
-        &[
-            ("Engine".to_string(), "valkey".to_string()),
-            ("SubnetIds.SubnetId.1".to_string(), subnet.clone()),
-        ],
-    )
-    .await;
+    let mut placement = vec![("Engine".to_string(), "valkey".to_string())];
+    placement.extend(subnets.iter().enumerate().map(|(position, subnet)| {
+        (
+            format!("SubnetIds.SubnetId.{}", position + 1),
+            subnet.clone(),
+        )
+    }));
+    let created = create_cache(&emulator, "own-vpc-cache", &placement).await;
     assert_eq!(
         created.status, 200,
         "the create must answer 200, got {} {}",

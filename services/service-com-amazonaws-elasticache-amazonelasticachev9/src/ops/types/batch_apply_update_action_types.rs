@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#BatchApplyUpdateActionMessage")]
+// `skip_validation = ["ReplicationGroupIds", "CacheClusterIds"]`: the service bounds the
+// number of resources one update-action call names by the two lists TOGETHER, not by either
+// one, so the per-member walk cannot state the rule — it would refuse a long list while
+// passing a long pair, under a code no operation of this service models. The handler applies
+// the combined bound instead (`crate::service::batch_update_targets`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#BatchApplyUpdateActionMessage",
+    skip_validation = ["ReplicationGroupIds", "CacheClusterIds"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct BatchApplyUpdateActionInput {
     pub replication_group_ids: Option<Vec<String>>,

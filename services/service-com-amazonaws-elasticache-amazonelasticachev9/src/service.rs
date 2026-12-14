@@ -84,6 +84,14 @@
 //! * [`pattern_value`] — the code and the sentence a value outside a member's modelled
 //!   `@pattern` is refused with, per member, which the framework likewise decides before a
 //!   handler runs.
+//! * [`length_value`] — the code and the sentence a value outside a member's modelled
+//!   `@length` is refused with, per member and per end of the bound, which the framework
+//!   decides before a handler runs as well; the member each table is keyed by is read one way
+//!   for all three ([`member_path`]).
+//! * [`batch_update_targets`] — the number of resources one update-action call may name, which
+//!   is a bound over the two id lists TOGETHER and so belongs to no single member: the three
+//!   operations taking them keep those members off the boundary walk and ask this module
+//!   instead.
 //! * [`parameter_combination`] — the filters an operation serves only together with another
 //!   parameter, refused as the incompatible set they are BEFORE any member's value is read,
 //!   which is why no handler can decide them.
@@ -120,10 +128,13 @@ pub mod absent_parameter;
 pub mod access_string_categories;
 pub mod authentication_refusal;
 pub mod authorization;
+pub mod batch_update_targets;
 pub mod cache_parameter_group_not_found;
 pub mod enum_value;
 pub mod event_source_type;
 pub mod identifier_length_rules;
+pub mod length_value;
+pub mod member_path;
 pub mod parameter_combination;
 pub mod pattern_value;
 pub mod query_error_envelope;
@@ -229,14 +240,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Three are this service's own: an ABSENT parameter,
-        // worded as [`absent_parameter`] states it, a value outside a modelled
-        // enum, worded as [`enum_value`] states it per member, and a value
-        // outside a member's modelled `@pattern`, worded as [`pattern_value`]
-        // states it per member — all three as the bad parameter value
-        // ElastiCache calls them. Every other refusal keeps the framework's
-        // wording, which already names the value and the constraint it failed.
+        // service reword it. Four are this service's own: an ABSENT parameter,
+        // worded as [`absent_parameter`] states it, a value outside a member's
+        // modelled `@length`, worded as [`length_value`] states it per member and
+        // per end of the bound, a value outside a modelled enum, worded as
+        // [`enum_value`] states it per member, and a value outside a member's
+        // modelled `@pattern`, worded as [`pattern_value`] states it per member —
+        // each as the fault class ElastiCache calls it, which for a user-id list
+        // naming nothing at all is the combination across the two members that
+        // carry one. Every other refusal keeps the framework's wording, which
+        // already names the value and the constraint it failed.
+        //
+        // The order is the order the service answers them in: HOW MANY values a
+        // member carries is judged before WHAT they are, because a request that
+        // sends a filter more values than it takes is asking for something the
+        // operation does not serve whatever those values are; and the form of a
+        // value after its presence, because an element that is the empty string
+        // misses its member's `@length` minimum as well and what the service
+        // states for it is that no value was given.
         absent_parameter::absent_parameter_refusal(refusal)
+            .or_else(|| length_value::length_value_refusal(refusal))
             .or_else(|| enum_value::enum_value_refusal(refusal))
             .or_else(|| pattern_value::pattern_value_refusal(refusal))
     }

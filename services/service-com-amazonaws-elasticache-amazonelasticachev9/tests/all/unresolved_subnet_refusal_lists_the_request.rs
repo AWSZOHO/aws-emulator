@@ -22,6 +22,8 @@
 //! row names are EC2's own — minted or deleted through EC2's API, never reached for in this
 //! service's store.
 
+use service_com_amazonaws_elasticache_amazonelasticachev9::state;
+
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params, subnet_pairs};
 use crate::harness::{assert_refusal, params, Emulator, Reply, REGION};
 
@@ -253,7 +255,18 @@ async fn a_serverless_cache_create_lists_every_subnet_id_it_was_sent() {
     let held = account_subnet_ids(&emulator).await;
     let gone = deleted_subnet(&emulator).await;
 
-    for (index, (case, submitted)) in rows(&held, &gone).into_iter().enumerate() {
+    for (index, (case, submitted)) in rows(&held, &gone)
+        .into_iter()
+        // A serverless cache's placement is two or three subnets across zones, so a list of
+        // another length is refused on the COUNT before any id is resolved (the rule
+        // `subnet_placement_resolves_against_ec2` covers): a row about WHICH ids a refusal
+        // lists names as many as the placement holds.
+        .filter(|(_, submitted)| {
+            (state::SERVERLESS_PLACEMENT_MIN..=state::SERVERLESS_PLACEMENT_MAX)
+                .contains(&submitted.len())
+        })
+        .enumerate()
+    {
         let name = format!("serverless-listed-{index}");
         let mut pairs = params(&[("ServerlessCacheName", &name), ("Engine", "redis")]);
         pairs.extend(subnet_pairs("SubnetId", &submitted));

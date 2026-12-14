@@ -200,7 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ServiceUpdateName` is "the unique ID of the service update", so a
         // name no published update carries is the modelled not-found rather
         // than an empty page; pagination does not apply to a single-record
-        // lookup.
+        // lookup. The status filter cannot travel with it — the two are the
+        // incompatible pair this service refuses ahead of the whole walk
+        // (`crate::service::parameter_combination`) — so the named update is
+        // reported whatever status it is in.
         if let Some(name) = input.service_update_name.as_deref() {
             let Some(update) = store.service_updates.get(name) else {
                 return Err(
@@ -212,14 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             };
-            let page = if matches_status(update) {
-                vec![update.to_modeled(now)]
-            } else {
-                Vec::new()
-            };
             return Ok(DescribeServiceUpdatesOutput {
                 marker: None,
-                service_updates: Some(page),
+                service_updates: Some(vec![update.to_modeled(now)]),
             });
         }
 

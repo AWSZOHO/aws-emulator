@@ -381,17 +381,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
         }
-        // The placement is bounded, by this service's own bound on how many
-        // subnets one placement holds (`crate::state::SUBNETS_PER_GROUP`), and
-        // refused here BEFORE the ids are resolved — so what the owner of
-        // subnets is asked about is bounded by that quota rather than by the
-        // size of the request.
-        if requested_subnets.len() > crate::state::SUBNETS_PER_GROUP {
-            return Err(invalid_value(format!(
-                "{} subnets were supplied; a serverless cache is deployed into at most {}.",
-                requested_subnets.len(),
-                crate::state::SUBNETS_PER_GROUP
-            )));
+        // The placement a serverless cache holds is two or three subnets across
+        // zones, which is the span the service selects for a request that names
+        // none, so a request naming its own is held to it — and refused here
+        // BEFORE the ids are resolved, so what the owner of subnets is asked
+        // about is bounded by the placement rather than by the size of the
+        // request (`crate::state::serverless_placement_refusal`).
+        if let Some(message) =
+            crate::state::serverless_placement_refusal(requested_subnets.len())
+        {
+            return Err(invalid_value(message));
         }
 
         // A user group is "available for Valkey and Redis OSS only", so a
