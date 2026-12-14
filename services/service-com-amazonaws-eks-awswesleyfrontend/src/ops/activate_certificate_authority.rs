@@ -308,7 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation models no `InvalidRequestException`, and a cluster busy with its
         // own lifecycle is in use, so that is what it reports, naming the status.
         if cluster.status != STATUS_ACTIVE {
-            return Err(in_use(
+            return Err(cluster_in_use(
                 &cluster_name,
                 format!(
                     "Cluster {cluster_name} is in {} status; it must be {STATUS_ACTIVE} to \
@@ -353,14 +353,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // being worked on, so promoting it again is nothing this can do either: that
         // one is IN USE.
         if signing_status != CA_SIGNING_NOT_USED {
-            return Err(in_use(
-                &cluster_name,
-                format!(
-                    "Certificate authority {authority_id} is in {signing_status} signing \
-                     status; only a certificate authority in {CA_SIGNING_NOT_USED} signing \
-                     status can be activated."
-                ),
-            ));
+            return Err(authority_in_use(format!(
+                "Certificate authority {authority_id} is in {signing_status} signing \
+                 status; only a certificate authority in {CA_SIGNING_NOT_USED} signing \
+                 status can be activated."
+            )));
         }
 
         // "The successor CA you activate must already be present on the cluster and
@@ -369,13 +366,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // IS the asynchronous update the append returned — so it is IN USE, which is
         // the class the recorded service answers a not-yet-activatable CA with.
         if distribution_status == CA_DISTRIBUTION_IN_PROGRESS {
-            return Err(in_use(
-                &cluster_name,
-                format!(
-                    "Certificate authority {authority_id} is not in a valid state for \
-                     activation. Its distributionStatus must be {CA_DISTRIBUTION_COMPLETE}."
-                ),
-            ));
+            return Err(authority_in_use(format!(
+                "Certificate authority {authority_id} is not in a valid state for \
+                 activation. Its distributionStatus must be {CA_DISTRIBUTION_COMPLETE}."
+            )));
         }
 
         // Any other distribution status a CA can hold — its distribution failed, or
@@ -486,14 +480,27 @@ fn certificate_authority_of(update: &UpdateRecord) -> Option<&str> {
         .and_then(|param| param.value.as_deref())
 }
 
-/// The refusal for a cluster or a certificate authority that is in use: the class
-/// the recorded service answers a rotation step it cannot take right now with. One
-/// helper so no two of this handler's gates word or classify it differently.
-fn in_use(cluster_name: &str, message: String) -> ActivateCertificateAuthorityError {
+/// The refusal for a CLUSTER that is in use: the class the recorded service answers
+/// a rotation step the cluster's own lifecycle cannot take right now with. The
+/// cluster is what such a refusal reports, so the payload names it.
+fn cluster_in_use(cluster_name: &str, message: String) -> ActivateCertificateAuthorityError {
     ActivateCertificateAuthorityErrorModeled::ResourceInUseException(ResourceInUseException {
         cluster_name: Some(cluster_name.to_string()),
         message: Some(message),
         ..Default::default()
     })
+    .into()
+}
+
+/// The refusal for a CERTIFICATE AUTHORITY that is in use: the same class, for a
+/// gate that is a fact about the CA rather than about the cluster.
+///
+/// `ResourceInUseException` models no member for a certificate authority, so this
+/// payload names no resource at all and carries the identity in its sentence alone
+/// ([`crate::state::child_resource_in_use`]).
+fn authority_in_use(message: String) -> ActivateCertificateAuthorityError {
+    ActivateCertificateAuthorityErrorModeled::ResourceInUseException(
+        crate::state::child_resource_in_use(message),
+    )
     .into()
 }

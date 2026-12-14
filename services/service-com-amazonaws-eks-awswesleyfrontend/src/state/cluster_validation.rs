@@ -185,6 +185,17 @@ pub const CLUSTER_NOT_ACTIVE_FOR_UPDATE: &str =
 pub const ACCESS_ENTRY_ALREADY_IN_USE: &str =
     "The specified access entry resource is already in use on this cluster.";
 
+/// The refusal an access-policy association scoped to `namespace` without naming a
+/// namespace earns.
+///
+/// "A Kubernetes namespace that an access policy is scoped to. A value is required
+/// if you specified `namespace` for `Type`" (`AccessScope$namespaces`), so the
+/// namespace scope's value is what is missing. The whole sentence is Amazon EKS's
+/// own fixed text — it states the minimum the scope needs and the type that needs
+/// it, and carries nothing from the request.
+pub const ACCESS_SCOPE_NAMESPACE_REQUIRED: &str =
+    "At least 1 namespace must be provided if the type is set as namespace";
+
 /// The refusal a `DeleteCluster` of a cluster whose `DeletionProtection` is on
 /// earns.
 ///

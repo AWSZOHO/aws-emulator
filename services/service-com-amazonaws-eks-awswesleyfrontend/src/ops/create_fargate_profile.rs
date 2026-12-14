@@ -379,13 +379,12 @@ fn judge_against_cluster(
         // `ResourceInUseException` models `clusterName`, `nodegroupName` and
         // `addonName` but no `fargateProfileName`
         // (`smithy_query query="shape" shape="ResourceInUseException"`), so the
-        // payload names the cluster the name is taken in and nothing else.
+        // refusal of a taken PROFILE name names no resource at all and carries the
+        // identity in its sentence alone — see [`state::child_resource_in_use`].
         return Verdict::Refuse(
-            CreateFargateProfileErrorModeled::ResourceInUseException(ResourceInUseException {
-                cluster_name: Some(input.cluster_name.clone()),
-                message: Some(FARGATE_PROFILE_NAME_IN_USE.to_string()),
-                ..Default::default()
-            })
+            CreateFargateProfileErrorModeled::ResourceInUseException(
+                state::child_resource_in_use(FARGATE_PROFILE_NAME_IN_USE.to_string()),
+            )
             .into(),
         );
     }

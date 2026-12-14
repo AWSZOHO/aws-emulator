@@ -358,11 +358,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             return Err(CreateAccessEntryErrorModeled::ResourceInUseException(
-                ResourceInUseException {
-                    cluster_name: Some(input.cluster_name.clone()),
-                    message: Some(state::ACCESS_ENTRY_ALREADY_IN_USE.to_string()),
-                    ..Default::default()
-                },
+                // The ACCESS ENTRY already held is the resource in use, and
+                // `ResourceInUseException` models no member for one, so the payload
+                // names no resource and the identity stays in the message — see
+                // [`state::child_resource_in_use`].
+                state::child_resource_in_use(state::ACCESS_ENTRY_ALREADY_IN_USE.to_string()),
             )
             .into());
         }

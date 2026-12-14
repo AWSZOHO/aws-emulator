@@ -1315,6 +1315,31 @@ pub fn update_in_progress(
     }
 }
 
+/// The `ResourceInUseException` payload of a refusal that reports a resource INSIDE
+/// a cluster for which the exception models no identifier member.
+///
+/// RULE (the one [`cluster_not_found`] carries for the not-found payload, read for
+/// the conflict payload): the body names the resource the refusal is ABOUT, and only
+/// where the exception models a member for that kind of resource.
+/// `ResourceInUseException` models `clusterName`, `nodegroupName` and `addonName`
+/// (`smithy_query query="shape" shape="ResourceInUseException"`) and nothing for an
+/// access entry, a Fargate profile or a certificate authority — so a conflict with
+/// one of those serializes NO identity member at all and states the identity in the
+/// message alone. `clusterName` is not a context field: it names the cluster when
+/// the CLUSTER is what the refusal reports (an update already running on it, or its
+/// own lifecycle status forbidding the call), which is what [`update_in_progress`]
+/// does.
+///
+/// Shared so no two conflict paths of this service can populate the payload
+/// differently.
+#[must_use]
+pub fn child_resource_in_use(message: String) -> ResourceInUseException {
+    ResourceInUseException {
+        message: Some(message),
+        ..Default::default()
+    }
+}
+
 /// This service's ARN namespace: the third field of every ARN its resources carry
 /// (`aws.api#service$arnNamespace` is `eks`, as
 /// `smithy_query query="service_info"` reports, and
@@ -2590,17 +2615,30 @@ pub fn duplicate_association_refusal(
 /// holds no EKS Pod Identity association for — one never minted, or one a delete
 /// has since removed.
 ///
-/// An association is the resource reported missing, so the payload names no
-/// cluster ([`child_resource_not_found`]). The sentence names the association by
-/// the id the request carried and ends in no full stop; "service account role
-/// association" is what the service calls the resource an `associationId`
-/// resolves to, and `DescribePodIdentityAssociation`,
+/// The EKS Pod Identity plane reports the cluster the request addressed in
+/// `clusterName` on every refusal it answers for a cluster it resolved — a
+/// malformed parameter, a cluster it does not manage, a duplicate association —
+/// and the association it could not resolve is no exception: an association lives
+/// only inside its cluster and `associationId` is an opaque id
+/// `ResourceNotFoundException` models no member for, so the cluster is what the
+/// payload names, beside the sentence that names the id.
+///
+/// The sentence names the association by the id the request carried and ends in no
+/// full stop; "service account role association" is what the service calls the
+/// resource an `associationId` resolves to, and `DescribePodIdentityAssociation`,
 /// `UpdatePodIdentityAssociation` and `DeletePodIdentityAssociation` resolve the
 /// same id, so they report its absence with one sentence rather than three.
-pub fn pod_identity_association_not_found(association_id: &str) -> ResourceNotFoundException {
-    child_resource_not_found(format!(
-        "No service account role association found for ID: {association_id}"
-    ))
+pub fn pod_identity_association_not_found(
+    cluster_name: &str,
+    association_id: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        cluster_name: Some(cluster_name.to_string()),
+        message: Some(format!(
+            "No service account role association found for ID: {association_id}"
+        )),
+        ..Default::default()
+    }
 }
 
 /// The sentence a request that names more than one of the members selecting a

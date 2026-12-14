@@ -185,10 +185,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // association is touched here.
         guard.materialize_due_transitions(SystemTime::now());
 
-        // The two halves report DIFFERENT resources, so they carry different
-        // payloads: an absent cluster is reported as the cluster (named, with
-        // `clusterName` set), an absent association as the association (named by its
-        // id, with no identity member) — see [`crate::state::cluster_not_found`].
+        // The two halves report DIFFERENT resources, but both payloads name the
+        // cluster the request addressed: an absent cluster is reported as the cluster
+        // ([`crate::state::cluster_not_found`]), and an absent association is reported
+        // by its id in the sentence beside the cluster it was looked for in
+        // ([`crate::state::pod_identity_association_not_found`]), because this plane
+        // reports the cluster on every refusal it answers.
         let not_found = |exception: ResourceNotFoundException| {
             DescribePodIdentityAssociationError::from(
                 DescribePodIdentityAssociationErrorModeled::ResourceNotFoundException(exception),
@@ -225,6 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 association: Some(record.to_association()),
             }),
             None => Err(not_found(crate::state::pod_identity_association_not_found(
+                &input.cluster_name,
                 &input.association_id,
             ))),
         }

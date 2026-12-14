@@ -160,22 +160,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // A refusal of the BODY reports the member it is about, and
+        // `InvalidParameterException` models no member for a `policyArn` or an
+        // `accessScope` — so these payloads name no resource at all and carry the
+        // identity in the message alone, the same reading of the rule
+        // [`state::child_resource_in_use`] carries. `clusterName` is not a context
+        // field: it names the cluster only where the CLUSTER is what the refusal
+        // reports, as the authentication-mode gate below does.
         let invalid_parameter = |message: String| {
             AssociateAccessPolicyError::from(
                 AssociateAccessPolicyErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        cluster_name: Some(input.cluster_name.clone()),
                         message: Some(message),
                         ..Default::default()
                     },
                 ),
             )
         };
+        // The state this reports is the ACCESS ENTRY's, which `InvalidRequestException`
+        // models no member for, so this payload names no resource either (see
+        // `invalid_parameter` above). The authentication-mode gate further down
+        // reports the CLUSTER's own configuration, so that one names the cluster.
         let invalid_request = |message: String| {
             AssociateAccessPolicyError::from(
                 AssociateAccessPolicyErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        cluster_name: Some(input.cluster_name.clone()),
                         message: Some(message),
                         ..Default::default()
                     },
@@ -280,10 +289,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             ACCESS_SCOPE_TYPE_NAMESPACE => {
                 if namespaces.is_empty() {
-                    return Err(invalid_parameter(format!(
-                        "accessScope.namespaces is required for the \
-                         {ACCESS_SCOPE_TYPE_NAMESPACE} access scope."
-                    )));
+                    // Amazon EKS's own sentence for this refusal
+                    // ([`state::ACCESS_SCOPE_NAMESPACE_REQUIRED`]), whole and fixed:
+                    // a caller matching this class of refusal on its message reads
+                    // that text and not a framework-style report naming the member
+                    // path.
+                    return Err(invalid_parameter(
+                        state::ACCESS_SCOPE_NAMESPACE_REQUIRED.to_string(),
+                    ));
                 }
                 if let Some(blank) = namespaces.iter().position(|name| name.trim().is_empty()) {
                     return Err(invalid_parameter(format!(

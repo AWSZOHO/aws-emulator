@@ -180,12 +180,21 @@ async fn a_taken_profile_name_is_refused_as_the_conflict_it_is() {
             "case {case:?}: expected message {PROFILE_NAME_IN_USE:?}, got {:?}",
             refused.message()
         );
-        // The payload names the cluster the name is taken in — the one member
-        // `ResourceInUseException` models that this conflict is about.
+        // `ResourceInUseException` models `clusterName`, `nodegroupName` and
+        // `addonName` and nothing for a Fargate profile, and what this conflict
+        // reports IS the profile that holds the name — so the payload names no
+        // resource at all and states the conflict in its sentence alone.
         assert_eq!(
             refused.body["clusterName"],
-            json!(cluster),
-            "case {case:?}: expected clusterName {cluster:?}, got {refused:?}"
+            json!(null),
+            "case {case:?}: the conflict reports the profile, so it names no cluster, \
+             got {refused:?}"
+        );
+        assert_eq!(
+            refused.body["fargateProfileName"],
+            json!(null),
+            "case {case:?}: `ResourceInUseException` models no member for a Fargate \
+             profile, got {refused:?}"
         );
 
         // And the profile that holds the name is exactly as it was: a refused create
