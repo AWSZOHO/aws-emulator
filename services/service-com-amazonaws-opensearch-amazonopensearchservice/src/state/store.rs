@@ -1177,9 +1177,11 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     /// package whose copy has finished and an association whose move has landed are
     /// judged in the status the clock already left them in.
     ///
-    /// A request the domain's own state already satisfies — the package is on it, or on
-    /// its way onto it, at the version this call would put there — is refused rather
-    /// than served a second time ([`PackageAssociation::is_desired_state_of`]).
+    /// A request the domain's own state already satisfies — the package is on it at the
+    /// version this call would put there, under the terms this call states — asks for no
+    /// change, and is SERVED: the one conflict such a call can meet is the one about the
+    /// domain above, and the write it leads to leaves the association it names exactly as
+    /// it is ([`Self::put_package_association`]).
     pub fn plan_package_association(
         &self,
         domain_name: &str,
@@ -1235,22 +1237,6 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
             return Err(AssociationRefusal::Conflict(concurrent_package_operation()));
         }
 
-        // A request whose state the association ALREADY is asks for no change at all:
-        // the package's content, at the version this call would put on the domain, under
-        // the terms this call states, is on that domain. An association carrying an
-        // OLDER version of the package's content, or other terms, is not this state,
-        // which is what makes a second call the way a newer version of that content
-        // reaches the domain.
-        if domain
-            .package_associations
-            .get(&request.package_id)
-            .is_some_and(|held| held.is_desired_state_of(&package, request))
-        {
-            return Err(AssociationRefusal::Conflict(
-                package_already_in_desired_state(),
-            ));
-        }
-
         for prerequisite in &request.prerequisite_package_ids {
             if prerequisite == &request.package_id {
                 return Err(AssociationRefusal::Validation(prerequisite_is_self(
@@ -1289,6 +1275,15 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     /// The association REPLACES any the domain already had with the same package: a
     /// domain holds one per package, which is also what makes a second call the way a
     /// newer version of the package's content reaches the domain.
+    ///
+    /// A request the association it names already IS — that package's content, at the
+    /// version this call would put on the domain, under the terms this call states
+    /// ([`PackageAssociation::is_desired_state_of`]) — asks for nothing to be done, so
+    /// NOTHING is written: the stored record is reported in the status it is already in,
+    /// rather than being put through a transition it does not need. That is what makes
+    /// such a call idempotent — a client reconciling a desired set of associations sends
+    /// the whole set and has the members already in place reported back to it as they are,
+    /// while the members that are not get made.
     pub fn put_package_association(
         &mut self,
         domain_name: &str,
@@ -1303,6 +1298,17 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
         // plan refuses one before this.
         let package_version = package.available_version_label()?;
         let domain = self.domains.get_mut(domain_name)?;
+        // A call that asks for the state the association already is changes nothing, so the
+        // record is reported as it stands: the content is on the domain at the version
+        // asked for, under the terms asked for, and putting it through a transition again
+        // would move a settled association out of the status a client was told it reached.
+        if let Some(held) = domain
+            .package_associations
+            .get(&package.package_id)
+            .filter(|held| held.is_desired_state_of(package, request))
+        {
+            return Some(held.to_details(domain_name, package));
+        }
         let association = PackageAssociation {
             package_id: package.package_id.clone(),
             // The package is not on the domain the instant the call returns: it is

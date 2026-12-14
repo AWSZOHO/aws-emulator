@@ -10,10 +10,10 @@
 //! > condition is about the DOMAIN: while a change it accepted has not landed, every associate
 //! > and every dissociate on that domain is refused with the modelled `ConflictException` (409)
 //! > stating the concurrent operation — whichever package the call names, and whatever state
-//! > that package's own association is in — and the refused call changes nothing. Only once
-//! > nothing is in flight does the set the domain holds decide the call, so a request asking
-//! > for the state an association already has is then the one refused for asking for no change
-//! > at all.
+//! > that package's own association is in — and the refused call changes nothing. That is the
+//! > ONLY conflict such a call meets: once nothing is in flight the set the domain holds
+//! > decides the call, and a request asking for the state an association already has asks for
+//! > no change rather than conflicting with one, so it is served and changes nothing.
 //!
 //! That ordering is what a client racing two calls depends on: it is told its call lost to a
 //! change in progress, which it retries, rather than being told the package is already as it
@@ -35,8 +35,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    concurrent_package_operation, package_already_in_desired_state, DOMAIN_PACKAGE_STATUS_ACTIVE,
-    DOMAIN_PACKAGE_STATUS_ASSOCIATING, DOMAIN_PACKAGE_STATUS_DISSOCIATING, PACKAGE_STATUS_AVAILABLE,
+    concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
+    DOMAIN_PACKAGE_STATUS_DISSOCIATING, PACKAGE_STATUS_AVAILABLE,
 };
 
 use super::domain_lifecycle::{create_baseline, error_code, poll_until, Answer, Emulator, PREFIX};
@@ -270,10 +270,10 @@ async fn a_change_in_flight_refuses_every_package_call_on_the_domain_alike() {
 }
 
 /// RULE (the other half): once nothing is in flight, the set the domain holds decides the
-/// call — so a request asking for the state an association already has is the one refused for
-/// asking for no change, and a request that asks for a change the domain can make is served.
+/// call — so a request asking for the state an association already has is served and changes
+/// nothing, and a request that asks for a change the domain can make is served and makes it.
 #[tokio::test]
-async fn once_nothing_is_in_flight_a_repeat_is_refused_for_asking_for_no_change() {
+async fn once_nothing_is_in_flight_a_repeat_is_served_and_changes_nothing() {
     let emulator = Emulator::new();
     let ids = available_pair(&emulator).await;
     let domain = "pkg-race-settled";
@@ -290,28 +290,24 @@ async fn once_nothing_is_in_flight_a_repeat_is_refused_for_asking_for_no_change(
     })
     .await;
 
-    let expected = package_already_in_desired_state().message;
     for call in [Call::AssociateMany, Call::AssociateOne] {
         let case = format!("{call:?} of an association that already is what it asks for");
-        let refused = make(&emulator, call, domain, &ids[0]).await;
+        let repeated = make(&emulator, call, domain, &ids[0]).await;
         assert_eq!(
-            (refused.status, error_code(&refused)),
-            (409, "ConflictException".to_string()),
-            "case {case}: expected the modelled conflict refusal, got {} with {:?}",
-            refused.status,
-            refused.body
+            repeated.status, 200,
+            "case {case}: expected a repeat to be served, got {} with {:?}",
+            repeated.status, repeated.body
         );
         assert_eq!(
-            refused.body["message"].as_str(),
-            expected.as_deref(),
-            "case {case}: expected the service's sentence for a request asking for no change, \
-             got {:?}",
-            refused.body
+            stored_status(&emulator, domain, &ids[0]).as_deref(),
+            Some(DOMAIN_PACKAGE_STATUS_ACTIVE),
+            "case {case}: the repeat left the settled association alone"
         );
     }
 
     // And a call that asks for a change the domain CAN make is served, which is what makes the
-    // refusals above about the request rather than about the domain being closed for business.
+    // repeats above leave the association alone rather than the domain being closed for
+    // business.
     let accepted = make(&emulator, Call::AssociateOne, domain, &ids[1]).await;
     assert_eq!(
         accepted.status, 200,

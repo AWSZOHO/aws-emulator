@@ -483,11 +483,9 @@ pub const ACCOUNT_PACKAGE_ID_DIGITS: u32 = 9;
 pub const PACKAGE_ID_DIGEST_DIGITS: usize = 40;
 
 /// How this service states that a request asks for a package to be in a state it is
-/// already in — a second create of a name the account already holds, and a second
-/// association of a package a domain already has at the version the call would put
-/// there. One fixed sentence with no variable part: it names neither the package nor
-/// the domain, because the condition is about the request and not about the values it
-/// carried.
+/// already in: a second create of a name the account already holds. One fixed sentence
+/// with no variable part — it names neither the package nor the account, because the
+/// condition is about the request and not about the values it carried.
 pub const PACKAGE_ALREADY_IN_DESIRED_STATE: &str = "Package is already in desired state";
 
 /// The `BaseException` payload for a create naming a package the account already holds.
@@ -720,7 +718,8 @@ impl PackageAssociation {
     /// Whether this association already IS the state the `request` for `package` would
     /// leave the domain in: that package's content, at the version the call would put on
     /// the domain, already there or already on its way there, under the prerequisites
-    /// and the configuration the call carries.
+    /// and the configuration the call carries — which is what makes such a call ask for
+    /// nothing to be done ([`crate::state::ComAmazonawsOpensearchAmazonopensearchserviceState::put_package_association`]).
     ///
     /// What a request asks for is a VERSION of a package's content being on the domain,
     /// under the terms the call states for it — which is everything an association of
@@ -950,7 +949,10 @@ pub fn internal_failure(what: &str) -> InternalException {
 /// The service runs these changes on a domain ONE at a time, so the refusal is about
 /// the domain rather than about either package, and its wording is the service's own
 /// constant for that condition — a fixed sentence every caller that hits it gets,
-/// carrying no value of the request.
+/// carrying no value of the request. It is the ONLY conflict an associate or dissociate
+/// call meets: a call asking for the state the domain is already in asks for no change
+/// rather than conflicting with one, and is served
+/// ([`crate::state::ComAmazonawsOpensearchAmazonopensearchserviceState::put_package_association`]).
 pub fn concurrent_package_operation() -> ConflictException {
     ConflictException {
         message: Some(
@@ -958,21 +960,6 @@ pub fn concurrent_package_operation() -> ConflictException {
              progress for this domain."
                 .to_string(),
         ),
-    }
-}
-
-/// The `ConflictException` payload for an association request the domain's own state
-/// already satisfies: the package is on that domain, or on its way there, at the
-/// version the call would put in place ([`PackageAssociation::is_desired_state_of`]).
-///
-/// Nothing about such a request can be served — there is no change to make — so it is
-/// refused as the conflict with the state it asks for that it is, worded with the
-/// service's fixed sentence for a request that asks a package to be in a state it is
-/// already in ([`PACKAGE_ALREADY_IN_DESIRED_STATE`]), which carries no value of the
-/// request.
-pub fn package_already_in_desired_state() -> ConflictException {
-    ConflictException {
-        message: Some(PACKAGE_ALREADY_IN_DESIRED_STATE.to_string()),
     }
 }
 

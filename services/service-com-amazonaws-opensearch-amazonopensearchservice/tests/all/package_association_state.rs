@@ -20,24 +20,23 @@
 //!   the association reports one once it is in place, over every `PackageType` value
 //!   and both operations that make an association;
 //! * a request for an association the domain already holds at the version the call
-//!   would put in place asks for no change and is refused with the modelled
-//!   `ConflictException`, while a request that WOULD change the association is served,
-//!   over five ways a second call can differ from the first — again through both
-//!   operations, which share the one decision. WHICH `ConflictException` sentence such a
-//!   call meets is decided before the one association it names is looked at: a call made
-//!   while a change to the domain's associations has not landed meets the one change at a
-//!   time the service applies ([`super::package_change_serialization`]), and only once
-//!   nothing is in flight is a call refused for asking for the state the domain is in;
+//!   would put in place asks for no change and is SERVED, changing nothing and reporting
+//!   the association in the status it already rests in, while a request that WOULD change
+//!   the association is served and makes that change — over five ways a second call can
+//!   differ from the first, again through both operations, which share the one decision.
+//!   The ONE `ConflictException` such a call can meet is about the DOMAIN rather than
+//!   about the association it names: a call made while a change to the domain's
+//!   associations has not landed meets the one change at a time the service applies
+//!   ([`super::package_change_serialization`]);
 //! * and a call that states other TERMS for that same version — other prerequisites, a
 //!   key store configuration the association did not have — changes the association too,
-//!   so it is served and the association carries the terms it stated, while the same
-//!   prerequisites named in another order state the same set and are the repeat the rule
-//!   above refuses.
+//!   so the association carries the terms it stated, while the same prerequisites named in
+//!   another order state the same set and are the repeat that changes nothing.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
-    PACKAGE_ALREADY_IN_DESIRED_STATE, PACKAGE_STATUS_AVAILABLE, PACKAGE_TYPE_TXT_DICTIONARY,
+    PACKAGE_STATUS_AVAILABLE, PACKAGE_TYPE_TXT_DICTIONARY,
 };
 
 use super::domain_lifecycle::{
@@ -138,7 +137,14 @@ pub(crate) async fn content_in_place(emulator: &Emulator, package_id: &str, case
 }
 
 /// A package of `package_type` whose content is in place, so it can be put on a domain.
-async fn available_package(emulator: &Emulator, name: &str, package_type: &str) -> String {
+///
+/// A sibling suite whose cases need a package they can associate reaches it here rather
+/// than growing a second copy.
+pub(crate) async fn available_package(
+    emulator: &Emulator,
+    name: &str,
+    package_type: &str,
+) -> String {
     let package_id = create_package(emulator, name, package_type).await;
     content_in_place(emulator, &package_id, &format!("the copy of {name} landing")).await;
     package_id
@@ -146,7 +152,10 @@ async fn available_package(emulator: &Emulator, name: &str, package_type: &str) 
 
 /// The `DomainPackageDetails` `ListDomainsForPackage` reports for the association
 /// between `package_id` and `domain`, or `None` where that listing reports no such row.
-async fn listed_for_package(
+///
+/// A sibling suite that reads one association back through the wire reaches it here rather
+/// than growing a second copy.
+pub(crate) async fn listed_for_package(
     emulator: &Emulator,
     domain: &str,
     package_id: &str,
@@ -258,25 +267,18 @@ enum Second {
 }
 
 /// Whether the row's second call is one the service has nothing to do for, which is what
-/// decides whether it is refused.
+/// decides whether it changes the association.
 fn is_a_repeat(second: Second) -> bool {
     matches!(second, Second::InPlace | Second::StillBeingMade)
 }
 
-/// The sentence the service states its refusal of the row's second call with.
-///
-/// Both are the modelled `ConflictException`, and which of the two a call meets is decided
-/// by the DOMAIN before the one association the call names is looked at: a call that arrives
-/// while a change to the domain's associations has not landed is refused for that change,
-/// whichever package it names and whatever state that package's association is in, and only a
-/// call arriving when nothing is in flight is refused for asking for the state the domain is
-/// already in. [`super::package_change_serialization`] pins that order over every call that
+/// Whether the row's second call meets the one refusal an associate can meet: the change
+/// to the domain's associations the first call started has not landed when it arrives, and
+/// the service applies one such change per domain at a time.
+/// [`super::package_change_serialization`] pins that condition over every call that
 /// changes an association.
-fn refused_with(second: Second) -> String {
-    match second {
-        Second::StillBeingMade => concurrent_package_operation().message.unwrap_or_default(),
-        _ => PACKAGE_ALREADY_IN_DESIRED_STATE.to_string(),
-    }
+fn is_refused(second: Second) -> bool {
+    matches!(second, Second::StillBeingMade)
 }
 
 /// Put the package's content one version further on, the way the operation that imports
@@ -296,7 +298,8 @@ pub(crate) fn newer_content(emulator: &Emulator, package_id: &str, case: &str) {
 }
 
 #[tokio::test]
-async fn an_association_the_domain_already_holds_is_refused_and_one_that_changes_it_is_served() {
+async fn an_association_the_domain_already_holds_is_served_unchanged_and_one_that_changes_it_is_made(
+) {
     let emulator = Emulator::new();
 
     let table = [
@@ -369,13 +372,12 @@ async fn an_association_the_domain_already_holds_is_refused_and_one_that_changes
             }
 
             let again = associate(&emulator, way, &domain, &named, &json!({})).await;
-            if is_a_repeat(second) {
-                // The domain is already in the state the call asks for, so there is
-                // nothing to do and the request is refused as the conflict with that
-                // state that it is.
+            if is_refused(second) {
+                // The change the first call started has not landed, and the service
+                // applies one change to a domain's associations at a time.
                 assert_eq!(
                     again.status, 409,
-                    "case {case}: expected 409 for a repeat of the association, got {} with {:?}",
+                    "case {case}: expected 409 while a change is in flight, got {} with {:?}",
                     again.status, again.body
                 );
                 assert_eq!(
@@ -392,7 +394,7 @@ async fn an_association_the_domain_already_holds_is_refused_and_one_that_changes
                 );
                 assert_eq!(
                     string_member(&again.body, "message", &case),
-                    refused_with(second),
+                    concurrent_package_operation().message.unwrap_or_default(),
                     "case {case}: expected the service's own sentence for the condition the \
                      call met, got {:?}",
                     again.body
@@ -406,6 +408,39 @@ async fn an_association_the_domain_already_holds_is_refused_and_one_that_changes
                     member(&held, "PackageVersion", &case),
                     "v1",
                     "case {case}: the refused call left the association as it was, got {held:?}"
+                );
+                continue;
+            }
+
+            if is_a_repeat(second) {
+                // The domain already IS what the call asks for, so there is nothing to
+                // do: the call is served and answers with the association as it stands,
+                // in the status it already reached.
+                let reported = made(&again, way, &case);
+                assert_eq!(
+                    member(&reported, "DomainPackageStatus", &case),
+                    DOMAIN_PACKAGE_STATUS_ACTIVE,
+                    "case {case}: a repeat reports the association as it stands, got {reported:?}"
+                );
+                assert_eq!(
+                    member(&reported, "PackageVersion", &case),
+                    "v1",
+                    "case {case}: a repeat reports the version in place, got {reported:?}"
+                );
+                // Nothing was written: the association is where the first call left it,
+                // rather than being put through a transition it does not need.
+                assert_eq!(
+                    stored_status(&emulator, &domain, &named).as_deref(),
+                    Some(DOMAIN_PACKAGE_STATUS_ACTIVE),
+                    "case {case}: a repeat left the settled association alone"
+                );
+                let held = listed_for_package(&emulator, &domain, &first, &case)
+                    .await
+                    .unwrap_or_else(|| panic!("case {case}: the association is still listed"));
+                assert_eq!(
+                    member(&held, "PackageVersion", &case),
+                    "v1",
+                    "case {case}: a repeat left the association as it was, got {held:?}"
                 );
                 continue;
             }
@@ -536,7 +571,7 @@ async fn an_association_the_call_would_change_in_its_terms_is_served() {
         }
 
         // The prerequisites are a SET, so the SAME ids in another order ask for nothing
-        // new: that call is the repeat the rule refuses, not a change.
+        // new: that call is the repeat that changes nothing, not a change.
         let case = format!("{way} / the same prerequisites in another order");
         let second = available_package(
             &emulator,
@@ -558,29 +593,18 @@ async fn an_association_the_call_would_change_in_its_terms_is_served() {
         in_place(&emulator, &domain, &package_id, &case).await;
 
         let again = associate(&emulator, way, &domain, &package_id, &reversed).await;
+        let reported = made(&again, way, &case);
         assert_eq!(
-            again.status, 409,
-            "case {case}: expected 409 for the same terms in another order, got {} with {:?}",
-            again.status, again.body
-        );
-        assert_eq!(
-            error_code(&again),
-            "ConflictException",
-            "case {case}: expected ConflictException, got {:?}",
-            again.body
-        );
-        assert_eq!(
-            string_member(&again.body, "message", &case),
-            PACKAGE_ALREADY_IN_DESIRED_STATE,
-            "case {case}: expected the service's already-in-state sentence, got {:?}",
-            again.body
+            member(&reported, "DomainPackageStatus", &case),
+            DOMAIN_PACKAGE_STATUS_ACTIVE,
+            "case {case}: the same terms in another order ask for no change, got {reported:?}"
         );
         let held = listed_for_package(&emulator, &domain, &package_id, &case)
             .await
             .unwrap_or_else(|| panic!("case {case}: the association is still listed"));
         assert_eq!(
             held["PrerequisitePackageIDList"], ordered["PrerequisitePackageIDList"],
-            "case {case}: the refused call left the association as it was, got {held:?}"
+            "case {case}: the call left the association as it was, got {held:?}"
         );
     }
 }

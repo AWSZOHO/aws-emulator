@@ -957,13 +957,20 @@ pub fn domain_status_work_span(status: &str, deploys: bool) -> Duration {
 /// stays `DISSOCIATING` for this long before it owes its removal — or the failure that
 /// keeps it on the domain.
 ///
-/// Longer than [`PROVISIONING`], because the window it opens is what SERIALIZES
-/// writers: the service runs one
-/// such change per domain at a time, so a client that issues a second associate or
-/// dissociate for the domain right after the call that started a change — on another
-/// thread, or after building a second client — must still find that change in flight
-/// and be refused rather than overtaking it. OpenSearch Service takes minutes.
-pub const PACKAGE_ASSOCIATION_CHANGE: Duration = Duration::from_millis(750);
+/// The SAME span work on the domain itself is owed ([`DOMAIN_WORK`]), and for the same
+/// reason: the window it opens is what SERIALIZES writers. The service runs one such change
+/// per domain at a time, so a client that issues a second associate or dissociate for the
+/// domain right after the call that started a change — on another thread, after building a
+/// second client, or simply as its next call — must still find that change in flight and be
+/// refused for the concurrent operation rather than being answered as if nothing were in
+/// progress. A client's next call is a request of its own over the wire, and a span of a few
+/// hundred milliseconds can close before it arrives, which is why this window is sized for a
+/// client's pace rather than the emulator's — the same reasoning [`DOMAIN_WORK`] and
+/// [`VPC_ENDPOINT_CHANGE`] state. It is also what makes the transient statuses of such a
+/// change ([`DOMAIN_PACKAGE_STATUS_ASSOCIATING`], [`DOMAIN_PACKAGE_STATUS_DISSOCIATING`])
+/// observable to a caller polling for them. OpenSearch Service takes minutes; the due instant
+/// is stored on the record and materialised by whichever later call reads it — nothing sleeps.
+pub const PACKAGE_ASSOCIATION_CHANGE: Duration = Duration::from_secs(3);
 
 /// How long a change to one service-managed VPC endpoint takes before the clock owes
 /// its outcome: the endpoint stays `CREATING` for this long after a create, and
