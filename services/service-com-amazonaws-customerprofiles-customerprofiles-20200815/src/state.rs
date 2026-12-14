@@ -180,6 +180,12 @@ pub use segment_membership::{
     profile_member_value, profile_membership, QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT,
 };
 
+/// The value one customer profile has for one calculated attribute: the aggregate its
+/// definition computes over that profile's own ingested objects.
+pub mod calculated_attribute_values;
+
+pub use calculated_attribute_values::{profile_calculated_attribute, CalculatedValue};
+
 /// The attribute values of a domain's customer profiles: the values the profiles one domain
 /// holds carry for one attribute of the standard profile.
 pub mod profile_attribute_values;

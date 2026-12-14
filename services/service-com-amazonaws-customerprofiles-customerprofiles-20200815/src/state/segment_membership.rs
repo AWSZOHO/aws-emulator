@@ -33,12 +33,12 @@
 //! Some criteria cannot be read off the profile at all, and those are reported as such
 //! (`None`) rather than answered with a guess: a definition built from a SQL query
 //! (`SegmentSqlQuery`), a dimension on a CALCULATED attribute — whose value is an aggregate
-//! over the profile's objects that this service does not compute yet, the subject of
-//! `BatchGetCalculatedAttributeForProfile`'s own issue — and a value stated as a handlebar
-//! reference to one. A reading is bounded in both the depth of the source-segment chain it
-//! follows ([`MAX_SOURCE_SEGMENT_DEPTH`]) and the number of criteria it reads
-//! ([`MAX_MEMBERSHIP_CRITERIA`]), and one that runs past either bound is reported the same
-//! way, so no stored set of criteria can make one read cost unbounded work.
+//! over the OBJECTS of the profile's domain ([`super::calculated_attribute_values`]), which
+//! this reading, made against the stored profile alone, does not have in hand — and a value
+//! stated as a handlebar reference to one. A reading is bounded in both the depth of the
+//! source-segment chain it follows ([`MAX_SOURCE_SEGMENT_DEPTH`]) and the number of criteria
+//! it reads ([`MAX_MEMBERSHIP_CRITERIA`]), and one that runs past either bound is reported
+//! the same way, so no stored set of criteria can make one read cost unbounded work.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -222,9 +222,9 @@ impl<'a> Walk<'a> {
 fn dimension_holds(dimension: &Dimension, profile: &Profile) -> Option<bool> {
     match dimension {
         Dimension::ProfileAttributes(attributes) => profile_attributes_hold(attributes, profile),
-        // A calculated attribute's value is an aggregate over the profile's ingested
-        // objects, which this service does not compute, so a condition on one is not a
-        // condition that can be read off the stored profile.
+        // A calculated attribute's value is an aggregate over the objects of the profile's
+        // domain, and this reading is made against the stored profile alone, so a condition
+        // on one is not a condition that can be read off it.
         Dimension::CalculatedAttributes(_) => None,
     }
 }
@@ -386,7 +386,10 @@ fn address_dimension_holds(
 /// An option the model does not declare cannot reach a stored definition — the boundary
 /// refuses a value outside the enum before a handler runs — so the fall-through is the
 /// value the model DEFAULTS the member to.
-fn combined(option: &str, outcomes: &[bool]) -> bool {
+///
+/// Shared with the groups and dimensions of a calculated attribute's `Filter`, whose `Type`
+/// and `Include` declare the same three options.
+pub(super) fn combined(option: &str, outcomes: &[bool]) -> bool {
     match option {
         COMBINE_ANY => outcomes.iter().any(|held| *held),
         COMBINE_NONE => !outcomes.iter().any(|held| *held),
@@ -415,8 +418,9 @@ fn resolved_values(values: &[String], profile: &Profile) -> Option<Vec<String>> 
                         resolved.push(carried);
                     }
                 }
-                // A calculated attribute's value is not one this service computes, so a
-                // condition stated against one cannot be read.
+                // A calculated attribute's value is an aggregate over the objects of the
+                // profile's domain, which this reading does not have in hand, so a condition
+                // stated against one cannot be read.
                 None => {
                     if reference.starts_with(CALCULATED_ATTRIBUTE_REFERENCE_PREFIX) {
                         return None;
@@ -550,7 +554,15 @@ fn date_condition(dimension_type: &str, values: &[String], carried: Option<&str>
 /// numeric orderings and the two list comparisons, so which reading applies follows from the
 /// comparison that was asked for. `EQUAL` compares the two as NUMBERS when both read as
 /// numbers and as text otherwise, because an attribute is stored as text whatever it holds.
-fn attribute_condition(dimension_type: &str, values: &[String], carried: Option<&str>) -> bool {
+///
+/// Shared with the objects a calculated attribute aggregates: `FilterDimensionType` declares
+/// the same comparisons but the two list ones, so a filter on an object's attribute is read
+/// here too ([`super::calculated_attribute_values`]).
+pub(super) fn attribute_condition(
+    dimension_type: &str,
+    values: &[String],
+    carried: Option<&str>,
+) -> bool {
     match dimension_type {
         "INCLUSIVE" | "EXCLUSIVE" | "CONTAINS" | "BEGINS_WITH" | "ENDS_WITH" => {
             string_condition(dimension_type, values, carried)
@@ -639,7 +651,7 @@ fn calendar_date(value: &str) -> Option<NaiveDate> {
 }
 
 /// The number a value reads as, or `None` when it is not one.
-fn number(value: &str) -> Option<f64> {
+pub(super) fn number(value: &str) -> Option<f64> {
     let number: f64 = value.trim().parse().ok()?;
     number.is_finite().then_some(number)
 }

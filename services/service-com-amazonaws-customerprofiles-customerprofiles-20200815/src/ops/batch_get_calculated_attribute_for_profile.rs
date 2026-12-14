@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetCalculatedAttributeForProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetCalculatedAttributeForProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Computes one calculated attribute for each profile the request names: the definition the
+//! domain holds under `{CalculatedAttributeName}` aggregated over THAT profile's own
+//! ingested objects, so each requested profile is answered with its own value. A requested
+//! id the domain holds no profile for is reported as a per-item entry in `Errors`, so one
+//! unknown id never fails the whole batch.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetCalculatedAttributeForProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The aggregation itself is the definition's, and it is the one reading every projection of
+//! a calculated attribute value is served from
+//! ([`crate::state::profile_calculated_attribute`]): the statistic, the data the definition
+//! includes and the conditions it narrows that data by, with the request's
+//! `ConditionOverrides` replacing the definition's own time period for this read alone.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +158,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetCalculatedAttributeForProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetCalculatedAttributeForProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // A domain is a regional resource, so it is read only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        // A reporting operation: a calculated attribute value is DERIVED from the objects
+        // the domain already holds, so nothing here writes to the store.
+        let store = state.lock();
+        let domain = store
+            .domain(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        let definition = domain
+            .calculated_attributes
+            .get(&input.calculated_attribute_name)
+            .ok_or_else(|| {
+                not_found(crate::state::calculated_attribute_not_found(
+                    &input.calculated_attribute_name,
+                ))
+            })?;
+
+        // One answer per DISTINCT requested id — `ProfileIds` is documented as a "[l]ist of
+        // unique identifiers for customer profiles to retrieve", so an id repeated in one
+        // request is one lookup — in the order the request named them, so a caller can line
+        // the answers up with its input. A profile the domain holds is answered with its own
+        // value; one it does not is a per-item entry in `Errors`, which is what makes the
+        // batch partial-success rather than all-or-nothing.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetCalculatedAttributeForProfile"))
+        // The WORK one request costs is bounded by the state it reads, not by the product of
+        // the batch and the store: each reading walks one profile's own objects under one
+        // object type, and those sets are disjoint across profiles, so a batch of up to the
+        // modelled hundred ids reads at most the objects the domain holds
+        // ([`crate::state::MAX_PROFILE_OBJECTS_PER_DOMAIN`]) once in total.
+        let mut seen = ::std::collections::HashSet::with_capacity(input.profile_ids.len());
+        let mut values = Vec::new();
+        let mut errors = Vec::new();
+        for profile_id in &input.profile_ids {
+            if !seen.insert(profile_id.as_str()) {
+                continue;
+            }
+            if !domain.profiles.contains_key(profile_id) {
+                // The per-item entry identifies the item that failed through `ProfileId` and
+                // classifies it through `Code`; its `Message` is the service's fixed sentence
+                // for the failure class and interpolates nothing.
+                errors.push(BatchGetCalculatedAttributeForProfileError2 {
+                    code: PROFILE_NOT_FOUND_CODE.to_string(),
+                    message: PROFILE_NOT_FOUND_MESSAGE.to_string(),
+                    profile_id: profile_id.clone(),
+                });
+                continue;
+            }
+            let computed = crate::state::profile_calculated_attribute(
+                domain,
+                definition,
+                profile_id,
+                input.condition_overrides.as_ref(),
+                now,
+            );
+            values.push(CalculatedAttributeValue {
+                calculated_attribute_name: Some(definition.name.clone()),
+                display_name: Some(definition.display_name.clone()),
+                is_data_partial: Some(computed.is_data_partial_text()),
+                profile_id: Some(profile_id.clone()),
+                value: computed.value,
+                last_object_timestamp: computed
+                    .last_object_timestamp
+                    .map(crate::state::to_date_time),
+            });
+        }
+
+        // Both lists are always reported, so a caller reads "no profile had a value" and "no
+        // id failed" off an empty list rather than off an absent member. The overrides are
+        // echoed as the conditions this answer was computed under.
+        Ok(BatchGetCalculatedAttributeForProfileOutput {
+            errors: Some(errors),
+            calculated_attribute_values: Some(values),
+            condition_overrides: input.condition_overrides,
+        })
     }
+}
+
+/// The per-item `Code` for a requested profile the domain does not hold.
+///
+/// The entry says "why a specific profile failed", so it carries the HTTP STATUS the same
+/// lookup would answer with on its own — 404, the status this operation's
+/// `ResourceNotFoundException` ("The requested resource does not exist, or access was
+/// denied") is bound to — not that exception's name, exactly as `BatchGetProfile` reports
+/// the same failure class.
+const PROFILE_NOT_FOUND_CODE: &str = "404";
+
+/// The per-item `Message` for a requested profile the domain does not hold: the service's
+/// one fixed sentence for the failure class, stated once for every answer that carries such
+/// entries in [`crate::state::PROFILE_NOT_FOUND_IN_DOMAIN`]. No requested id and no domain
+/// name are interpolated into it — `Code` and `ProfileId` are what carry the request- and
+/// state-derived values of the entry.
+const PROFILE_NOT_FOUND_MESSAGE: &str = crate::state::PROFILE_NOT_FOUND_IN_DOMAIN;
+
+/// A domain, or a calculated attribute definition in it, the request names is not stored.
+fn not_found(message: String) -> BatchGetCalculatedAttributeForProfileError {
+    BatchGetCalculatedAttributeForProfileErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> BatchGetCalculatedAttributeForProfileError {
+    BatchGetCalculatedAttributeForProfileErrorModeled::InternalServerException(
+        crate::state::store_unavailable(),
+    )
+    .into()
 }

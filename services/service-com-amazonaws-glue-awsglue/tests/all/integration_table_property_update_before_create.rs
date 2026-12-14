@@ -262,7 +262,8 @@ async fn an_update_before_the_create_is_refused_and_the_read_of_the_pair_agrees(
 // ---------------------------------------------------------------------------
 
 /// Once `CreateIntegrationTableProperties` has opened the record, the update the pair was
-/// refused is served with an empty body and the read reports every member as last written.
+/// refused is served, answers with the record it left behind, and the read reports every
+/// member as last written.
 #[tokio::test]
 async fn after_the_create_the_same_update_is_served_and_read_back() {
     let router = emulator();
