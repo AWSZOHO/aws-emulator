@@ -40,6 +40,9 @@ struct Family {
     /// documentation of `start` in the Smithy model (e.g.
     /// `arn::comprehend:::key-phrases-detection-job/`).
     arn_resource_type: &'static str,
+    /// The job-type code AWS names this family's per-job output directory after,
+    /// `<account-id>-<code>-<JobId>` (see [`expected_output_uri`]).
+    output_analysis_type: &'static str,
 }
 
 /// Every analysis-job family this emulator implements. The rule holds for each.
@@ -49,25 +52,63 @@ const FAMILIES: &[Family] = &[
         describe: "DescribeKeyPhrasesDetectionJob",
         properties: "KeyPhrasesDetectionJobProperties",
         arn_resource_type: "key-phrases-detection-job",
+        output_analysis_type: "KP",
     },
     Family {
         start: "StartSentimentDetectionJob",
         describe: "DescribeSentimentDetectionJob",
         properties: "SentimentDetectionJobProperties",
         arn_resource_type: "sentiment-detection-job",
+        output_analysis_type: "SENTIMENT",
     },
 ];
 
 /// The members `Start*DetectionJob` persists and `Describe*` reports back.
+/// `OutputDataConfig` is not among them: the URI a submission supplies is a prefix,
+/// and what a record reports is the job's own output location under it (see
+/// [`expected_output_uri`]).
 const PERSISTED_MEMBERS: &[&str] = &[
     "JobName",
     "LanguageCode",
     "InputDataConfig",
-    "OutputDataConfig",
     "DataAccessRoleArn",
     "VolumeKmsKeyId",
     "VpcConfig",
 ];
+
+/// The `OutputDataConfig$S3Uri` a job reports, given the `submitted` URI: the member
+/// documents that "the location is used as the prefix for the actual location of the
+/// output file", that the service "creates an output file in a directory specific to
+/// the job", and that `S3Uri` then "contains the location of the output file, called
+/// `output.tar.gz`".
+fn expected_output_uri(submitted: &str, analysis_type: &str, job_id: &str) -> String {
+    format!(
+        "{}/{ACCOUNT_ID}-{analysis_type}-{job_id}/output/output.tar.gz",
+        submitted.trim_end_matches('/')
+    )
+}
+
+/// Assert that `properties` reports the output location of the job `job_id`, given
+/// the `OutputDataConfig` its submission carried.
+fn assert_output_location(
+    case: &str,
+    family: &Family,
+    properties: &Value,
+    submitted: &Value,
+    job_id: &str,
+) {
+    let mut expected = submitted.clone();
+    expected["S3Uri"] = json!(expected_output_uri(
+        submitted["S3Uri"].as_str().unwrap_or_default(),
+        family.output_analysis_type,
+        job_id,
+    ));
+    assert_eq!(
+        properties["OutputDataConfig"], expected,
+        "case {}/{case:?}: expected the job's own output location, got {properties}",
+        family.describe
+    );
+}
 
 /// The lifecycle order a job's status may only move forward along.
 ///
@@ -240,6 +281,7 @@ async fn a_started_job_is_persisted_and_described_from_the_store() {
                     family.describe
                 );
             }
+            assert_output_location(case, family, &properties, &body["OutputDataConfig"], &job_id);
 
             assert!(
                 properties["SubmitTime"].as_f64().is_some_and(|t| t > 0.0),
@@ -334,7 +376,11 @@ async fn repeating_a_client_request_token_returns_the_first_job() {    let compr
                 );
                 // And that second job really is the mismatched submission.
                 let second = describe(&comprehend, family, again_id).await;
-                if member != "Tags" {
+                if member == "OutputDataConfig" {
+                    // Its output location is the job's own, under the prefix this
+                    // second submission supplied.
+                    assert_output_location(case, family, &second, &value, again_id);
+                } else if member != "Tags" {
                     assert_eq!(
                         second.get(member).cloned().unwrap_or(Value::Null),
                         value,
@@ -355,6 +401,13 @@ async fn repeating_a_client_request_token_returns_the_first_job() {    let compr
                     family.describe
                 );
             }
+            assert_output_location(
+                case,
+                family,
+                &properties,
+                &body["OutputDataConfig"],
+                &first_id,
+            );
         }
     }
 

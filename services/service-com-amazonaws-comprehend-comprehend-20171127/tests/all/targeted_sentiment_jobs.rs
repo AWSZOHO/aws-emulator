@@ -809,19 +809,17 @@ async fn a_job_analyses_its_documents_and_writes_the_output_archive() {
             "case {case:?}: a terminal job carries an EndTime, got {properties}"
         );
 
-        // A finished job reports the archive's own location, under the prefix the
+        // The job reports the archive's own location, under the prefix the
         // submission named and in the per-job directory the output documentation
-        // describes.
+        // describes. `TS` is the job-type code AWS names a targeted-sentiment job's
+        // output directory after.
         let reported = properties["OutputDataConfig"]["S3Uri"]
             .as_str()
             .unwrap_or_default()
             .to_string();
         assert_eq!(
             reported,
-            format!(
-                "s3://{BUCKET}/out/{ACCOUNT_ID}-TARGETED_SENTIMENT-{job_id}/output/\
-                 output.tar.gz"
-            ),
+            format!("s3://{BUCKET}/out/{ACCOUNT_ID}-TS-{job_id}/output/output.tar.gz"),
             "case {case:?}: expected the archive's own location, got {properties}"
         );
 

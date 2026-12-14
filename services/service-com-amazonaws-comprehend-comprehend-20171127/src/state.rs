@@ -597,11 +597,16 @@ impl JobFamily {
         match self {
             Self::SentimentDetection => "SENTIMENT",
             Self::DominantLanguageDetection => "LANGUAGE",
-            Self::KeyPhrasesDetection => "KEY_PHRASES",
+            // AWS names a key-phrases job's output directory
+            // `<account-id>-KP-<JobId>`, after the key-phrase extraction the job
+            // performs.
+            Self::KeyPhrasesDetection => "KP",
             // AWS names a PII job's output directory
             // `<account-id>-PII-<JobId>`.
             Self::PiiEntitiesDetection => "PII",
-            Self::TargetedSentimentDetection => "TARGETED_SENTIMENT",
+            // AWS names a targeted-sentiment job's output directory
+            // `<account-id>-TS-<JobId>`.
+            Self::TargetedSentimentDetection => "TS",
             // AWS names an entities job's output directory
             // `<account-id>-NER-<JobId>`, after the named-entity recognition the
             // job performs.
@@ -628,32 +633,23 @@ pub struct JobOutcome {
     /// What the run has to say — the failure's reason, or nothing for a run that
     /// completed.
     pub message: Option<String>,
-    /// The output archive's own location, for a run that wrote one. Revealed with
-    /// the terminal status by [`AnalysisJob::settle`], never before it: the
-    /// configuration a job reports has to match the status it reports, and
-    /// `OutputDataConfig$S3Uri` names the archive only once the job is finished.
-    pub output_s3_uri: Option<String>,
 }
 
 impl JobOutcome {
     /// The outcome of a run that read every input document and wrote its output to
-    /// `output_s3_uri`.
-    pub fn completed(output_s3_uri: String) -> Self {
+    /// the job's own output location.
+    pub fn completed() -> Self {
         Self {
             status: "COMPLETED".to_string(),
             message: None,
-            output_s3_uri: Some(output_s3_uri),
         }
     }
 
-    /// The outcome of a run that could not be carried out, naming `reason`. Nothing
-    /// was written, so the job keeps reporting the output configuration it was
-    /// submitted with.
+    /// The outcome of a run that could not be carried out, naming `reason`.
     pub fn failed(reason: impl Into<String>) -> Self {
         Self {
             status: "FAILED".to_string(),
             message: Some(reason.into()),
-            output_s3_uri: None,
         }
     }
 }
@@ -841,7 +837,7 @@ pub struct SubmissionKey {
 /// `output.tar.gz`". The per-job directory is `<account-id>-<ANALYSIS_TYPE>-<JobId>`.
 pub fn output_archive_key(prefix: &str, family: JobFamily, job_id: &str) -> String {
     let directory = format!(
-        "{}-{}-{job_id}/output/output.tar.gz",
+        "{}-{}-{job_id}/output/{OUTPUT_ARCHIVE_FILE}",
         ::engine::EMULATOR_ACCOUNT_ID,
         family.output_analysis_type(),
     );
@@ -849,6 +845,32 @@ pub fn output_archive_key(prefix: &str, family: JobFamily, job_id: &str) -> Stri
         "" => directory,
         prefix => format!("{prefix}/{directory}"),
     }
+}
+
+/// The `OutputDataConfig$S3Uri` an analysis job of `family` reports, given the URI
+/// its submission supplied.
+///
+/// The submitted URI is a PREFIX, never the location itself: the member documents
+/// that "the location is used as the prefix for the actual location of the output
+/// file" and that the `S3Uri` field "contains the location of the output file, called
+/// `output.tar.gz`", inside "a directory specific to the job". So the location a job
+/// reports is its OWN — [`output_archive_key`] under the submitted bucket — and it is
+/// a property of the job rather than of its outcome: resolved when the job is
+/// created, it is the same value in every status the job ever reports and in every
+/// projection of the record.
+///
+/// A URI the modelled `S3Uri` pattern would not have admitted has no bucket to resolve
+/// against and is reported as submitted; such a submission's run reports the modelled
+/// failure for an output location that is not an Amazon S3 URI.
+pub fn job_output_s3_uri(submitted: &str, family: JobFamily, job_id: &str) -> String {
+    let Some(location) = parse_s3_uri(submitted) else {
+        return submitted.to_string();
+    };
+    format!(
+        "s3://{}/{}",
+        location.bucket,
+        output_archive_key(&location.key, family, job_id)
+    )
 }
 
 /// One persisted asynchronous analysis job.
@@ -880,12 +902,13 @@ pub struct AnalysisJob {
     /// while it is still running.
     pub terminal_outcome: Option<JobOutcome>,
     pub input_data_config: InputDataConfig,
-    /// Where the output goes: the SUBMITTED configuration, until the clock reveals a
-    /// terminal status whose run wrote an archive, at which point `S3Uri` becomes
-    /// that archive's own location — what `OutputDataConfig$S3Uri` documents a
-    /// FINISHED job reports ("the location is used as the prefix for the actual
-    /// location of the output file"). A job still being processed therefore reports
-    /// the prefix it was given, which is the location its status matches.
+    /// Where the output goes: the job's OWN output location, resolved from the URI
+    /// the submission supplied by [`job_output_s3_uri`] when the record is created.
+    /// `OutputDataConfig$S3Uri` documents the submitted URI as a prefix only — "the
+    /// location is used as the prefix for the actual location of the output file" —
+    /// so what a job reports is the location of its own output, which is a property
+    /// of the job rather than of its outcome: the same value in every status it ever
+    /// reports.
     pub output_data_config: OutputDataConfig,
     /// One of `super::ops::types::LANGUAGE_CODE_VALUES`, for a family whose
     /// submission names one.
@@ -934,9 +957,7 @@ impl AnalysisJob {
     /// The terminal transition is only owed once the job's run has reported an
     /// outcome ([`Self::terminal_outcome`]): a job whose run has not finished is
     /// still `IN_PROGRESS`, and no status is ever reported for work nothing
-    /// performed. Revealing that status is also what moves `OutputDataConfig$S3Uri`
-    /// onto the archive the run wrote, so the location a job reports always matches
-    /// the status it reports.
+    /// performed.
     pub fn settle(&mut self, now: SystemTime) {
         if self.job_status == "SUBMITTED" && now >= self.in_progress_due_at {
             self.job_status = "IN_PROGRESS".to_string();
@@ -946,9 +967,6 @@ impl AnalysisJob {
                 self.job_status = outcome.status;
                 self.message = outcome.message;
                 self.end_time = Some(self.terminal_due_at);
-                if let Some(output_s3_uri) = outcome.output_s3_uri {
-                    self.output_data_config.s3_uri = output_s3_uri;
-                }
             }
         }
         if self.job_status == "STOP_REQUESTED"
@@ -1259,6 +1277,11 @@ pub const DEFAULT_INPUT_FORMAT: &str = "ONE_DOC_PER_FILE";
 /// line — the form Comprehend's asynchronous analysis output takes inside the
 /// `output.tar.gz` that `OutputDataConfig$S3Uri` documents.
 pub const OUTPUT_ARCHIVE_ENTRY: &str = "output";
+
+/// The file name an analysis job's output archive carries inside the job's own
+/// output directory: `OutputDataConfig$S3Uri` documents that the file the service
+/// creates for a finished job is "called `output.tar.gz`".
+pub const OUTPUT_ARCHIVE_FILE: &str = "output.tar.gz";
 
 /// An `s3://bucket/key` URI split into its parts.
 ///
@@ -1688,7 +1711,7 @@ where
         ));
     }
 
-    JobOutcome::completed(format!("s3://{}/{archive_key}", output.bucket))
+    JobOutcome::completed()
 }
 
 /// Records against the stored job what its run reported — and, if it is dropped
@@ -3216,7 +3239,14 @@ impl ComAmazonawsComprehendComprehend20171127State {
     /// bypassed by a handler. Submission never fails for the bound: AWS refuses no
     /// `Start*DetectionJob` for a record count, so only this emulator's record set
     /// is trimmed.
-    pub fn insert_analysis_job(&mut self, family: JobFamily, job: AnalysisJob) {
+    pub fn insert_analysis_job(&mut self, family: JobFamily, mut job: AnalysisJob) {
+        // The submitted `OutputDataConfig$S3Uri` is a prefix, so the location this
+        // record reports is the job's own output under it. Resolved HERE, the one
+        // insertion path, so every family agrees and every projection of the record
+        // — each `Describe*` and each `List*` — reports the same location, in every
+        // status the job reaches.
+        job.output_data_config.s3_uri =
+            job_output_s3_uri(&job.output_data_config.s3_uri, family, &job.job_id);
         let job_id = job.job_id.clone();
         if let Some(key) = job.submission_key(family) {
             self.idempotency_tokens.insert(key, job_id.clone());

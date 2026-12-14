@@ -191,12 +191,13 @@ async fn a_started_job_is_persisted_and_described_from_the_store() {
             "case {case:?}: Describe reported a different JobArn: {properties}"
         );
 
-        // Every member Start was called with comes back unchanged.
+        // Every member Start was called with comes back unchanged — except the output
+        // URI, which the member documents as the PREFIX of the job's own output
+        // location.
         for member in [
             "JobName",
             "LanguageCode",
             "InputDataConfig",
-            "OutputDataConfig",
             "DataAccessRoleArn",
             "VolumeKmsKeyId",
             "VpcConfig",
@@ -209,6 +210,24 @@ async fn a_started_job_is_persisted_and_described_from_the_store() {
                  got {reported} for {submitted}"
             );
         }
+        // `OutputDataConfig$S3Uri` documents that "the location is used as the prefix
+        // for the actual location of the output file", that the service "creates an
+        // output file in a directory specific to the job", and that `S3Uri` then
+        // "contains the location of the output file, called `output.tar.gz`". AWS
+        // names a sentiment job's directory `<account-id>-SENTIMENT-<JobId>`.
+        let mut expected_output = body["OutputDataConfig"].clone();
+        expected_output["S3Uri"] = json!(format!(
+            "{}/{ACCOUNT_ID}-SENTIMENT-{job_id}/output/output.tar.gz",
+            body["OutputDataConfig"]["S3Uri"]
+                .as_str()
+                .unwrap_or_default()
+                .trim_end_matches('/')
+        ));
+        assert_eq!(
+            properties["OutputDataConfig"], expected_output,
+            "case {case:?}: Describe must report the job's own output location, \
+             got {properties}"
+        );
 
         assert!(
             properties["SubmitTime"].as_f64().is_some_and(|t| t > 0.0),

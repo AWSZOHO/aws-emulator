@@ -55,6 +55,18 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// this family (`<account-id>-LANGUAGE-<JobId>`).
 const OUTPUT_ANALYSIS_TYPE: &str = "LANGUAGE";
 
+/// The `OutputDataConfig$S3Uri` the job `job_id` reports, given the `submitted` URI:
+/// the member documents that "the location is used as the prefix for the actual
+/// location of the output file", that the service "creates an output file in a
+/// directory specific to the job", and that `S3Uri` then "contains the location of
+/// the output file, called `output.tar.gz`".
+fn output_uri(submitted: &str, job_id: &str) -> String {
+    format!(
+        "{}/{ACCOUNT_ID}-{OUTPUT_ANALYSIS_TYPE}-{job_id}/output/output.tar.gz",
+        submitted.trim_end_matches('/')
+    )
+}
+
 /// The sample document written in `code`, from the catalog the synchronous
 /// identification suite drives `DetectDominantLanguage` with — the SAME documents, so
 /// the batch run and the synchronous call are asserted against one language set
@@ -331,18 +343,17 @@ async fn a_job_analyses_its_input_documents_and_writes_the_output_archive() {
         let submission = run.submission();
         let (job_id, _) = start(&comprehend, case, &submission).await;
 
-        // Before the clock owes the terminal status, the job reports the output
-        // configuration it was SUBMITTED with: the archive's own location is
-        // revealed together with the status that matches it, never before.
+        // The output location a job reports is its OWN from the instant it is
+        // created, in whatever status it is in: the submitted URI is the prefix of
+        // the per-job directory the output documentation describes.
         let pending = describe(&comprehend, &job_id).await;
-        if pending["JobStatus"].as_str() != Some("COMPLETED") {
-            assert_eq!(
-                pending["OutputDataConfig"], submission["OutputDataConfig"],
-                "case {case:?}: a job that is still {:?} must report the submitted output \
-                 configuration, got {pending}",
-                pending["JobStatus"]
-            );
-        }
+        assert_eq!(
+            pending["OutputDataConfig"]["S3Uri"].as_str(),
+            Some(format!("s3://{BUCKET}/{}", run.output_key(&job_id)).as_str()),
+            "case {case:?}: a job that is still {:?} must report its own output \
+             location, got {pending}",
+            pending["JobStatus"]
+        );
 
         let properties = settled(&comprehend, case, &job_id).await;
 
@@ -632,11 +643,16 @@ async fn a_run_this_emulator_cannot_carry_out_fails_with_the_reason() {
             properties["EndTime"].as_f64().is_some_and(|at| at > 0.0),
             "case {case:?}: a terminal job carries an EndTime, got {properties}"
         );
-        // Nothing was written, so the output configuration is still the submitted
-        // one: no location is reported for an archive that does not exist.
+        // The output location is a property of the JOB, not of its outcome: a run
+        // that wrote nothing still reports the location its output would have gone
+        // to, under the prefix the submission supplied.
+        let submitted_uri = submission["OutputDataConfig"]["S3Uri"]
+            .as_str()
+            .unwrap_or_default();
         assert_eq!(
-            properties["OutputDataConfig"], submission["OutputDataConfig"],
-            "case {case:?}: a failed run must not report an output location, got {properties}"
+            properties["OutputDataConfig"]["S3Uri"].as_str(),
+            Some(output_uri(submitted_uri, &job_id).as_str()),
+            "case {case:?}: expected the job's own output location, got {properties}"
         );
     }
 }

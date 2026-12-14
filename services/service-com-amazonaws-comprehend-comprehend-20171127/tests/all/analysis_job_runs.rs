@@ -288,15 +288,16 @@ async fn a_key_phrases_job_analyses_its_documents_and_writes_the_output_archive(
             "case {case:?}: a completed run has nothing to report, got {properties}"
         );
 
-        // A finished job reports the archive's own location, under the prefix the
+        // The job reports the archive's own location, under the prefix the
         // submission named and in the per-job directory the output documentation
-        // describes.
+        // describes. `KP` is the job-type code AWS names a key-phrases job's output
+        // directory after.
         let reported = properties["OutputDataConfig"]["S3Uri"]
             .as_str()
             .unwrap_or_default()
             .to_string();
         let expected = format!(
-            "s3://{BUCKET}/{}000000000000-KEY_PHRASES-{job_id}/output/output.tar.gz",
+            "s3://{BUCKET}/{}000000000000-KP-{job_id}/output/output.tar.gz",
             run.output_prefix
         );
         assert_eq!(

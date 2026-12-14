@@ -46,6 +46,9 @@ struct Family {
     /// documentation of `start` in the Smithy model (e.g.
     /// `arn::comprehend:::key-phrases-detection-job/`).
     arn_resource_type: &'static str,
+    /// The job-type code AWS names this family's per-job output directory after,
+    /// `<account-id>-<code>-<JobId>` (see [`expected_output_uri`]).
+    output_analysis_type: &'static str,
     /// Does this family model `LanguageCode` on its request and its properties
     /// shape? The dominant-language family does not — the language is what that job
     /// detects — so a submission to it carries no `LanguageCode` and its records
@@ -62,6 +65,7 @@ const FAMILIES: &[Family] = &[
         list: "ListKeyPhrasesDetectionJobs",
         properties_list: "KeyPhrasesDetectionJobPropertiesList",
         arn_resource_type: "key-phrases-detection-job",
+        output_analysis_type: "KP",
         models_language_code: true,
     },
     Family {
@@ -71,6 +75,7 @@ const FAMILIES: &[Family] = &[
         list: "ListSentimentDetectionJobs",
         properties_list: "SentimentDetectionJobPropertiesList",
         arn_resource_type: "sentiment-detection-job",
+        output_analysis_type: "SENTIMENT",
         models_language_code: true,
     },
     Family {
@@ -80,13 +85,15 @@ const FAMILIES: &[Family] = &[
         list: "ListDominantLanguageDetectionJobs",
         properties_list: "DominantLanguageDetectionJobPropertiesList",
         arn_resource_type: "dominant-language-detection-job",
+        output_analysis_type: "LANGUAGE",
         models_language_code: false,
     },
 ];
 
 /// The members a `Start*DetectionJob` persists and the family's `List*` reports
-/// back. `OutputDataConfig` is among them because a job whose run was not performed
-/// keeps the output location it was submitted with. `LanguageCode` is among them for
+/// back. `OutputDataConfig` is NOT among them: the URI a submission supplies is a
+/// prefix, and what a record reports is the job's own output location under it (see
+/// [`expected_output_uri`]). `LanguageCode` is among them for
 /// the families that model it, and absent from both the submission and the record for
 /// the family that does not (see [`Family::models_language_code`]), so comparing the
 /// member against the body that was sent covers both.
@@ -94,11 +101,22 @@ const PERSISTED_MEMBERS: &[&str] = &[
     "JobName",
     "LanguageCode",
     "InputDataConfig",
-    "OutputDataConfig",
     "DataAccessRoleArn",
     "VolumeKmsKeyId",
     "VpcConfig",
 ];
+
+/// The `OutputDataConfig$S3Uri` a job reports, given the `submitted` URI: the member
+/// documents that "the location is used as the prefix for the actual location of the
+/// output file", that the service "creates an output file in a directory specific to
+/// the job", and that the `S3Uri` field then "contains the location of the output
+/// file, called `output.tar.gz`".
+fn expected_output_uri(submitted: &str, analysis_type: &str, job_id: &str) -> String {
+    format!(
+        "{}/{ACCOUNT_ID}-{analysis_type}-{job_id}/output/output.tar.gz",
+        submitted.trim_end_matches('/')
+    )
+}
 
 /// The page size a request that sets no `MaxResults` gets, from the modelled
 /// `MaxResults` documentation every analysis-job `List*` request shares: "The
@@ -378,6 +396,21 @@ async fn a_listed_record_is_the_submitted_record_and_agrees_with_describe() {
                      got {reported} for {submitted}"
                 );
             }
+            // The output location is the JOB's, not the prefix the submission
+            // supplied: the per-job directory under that prefix, holding the
+            // `output.tar.gz` the member documents. Everything else the submission
+            // configured about the output (its `KmsKeyId`) is reported unchanged.
+            let submitted_output = body["OutputDataConfig"].clone();
+            let mut expected_output = submitted_output.clone();
+            expected_output["S3Uri"] = json!(expected_output_uri(
+                submitted_output["S3Uri"].as_str().unwrap_or_default(),
+                family.output_analysis_type,
+                &job_id,
+            ));
+            assert_eq!(
+                listed["OutputDataConfig"], expected_output,
+                "case {case:?}: List must report the job's own output location, got {listed}"
+            );
             assert!(
                 listed["SubmitTime"].as_f64().is_some_and(|t| t > 0.0),
                 "case {case:?}: expected a populated SubmitTime, got {listed}"

@@ -235,13 +235,14 @@ async fn a_started_job_is_persisted_and_described_from_the_store() {
             "case {case:?}: Describe reported a different JobArn: {properties}"
         );
 
-        // Every member Start was called with comes back unchanged.
+        // Every member Start was called with comes back unchanged — except the output
+        // URI, which the member documents as the PREFIX of the job's own output
+        // location.
         for member in [
             "JobName",
             "LanguageCode",
             "Mode",
             "InputDataConfig",
-            "OutputDataConfig",
             "RedactionConfig",
             "DataAccessRoleArn",
         ] {
@@ -253,6 +254,22 @@ async fn a_started_job_is_persisted_and_described_from_the_store() {
                  got {reported} for {submitted}"
             );
         }
+        // `OutputDataConfig$S3Uri` documents the submitted URI as the prefix of a
+        // directory specific to the job; AWS names a PII job's directory
+        // `<account-id>-PII-<JobId>`.
+        let mut expected_output = body["OutputDataConfig"].clone();
+        expected_output["S3Uri"] = json!(format!(
+            "{}/{ACCOUNT_ID}-PII-{job_id}/output/output.tar.gz",
+            body["OutputDataConfig"]["S3Uri"]
+                .as_str()
+                .unwrap_or_default()
+                .trim_end_matches('/')
+        ));
+        assert_eq!(
+            properties["OutputDataConfig"], expected_output,
+            "case {case:?}: Describe must report the job's own output location, \
+             got {properties}"
+        );
 
         assert!(
             properties["SubmitTime"].as_f64().is_some_and(|t| t > 0.0),
