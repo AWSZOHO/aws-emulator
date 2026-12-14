@@ -169,6 +169,10 @@ service-com-amazonaws-opensearchserverless-opensearchserverless = { workspace = 
 # alarm evaluation read — the way the IAM, Cognito, S3, CloudWatch Logs, KMS, Certificate
 # Manager and Service Quotas stores above are reached.
 service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
+# The URL-safe base64 rendering an index's own uuid carries (`state::index_uuid`): the
+# engine names an index by 16 bytes rendered in that alphabet without padding, so the id is
+# encoded by the maintained implementation rather than by an alphabet written here.
+base64 = "0.22"
 # The murmur3 hash, which is the function the engine ROUTES a document to a primary shard
 # by: a document's shard is the floored remainder of the 32-bit murmur3 hash of its id over
 # the index's shard count (`state::cluster_health::routed_shard`), so the per-shard document

@@ -397,6 +397,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         index.schema = merged;
+        // What the merged document asks for is then CONFIGURED, exactly as the create
+        // configures what it stores: a property this update enriched carries the descriptor
+        // the service fills in for an enriched property, every property enriched before this
+        // call keeps the one it was given, and the pipelines the enrichment runs through are
+        // attached to the index and installed on the domain's own cluster
+        // ([`crate::state::semantic_enrichment`]).
+        index.schema =
+            crate::state::semantic_enrichment::configured(&index.schema, &input.index_name);
+        crate::state::semantic_enrichment::install(domain, &input.index_name);
 
         // `UpdateIndexResponse$Status` is "the status of the index update
         // operation": this call updated the index, so it is `UPDATED`.

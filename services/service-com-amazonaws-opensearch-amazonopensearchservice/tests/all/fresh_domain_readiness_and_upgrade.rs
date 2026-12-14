@@ -44,7 +44,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 use super::domain_batch_describe::describe_domains;
 use super::domain_lifecycle::{poll_until, string_member, Emulator};
 use super::index_deletion::deleted_index;
-use super::index_registry::{created_index, get as get_index};
+use super::index_registry::{assert_schema_as_written, created_index, get as get_index};
 use super::index_schema_updates::{read_schema, updated_index};
 use super::upgrade_history::{entries, history, upgrade};
 use super::upgrade_status::status as upgrade_status;
@@ -297,16 +297,18 @@ async fn the_index_api_serves_the_domain_from_the_read_that_reports_it_active() 
     for row in index_rows() {
         let case = row.case;
         created_index(&emulator, domain, row.index, &row.schema, case).await;
-        assert_eq!(
-            read_schema(&emulator, domain, row.index, case).await,
-            row.schema,
-            "case {case}: expected the schema the create carried to round-trip"
+        assert_schema_as_written(
+            &read_schema(&emulator, domain, row.index, case).await,
+            row.index,
+            &row.schema,
+            &format!("{case}: the schema the create carried round-trips"),
         );
         updated_index(&emulator, domain, row.index, &row.update, case).await;
-        assert_eq!(
-            read_schema(&emulator, domain, row.index, case).await,
-            row.merged,
-            "case {case}: expected the update merged into the stored schema"
+        assert_schema_as_written(
+            &read_schema(&emulator, domain, row.index, case).await,
+            row.index,
+            &row.merged,
+            &format!("{case}: the update merged into the stored schema"),
         );
     }
 
@@ -456,11 +458,11 @@ async fn a_service_managed_upgrade_converges_and_the_domains_indexes_survive_it(
             "case {case}: expected the upgraded release to be reported, got {read}"
         );
         if row.carries_an_index {
-            assert_eq!(
-                read_schema(&emulator, row.domain, CARRIED_INDEX, case).await,
-                carried_schema(),
-                "case {case}: expected the index created before the upgrade to read back \
-                 unchanged"
+            assert_schema_as_written(
+                &read_schema(&emulator, row.domain, CARRIED_INDEX, case).await,
+                CARRIED_INDEX,
+                &carried_schema(),
+                &format!("{case}: the index created before the upgrade reads back unchanged"),
             );
         }
     }

@@ -235,7 +235,7 @@ fn failed_index(domain: &Domain, index_name: &str, reason: &str) -> Value {
 /// ([`super::index_settings`]'s `uuid`), so the plugin and the settings API name one index by
 /// one id.
 fn index_uuid(domain: &Domain, index_name: &str) -> String {
-    stable_uuid(&format!("{}/{index_name}", domain.arn))
+    state::index_uuid(&domain.arn, index_name)
 }
 
 /// The index the index-management plugin keeps its own configuration in, which the write it

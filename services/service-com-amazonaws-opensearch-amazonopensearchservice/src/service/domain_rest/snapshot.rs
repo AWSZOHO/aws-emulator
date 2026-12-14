@@ -41,7 +41,7 @@ use crate::state::{
     self, fgac, ingest, service_state, Domain, RepositorySnapshot, SnapshotRepository,
 };
 
-use super::{error, guarded, ok, stable_uuid, wrong_method, Request, PARSE_EXCEPTION};
+use super::{error, guarded, ok, wrong_method, Request, PARSE_EXCEPTION};
 
 /// The layout of one repository's blobs: where each lives under the declared base path and
 /// what each holds.
@@ -213,7 +213,7 @@ fn repositories_view(domain: &Domain, named: Option<&str>) -> Result<Value, Box<
         }
         return Ok(Value::Object(reported));
     };
-    for pattern in named.split(',').filter(|name| !name.is_empty()) {
+    for pattern in selection(named)? {
         if pattern == ALL || pattern.contains('*') {
             for repository in domain
                 .snapshot_repositories
@@ -239,8 +239,47 @@ fn named_by(pattern: &str, name: &str) -> bool {
     super::matched_index(pattern, name)
 }
 
+/// How many comma-separated patterns ONE selection may carry — the `indices` a restore names,
+/// and the snapshots or repositories a read's path names.
+///
+/// The emulator's OWN bound on the work one request does, and the one that matters here: each
+/// pattern is matched against every candidate the cluster holds, so what the selection costs
+/// is the PRODUCT of the two, and a request must not be able to choose one of the factors
+/// freely. A selection names what the cluster holds, and the cluster holds at most
+/// [`state::INDEX_QUOTA`] indexes, so a list longer than that selects nothing a shorter one
+/// could not.
+const MAX_SELECTION_PATTERNS: usize = state::INDEX_QUOTA;
+
+/// The patterns `named` selects by: its non-empty comma-separated members, or the engine's
+/// refusal of a selection naming more than [`MAX_SELECTION_PATTERNS`] of them.
+///
+/// Read ONCE per request, before the candidates are walked, and never past the bound plus the
+/// one member that trips it — so neither the list this holds nor the walk it drives is sized
+/// by what the body carries.
+fn selection(named: &str) -> Result<Vec<&str>, Box<RtResponse>> {
+    let patterns: Vec<&str> = named
+        .split(',')
+        .filter(|pattern| !pattern.is_empty())
+        .take(MAX_SELECTION_PATTERNS.saturating_add(1))
+        .collect();
+    if patterns.len() > MAX_SELECTION_PATTERNS {
+        return Err(Box::new(error(
+            400,
+            ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+            &format!(
+                "the request names more patterns than the maximum of {MAX_SELECTION_PATTERNS} \
+                 one selection may carry"
+            ),
+        )));
+    }
+    Ok(patterns)
+}
+
 /// The snapshots a read reports, as `{"snapshots": [...]}`: the ones `named` resolves to in
 /// `repository` — a comma-separated list, `_all`, or a wildcard pattern.
+///
+/// One entry per snapshot however many of the patterns name it, so a path repeating a
+/// wildcard cannot multiply what the report renders.
 fn snapshots_view(
     domain: &Domain,
     repository: &str,
@@ -249,12 +288,15 @@ fn snapshots_view(
 ) -> Result<Value, Box<RtResponse>> {
     let held = registered(domain, repository)?;
     let mut reported = Vec::new();
-    for pattern in named.split(',').filter(|name| !name.is_empty()) {
+    let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    for pattern in selection(named)? {
         if pattern == ALL || pattern.contains('*') {
             reported.extend(
                 held.snapshots
                     .values()
-                    .filter(|snapshot| named_by(pattern, &snapshot.name))
+                    .filter(|snapshot| {
+                        named_by(pattern, &snapshot.name) && seen.insert(&snapshot.name)
+                    })
                     .map(|snapshot| snapshot.info_at(now)),
             );
             continue;
@@ -262,7 +304,9 @@ fn snapshots_view(
         let Some(snapshot) = held.snapshots.get(pattern) else {
             return Err(Box::new(snapshot_missing(repository, pattern)));
         };
-        reported.push(snapshot.info_at(now));
+        if seen.insert(&snapshot.name) {
+            reported.push(snapshot.info_at(now));
+        }
     }
     Ok(json!({ "snapshots": reported }))
 }
@@ -629,7 +673,7 @@ fn copied_indexes(domain: &Domain, names: &[String]) -> Vec<blobs::CopiedIndex> 
             let schema = state::json_from_document(&index.schema);
             Some(blobs::CopiedIndex {
                 name: name.clone(),
-                uuid: stable_uuid(&format!("{}/{name}", domain.arn)),
+                uuid: state::index_uuid(&domain.arn, name),
                 settings: Value::Object(state::index_settings(&index.schema)),
                 mappings: schema
                     .get(state::SCHEMA_MAPPINGS)
@@ -736,15 +780,22 @@ fn planned_restore(
         .get("indices")
         .and_then(Value::as_str)
         .unwrap_or(state::ALL_INDEXES);
+    // The patterns are read ONCE, before the snapshot's indexes are walked: each is matched
+    // against every index, so the walk costs the product of the two and neither factor may be
+    // the request's to choose ([`selection`]).
+    let patterns = match selection(selected) {
+        Ok(patterns) => patterns,
+        Err(refusal) => return *refusal,
+    };
     let renaming = match renamed(&body) {
         Ok(renaming) => renaming,
         Err(refusal) => return *refusal,
     };
     let mut restored = Vec::new();
     for index in &snapshot.indices {
-        if !selected
-            .split(',')
-            .any(|pattern| !pattern.is_empty() && named_by(pattern, index))
+        if !patterns
+            .iter()
+            .any(|pattern| named_by(pattern, index))
         {
             continue;
         }

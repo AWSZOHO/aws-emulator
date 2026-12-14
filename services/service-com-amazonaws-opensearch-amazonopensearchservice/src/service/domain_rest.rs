@@ -3611,7 +3611,7 @@ fn create_index(domain: &mut Domain, request: &Request<'_>, index_name: &str) ->
             RESOURCE_ALREADY_EXISTS_EXCEPTION,
             &format!(
                 "index [{index_name}/{}] already exists",
-                stable_uuid(&format!("{}/{index_name}", domain.arn))
+                state::index_uuid(&domain.arn, index_name)
             ),
             index_name,
         );

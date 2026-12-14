@@ -29,7 +29,7 @@ use crate::state::cluster_health::shard_copies;
 
 use super::{
     assigned_replicas, data_nodes, engine_distribution, guarded, health_of, index_not_found,
-    node_roles, ok, setting_number, stable_uuid, wrong_method, Request, NUMBER_OF_REPLICAS,
+    node_roles, ok, setting_number, wrong_method, Request, NUMBER_OF_REPLICAS,
     NUMBER_OF_SHARDS,
 };
 
@@ -88,7 +88,7 @@ pub(super) fn indices(
                         ("index", index.index_name.clone()),
                         (
                             "uuid",
-                            stable_uuid(&format!("{}/{}", domain.arn, index.index_name)),
+                            crate::state::index_uuid(&domain.arn, &index.index_name),
                         ),
                         ("pri", shards.to_string()),
                         ("rep", copies.to_string()),

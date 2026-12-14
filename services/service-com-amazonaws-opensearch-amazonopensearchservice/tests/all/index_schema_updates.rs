@@ -41,8 +41,8 @@ use super::domain_lifecycle::{
     error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
 use super::index_registry::{
-    create as create_index_call, created_index, get as get_index, index_serving_domain,
-    stored_names,
+    assert_contains, assert_schema_as_written, create as create_index_call, created_index,
+    get as get_index, index_serving_domain, stored_names,
 };
 
 /// `UpdateIndex`: `PUT /opensearch/domain/{DomainName}/index/{IndexName}`. A sibling
@@ -370,10 +370,11 @@ async fn every_update_writes_what_it_names_and_leaves_the_rest_of_the_schema_alo
         updated_index(&emulator, "schema-updates", &index, &row.update, row.case).await;
 
         let read = read_schema(&emulator, "schema-updates", &index, row.case).await;
-        assert_eq!(
-            read, row.merged,
-            "case {}: expected the stored schema to become {:?}, got {read:?}",
-            row.case, row.merged
+        assert_schema_as_written(
+            &read,
+            &index,
+            &row.merged,
+            &format!("{}: the stored schema became the merged document", row.case),
         );
 
         // A second update lands on top of the first: the schema an update leaves is
@@ -383,31 +384,37 @@ async fn every_update_writes_what_it_names_and_leaves_the_rest_of_the_schema_alo
             &emulator,
             "schema-updates",
             &index,
-            &json!({ "aliases": { "current": "v1" } }),
+            &json!({ "mappings": { "_meta": { "second_update": "v1" } } }),
             row.case,
         )
         .await;
         let again = read_schema(&emulator, "schema-updates", &index, row.case).await;
         assert_eq!(
-            again["aliases"]["current"],
+            again["mappings"]["_meta"]["second_update"],
             json!("v1"),
             "case {}: expected the second update to land too, got {again:?}",
             row.case
         );
-        for (section, value) in row.merged.as_object().expect("a schema is an object") {
-            assert_eq!(
-                &again[section], value,
-                "case {}: expected {section} to survive the second update, got {again:?}",
-                row.case
+        for (section, value) in row.merged["mappings"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            assert_contains(
+                &again["mappings"][section],
+                value,
+                section,
+                &format!("{}: {section} survives the second update", row.case),
             );
         }
     }
 
     let untouched = read_schema(&emulator, "schema-updates", "untouched", "untouched").await;
-    assert_eq!(
-        untouched,
-        json!({ "mappings": { "properties": { "title": { "type": "text" } } } }),
-        "case untouched: an update must change only the index it names, got {untouched:?}"
+    assert_schema_as_written(
+        &untouched,
+        "untouched",
+        &json!({ "mappings": { "properties": { "title": { "type": "text" } } } }),
+        "untouched: an update changes only the index it names",
     );
 }
 
@@ -619,19 +626,21 @@ async fn an_update_that_would_re_type_a_mapped_field_is_refused_and_changes_noth
                 // A refused update changes NOTHING, not even the members of it that
                 // carried no conflict.
                 let read = read_schema(&emulator, "settled-types", &index, row.case).await;
-                assert_eq!(
-                    read, row.created,
-                    "case {}: expected the schema as created, got {read:?}",
-                    row.case
+                assert_schema_as_written(
+                    &read,
+                    &index,
+                    &row.created,
+                    &format!("{}: the schema as created", row.case),
                 );
             }
             Outcome::Merged(merged) => {
                 updated_index(&emulator, "settled-types", &index, &row.update, row.case).await;
                 let read = read_schema(&emulator, "settled-types", &index, row.case).await;
-                assert_eq!(
-                    read, merged,
-                    "case {}: expected the accepted update to leave {merged:?}, got {read:?}",
-                    row.case
+                assert_schema_as_written(
+                    &read,
+                    &index,
+                    &merged,
+                    &format!("{}: the accepted update's merged schema", row.case),
                 );
             }
         }
@@ -721,9 +730,10 @@ async fn concurrent_updates_mapping_one_field_leave_exactly_one_winner() {
         // The index carries the winner's type — one racer's, never a blend of two —
         // and the mapping it had before the race.
         let read = read_schema(&emulator, "raced-schema", &index, case).await;
-        assert_eq!(
-            read,
-            json!({
+        assert_schema_as_written(
+            &read,
+            &index,
+            &json!({
                 "mappings": {
                     "properties": {
                         "title": { "type": "text" },
@@ -731,7 +741,7 @@ async fn concurrent_updates_mapping_one_field_leave_exactly_one_winner() {
                     }
                 }
             }),
-            "case {case}: expected the winner's mapping beside the one already there, got {read:?}"
+            &format!("{case}: the winner's mapping beside the one already there"),
         );
     }
 }
@@ -1114,9 +1124,11 @@ async fn an_update_refuses_what_the_store_does_not_hold_and_a_malformed_request(
 
     // Every refusal above left the stored schema exactly as the create wrote it.
     let read = read_schema(&emulator, "update-refusals", "present-index", "after refusals").await;
-    assert_eq!(
-        read, stored,
-        "case UpdateIndex(after refusals): expected the schema as created, got {read:?}"
+    assert_schema_as_written(
+        &read,
+        "present-index",
+        &stored,
+        "UpdateIndex(after refusals): the schema as created",
     );
 
     // And the same index still takes an update that is well formed.

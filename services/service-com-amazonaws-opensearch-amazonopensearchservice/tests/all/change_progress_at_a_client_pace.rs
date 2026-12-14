@@ -42,7 +42,9 @@ use super::domain_lifecycle::{
     create_index_serving_baseline, poll_until, settled_domain, string_member, Emulator,
     SETTLE_DEADLINE,
 };
-use super::index_registry::{created_index, get as get_index, reported_schema};
+use super::index_registry::{
+    assert_schema_as_written, created_index, get as get_index, reported_schema,
+};
 
 /// `ChangeProgressStatusDetails$Status` for a change that has landed — the value a polling
 /// client stops at (`OverallChangeStatus`).
@@ -161,11 +163,11 @@ async fn a_polling_client_watches_the_stages_of_a_change_complete_one_by_one() {
              {:?}",
             read.status, read.body
         );
-        assert_eq!(
-            reported_schema(&read, index),
-            schema,
-            "case {case}: the index reads back as it did before the change, got {:?}",
-            read.body
+        assert_schema_as_written(
+            &reported_schema(&read, index),
+            index,
+            &schema,
+            &format!("{case}: the index reads back as it did before the change"),
         );
         assert!(
             std::time::Instant::now() < deadline,

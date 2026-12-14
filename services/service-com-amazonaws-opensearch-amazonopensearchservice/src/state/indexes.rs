@@ -155,6 +155,66 @@ impl Index {
             .get(id)
             .map(|document| (document.seq_no, document.primary_term))
     }
+
+    /// The aliases of this index as a read reports them, under the `aliases` member every
+    /// read of an index carries: one member per alias that points at it, under the alias's
+    /// own name — an EMPTY object for an index no alias names, which is what a client
+    /// iterating the member reads rather than a member it has to test for.
+    ///
+    /// The ONE projection of an index's aliases, for the alias API's own listing, the
+    /// whole-index read of the data plane and the modelled index read alike, so none of them
+    /// can report one index's aliases differently.
+    #[must_use]
+    pub fn reported_aliases(&self) -> ::serde_json::Value {
+        let mut aliases = ::serde_json::Map::new();
+        for held in self.aliases.values() {
+            aliases.insert(held.alias.clone(), held.reported());
+        }
+        ::serde_json::Value::Object(aliases)
+    }
+}
+
+/// The member an alias action names the index a write addressed to the alias lands in with,
+/// and which a read of the alias reports it under.
+pub const IS_WRITE_INDEX: &str = "is_write_index";
+
+/// The id the cluster gives the index `index_name` of the domain `domain_arn`.
+///
+/// The engine names an index by 16 bytes rendered in the URL-safe base64 alphabet without
+/// padding, which is the form every reader of an index's id carries it in: the `uuid` setting
+/// an index's settings report, the `index_uuid` the engine's own refusals name an index by,
+/// the `_cat` row's uuid column and the directory a snapshot holds the index's blobs in. One
+/// reading, so none of them can name one index differently.
+///
+/// The bytes are a FUNCTION of the index and the domain it belongs to, so the same index
+/// reports the same id on every read and across restarts without anything having to be
+/// remembered, and two indexes — of one domain or of two — never share one.
+#[must_use]
+pub fn index_uuid(domain_arn: &str, index_name: &str) -> String {
+    use ::base64::Engine as _;
+
+    let id = ::uuid::Uuid::new_v5(
+        &::uuid::Uuid::NAMESPACE_OID,
+        format!("{domain_arn}/{index_name}").as_bytes(),
+    );
+    ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(id.as_bytes())
+}
+
+impl IndexAlias {
+    /// This alias as a read reports it: what the action declared, with the write flag beside
+    /// it where the action named one.
+    #[must_use]
+    pub fn reported(&self) -> ::serde_json::Value {
+        let mut reported = self
+            .definition
+            .as_object()
+            .cloned()
+            .unwrap_or_else(::serde_json::Map::new);
+        if let Some(write_index) = self.is_write_index {
+            reported.insert(IS_WRITE_INDEX.to_string(), ::serde_json::json!(write_index));
+        }
+        ::serde_json::Value::Object(reported)
+    }
 }
 
 /// One ALIAS of an index: "a virtual index name that can point to one or more indexes".

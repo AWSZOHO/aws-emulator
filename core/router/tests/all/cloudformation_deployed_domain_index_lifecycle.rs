@@ -116,6 +116,62 @@ async fn get_index(router: &MultiServiceRouter, domain: &str, index: &str) -> (u
     .await
 }
 
+/// What a read of one index must report for it: the index as the CLUSTER holds it, keyed by
+/// the index's own name — the aliases that point at it, the mapping tree the writes left and
+/// the settings the cluster holds for it — rather than the bare document the writes sent.
+///
+/// `written` is the document those writes left: every mapping of it stands in the reported
+/// tree, with what the service settles beside it (the descriptor an enriched property is
+/// given) admitted.
+fn assert_reports_index(reported: Option<&Value>, index: &str, written: &Value, case: &str) {
+    let reported =
+        reported.unwrap_or_else(|| panic!("case {case}: expected a schema for {index}"));
+    for section in ["aliases", "mappings", "settings"] {
+        assert!(
+            reported.get(section).is_some_and(Value::is_object),
+            "case {case}: expected the {section} section of the index, got {reported}"
+        );
+    }
+    assert_eq!(
+        reported
+            .pointer("/settings/index/provided_name")
+            .and_then(Value::as_str),
+        Some(index),
+        "case {case}: expected the index's own name in its settings, got {reported}"
+    );
+    let written_mappings = written.get("mappings").cloned().unwrap_or_else(|| json!({}));
+    assert_contains(
+        reported.get("mappings").unwrap_or(&Value::Null),
+        &written_mappings,
+        "mappings",
+        case,
+    );
+}
+
+/// Every member of `written` stands at the same path of `reported`, with the same value.
+fn assert_contains(reported: &Value, written: &Value, path: &str, case: &str) {
+    match written {
+        Value::Object(members) => {
+            assert!(
+                reported.is_object(),
+                "case {case}: expected an object at {path}, got {reported}"
+            );
+            for (member, value) in members {
+                assert_contains(
+                    reported.get(member).unwrap_or(&Value::Null),
+                    value,
+                    &format!("{path}.{member}"),
+                    case,
+                );
+            }
+        }
+        value => assert_eq!(
+            reported, value,
+            "case {case}: expected {path} to be {value}, got {reported}"
+        ),
+    }
+}
+
 /// `UpdateIndex`: `PUT /2021-01-01/opensearch/domain/{DomainName}/index/{IndexName}`.
 async fn update_index(
     router: &MultiServiceRouter,
@@ -160,7 +216,8 @@ struct Row {
     expected_policy: Option<Value>,
     /// The index the lifecycle runs on, inside `IndexName`'s `@length(min: 1, max: 255)`.
     index: &'static str,
-    /// The schema the index is created with, which `GetIndex` must then report verbatim.
+    /// The schema the index is created with, which `GetIndex` must then report under the
+    /// index's own name, beside the sections the cluster fills in.
     created: Value,
     /// The schema the update writes.
     update: Value,
@@ -509,10 +566,11 @@ async fn a_deployed_domain_serves_the_index_control_plane() {
         // The read reports the index's schema under the index's own NAME, the way the
         // engine's mapping API reports one index, so the schema is taken out from under the
         // name the read asked about.
-        assert_eq!(
+        assert_reports_index(
             body.get("IndexSchema").and_then(|schema| schema.get(row.index)),
-            Some(&row.created),
-            "case {case:?}: expected the created schema to read back, got {body}"
+            row.index,
+            &row.created,
+            &format!("{case:?}: the created schema reads back"),
         );
 
         // An update MERGES: what it names is written and what it does not name stays.
@@ -532,10 +590,11 @@ async fn a_deployed_domain_serves_the_index_control_plane() {
             "case {case:?}: expected 200 from GetIndex after the update, got {status} with \
              {body}"
         );
-        assert_eq!(
+        assert_reports_index(
             body.get("IndexSchema").and_then(|schema| schema.get(row.index)),
-            Some(&row.merged),
-            "case {case:?}: expected the update to merge onto the created schema, got {body}"
+            row.index,
+            &row.merged,
+            &format!("{case:?}: the update merged onto the created schema"),
         );
 
         // And a delete removes it, after which a read and a write of that name are refused

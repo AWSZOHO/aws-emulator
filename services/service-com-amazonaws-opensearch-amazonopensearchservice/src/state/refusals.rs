@@ -182,13 +182,14 @@ pub fn index_not_found(index_name: &str) -> ResourceNotFoundException {
 }
 
 /// The `ResourceAlreadyExistsException` payload for a create naming an index the
-/// domain already holds, naming both the domain and the index so a caller can place
-/// the collision.
-pub fn index_exists(domain_name: &str, index_name: &str) -> ResourceAlreadyExistsException {
+/// domain already holds.
+///
+/// The wording is fixed and names the `IndexName` from the request only: an index is
+/// addressed within the domain the request URI already named, so the collision a caller has
+/// to act on is the NAME it asked for.
+pub fn index_exists(index_name: &str) -> ResourceAlreadyExistsException {
     ResourceAlreadyExistsException {
-        message: Some(format!(
-            "Index {index_name} already exists in domain {domain_name}."
-        )),
+        message: Some(format!("Index {index_name} already exists")),
     }
 }
 

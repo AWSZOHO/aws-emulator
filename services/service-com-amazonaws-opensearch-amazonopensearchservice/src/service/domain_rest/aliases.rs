@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use aws_smithy_runtime_api::http::Response as RtResponse;
 use serde_json::{json, Map, Value};
 
-use crate::state::{self, fgac, ingest, Domain, IndexAlias};
+use crate::state::{self, fgac, ingest, Domain, IndexAlias, IS_WRITE_INDEX};
 
 use super::{error, guarded, index_not_found, ok, wrong_method, Request};
 
@@ -24,9 +24,6 @@ const ALIAS_MEMBERS: [&str; 2] = ["alias", "aliases"];
 
 /// The member an alias action names the index with, and the plural form beside it.
 const INDEX_MEMBERS: [&str; 2] = ["index", "indices"];
-
-/// The member an `add` action marks the index a write through the alias lands in with.
-const IS_WRITE_INDEX: &str = "is_write_index";
 
 /// The engine's error type for a name no alias may carry.
 const INVALID_ALIAS_NAME_EXCEPTION: &str = "invalid_alias_name_exception";
@@ -319,12 +316,12 @@ fn listing(domain: &Domain, resolved: Option<&BTreeSet<String>>, alias: Option<&
         if resolved.is_some_and(|resolved| !resolved.contains(&index.index_name)) {
             continue;
         }
-        let mut aliases = Map::new();
-        for held in index.aliases.values() {
-            if alias.is_some_and(|named| named != held.alias) {
-                continue;
-            }
-            aliases.insert(held.alias.clone(), reported_alias(held));
+        let mut aliases = match index.reported_aliases() {
+            Value::Object(members) => members,
+            _ => Map::new(),
+        };
+        if let Some(named) = alias {
+            aliases.retain(|held, _| held == named);
         }
         reported.insert(
             index.index_name.clone(),
@@ -334,27 +331,10 @@ fn listing(domain: &Domain, resolved: Option<&BTreeSet<String>>, alias: Option<&
     Value::Object(reported)
 }
 
-/// The aliases of ONE index, as the index's own read reports them under `aliases`.
+/// The aliases of ONE index, as the index's own read reports them under `aliases` — the ONE
+/// projection every read of an index's aliases carries ([`state::Index::reported_aliases`]).
 pub(super) fn reported(index: &state::Index) -> Value {
-    let mut aliases = Map::new();
-    for held in index.aliases.values() {
-        aliases.insert(held.alias.clone(), reported_alias(held));
-    }
-    Value::Object(aliases)
-}
-
-/// One alias as a read reports it: what the action declared, with the write flag beside it
-/// where the action named one.
-fn reported_alias(alias: &IndexAlias) -> Value {
-    let mut reported = alias
-        .definition
-        .as_object()
-        .cloned()
-        .unwrap_or_else(Map::new);
-    if let Some(write_index) = alias.is_write_index {
-        reported.insert(IS_WRITE_INDEX.to_string(), json!(write_index));
-    }
-    Value::Object(reported)
+    index.reported_aliases()
 }
 
 /// The aliases an index CREATE declares, from its `aliases` section — the same records an

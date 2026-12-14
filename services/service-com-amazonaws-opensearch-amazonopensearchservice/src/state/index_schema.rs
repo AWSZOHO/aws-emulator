@@ -23,7 +23,7 @@
 use ::serde_json::Value;
 
 use super::{
-    engine_type_of, index_settings, json_from_document, upgrade_rank, Domain,
+    engine_type_of, epoch_millis, index_settings, json_from_document, upgrade_rank, Domain, Index,
     ENGINE_TYPE_OPENSEARCH, SCHEMA_MAPPINGS, SCHEMA_SETTINGS, SETTINGS_INDEX_SECTION,
 };
 use crate::ops::types::{DependencyFailureException, InternalException, ValidationException};
@@ -601,32 +601,259 @@ fn setting_at<'a>(settings: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 // ---------------------------------------------------------------------------
+// What a CREATE settles for the index it mints
+// ---------------------------------------------------------------------------
+
+/// How many primary shards the index-management API cuts a new index into where the schema
+/// names no shard count of its own, and how many replica COPIES of each it asks for
+/// ([`CREATED_NUMBER_OF_REPLICAS`]).
+///
+/// The layout is part of what the create establishes rather than something the cluster
+/// decides per read, so it is written into the index's own settings and every reader of them
+/// — the shard allocation the cluster's health is computed from, the index's settings API and
+/// the modelled index read — sees the one layout the index was cut with. An index whose
+/// schema names a count keeps the count it named.
+pub const CREATED_NUMBER_OF_SHARDS: i64 = 5;
+
+/// See [`CREATED_NUMBER_OF_SHARDS`].
+pub const CREATED_NUMBER_OF_REPLICAS: i64 = 1;
+
+/// The replication the index-management API creates an index with where the schema names
+/// none: the engine replicates a write DOCUMENT by document, which is the replication type
+/// every index has unless it is created asking for the segment-level one.
+pub const CREATED_REPLICATION_TYPE: &str = "DOCUMENT";
+
+/// The setting naming that replication, by the dotted name it has below
+/// [`SETTINGS_INDEX_SECTION`].
+const REPLICATION_TYPE_SETTING: &str = "replication.type";
+
+/// `schema` as `CreateIndex` STORES it: the document the caller sent with what the service
+/// settles for a new index written into it.
+///
+/// Two things are settled here and nowhere else, because they are chosen when the index is
+/// created and are what every later reader of the index reads:
+///
+/// * the LAYOUT the index is cut with — its shard and replica counts
+///   ([`CREATED_NUMBER_OF_SHARDS`], [`CREATED_NUMBER_OF_REPLICAS`]) and its replication
+///   ([`CREATED_REPLICATION_TYPE`]) — for each of which a schema that names it keeps what it
+///   named;
+/// * the automatic semantic ENRICHMENT the mappings ask for
+///   ([`super::semantic_enrichment::configured`]).
+#[must_use]
+pub fn created_index_schema(
+    schema: &::aws_smithy_types::Document,
+    index_name: &str,
+) -> ::aws_smithy_types::Document {
+    use ::serde_json::json;
+
+    let held = index_settings(schema);
+    let layout: Vec<(String, Option<::serde_json::Value>)> = [
+        (
+            super::cluster_health::NUMBER_OF_SHARDS,
+            json!(CREATED_NUMBER_OF_SHARDS),
+        ),
+        (
+            super::cluster_health::NUMBER_OF_REPLICAS,
+            json!(CREATED_NUMBER_OF_REPLICAS),
+        ),
+        (REPLICATION_TYPE_SETTING, json!(CREATED_REPLICATION_TYPE)),
+    ]
+    .into_iter()
+    .filter(|(setting, _)| super::setting_text(&held, setting).is_none())
+    .map(|(setting, value)| (setting.to_string(), Some(value)))
+    .collect();
+    // The names are the service's own and are written with as many sections as they carry,
+    // so none of them can be past the bound a settings write is held to.
+    let laid_out = if layout.is_empty() {
+        schema.clone()
+    } else {
+        super::with_index_settings(schema, &layout).unwrap_or_else(|_| schema.clone())
+    };
+    super::semantic_enrichment::configured(&laid_out, index_name)
+}
+
+// ---------------------------------------------------------------------------
 // How a READ reports one index's schema
 // ---------------------------------------------------------------------------
 
-/// The schema of the index `index_name` as `GetIndex` reports it: the stored document keyed
-/// by the index's own name.
+/// The schema of one index as `GetIndex` reports it: the index's own document, keyed by the
+/// index's own name.
 ///
 /// `GetIndex` answers "the JSON schema of the index including mappings, settings, and
-/// semantic enrichment configuration", and it mirrors the engine's own mapping API, which
+/// semantic enrichment configuration", and it mirrors the engine's own index API, which
 /// reports every index it was asked about under the name that index is addressed by — so one
-/// index is reported as `{"<indexName>": {"mappings": …, "settings": …}}`, not as the bare
-/// set of sections a write hands over. That is also what makes the report READABLE by a
-/// client that asked about an index by name: the answer says which index each schema belongs
-/// to.
+/// index is reported as `{"<indexName>": {"aliases": …, "mappings": …, "settings": …}}`, not
+/// as the bare set of sections a write hands over. That is also what makes the report
+/// READABLE by a client that asked about an index by name: the answer says which index each
+/// schema belongs to.
 ///
-/// What stands UNDER that name is the stored document itself, section for section: the write
-/// that created the index persisted it and every accepted update merged onto it, so this read
-/// reports the index as those calls left it.
-pub fn reported_index_schema(
-    index_name: &str,
-    schema: &::aws_smithy_types::Document,
-) -> ::aws_smithy_types::Document {
+/// What stands UNDER that name is the index as the cluster holds it — the same three sections
+/// the engine's own read of one index carries, each from the index's own record:
+///
+/// * `aliases`, the names that point at this index ([`Index::reported_aliases`]), as an
+///   object that is EMPTY for an index no alias names rather than a member a client has to
+///   test for;
+/// * `mappings`, the mapping tree the writes left behind, with every enriched property's
+///   configuration as those writes completed it
+///   ([`super::semantic_enrichment::configured`]) — and an empty section for an index that
+///   maps nothing, the way the engine reports one;
+/// * `settings`, the index's configuration as a settings read reports it
+///   ([`reported_index_settings`]), so the two reads of one index cannot describe its
+///   configuration differently.
+///
+/// Every other section the stored document carries stands as it is stored, so nothing a write
+/// persisted is dropped by the read.
+pub fn reported_index_schema(domain: &Domain, index: &Index) -> ::aws_smithy_types::Document {
     use ::aws_smithy_types::Document;
+    use ::serde_json::{json, Map, Value};
     use ::std::collections::HashMap;
 
+    let mut sections = match json_from_document(&index.schema) {
+        Value::Object(members) => members,
+        _ => Map::new(),
+    };
+    sections.insert(SCHEMA_ALIASES.to_string(), index.reported_aliases());
+    let mappings = sections
+        .remove(SCHEMA_MAPPINGS)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    sections.insert(SCHEMA_MAPPINGS.to_string(), mappings);
+    sections.insert(
+        SCHEMA_SETTINGS.to_string(),
+        json!({ SETTINGS_INDEX_SECTION: Value::Object(reported_index_settings(domain, index)) }),
+    );
+
     Document::Object(HashMap::from([(
-        index_name.to_string(),
-        schema.clone(),
+        index.index_name.clone(),
+        super::document_from_json(&Value::Object(sections)),
     )]))
+}
+
+/// Every setting of `index` as a read of that index reports them: the settings the index
+/// HOLDS, nested in the sections their names name, plus the members the cluster fills in
+/// itself — each value the TEXT the setting is held as.
+///
+/// "Settings are returned as strings": a setting a client wrote as a number or a boolean is
+/// reported as its own spelling, which is why a shard count reads back as text.
+///
+/// The members the cluster fills in are facts about the index rather than settings anyone
+/// wrote, and each is a function of the index's own record, so two reads of one index report
+/// the same values and nothing has to be remembered for them: the name the index was created
+/// under ([`PROVIDED_NAME`]), the id the cluster gave it ([`UUID`], a function of the index
+/// and the domain it belongs to), when it was created ([`CREATION_DATE`], the epoch
+/// milliseconds of the call that minted it) and the engine build it was created on
+/// ([`SETTING_VERSION`]`.`[`VERSION_CREATED`], from the domain's own `EngineVersion`).
+///
+/// The ONE projection of an index's settings, for every read that reports them: the index's
+/// own settings API, the whole-index read of the data plane and `GetIndex` all report what
+/// this computes, so none of them can describe one index's configuration differently.
+pub fn reported_index_settings(
+    domain: &Domain,
+    index: &Index,
+) -> ::serde_json::Map<String, ::serde_json::Value> {
+    use ::serde_json::{json, Map, Value};
+
+    let mut reported: Map<String, Value> = index_settings(&index.schema)
+        .into_iter()
+        .map(|(name, value)| (name, setting_as_text(value, 0)))
+        .collect();
+    reported.insert(PROVIDED_NAME.to_string(), json!(index.index_name));
+    reported.insert(
+        UUID.to_string(),
+        json!(super::index_uuid(&domain.arn, &index.index_name)),
+    );
+    reported.insert(
+        CREATION_DATE.to_string(),
+        json!(epoch_millis(index.created_at).to_string()),
+    );
+    let created = json!(engine_build_id(&domain.engine_version).to_string());
+    match reported
+        .entry(SETTING_VERSION.to_string())
+        .or_insert_with(|| json!({}))
+    {
+        Value::Object(version) => {
+            version.insert(VERSION_CREATED.to_string(), created);
+        }
+        held => *held = json!({ VERSION_CREATED: created }),
+    }
+    reported
+}
+
+/// One setting's value as a report carries it, all the way down: the TEXT a scalar is held
+/// as, every element of a list as its own text, and a section member by member.
+///
+/// [`INDEX_SCHEMA_MAX_DEPTH`] bounds the walk, the bound every stored schema was written
+/// under, so what a report costs is tied to the size of a document this service would accept:
+/// a section past the bound is carried as it is held rather than walked into.
+fn setting_as_text(value: ::serde_json::Value, depth: usize) -> ::serde_json::Value {
+    use ::serde_json::{json, Value};
+
+    if depth >= super::INDEX_SCHEMA_MAX_DEPTH {
+        return value;
+    }
+    match value {
+        Value::String(_) | Value::Null => value,
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(name, value)| (name, setting_as_text(value, depth + 1)))
+                .collect(),
+        ),
+        Value::Array(elements) => Value::Array(
+            elements
+                .into_iter()
+                .map(|element| setting_as_text(element, depth + 1))
+                .collect(),
+        ),
+        other => json!(other.to_string()),
+    }
+}
+
+/// The `IndexSchema` section the names that point at an index live in, the third beside
+/// [`SCHEMA_MAPPINGS`] and [`SCHEMA_SETTINGS`].
+pub const SCHEMA_ALIASES: &str = "aliases";
+
+/// The settings member naming the index by the name it was created under.
+pub const PROVIDED_NAME: &str = "provided_name";
+
+/// The settings member carrying the id the cluster gave the index.
+pub const UUID: &str = "uuid";
+
+/// The settings member carrying when the index was created, in epoch milliseconds.
+pub const CREATION_DATE: &str = "creation_date";
+
+/// The settings section carrying the engine versions an index was created on and is
+/// compatible with.
+pub const SETTING_VERSION: &str = "version";
+
+/// The member of that section naming the engine build the index was CREATED on.
+pub const VERSION_CREATED: &str = "created";
+
+/// The BUILD ID of the engine release `engine_version` names — the number an index's
+/// `version.created` carries, as against the `<EngineType>_<major>.<minor>` the control plane
+/// names a release by.
+///
+/// The engine numbers its own releases `major * 1_000_000 + minor * 10_000 + patch * 100 +
+/// build`, with `99` the build of a released version, so the id follows from the release the
+/// domain runs and needs nothing remembered for it. A value naming no release this service
+/// compares is reported as build `0`, since nothing about it names a release's number.
+#[must_use]
+pub fn engine_build_id(engine_version: &str) -> i64 {
+    /// The build number the engine gives a RELEASED version, as against a snapshot of one.
+    const RELEASE_BUILD: i64 = 99;
+
+    let number = engine_version
+        .split_once('_')
+        .map_or(engine_version, |(_, version)| version);
+    let mut parts = number
+        .split('.')
+        .map(|part| part.trim().parse::<i64>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    major
+        .saturating_mul(1_000_000)
+        .saturating_add(minor.saturating_mul(10_000))
+        .saturating_add(patch.saturating_mul(100))
+        .saturating_add(RELEASE_BUILD)
 }

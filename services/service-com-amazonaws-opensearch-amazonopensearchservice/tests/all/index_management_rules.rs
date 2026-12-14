@@ -46,7 +46,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::domain_lifecycle::{error_code, settled_domain, string_member, Emulator, PREFIX};
 use super::index_registry::{
-    create as create_index, created_index, get as get_index, index_serving_domain,
+    assert_schema_as_written, create as create_index, created_index, get as get_index,
+    index_serving_domain,
 };
 use super::index_schema_updates::{read_schema, update as update_index, updated_index};
 
@@ -129,10 +130,11 @@ async fn a_read_reports_one_indexs_schema_keyed_by_its_name() {
             row.case,
             row.name
         );
-        assert_eq!(
-            reported[row.name], row.schema,
-            "case {}: expected the stored schema under that name, got {reported:?}",
-            row.case
+        assert_schema_as_written(
+            &reported[row.name],
+            row.name,
+            &row.schema,
+            row.case,
         );
         // The report is about the index the request named and no other: it carries exactly
         // one entry, which is that index's.
@@ -349,10 +351,11 @@ async fn an_update_refuses_a_settings_section_and_a_mapping_the_engine_cannot_bu
 
         // A refused update changes nothing: the index reads back as the create left it.
         let stored = read_schema(&emulator, "update-rules", &index, row.case).await;
-        assert_eq!(
-            stored, created,
-            "case {}: a refused update must leave the stored schema alone, got {stored:?}",
-            row.case
+        assert_schema_as_written(
+            &stored,
+            &index,
+            &created,
+            &format!("{}: a refused update leaves the stored schema alone", row.case),
         );
     }
 
@@ -815,10 +818,11 @@ async fn a_create_defining_a_component_under_a_non_ascii_name_is_refused_and_cre
         );
         created_index(&emulator, domain, &index, &schema, kind.case).await;
         let read = read_schema(&emulator, domain, &index, kind.case).await;
-        assert_eq!(
-            read, schema,
-            "case {}: expected the stored schema to read back verbatim, got {read:?}",
-            kind.case
+        assert_schema_as_written(
+            &read,
+            &index,
+            &schema,
+            &format!("{}: the stored schema reads back", kind.case),
         );
     }
 }
@@ -853,10 +857,11 @@ async fn an_update_defining_a_component_under_a_non_ascii_name_is_refused_and_wr
             assert_dependency_failure(&answer, &case);
 
             let read = read_schema(&emulator, domain, index, &case).await;
-            assert_eq!(
-                read, stored,
-                "case {case}: expected the refused update to leave the stored schema as it was, \
-                 got {read:?}"
+            assert_schema_as_written(
+                &read,
+                index,
+                &stored,
+                &format!("{case}: the refused update leaves the stored schema as it was"),
             );
         }
     }
@@ -1021,9 +1026,11 @@ async fn a_release_past_the_bound_serves_the_whole_index_family() {
             created.status, created.body
         );
         let read = read_schema(&emulator, &domain, index, version).await;
-        assert_eq!(
-            read, created_schema,
-            "case {version}/GetIndex: expected the schema the create persisted, got {read:?}"
+        assert_schema_as_written(
+            &read,
+            index,
+            &created_schema,
+            &format!("{version}/GetIndex: the schema the create persisted"),
         );
         updated_index(&emulator, &domain, index, &update, version).await;
         let merged = read_schema(&emulator, &domain, index, version).await;

@@ -41,7 +41,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::domain_lifecycle::{error_code, poll_until, string_member, Emulator, REGION};
 use super::index_deletion::delete as delete_index;
-use super::index_registry::{create as create_index, get as get_index};
+use super::index_registry::{assert_schema_as_written, create as create_index, get as get_index};
 use super::index_schema_updates::update as update_index;
 use super::published_domain_address::{
     at_address, given_role_policy, given_session, published_endpoint, refusal_message, role_arn,
@@ -168,18 +168,19 @@ async fn an_index_call_on_a_ready_domain_is_served_on_the_first_call() {
             created.body
         );
 
-        // And it persisted the schema the request carried: the read echoes it under the index
-        // the request named, analysis settings and field mapping alike.
+        // And it persisted the schema the request carried: the read reports it under the
+        // index the request named, analysis settings and field mapping alike.
         let read = get_index(&emulator, &domain, name).await;
         assert_eq!(
             read.status, 200,
             "case {case}: expected GetIndex to be served, got {} with {:?}",
             read.status, read.body
         );
-        assert_eq!(
-            read.body["IndexSchema"][name], schema,
-            "case {case}: expected the stored schema echoed under the index name, got {:?}",
-            read.body
+        assert_schema_as_written(
+            &read.body["IndexSchema"][name],
+            name,
+            &schema,
+            &format!("{case}: the stored schema under the index name"),
         );
 
         // The next call a client issues — an update of the mappings alone — is served too.

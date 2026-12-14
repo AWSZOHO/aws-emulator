@@ -224,6 +224,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The pipeline the index's automatic semantic enrichment installed belongs to the
+        // index it enriched, so it goes with it: the cluster is left holding no pipeline
+        // under the name of an index nothing holds
+        // ([`crate::state::semantic_enrichment::released`]).
+        crate::state::semantic_enrichment::released(domain, &input.index_name);
 
         // `DeleteIndexResponse$Status` is "the status of the index deletion
         // operation": this call deleted the index, so it is `DELETED`.

@@ -34,7 +34,7 @@ use super::index_authorization::{
     added_property, allow, assert_refused, created_schema, Fixture, Refusal, DOMAIN, INDEX,
     SESSION_KEY_ID,
 };
-use super::index_registry::get as get_index;
+use super::index_registry::{assert_schema_as_written, get as get_index};
 
 /// Every error `UpdateIndex` declares, with the HTTP status the model gives it: the whole
 /// set of codes a client may be refused with
@@ -260,12 +260,14 @@ async fn every_update_answer_is_one_the_model_declares_for_the_operation() {
         );
         let stored = read.body["IndexSchema"][INDEX].clone();
         match row.refused_with {
-            Some(_) => assert_eq!(
-                stored,
-                created_schema(),
-                "case {:?}: a refused update must leave the stored schema untouched, got \
-                 {stored:?}",
-                row.case
+            Some(_) => assert_schema_as_written(
+                &stored,
+                INDEX,
+                &created_schema(),
+                &format!(
+                    "{:?}: a refused update leaves the stored schema untouched",
+                    row.case
+                ),
             ),
             None => {
                 assert_eq!(

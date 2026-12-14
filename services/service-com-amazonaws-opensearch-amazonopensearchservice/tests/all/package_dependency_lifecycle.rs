@@ -53,7 +53,9 @@ use super::domain_lifecycle::{
     Emulator, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 use super::index_deletion::deleted_index;
-use super::index_registry::{create as create_index, created_index, get as get_index};
+use super::index_registry::{
+    assert_schema_as_written, create as create_index, created_index, get as get_index,
+};
 use super::index_schema_updates::{read_schema, update as update_index, updated_index};
 use super::package_association_state::{content_in_place, newer_content};
 use super::package_associations::{create_package, member, stored_status};
@@ -602,9 +604,11 @@ async fn a_schema_naming_a_file_no_package_in_place_provides_is_refused_and_serv
         }
         created_index(&emulator, &domain, row.index, &schema, &case).await;
         let stored = read_schema(&emulator, &domain, row.index, &case).await;
-        assert_eq!(
-            stored, schema,
-            "case {case}: expected the schema the create carried, got {stored:?}"
+        assert_schema_as_written(
+            &stored,
+            row.index,
+            &schema,
+            &format!("{case}: the schema the create carried"),
         );
     }
 }
@@ -643,9 +647,11 @@ async fn an_update_does_not_write_the_analysis_settings_a_package_file_is_named_
         refused.body
     );
     let stored = read_schema(&emulator, domain, "updated-index", "update").await;
-    assert_eq!(
-        stored, created,
-        "case update: a refused update must change nothing, got {stored:?}"
+    assert_schema_as_written(
+        &stored,
+        "updated-index",
+        &created,
+        "update: a refused update changes nothing",
     );
 
     // The CREATE is the call that writes an index's settings, so the very schema the
@@ -704,9 +710,11 @@ async fn a_path_that_names_no_packages_content_is_not_a_package_reference() {
     for (case, index, schema) in rows {
         created_index(&emulator, domain, index, &schema, case).await;
         let stored = read_schema(&emulator, domain, index, case).await;
-        assert_eq!(
-            stored, schema,
-            "case {case}: expected the schema the create carried, got {stored:?}"
+        assert_schema_as_written(
+            &stored,
+            index,
+            &schema,
+            &format!("{case}: the schema the create carried"),
         );
     }
 }

@@ -30,7 +30,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::BUILT_IN_AN
 use super::control_plane_refusal_wording::message;
 use super::domain_lifecycle::{error_code, Emulator, RECORDED_NOT_FOUND_STATUS};
 use super::index_registry::{
-    create as create_index, created_index, get as get_index, index_serving_domain, stored_names,
+    assert_schema_as_written, create as create_index, created_index, get as get_index,
+    index_serving_domain, stored_names,
 };
 use super::index_schema_updates::{read_schema, update, updated_index};
 
@@ -326,10 +327,11 @@ async fn an_update_is_served_exactly_where_the_analyzer_its_mappings_name_resolv
                 // The rejected mapping left NO trace: neither the analyzer name nor the
                 // field that named it is in the index's schema.
                 let stored = read_schema(&emulator, DOMAIN, &index, case).await;
-                assert_eq!(
-                    stored, row.created,
-                    "case {case:?}: expected the index to keep the schema it was created \
-                     with, got {stored:?}"
+                assert_schema_as_written(
+                    &stored,
+                    &index,
+                    &row.created,
+                    &format!("{case:?}: the index keeps the schema it was created with"),
                 );
                 assert!(
                     !holds_string(&stored, analyzer),
@@ -491,10 +493,11 @@ async fn a_create_naming_an_analyzer_nothing_configures_is_refused_and_persists_
                     "case {case:?}: expected the created index to read back, got {} with {:?}",
                     read.status, read.body
                 );
-                assert_eq!(
-                    read.body["IndexSchema"][&index], row.schema,
-                    "case {case:?}: expected the schema it was created with, got {:?}",
-                    read.body["IndexSchema"]
+                assert_schema_as_written(
+                    &read.body["IndexSchema"][&index],
+                    &index,
+                    &row.schema,
+                    &format!("{case:?}: the schema it was created with"),
                 );
             }
             Some(analyzer) => {
@@ -599,10 +602,11 @@ async fn an_analyzer_is_configured_for_the_index_whose_settings_define_it_and_fo
             "case {case:?}: expected the engine's sentence, got {said:?}"
         );
         let stored = read_schema(&emulator, domain, "plain-index", case).await;
-        assert_eq!(
-            stored, plain,
-            "case {case:?}: expected the index to keep the schema it was created with, got \
-             {stored:?}"
+        assert_schema_as_written(
+            &stored,
+            "plain-index",
+            &plain,
+            &format!("{case:?}: the index keeps the schema it was created with"),
         );
     }
 }

@@ -32,7 +32,8 @@ use super::domain_lifecycle::{
     error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
 };
 use super::index_registry::{
-    created_index, delete_domain, get, index_serving_domain, reported_schema, stored_names,
+    assert_schema_as_written, created_index, delete_domain, get, index_serving_domain,
+    reported_schema, stored_names,
     wide_schema,
 };
 
@@ -190,10 +191,11 @@ async fn a_delete_removes_exactly_the_named_index_and_reports_deleted() {
             "case GetIndex({case}): expected 200, got {} with {:?}",
             read.status, read.body
         );
-        assert_eq!(
-            reported_schema(&read, row.name), row.schema,
-            "case GetIndex({case}): expected the schema as created, got {:?}",
-            read.body["IndexSchema"]
+        assert_schema_as_written(
+            &reported_schema(&read, row.name),
+            row.name,
+            &row.schema,
+            &format!("GetIndex({case})"),
         );
     }
 }
@@ -274,11 +276,11 @@ async fn a_name_a_delete_freed_can_be_created_again() {
             "case GetIndex({case}, re-created): expected 200, got {} with {:?}",
             read.status, read.body
         );
-        assert_eq!(
-            reported_schema(&read, row.name), replacement,
-            "case GetIndex({case}, re-created): expected the schema the second create carried, \
-             got {:?}",
-            read.body["IndexSchema"]
+        assert_schema_as_written(
+            &reported_schema(&read, row.name),
+            row.name,
+            &replacement,
+            &format!("GetIndex({case}, re-created): the schema the second create carried"),
         );
 
         // Leave the domain as it was found, so each row starts from the same store.

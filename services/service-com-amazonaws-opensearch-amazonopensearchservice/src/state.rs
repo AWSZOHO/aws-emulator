@@ -257,6 +257,9 @@ pub mod point_in_time;
 /// The rules the index-management operations share: whether a domain serves them, what a
 /// legal `IndexSchema` is, and how a read reports one.
 mod index_schema;
+/// The automatic semantic enrichment an index's mapped properties ask for: what the service
+/// settles for an enriched property and the pipelines it runs through.
+pub mod semantic_enrichment;
 /// The snapshot repositories a domain's cluster has registered, and the snapshots it has
 /// taken into one.
 mod snapshots;

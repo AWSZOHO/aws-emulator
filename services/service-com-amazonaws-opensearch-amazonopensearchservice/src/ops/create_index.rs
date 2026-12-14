@@ -283,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the call is refused with the modelled already-exists error.
         if domain.indexes.contains_key(&input.index_name) {
             return Err(CreateIndexErrorModeled::ResourceAlreadyExistsException(
-                crate::state::index_exists(&input.domain_name, &input.index_name),
+                crate::state::index_exists(&input.index_name),
             )
             .into());
         }
@@ -368,9 +368,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.index_name.clone(),
             Index {
                 index_name: input.index_name.clone(),
-                // Stored VERBATIM: the semantic-enrichment configuration is part of
-                // the schema the caller sent, and `GetIndex` reports that schema.
-                schema: input.index_schema,
+                // The document the caller sent, with what the SERVICE settles for a new index
+                // written into it: the layout it is cut with where the schema names none
+                // ([`crate::state::created_index_schema`]), and the enrichment descriptor and
+                // pipelines of every property configured for automatic semantic enrichment,
+                // which is the configuration this call establishes and `GetIndex` reports.
+                schema: crate::state::created_index_schema(
+                    &input.index_schema,
+                    &input.index_name,
+                ),
                 // A fresh index holds no document: the data-plane write into it is what
                 // puts one there (`crate::state::ingest`).
                 documents: ::std::collections::BTreeMap::new(),
@@ -386,6 +392,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_at: now,
             },
         );
+        // The pipeline the enrichment runs its writes through is a pipeline of the domain's
+        // own cluster, so it is installed THERE once the index carrying it exists: the
+        // pipeline the index's settings name is one the cluster holds, which is what a write
+        // into the index resolves and what the cluster's pipeline API reports.
+        crate::state::semantic_enrichment::install(domain, &input.index_name);
 
         // `CreateIndexResponse$Status` is "the status of the index creation
         // operation": this call created the index, so it is `CREATED`.

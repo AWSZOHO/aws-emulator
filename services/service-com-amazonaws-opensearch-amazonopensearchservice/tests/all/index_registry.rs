@@ -12,7 +12,9 @@
 //! The tests assert RULES over sets of inputs, not one recorded call:
 //!
 //! * a create persists the index under its name on the named domain and reports
-//!   `CREATED`, and the schema reads back VERBATIM — over a table of schema documents
+//!   `CREATED`, and the index reads back as the CLUSTER holds it — the sections the
+//!   create wrote, beside the aliases, the mapping tree and the settings every read of
+//!   an index carries ([`assert_schema_as_written`]) — over a table of schema documents
 //!   differing in which sections they carry, in nesting depth, in JSON value type and
 //!   in size, and of names differing in length and character class, with each
 //!   domain's set holding only its own indexes;
@@ -135,6 +137,181 @@ pub(crate) fn reported_schema(read: &Answer, index: &str) -> Value {
     read.body["IndexSchema"][index].clone()
 }
 
+/// RULE, asserted wherever a case reads an index back: a read reports the index as the
+/// CLUSTER holds it, not as the bare document a write sent — the index's own document with
+/// the three sections every read of an index carries filled in from the index's record.
+///
+/// `written` is the document the accepted writes left behind, and `reported` what a read
+/// answers for the index (`IndexSchema[<indexName>]`):
+///
+/// * `aliases` is an object — EMPTY for an index no alias names, rather than a member a
+///   client has to test for;
+/// * `mappings` is the mapping tree those writes left, and an empty section for an index
+///   that maps nothing;
+/// * `settings.index` carries every setting the writes named, under the canonical name it
+///   has and as the TEXT a setting is held as, plus the members the cluster fills in itself:
+///   the name the index was created under, the id the cluster gave it, when it was created
+///   and the engine build it was created on;
+/// * every other section the writes wrote stands exactly as they wrote it.
+pub(crate) fn assert_schema_as_written(reported: &Value, index: &str, written: &Value, case: &str) {
+    let sections = reported.as_object().unwrap_or_else(|| {
+        panic!("case {case}: expected the read to report an object for {index}, got {reported:?}")
+    });
+
+    assert!(
+        sections.get("aliases").is_some_and(Value::is_object),
+        "case {case}: expected an aliases object, got {:?}",
+        sections.get("aliases")
+    );
+    let mappings = written
+        .get("mappings")
+        .filter(|section| section.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    // Every mapping those writes wrote stands in the reported tree. CONTAINMENT rather than
+    // equality, because the service completes the enrichment a property's mapping asks for —
+    // the descriptor it settles for an enriched property is asserted on its own, by the
+    // suite that drives the projection.
+    assert_contains(
+        sections.get("mappings").unwrap_or(&Value::Null),
+        &mappings,
+        "mappings",
+        case,
+    );
+
+    let settings = reported
+        .pointer("/settings/index")
+        .unwrap_or_else(|| panic!("case {case}: expected a settings.index section, got {reported:?}"));
+    for (name, value) in written_settings(written) {
+        let expected = as_text(&value);
+        assert_eq!(
+            at(settings, &name),
+            Some(&expected),
+            "case {case}: expected setting {name} to be {expected:?}, got {:?}",
+            at(settings, &name)
+        );
+    }
+    assert_eq!(
+        settings.get("provided_name"),
+        Some(&json!(index)),
+        "case {case}: expected the index's own name in its settings, got {settings:?}"
+    );
+    for filled in ["uuid", "creation_date"] {
+        assert!(
+            settings
+                .get(filled)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty()),
+            "case {case}: expected the cluster-filled {filled}, got {settings:?}"
+        );
+    }
+    assert!(
+        settings
+            .pointer("/version/created")
+            .and_then(Value::as_str)
+            .is_some_and(|build| !build.is_empty() && build.chars().all(|digit| digit.is_ascii_digit())),
+        "case {case}: expected the engine build the index was created on, got {settings:?}"
+    );
+
+    for (section, value) in written.as_object().into_iter().flatten() {
+        if ["aliases", "mappings", "settings"].contains(&section.as_str()) {
+            continue;
+        }
+        assert_eq!(
+            sections.get(section),
+            Some(value),
+            "case {case}: expected the section {section} exactly as written, got {:?}",
+            sections.get(section)
+        );
+    }
+}
+
+/// Every member of `written` stands at the same path of `reported`, with the same value: the
+/// reading of "the writes' own document is what the read reports" that admits what the
+/// SERVICE settles beside it, member by member down the tree.
+pub(crate) fn assert_contains(reported: &Value, written: &Value, path: &str, case: &str) {
+    match written {
+        Value::Object(members) => {
+            assert!(
+                reported.is_object(),
+                "case {case}: expected an object at {path}, got {reported:?}"
+            );
+            for (member, value) in members {
+                assert_contains(
+                    reported.get(member).unwrap_or(&Value::Null),
+                    value,
+                    &format!("{path}.{member}"),
+                    case,
+                );
+            }
+        }
+        value => assert_eq!(
+            reported, value,
+            "case {case}: expected {path} to be {value:?}, got {reported:?}"
+        ),
+    }
+}
+
+/// The settings `written` names, as `(the setting's dotted name below the index section, its
+/// value)` pairs: an index setting is named directly under `settings` or under the `index`
+/// section inside them, and either spelling names the same setting.
+fn written_settings(written: &Value) -> Vec<(String, Value)> {
+    let mut flat = Vec::new();
+    let Some(Value::Object(section)) = written.get("settings") else {
+        return flat;
+    };
+    for (name, value) in section {
+        let name = name.strip_prefix("index.").unwrap_or(name);
+        if name == "index" {
+            if let Value::Object(nested) = value {
+                for (name, value) in nested {
+                    flatten_setting(name.strip_prefix("index.").unwrap_or(name), value, &mut flat);
+                }
+            }
+            continue;
+        }
+        flatten_setting(name, value, &mut flat);
+    }
+    flat
+}
+
+/// One written setting flattened onto the dotted name it has, section by section.
+fn flatten_setting(name: &str, value: &Value, into: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(members) if !members.is_empty() => {
+            for (member, value) in members {
+                flatten_setting(&format!("{name}.{member}"), value, into);
+            }
+        }
+        other => into.push((name.to_string(), other.clone())),
+    }
+}
+
+/// The value standing at the dotted `name` in a reported settings section.
+fn at<'v>(settings: &'v Value, name: &str) -> Option<&'v Value> {
+    let mut node = settings;
+    for section in name.split('.') {
+        node = node.get(section)?;
+    }
+    Some(node)
+}
+
+/// One setting's value as a read reports it: "settings are returned as strings", so a number
+/// or a boolean reads back as its own spelling and a section member by member.
+fn as_text(value: &Value) -> Value {
+    match value {
+        Value::String(_) | Value::Null => value.clone(),
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(name, value)| (name.clone(), as_text(value)))
+                .collect(),
+        ),
+        Value::Array(elements) => Value::Array(elements.iter().map(as_text).collect()),
+        other => json!(other.to_string()),
+    }
+}
+
 /// One create to make: the index's name and the `IndexSchema` document it carries.
 struct Row {
     name: String,
@@ -230,18 +407,21 @@ async fn every_created_index_is_read_back_with_the_schema_it_was_created_with() 
         let case = format!("{:?}", row.name);
         created_index(&emulator, "catalog-domain", &row.name, &row.schema, &case).await;
 
-        // Read back through the modelled reader: the schema is reported VERBATIM,
-        // whatever its sections, nesting, value types or size.
+        // Read back through the modelled reader: the index is reported as the cluster
+        // holds it — the sections the create wrote, with the aliases, the mapping tree and
+        // the settings every read of an index carries — whatever the document's sections,
+        // nesting, value types or size.
         let read = get(&emulator, "catalog-domain", &row.name).await;
         assert_eq!(
             read.status, 200,
             "case GetIndex({case}): expected 200, got {} with {:?}",
             read.status, read.body
         );
-        assert_eq!(
-            reported_schema(&read, &row.name), row.schema,
-            "case GetIndex({case}): expected the schema as created, got {:?}",
-            read.body["IndexSchema"]
+        assert_schema_as_written(
+            &reported_schema(&read, &row.name),
+            &row.name,
+            &row.schema,
+            &format!("GetIndex({case})"),
         );
     }
 
@@ -470,11 +650,11 @@ async fn a_create_on_a_name_the_domain_holds_is_refused_and_leaves_the_schema_as
         );
 
         let read = get(&emulator, "already-exists", &row.name).await;
-        assert_eq!(
-            reported_schema(&read, &row.name), row.schema,
-            "case GetIndex({case}, after the refused create): expected the schema the accepted \
-             create carried, got {:?}",
-            read.body["IndexSchema"]
+        assert_schema_as_written(
+            &reported_schema(&read, &row.name),
+            &row.name,
+            &row.schema,
+            &format!("GetIndex({case}, after the refused create)"),
         );
     }
 }

@@ -26,7 +26,7 @@ use serde_json::{json, Map, Value};
 
 use crate::state::{fgac, Domain};
 
-use super::{guarded, ok, resolved_indexes, stable_uuid, wrong_method, Request};
+use super::{guarded, ok, resolved_indexes, wrong_method, Request};
 
 /// The engine's error type for an operation that reached a closed index.
 pub(super) const INDEX_CLOSED_EXCEPTION: &str = "index_closed_exception";
@@ -163,7 +163,7 @@ pub(super) fn closed_response(domain: &Domain, index_name: &str) -> RtResponse {
     let cause = json!({
         "type": INDEX_CLOSED_EXCEPTION,
         "reason": CLOSED_REASON,
-        "index_uuid": stable_uuid(&format!("{}/{index_name}", domain.arn)),
+        "index_uuid": crate::state::index_uuid(&domain.arn, index_name),
         "index": index_name,
     });
     super::rendered(

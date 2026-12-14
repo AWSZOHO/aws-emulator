@@ -22,8 +22,8 @@ use aws_smithy_runtime_api::http::Response as RtResponse;
 use crate::state::{self, fgac, ingest, Domain};
 
 use super::{
-    error, flatten_settings, guarded, ok, reported_settings, resolved_indexes, stable_uuid,
-    wrong_method, Request, WrittenSetting, PARSE_EXCEPTION,
+    error, flatten_settings, guarded, ok, reported_settings, resolved_indexes, wrong_method,
+    Request, WrittenSetting, PARSE_EXCEPTION,
 };
 
 /// The index settings that can be chosen only when the index is CREATED — the engine's
@@ -60,27 +60,6 @@ const FINAL_INDEX_SETTINGS: [&str; 3] = [
     "number_of_routing_shards",
     "routing_partition_size",
 ];
-
-/// The two members the cluster fills in itself for every index, which a settings report
-/// carries beside the settings the index was written with: the name the index was created
-/// under, and the id the cluster gave it.
-const PROVIDED_NAME: &str = "provided_name";
-
-/// The second of them ([`PROVIDED_NAME`]).
-const UUID: &str = "uuid";
-
-/// One setting's value as a report carries it: the TEXT it is held as.
-///
-/// "Settings are returned as strings": the engine keeps a setting as the text it was
-/// written with however a request spelled it, so a number and a boolean are reported as
-/// their own spelling and a list as the list of its texts.
-fn as_text(value: Value) -> Value {
-    match value {
-        Value::String(_) | Value::Null | Value::Object(_) => value,
-        Value::Array(elements) => Value::Array(elements.into_iter().map(as_text).collect()),
-        other => json!(other.to_string()),
-    }
-}
 
 /// `GET`/`PUT /{index}/_settings`, and the same addressed to the whole cluster.
 ///
@@ -138,7 +117,9 @@ fn reported(
 }
 
 /// One index's settings as a report carries them — the WHOLE `settings` member: the
-/// settings the index holds, plus the two members the cluster fills in itself, each under
+/// settings the index holds, plus the members the cluster fills in itself
+/// ([`crate::state::reported_index_settings`], the ONE projection of an index's settings
+/// every read of them is computed from), each under
 /// the FULL name it has (`index.` and the name below that section), reported in the
 /// EXPANDED sections that name names — or under the dotted name itself for a request asking
 /// for `flat_settings`, which is the one reporting rule the cluster's own settings are
@@ -157,7 +138,7 @@ pub(super) fn settings_view(
     request: &Request<'_>,
     filter: Option<&str>,
 ) -> Value {
-    let held = state::index_settings(&index.schema);
+    let held = state::reported_index_settings(domain, index);
     let mut flattened: Vec<WrittenSetting> = Vec::new();
     // The only refusal this flattening states is for a section nesting deeper than a
     // setting name may, and what is stored was bounded when it was written — so a section
@@ -167,13 +148,8 @@ pub(super) fn settings_view(
     }
     let mut settings: Vec<(&str, Value)> = flattened
         .iter()
-        .filter_map(|(name, value)| value.clone().map(|value| (name.as_str(), as_text(value))))
+        .filter_map(|(name, value)| value.clone().map(|value| (name.as_str(), value)))
         .collect();
-    settings.push((PROVIDED_NAME, json!(index.index_name)));
-    settings.push((
-        UUID,
-        json!(stable_uuid(&format!("{}/{}", domain.arn, index.index_name))),
-    ));
     if let Some(filter) = filter {
         let patterns: Vec<&str> = filter.split(',').filter(|name| !name.is_empty()).collect();
         settings.retain(|(name, _)| {
@@ -369,7 +345,7 @@ fn non_dynamic_refusal(
                 .get(name.as_str())
                 .is_none_or(|index| !index.closed)
         })
-        .map(|name| format!("{name}/{}", stable_uuid(&format!("{}/{name}", domain.arn))))
+        .map(|name| format!("{name}/{}", state::index_uuid(&domain.arn, name)))
         .collect();
     if !refused.is_empty() && !open.is_empty() {
         return Some(error(

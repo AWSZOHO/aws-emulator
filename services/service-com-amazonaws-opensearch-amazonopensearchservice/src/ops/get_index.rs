@@ -224,12 +224,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "The JSON schema of the index including mappings, settings, and semantic
-        // enrichment configuration" is the document the create persisted and every later
-        // update left behind, reported the way the engine's own mapping API reports one
-        // index: KEYED BY THE INDEX NAME, so the answer says which index the schema belongs
-        // to ([`crate::state::reported_index_schema`]).
+        // enrichment configuration" is the index as the writes left it, reported the way the
+        // engine's own index API reports one index: KEYED BY THE INDEX NAME, with the
+        // aliases that point at it, the mapping tree and the settings the cluster holds for
+        // it ([`crate::state::reported_index_schema`]).
         Ok(GetIndexOutput {
-            index_schema: crate::state::reported_index_schema(&input.index_name, &index.schema),
+            index_schema: crate::state::reported_index_schema(domain, index),
         })
     }
 }
