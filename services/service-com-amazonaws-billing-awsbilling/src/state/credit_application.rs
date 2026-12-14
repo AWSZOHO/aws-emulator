@@ -174,12 +174,13 @@ impl ComAmazonawsBillingAwsbillingState {
     /// module docs). An application to an in-flight bill reduces only the
     /// estimated balance — the bill is not final, so the credit's unused
     /// balance is not spent yet — and is finalized, against the credit's
-    /// `remainingAmount`, by the pass that sees the same bill recorded as
-    /// finalized, whatever the credit's status then says about billing runs:
-    /// that amount is already committed to that bill.
+    /// `remainingAmount`, by the pass that sees that same bill finalized —
+    /// its billing month having closed, or the record of it no longer stating
+    /// that it is open — whatever the credit's status then says about billing
+    /// runs: that amount is already committed to that bill.
     pub fn apply_credits_to_bills(&mut self, at: SystemTime) -> usize {
         let mut recorded = 0;
-        for planned in self.planned_credit_applications() {
+        for planned in self.planned_credit_applications(at) {
             let credit_id = planned.credit_id;
             if !self.record_credit_allocation(planned.allocation) {
                 // The allocation store is at its resident bound. The credit
@@ -210,7 +211,7 @@ impl ComAmazonawsBillingAwsbillingState {
     /// Every application this store's credits owe its bills, in the order they
     /// are to be written: a pure decision over the store, taken before anything
     /// is changed in it.
-    fn planned_credit_applications(&self) -> Vec<PlannedApplication> {
+    fn planned_credit_applications(&self, at: SystemTime) -> Vec<PlannedApplication> {
         let mut budgets = self.credit_budgets();
         if budgets.is_empty() {
             return Vec::new();
@@ -229,6 +230,13 @@ impl ComAmazonawsBillingAwsbillingState {
                 date_time_secs(&period_start),
                 date_time_secs(&period_end),
             );
+            // Whether the bill is still in flight is the standing of the bill
+            // AS THIS PASS RUNS — a bill of a month that has not closed is
+            // still accruing spend and so not finalized
+            // ([`SupportEligibleSpend::is_in_flight`]) — so an application to
+            // it draws on the estimated balance alone, and the pass that runs
+            // once the month has closed finalizes it.
+            let in_flight = spend.is_in_flight(at);
             let recorded = self.recorded_applications(spend);
             for (service, charged_minor) in bill_lines(spend) {
                 let mut uncovered_minor = charged_minor.saturating_sub(
@@ -251,14 +259,14 @@ impl ComAmazonawsBillingAwsbillingState {
                     // flight is spent for good once that bill is finalized, so
                     // the pass that sees it finalized takes it out of the unused
                     // balance as well.
-                    let finalizing = already_minor > 0 && was_in_flight && !spend.is_estimated_bill;
+                    let finalizing = already_minor > 0 && was_in_flight && !in_flight;
                     let applied_minor = uncovered_minor.min(budget.applicable_minor()).max(0);
                     if applied_minor == 0 && !finalizing {
                         continue;
                     }
                     uncovered_minor -= applied_minor;
                     budget.estimated_minor -= applied_minor;
-                    if !spend.is_estimated_bill {
+                    if !in_flight {
                         budget.remaining_minor = budget
                             .remaining_minor
                             .saturating_sub(applied_minor)
@@ -282,8 +290,9 @@ impl ComAmazonawsBillingAwsbillingState {
                             billing_month: spend.billing_month.clone(),
                             // "`true` when the entry was applied to an in-flight
                             // bill that has not yet been finalized" — the bill's
-                            // own standing, which the record of it carries.
-                            is_estimated_bill: spend.is_estimated_bill,
+                            // own standing as this pass sees it, which the
+                            // record of the application carries.
+                            is_estimated_bill: in_flight,
                         },
                         credit_id: budget.credit_id.clone(),
                         remaining_after_minor: budget.remaining_minor,

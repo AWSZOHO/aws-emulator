@@ -811,7 +811,12 @@ pub struct CreditAllocation {
     /// The billing month of the application, in the modeled `BillingMonth`
     /// `YYYY-MM` form — the first segment of [`CreditAllocation::key`].
     pub billing_month: String,
-    /// `true` when the entry was applied to a bill that is not yet finalized.
+    /// `true` when the entry was applied to a bill that was not yet finalized
+    /// as the pass that recorded it ran — the standing the application was made
+    /// under, which is what lets a later pass finalize it once the bill is
+    /// final. What a report of the entry answers for the modeled
+    /// `isEstimatedBill` is the bill's standing as that read answers (see
+    /// [`SupportEligibleSpend::is_in_flight`]).
     pub is_estimated_bill: bool,
 }
 

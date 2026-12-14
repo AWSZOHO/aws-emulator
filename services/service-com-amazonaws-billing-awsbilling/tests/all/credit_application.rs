@@ -763,9 +763,14 @@ async fn a_credit_that_covers_nothing_is_applied_to_nothing() {
 /// entry stops reporting an estimated bill, and the amount applied does not
 /// change. A credit the in-flight bill took whole is exhausted only then — the
 /// balance "reached zero" when the bill it went to became final.
+///
+/// The bill is of a month that has CLOSED and is first recorded as not yet
+/// finalized, which is the only way a bill becomes final while the clock stands
+/// still: a bill of the month the clock is in is still accruing spend, so it is
+/// in flight whatever the record of it says.
 #[tokio::test]
 async fn an_application_to_an_in_flight_bill_is_finalized_with_the_bill() {
-    let billing_month = month_from_now(0);
+    let billing_month = month_from_now(-1);
     // The case, the credit's balance and the bill's one charge, in minor units.
     let rows: Vec<(&str, i64, i64)> = vec![
         ("a bill that takes part of the credit", units(30), units(20)),

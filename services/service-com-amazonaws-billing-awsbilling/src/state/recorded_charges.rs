@@ -226,11 +226,13 @@ impl ComAmazonawsBillingAwsbillingState {
                 reserved_instance_spend_minor: 0,
                 savings_plan_spend_minor: 0,
                 // A recorded charge is an amount that was charged, not a
-                // projection of one, so the bill itself is not an estimate.
-                // Whether a MONTH's Support charge is estimated is the month's
-                // own calendar placement — a month still accruing spend is
-                // reported as estimated — which every report of this store
-                // decides from the clock as it answers.
+                // projection of one, so nothing the charge itself states holds
+                // the bill open past the month it falls in. Whether a bill is
+                // IN FLIGHT is that month's own calendar placement — a month
+                // still accruing spend is not finalized — which
+                // [`SupportEligibleSpend::is_in_flight`] decides from the clock
+                // as each report of this store answers, so the flag the record
+                // carries states only what the charge does: nothing further.
                 is_estimated_bill: false,
                 // A discount reduces a Support charge by a rate a distributor or
                 // the Solution Provider Program arrangement sets, which no

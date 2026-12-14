@@ -20,6 +20,14 @@
 //! `startDate` in the middle of a billing period leaves that period out and an
 //! `endDate` at a month's first instant leaves that month out.
 //!
+//! `isEstimatedBill` — "`true` when the entry was applied to an in-flight bill
+//! that has not yet been finalized" — is decided AS THIS READ ANSWERS, from the
+//! bill the entry names: that bill is in flight while its billing month has not
+//! closed, or while the record of it states it is not finalized yet (see
+//! [`entry_bill_in_flight`]). It is the standing the two Support charge reads of
+//! the same store report as `isEstimated`, so no two reports of one bill
+//! disagree about it.
+//!
 //! NOTE: an allocation exists only once a credit has been APPLIED to a
 //! charge on a bill, which the credit-application pass of
 //! `crate::state`'s `credit_application` module decides and persists —
@@ -405,6 +413,38 @@ fn is_selected(
             .is_none_or(|credit| is_filtered_credit(&allocation.credit_id, credit))
 }
 
+/// Whether the bill `allocation` was applied to is still in flight at `at`:
+/// "`true` when the entry was applied to an in-flight bill that has not yet been
+/// finalized".
+///
+/// That is a claim about the bill AS THIS READ ANSWERS, not a value frozen when
+/// the application was recorded, so it is read off the bill the entry names —
+/// the account-month record in
+/// [`crate::state::ComAmazonawsBillingAwsbillingState::support_eligible_spend`]
+/// — through the one standing every report of that store decides from
+/// ([`crate::state::SupportEligibleSpend::is_in_flight`]): a month that has not
+/// closed is still accruing spend, so its bill is open, and a closed month's
+/// bill is final unless the record of it states otherwise. The sibling charge
+/// reads of the same store answer their own `isEstimated` from that same
+/// standing, so the two cannot disagree about one bill.
+///
+/// Where this emulator no longer holds that bill, the entry's own record of the
+/// standing it was applied under is all there is to report.
+fn entry_bill_in_flight(
+    state: &crate::state::ComAmazonawsBillingAwsbillingState,
+    allocation: &crate::state::CreditAllocation,
+    at: ::std::time::SystemTime,
+) -> bool {
+    let key = crate::state::SupportEligibleSpend::key_of(
+        &allocation.billing_month,
+        &allocation.account_id,
+    );
+    match state.support_eligible_spend.get(&key) {
+        Some(spend) => spend.is_in_flight(at),
+        None => allocation.is_estimated_bill,
+    }
+}
+
 impl<Eng> GetCreditAllocationHistory<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
@@ -436,6 +476,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // boundary validator before this runs; what is checked here is the
         // documented relationship between the two dates.
         let _ = ctx;
+        // The instant this read answers at: whether the bill an entry was
+        // applied to is still in flight is its standing now, so the clock is
+        // read once and every entry of the page is placed against the same
+        // instant.
+        let now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetCreditAllocationHistoryErrorModeled::InternalServerException(
                 InternalServerException {
@@ -557,7 +602,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         account_id: allocation.account_id.clone(),
                         applied_service_name: allocation.applied_service_name.clone(),
                         billing_month: allocation.billing_month.clone(),
-                        is_estimated_bill: allocation.is_estimated_bill,
+                        is_estimated_bill: entry_bill_in_flight(&state, allocation, now),
                     })
                     .collect(),
             ),

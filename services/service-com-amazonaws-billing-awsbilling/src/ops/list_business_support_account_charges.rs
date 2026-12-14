@@ -514,15 +514,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reading the same month see the same answer.
         let state = state.lock();
 
+        // The instant this read answers at: the gate below places the
+        // requested month against it, and so does the standing of each bill the
+        // month's charge is computed from.
+        let now = ::std::time::SystemTime::now();
+
         // Which months this read answers for, decided by the one gate in
         // `crate::state` every read of a modeled `BusinessSupportBillingMonth`
         // applies: the shape documents the current month (estimated charges)
         // and past months (finalized charges), so a month that has not begun is
         // neither and is refused rather than answered with an empty one.
-        let requested = require_current_or_past_billing_month(
-            &input.billing_month,
-            ::std::time::SystemTime::now(),
-        )
+        let requested = require_current_or_past_billing_month(&input.billing_month, now)
         .map_err(|refusal| match refusal {
             BillingMonthRefusal::InvalidField { member, constraint } => {
                 invalid_field(member, constraint)
@@ -600,8 +602,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Read over every bill the month's totals are summed from, not
             // just the entries this page carries, so neither the `accountId`
             // filter nor the page can change whether the month's reported
-            // charge is finalized.
-            is_estimated |= spend.is_estimated_bill;
+            // charge is finalized. A bill is in flight while its month has not
+            // closed or the record of it says it is not finalized yet — the one
+            // standing every report of this store decides from as it answers.
+            is_estimated |= spend.is_in_flight(now);
             if input
                 .account_id
                 .as_deref()

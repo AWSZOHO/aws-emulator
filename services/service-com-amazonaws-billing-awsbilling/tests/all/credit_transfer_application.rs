@@ -127,14 +127,16 @@ struct Row {
     bill_month_offset: i32,
     /// The destination's per-service charges for that month, in minor units.
     destination_bill: Vec<(&'static str, i64)>,
-    /// Whether that bill is still in flight rather than finalized.
+    /// Whether that bill is RECORDED as still in flight rather than finalized.
+    /// Whether it IS in flight is [`Row::bill_in_flight_now`], the month's own
+    /// placement against the clock being the other half of that standing.
     bill_in_flight: bool,
 }
 
 impl Row {
     /// A row with the credit every other varies from: a long-lived credit of the
-    /// payer, restricted to no product, and a finalized bill of the current
-    /// month.
+    /// payer, restricted to no product, and a bill of the current month, which
+    /// has not closed and so is still in flight.
     fn new(
         case: &'static str,
         owner: &'static str,
@@ -232,6 +234,14 @@ impl Row {
         paid
     }
 
+    /// Whether the destination's bill is in flight as the reads below answer
+    /// it: a bill of a month that has not closed is still accruing spend, so it
+    /// is not finalized, and a bill the row records as open is in flight
+    /// whichever month it is for.
+    fn bill_in_flight_now(&self) -> bool {
+        self.bill_in_flight || self.bill_month_offset >= 0
+    }
+
     /// The applications the rule owes after the transfer, as the history reports
     /// them.
     fn expected_applications(&self) -> Vec<Application> {
@@ -246,7 +256,7 @@ impl Row {
                     self.destination.to_string(),
                     service,
                     billing_state::amount(payment_minor),
-                    self.bill_in_flight,
+                    self.bill_in_flight_now(),
                 )
             })
             .collect();
@@ -263,7 +273,7 @@ impl Row {
     /// application to a FINALIZED bill took out of it, an application to a bill
     /// still in flight leaving it whole.
     fn expected_remaining_minor(&self) -> i64 {
-        if self.bill_in_flight {
+        if self.bill_in_flight_now() {
             self.credit_balance_minor
         } else {
             self.credit_balance_minor - self.paid_minor()
@@ -274,7 +284,7 @@ impl Row {
     /// have not yet been finalized", which is reported only while it differs
     /// from the unused balance.
     fn expected_estimated_minor(&self) -> Option<i64> {
-        (self.bill_in_flight && self.paid_minor() > 0)
+        (self.bill_in_flight_now() && self.paid_minor() > 0)
             .then(|| self.credit_balance_minor - self.paid_minor())
     }
 }
@@ -620,7 +630,10 @@ async fn a_transfer_applies_the_moved_credit_to_the_new_owners_recorded_bills() 
 async fn a_transfer_keeps_the_former_owners_applications_and_covers_the_new_owners_bill() {
     let case = "a credit already applied to its former owner's bill";
     let (router, engine) = emulator();
-    let month = month_from_now(0);
+    // A bill of the PREVIOUS billing month, which has closed, recorded as
+    // finalized: what an application to a final bill takes comes out of the
+    // credit's unused balance, which is the balance the assertions below read.
+    let month = month_from_now(-1);
     seed(&engine, vec![long_lived_credit(ACCOUNT_ID, units(100))]);
     // Recording the payer's bill makes an application due and materialises it:
     // 30 of the credit's 100 covers that charge.
@@ -688,7 +701,9 @@ async fn a_transfer_keeps_the_former_owners_applications_and_covers_the_new_owne
 async fn transferring_the_credit_on_applies_nothing_already_applied() {
     let case = "the credit moved on after its application was recorded";
     let (router, engine) = emulator();
-    let month = month_from_now(0);
+    // A bill of the previous billing month, which has closed, recorded as
+    // finalized, so what it takes comes out of the unused balance.
+    let month = month_from_now(-1);
     record_bill(&engine, case, bill(MEMBER_A, &month, &[(EC2, units(40))], false));
     seed(&engine, vec![long_lived_credit(ACCOUNT_ID, units(100))]);
 
@@ -749,7 +764,9 @@ async fn a_call_that_performs_no_transfer_applies_nothing() {
 
     for (case, destination, dry_run, expected_status) in cases {
         let (router, engine) = emulator();
-        let month = month_from_now(0);
+        // A bill of the previous billing month, which has closed, recorded as
+        // finalized, so what it takes comes out of the unused balance.
+        let month = month_from_now(-1);
         record_bill(&engine, case, bill(MEMBER_A, &month, &[(EC2, units(40))], false));
         seed(&engine, vec![long_lived_credit(ACCOUNT_ID, units(100))]);
 

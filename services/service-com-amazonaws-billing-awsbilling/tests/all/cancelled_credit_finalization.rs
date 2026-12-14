@@ -220,12 +220,17 @@ async fn split(router: &MultiServiceRouter, case: &str, portions: &[&str]) {
 
 /// A credit that participates in no billing run still has its in-flight
 /// application finalized with the bill, and is applied to no further charge.
+///
+/// The bill is of a month that has CLOSED and is first recorded as not yet
+/// finalized: a bill of the month the clock is in is still accruing spend, so
+/// it is in flight whatever the record of it says, and so could not become
+/// final while the clock stands still.
 #[tokio::test]
 async fn a_cancelled_credit_still_has_its_in_flight_application_finalized() {
-    let billing_month = month_from_now(0);
+    let billing_month = month_from_now(-1);
     // A bill of ANOTHER month, which the cancelled credit's validity period
     // covers as well, so only its status can keep it from paying that charge.
-    let other_month = month_from_now(-1);
+    let other_month = month_from_now(-2);
     for row in rows() {
         let case = row.case;
         let (router, engine) = standalone_emulator_with_engine();

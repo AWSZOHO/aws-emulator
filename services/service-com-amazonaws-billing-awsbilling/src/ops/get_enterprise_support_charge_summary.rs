@@ -271,13 +271,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answer reports.
         let caller_account_id = crate::state::caller_account_id();
 
+        // The instant this read answers at: the gate below places the
+        // requested month against it, and so does the standing of each bill the
+        // month's charge is computed from.
+        let now = ::std::time::SystemTime::now();
+
         // The `EnterpriseSupportBillingMonth` doc: "This must be a month in the
         // past." The gate lives in `crate::state`, where every read of the
         // Enterprise Support profile applies it, so the months this report
         // answers cannot drift from the months its siblings answer; what is
         // this operation's own is only the modeled exception the shared
         // decision is answered in.
-        require_past_billing_month(&input.billing_month, ::std::time::SystemTime::now()).map_err(
+        require_past_billing_month(&input.billing_month, now).map_err(
             |refusal| match refusal {
                 BillingMonthRefusal::InvalidField { member, constraint } => {
                     invalid_field(member, constraint)
@@ -325,8 +330,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     payer_spend_minor.saturating_add(contract.support_eligible_spend_minor(spend));
             }
             // "When false, the charge amount is finalized": the month's charge
-            // is an estimate while any bill it is computed from still is.
-            is_estimated |= spend.is_estimated_bill;
+            // is an estimate while any bill it is computed from is still in
+            // flight, which is the one standing every report of this store
+            // decides from as it answers.
+            is_estimated |= spend.is_in_flight(now);
             subscribed_account_months += 1;
         }
         let total_spend_minor = usage_spend_minor

@@ -18,7 +18,9 @@
 //! Support-eligible spend of the account-month it falls in. Nothing here
 //! synthesises a record — a bill holds exactly what was charged.
 
-use super::{ComAmazonawsBillingAwsbillingState, CreditAllocation};
+use ::std::time::SystemTime;
+
+use super::{requested_month, ComAmazonawsBillingAwsbillingState, CreditAllocation, RequestedMonth};
 
 /// `AWSSupportBusiness`, the Business Support plan.
 ///
@@ -134,9 +136,14 @@ pub struct SupportEligibleSpend {
     /// the same reason [`SupportEligibleSpend::reserved_instance_spend_minor`]
     /// is.
     pub savings_plan_spend_minor: i64,
-    /// `true` when the account's bill for the month is not yet finalized, so
-    /// the charges computed from this record are estimates — the same reading
-    /// of a bill [`CreditAllocation::is_estimated_bill`] carries.
+    /// `true` when the record states that the account's bill for the month is
+    /// not yet finalized, so the charges computed from it are estimates — the
+    /// same reading of a bill [`CreditAllocation::is_estimated_bill`] carries.
+    ///
+    /// It is what the record STATES, not the whole answer: a bill of a month
+    /// that has not closed is open whatever the record says, so whether this
+    /// bill is in flight is [`SupportEligibleSpend::is_in_flight`], which ORs
+    /// this flag into the month's own placement against the clock.
     pub is_estimated_bill: bool,
     /// The discount that reduces this account's Support charge, when one
     /// applies; `None` is an account with no discount, which reports no
@@ -179,6 +186,27 @@ impl SupportEligibleSpend {
     /// separator [`CreditAllocation::key`] does, so the bounds are its rule.
     pub fn month_key_bounds(month: &str) -> (String, String) {
         CreditAllocation::month_key_bounds(month)
+    }
+
+    /// Whether this bill is still IN FLIGHT at `at` — "not yet finalized", the
+    /// standing every report of this store answers about a bill: the
+    /// `isEstimated` of the two Support charge reads and the
+    /// `isEstimatedBill` of a credit application made to it.
+    ///
+    /// A billing month's charges accrue until that month has closed, so a bill
+    /// of the month the clock is in — or of one that has not begun — is still
+    /// open whatever the record of it says, which is why the placement of the
+    /// month against the clock ([`requested_month`]) decides this and the
+    /// stored [`SupportEligibleSpend::is_estimated_bill`] is ORed in: a bill of
+    /// a CLOSED month is final unless the record states it is not yet, a month
+    /// having closed before the bill for it was finalized.
+    ///
+    /// A record whose month names no calendar month is placed nowhere, so the
+    /// record's own flag is all there is to read it off.
+    pub fn is_in_flight(&self, at: SystemTime) -> bool {
+        self.is_estimated_bill
+            || requested_month(&self.billing_month, at)
+                .is_ok_and(|placement| placement != RequestedMonth::Past)
     }
 
     /// The account's Support-eligible spend for the month: the sum of its
