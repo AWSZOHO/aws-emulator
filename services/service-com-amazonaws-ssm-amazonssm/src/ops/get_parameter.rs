@@ -91,10 +91,12 @@
 //! staging labels its versions carry and its own envelope — and reports it as a
 //! `SecureString` parameter of the secret's identity. A `name:selector` suffix selects by
 //! staging label there, so it serves that label's version's own bytes rather than a
-//! parameter version. `WithDecryption` is what asks for those bytes: this service holds no
-//! ciphertext of its own for a reference, so a read that asks for no decryption is served
-//! the reference's identity without its value. See
-//! [`crate::state::secretsmanager_reference`].
+//! parameter version. `WithDecryption` is what asks for those bytes, and a secret is served
+//! through that hierarchy only WITH them: this service holds no ciphertext of its own for a
+//! reference and the source answers its value only decrypted, so a read of a reference that
+//! asks for no decryption is refused `ValidationException` (HTTP 400) carrying
+//! [`crate::state::secretsmanager_reference::DECRYPTION_REQUIRED_MESSAGE`] rather than served
+//! an identity with no value in it. See [`crate::state::secretsmanager_reference`].
 //!
 //! ## Shape of an operation
 //!
@@ -474,11 +476,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// under the secret's key — is refused as that dependency failing
 /// ([`crate::state::secretsmanager_reference::DEPENDENCY_FAILURE_MESSAGE`]) rather than
 /// relayed as the other service's own refusal, which this operation models no error for and
-/// states nothing of. An emulator that answered with no Secrets Manager at all resolved
-/// nothing, which is a server-side fault.
+/// states nothing of. A read that asked for no decryption asked for a form of the secret
+/// that does not exist, which is a fault of the REQUEST
+/// ([`crate::state::secretsmanager_reference::DECRYPTION_REQUIRED_MESSAGE`]). An emulator
+/// that answered with no Secrets Manager at all resolved nothing, which is a server-side
+/// fault.
 fn reference_refusal(refusal: crate::state::secretsmanager_reference::Refusal) -> GetParameterError {
     use crate::state::secretsmanager_reference::Refusal;
     match refusal {
+        Refusal::DecryptionRequired => crate::scaffolded::Scaffolded::validation(
+            crate::state::secretsmanager_reference::DECRYPTION_REQUIRED_MESSAGE,
+        ),
         Refusal::NotFound(message) => {
             GetParameterErrorModeled::ParameterNotFound(ParameterNotFound {
                 message: Some(message),

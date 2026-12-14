@@ -36,7 +36,11 @@
 //! Manager references is resolved against THAT service, secret, staging label and all
 //! ([`crate::state::secretsmanager_reference`]); a reference that resolves to nothing is
 //! reported among the unresolvable names, and one the service it depends on would not serve
-//! refuses the whole call, exactly as a refused decrypt does.
+//! refuses the whole call, exactly as a refused decrypt does. A secret is served through that
+//! hierarchy only WITH decryption, so a batch naming a reference while asking for none is
+//! refused `ValidationException` (HTTP 400) carrying
+//! [`crate::state::secretsmanager_reference::DECRYPTION_REQUIRED_MESSAGE`] rather than served
+//! an identity with no value in it.
 //!
 //! The parameters are reported in alphabetical order of their names ("The results for
 //! GetParameters requests are listed in alphabetical order in query responses",
@@ -511,6 +515,11 @@ fn reference_refusal(
 ) -> GetParametersError {
     use crate::state::secretsmanager_reference::Refusal;
     match refusal {
+        // A read that asked for no decryption asked for a form of the secret that does not
+        // exist, which is a fault of the REQUEST and so refuses the whole batch.
+        Refusal::DecryptionRequired => crate::scaffolded::Scaffolded::validation(
+            crate::state::secretsmanager_reference::DECRYPTION_REQUIRED_MESSAGE,
+        ),
         Refusal::Dependency => crate::scaffolded::Scaffolded::validation(
             crate::state::secretsmanager_reference::DEPENDENCY_FAILURE_MESSAGE,
         ),

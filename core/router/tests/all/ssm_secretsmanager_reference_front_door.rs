@@ -9,7 +9,9 @@
 //! than a parameter, so the read is resolved against Secrets Manager and reported as a
 //! `SecureString` parameter of the SECRET's identity — the reference path as the request wrote
 //! it, the secret's ARN, no parameter version of its own, and the source's own answer in
-//! `SourceResult` — with `WithDecryption` asking for the secret's bytes. WHETHER those bytes
+//! `SourceResult` — with `WithDecryption` asking for the secret's bytes, which is the only way
+//! this hierarchy serves a secret at all: a read that asks for no decryption is refused HTTP
+//! 400 `ValidationException` for the flag. WHETHER those bytes
 //! are served is the SECRETS MANAGER decision, taken on `secretsmanager:GetSecretValue` for
 //! that secret against the documents in force on the caller at the instant of the request, not
 //! on the caller's Parameter Store permission: a caller that may call `ssm:GetParameter` on
@@ -70,6 +72,13 @@ const ORDINARY_VALUE: &str = "ordinary-parameter-value";
 /// requirement, so a drift in what the handler answers fails this suite instead of travelling
 /// with it.
 const DEPENDENCY_FAILURE: &str = "An error occurred while calling one AWS dependency service.";
+
+/// The sentence Parameter Store refuses a read of this hierarchy with when the read did not ask
+/// for decryption: a secret is served through it only WITH decryption, Parameter Store holding
+/// no ciphertext of its own for a reference. Written out here for the same reason as
+/// [`DEPENDENCY_FAILURE`], and entirely fixed — nothing of the request is interpolated.
+const DECRYPTION_REQUIRED: &str =
+    "WithDecryption flag must be True for retrieving a Secret Manager secret.";
 
 /// The `ParameterType` a reference reports, from the modelled enum
 /// (`smithy_query(query="shape", shape="ParameterType")`).
@@ -471,26 +480,32 @@ async fn the_reserved_hierarchy_serves_the_secret_to_the_accounts_own_credential
              against {parameter}"
         );
 
-        // `WithDecryption` is what asks for those bytes: Parameter Store holds no ciphertext
-        // of its own for a reference, so a read that asks for none is served the reference's
-        // identity and no value at all.
-        let (status, undecrypted) =
-            ssm(&router, AMBIENT_KEY, "GetParameter", &json!({ "Name": path })).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: an undecrypted reference read must still resolve, got {status} \
-             {undecrypted}"
-        );
-        assert_eq!(
-            undecrypted["Parameter"]["Value"].as_str(),
-            None,
-            "case {case:?}: a read asking for no decryption serves no value, got {undecrypted}"
-        );
-        assert_eq!(
-            undecrypted["Parameter"]["Type"].as_str(),
-            Some(REFERENCE_TYPE),
-            "case {case:?}: expected {REFERENCE_TYPE}, got {undecrypted}"
-        );
+        // `WithDecryption` is what asks for those bytes, and a secret is served through this
+        // hierarchy only WITH them — Parameter Store holds no ciphertext of its own for a
+        // reference — so the same read asking for no decryption is refused, in both spellings
+        // of asking for none (the flag false, and the flag left out of the request).
+        for flag in [Some(false), None] {
+            let mut request = json!({ "Name": path });
+            if let Some(flag) = flag {
+                request["WithDecryption"] = json!(flag);
+            }
+            let (status, refused) = ssm(&router, AMBIENT_KEY, "GetParameter", &request).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&refused).as_str(),
+                    error_message(&refused).as_str()
+                ),
+                (400, "ValidationException", DECRYPTION_REQUIRED),
+                "case {case:?} with WithDecryption {flag:?}: a reference read asking for no \
+                 decryption is refused, got {status} {refused}"
+            );
+            assert!(
+                !refused.to_string().contains(reference.value),
+                "case {case:?} with WithDecryption {flag:?}: a refused read carries no secret \
+                 bytes, got {refused}"
+            );
+        }
     }
 
     // A reference naming a secret this Region holds none of resolves to nothing, and the

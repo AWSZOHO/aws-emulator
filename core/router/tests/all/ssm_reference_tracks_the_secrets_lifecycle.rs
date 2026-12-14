@@ -53,6 +53,11 @@ const NOT_FOUND_CODE: &str = "ParameterNotFound";
 /// See [`NOT_FOUND_CODE`].
 const NOT_FOUND_STATUS: u16 = 400;
 
+/// What a read of this hierarchy that asked for no decryption is refused with: a secret is
+/// served through it only WITH decryption.
+const DECRYPTION_REQUIRED: &str =
+    service_com_amazonaws_ssm_amazonssm::state::secretsmanager_reference::DECRYPTION_REQUIRED_MESSAGE;
+
 /// How long one `DescribeStacks` poll waits before the next, and how many are made: a stack's
 /// status transition is owed on its own clock, so the suite waits for the STATUS rather than for
 /// a span.
@@ -173,6 +178,15 @@ fn error_code(body: &Value) -> String {
     raw.split('#').next_back().unwrap_or(raw).to_string()
 }
 
+/// The sentence an error response carries, under either casing the envelope may spell it with.
+fn error_message(body: &Value) -> String {
+    body.get("message")
+        .or_else(|| body.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// A required string member of a body.
 fn text(parsed: &Value, member: &str, case: &str) -> String {
     parsed
@@ -278,24 +292,38 @@ async fn reference_is_served(
 /// Read the reference for `name` and assert it is refused as a reference nothing resolves,
 /// whichever way the secret stopped being readable. The refusal is reported with the status and
 /// code the model declares, and its message names the reference that could not be resolved.
+///
+/// The read asks for decryption, which is the only way a secret is read through this hierarchy:
+/// a read that asks for none is refused for the flag alone, before anything is resolved
+/// ([`DECRYPTION_REQUIRED`]), so it says nothing about the secret's lifecycle — which is what
+/// the second assertion below pins.
 async fn reference_is_not_found(router: &MultiServiceRouter, case: &str, name: &str) {
     let path = reference_path(name);
-    for with_decryption in [true, false] {
-        let (status, body) = ssm(
-            router,
-            "GetParameter",
-            &json!({ "Name": path, "WithDecryption": with_decryption }),
-        )
-        .await;
-        let code = error_code(&body);
-        assert_eq!(
-            (status, code.as_str()),
-            (NOT_FOUND_STATUS, NOT_FOUND_CODE),
-            "case {case:?} (WithDecryption={with_decryption}): expected \
-             {NOT_FOUND_STATUS} {NOT_FOUND_CODE} for the reference {path:?} of a secret nothing \
-             holds, got {status} {body}"
-        );
-    }
+    let (status, body) = ssm(
+        router,
+        "GetParameter",
+        &json!({ "Name": path, "WithDecryption": true }),
+    )
+    .await;
+    let code = error_code(&body);
+    assert_eq!(
+        (status, code.as_str()),
+        (NOT_FOUND_STATUS, NOT_FOUND_CODE),
+        "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} for the reference {path:?} \
+         of a secret nothing holds, got {status} {body}"
+    );
+
+    let (status, body) = ssm(router, "GetParameter", &json!({ "Name": path })).await;
+    assert_eq!(
+        (
+            status,
+            error_code(&body).as_str(),
+            error_message(&body).as_str()
+        ),
+        (400, "ValidationException", DECRYPTION_REQUIRED),
+        "case {case:?}: a read of {path:?} asking for no decryption is refused for the flag, got \
+         {status} {body}"
+    );
 }
 
 /// How a row's secret stops being readable through Secrets Manager.

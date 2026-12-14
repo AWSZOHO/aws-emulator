@@ -28,9 +28,11 @@
 //!   caller, so the key's policy decides the read and no plaintext is reported that the
 //!   caller could not have read through Secrets Manager itself.
 //!
-//! `WithDecryption` is what asks for those bytes: this service holds no ciphertext of its
-//! own for a reference, so a read that asks for no decryption is served the reference's
-//! identity without its value, and nothing of the source's answer either.
+//! `WithDecryption` is what asks for those bytes, and a secret has no other form here: this
+//! service holds no ciphertext of its own for a reference and the source answers its value
+//! only decrypted, so a read of this hierarchy is served ONLY with decryption and a read that
+//! asks for none is refused as the bad request it is ([`DECRYPTION_REQUIRED_MESSAGE`]) rather
+//! than answered with an identity nothing can be read from.
 //!
 //! What the read reports is therefore a parameter of the secret's identity rather than of
 //! any parameter record: `SecureString`, the reference path as the request wrote it, the
@@ -80,6 +82,16 @@ pub fn referenced_secret(name: &str) -> Option<&str> {
 pub const DEPENDENCY_FAILURE_MESSAGE: &str =
     "An error occurred while calling one AWS dependency service.";
 
+/// What a read of the reserved path that did not ask for decryption is refused with.
+///
+/// A secret is served through this hierarchy only WITH decryption — Parameter Store holds no
+/// ciphertext of its own for a reference and the source answers its value only decrypted — so
+/// a read that leaves `WithDecryption` false or absent asks for a form of the secret that
+/// does not exist, and is refused as a request fault. The sentence is entirely fixed: nothing
+/// of the request, the reference or the secret is interpolated into it.
+pub const DECRYPTION_REQUIRED_MESSAGE: &str =
+    "WithDecryption flag must be True for retrieving a Secret Manager secret.";
+
 /// The error code a read of the reserved path nothing resolves is refused with, which that
 /// refusal's own message names.
 const NOT_FOUND_CODE: &str = "ParameterNotFound";
@@ -104,6 +116,10 @@ pub fn not_found_message(path: &str, source: &str) -> String {
 /// Why a read of the reserved path cannot report a value, named by what reports it.
 #[derive(Debug)]
 pub enum Refusal {
+    /// The read did not ask for decryption, and a secret is served through this hierarchy
+    /// only with it: the request asks for a form of the value that does not exist, so it is
+    /// refused as the request fault it is, carrying [`DECRYPTION_REQUIRED_MESSAGE`].
+    DecryptionRequired,
     /// There is nothing to report: this Region holds no such secret, it is scheduled for
     /// deletion — "If a secret is scheduled for deletion, then its details, including the
     /// encrypted secret value, is not accessible" — or the selector names no version of it.
@@ -149,12 +165,11 @@ struct Resolved {
 /// `GetSecretValue` selects a version with. `None` selects the version that service serves
 /// a caller naming neither ([`secrets::STAGE_CURRENT`]).
 ///
-/// `with_decryption` is what asks for the secret's BYTES. Parameter Store holds no
-/// ciphertext of its own for a reference — the value belongs to Secrets Manager, which
-/// answers it only decrypted — so a read that asks for no decryption is served the
-/// reference's identity without its value and the source is never asked to open one. The
-/// secret is still resolved, and still only for a caller Secrets Manager permits the read,
-/// so a reference reports nothing about a secret its caller may not read.
+/// `with_decryption` is what asks for the secret's BYTES, and this hierarchy serves nothing
+/// else: Parameter Store holds no ciphertext of its own for a reference and the value belongs
+/// to Secrets Manager, which answers it only decrypted, so a read that asks for no decryption
+/// is refused [`Refusal::DecryptionRequired`] before anything about the secret is read — the
+/// refusal is about the request and states nothing of what this Region holds.
 ///
 /// Reaches no state of THIS service, so a handler calls it with its own store guard
 /// released.
@@ -167,6 +182,13 @@ pub async fn resolve<Eng: Send + Sync + 'static>(
     selector: Option<&str>,
     with_decryption: bool,
 ) -> Result<Parameter, Refusal> {
+    // A secret is read through this hierarchy only WITH decryption, so a read that asks for
+    // none asks for a form of the value that does not exist. Decided from the request alone,
+    // before the source is asked anything, so the refusal turns on nothing about the secret.
+    if !with_decryption {
+        return Err(Refusal::DecryptionRequired);
+    }
+
     // Whether this caller may read the secret is Secrets Manager's decision, taken on its
     // own action and against the policies in force on that secret — before anything about
     // the secret is read, so a caller no policy allows is told nothing about it.
@@ -233,14 +255,6 @@ pub async fn resolve<Eng: Send + Sync + 'static>(
         }
     };
 
-    // A read that asks for no decryption is served the reference's identity and no value:
-    // there is no form of it this service could report instead, because the value is the
-    // source's and that service answers it only decrypted. So nothing is opened for such a
-    // read, and no key is asked about it.
-    if !with_decryption {
-        return Ok(reported(&resolved, path, selector, None, None));
-    }
-
     // The value is held under the key the record serving it names, so answering with it
     // means opening it under that key as this caller: a caller the key does not permit is
     // refused rather than answered with the plaintext. For a replica that key is its own
@@ -279,9 +293,8 @@ pub async fn resolve<Eng: Send + Sync + 'static>(
 /// `SecureString`, because the value is one a key of this account protects, and the data
 /// type is the default `text`.
 ///
-/// A read the value was not opened for carries neither the value nor the source's answer:
-/// that answer IS the value, so reporting it would report what the read did not ask to have
-/// decrypted.
+/// The source's answer carries the value, so a version holding neither a string nor binary
+/// bytes is reported without either: there is nothing of the source to report for it.
 fn reported(
     resolved: &Resolved,
     path: &str,

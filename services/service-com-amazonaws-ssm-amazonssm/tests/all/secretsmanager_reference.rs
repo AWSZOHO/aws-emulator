@@ -10,8 +10,11 @@
 //! source's own answer in `SourceResult`, and no parameter version of its own. A
 //! `name:selector` suffix selects by Secrets Manager STAGING LABEL (or by version id), so a
 //! read of `:AWSPREVIOUS` serves the demoted version's own bytes; a read naming no selector
-//! serves `AWSCURRENT`. `WithDecryption` is what asks for those bytes, Parameter Store
-//! holding no ciphertext of its own for a reference. The reserved hierarchy is not the
+//! serves `AWSCURRENT`. `WithDecryption` is what asks for those bytes, and a secret is served
+//! through that hierarchy ONLY with them — Parameter Store holds no ciphertext of its own for
+//! a reference and the source answers its value only decrypted — so a read addressed there
+//! that leaves the flag false or absent is refused `ValidationException`. The reserved
+//! hierarchy is not the
 //! account's, so no hierarchy read enumerates it, and a reference nothing resolves — no such
 //! secret, no such label, another Region's secret, a secret scheduled for deletion — is
 //! `ParameterNotFound` whose message names the reference and carries the SOURCE's own
@@ -509,14 +512,104 @@ async fn reference_serves_the_secret_for_the_selected_staging_label() {
     }
 }
 
-/// RULE: `WithDecryption` is what asks for a reference's bytes — Parameter Store holds no
-/// ciphertext of its own for one — so a read that asks for no decryption is served the
-/// reference's identity and NO value, and no part of the source's answer either.
+/// What a read of the reserved hierarchy that did not ask for decryption is refused with:
+/// the fixed sentence Parameter Store words for it, nothing of the request interpolated.
+const DECRYPTION_REQUIRED: &str =
+    service_com_amazonaws_ssm_amazonssm::state::secretsmanager_reference::DECRYPTION_REQUIRED_MESSAGE;
+
+/// Read `name` through Parameter Store with the `WithDecryption` member spelled as `flag`
+/// says — `None` leaving it out of the request entirely, which is the member's own default.
+async fn read_reference(
+    router: &MultiServiceRouter,
+    operation: &str,
+    name: &str,
+    flag: Option<bool>,
+) -> (u16, Value) {
+    let mut body = match operation {
+        "GetParameters" => json!({ "Names": [name] }),
+        _ => json!({ "Name": name }),
+    };
+    if let Some(flag) = flag {
+        body["WithDecryption"] = json!(flag);
+    }
+    call(router, operation, &body).await
+}
+
+/// RULE: a secret is served through the reserved hierarchy only WITH decryption — Parameter
+/// Store holds no ciphertext of its own for a reference and the source answers the value only
+/// decrypted — so a read addressed there that leaves `WithDecryption` false or absent is
+/// refused `ValidationException` (HTTP 400) carrying that fixed sentence, whatever name,
+/// selector or read it carried, while the same read asking for decryption is served.
 #[tokio::test]
-async fn a_reference_read_without_decryption_serves_no_secret_bytes() {
+async fn a_reference_read_without_decryption_is_refused() {
     let router = emulator();
     for secret in SECRETS {
         let staged = stage(&router, secret).await;
+        // The axes the rule generalises over: the selector form (none, each reserved staging
+        // label, a label of the caller's own, a version id), the spelling of the reference
+        // name, and a name this hierarchy resolves no secret for — the flag is judged from
+        // the request, so it refuses the read before anything is resolved.
+        let names: Vec<(String, String)> = vec![
+            ("no selector".to_string(), staged.path.clone()),
+            (
+                format!("selected by {STAGE_CURRENT}"),
+                format!("{}:{STAGE_CURRENT}", staged.path),
+            ),
+            (
+                format!("selected by {STAGE_PREVIOUS}"),
+                format!("{}:{STAGE_PREVIOUS}", staged.path),
+            ),
+            (
+                format!("selected by {STAGE_CUSTOM}"),
+                format!("{}:{STAGE_CUSTOM}", staged.path),
+            ),
+            (
+                "selected by version id".to_string(),
+                format!("{}:{}", staged.path, staged.first_version),
+            ),
+            (
+                "written without its leading separator".to_string(),
+                staged.path.trim_start_matches('/').to_string(),
+            ),
+            (
+                "a name no secret is held under".to_string(),
+                format!("{REFERENCE_ROOT}/nobody-created-this"),
+            ),
+        ];
+        for (named, asked) in &names {
+            // Both ways a request asks for no decryption, and both reads that resolve a
+            // reference.
+            for flag in [Some(false), None] {
+                for operation in ["GetParameter", "GetParameters"] {
+                    let case = format!("{} {named} through {operation} with {flag:?}", secret.case);
+                    let (status, body) = read_reference(&router, operation, asked, flag).await;
+                    assert_eq!(
+                        status, 400,
+                        "case {case:?}: a reference read without decryption is refused, got \
+                         {status} with {body}"
+                    );
+                    let code = error_code(&body);
+                    assert_eq!(
+                        code, "ValidationException",
+                        "case {case:?}: expected ValidationException, got {code} with {body}"
+                    );
+                    let message = error_message(&body);
+                    assert_eq!(
+                        message, DECRYPTION_REQUIRED,
+                        "case {case:?}: expected {DECRYPTION_REQUIRED:?}, got {message:?} in \
+                         {body}"
+                    );
+                    assert!(
+                        !body.to_string().contains(secret.first)
+                            && !body.to_string().contains(secret.second),
+                        "case {case:?}: a refused read carries no secret bytes, got {body}"
+                    );
+                }
+            }
+        }
+
+        // The same reads asking for decryption are served, so the refusal is about the flag
+        // and not about the reference.
         for selector in [None, Some(STAGE_PREVIOUS), Some(STAGE_CURRENT)] {
             let case = format!("{} selected by {selector:?}", secret.case);
             let asked = match selector {
@@ -534,25 +627,8 @@ async fn a_reference_read_without_decryption_serves_no_secret_bytes() {
                 Some(expected),
                 "case {case:?}: a decrypting read serves the version's value, got {decrypted}"
             );
-
-            let plain = reference(&router, &asked, false, &case).await;
-            assert_eq!(
-                plain["Value"].as_str(),
-                None,
-                "case {case:?}: a read asking for no decryption serves no value, got {plain}"
-            );
-            assert_eq!(
-                plain["SourceResult"].as_str(),
-                None,
-                "case {case:?}: nor the source's answer, which carries that value, got {plain}"
-            );
-            assert!(
-                !plain.to_string().contains(expected),
-                "case {case:?}: no part of the answer carries the secret's bytes, got {plain}"
-            );
-            // The reference's own identity is still reported, so the read answered.
             assert_reference_shape(
-                &plain,
+                &decrypted,
                 &staged,
                 &staged.path,
                 selector.map(|selector| format!(":{selector}")).as_deref(),
