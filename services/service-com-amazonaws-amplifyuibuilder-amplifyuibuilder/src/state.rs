@@ -1114,9 +1114,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// How many components the whole store holds — what [`COMPONENT_QUOTA`]
-    /// bounds.
+    /// bounds. [`total_records`] is the one place the count lives.
     pub fn total_components(&self) -> usize {
-        self.components.values().map(Vec::len).sum()
+        total_records(&self.components)
     }
 
     /// The next cursor in this service's one creation order, which the create of
@@ -1236,8 +1236,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// How many forms the whole store holds — what [`FORM_QUOTA`] bounds.
+    /// [`total_records`] is the one place the count lives.
     pub fn total_forms(&self) -> usize {
-        self.forms.values().map(Vec::len).sum()
+        total_records(&self.forms)
     }
 
     /// Mint an unused component id. `Component$id` targets `Uuid`, so the id is
@@ -1373,9 +1374,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// How many codegen jobs the whole store holds — what [`CODEGEN_JOB_QUOTA`]
-    /// bounds.
+    /// bounds. [`total_records`] is the one place the count lives.
     pub fn total_codegen_jobs(&self) -> usize {
-        self.codegen_jobs.values().map(Vec::len).sum()
+        total_records(&self.codegen_jobs)
     }
 
     /// Mint an unused codegen job id. `CodegenJob$id` targets `Uuid`, so the id is
@@ -1492,8 +1493,9 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     }
 
     /// How many themes the whole store holds — what [`THEME_QUOTA`] bounds.
+    /// [`total_records`] is the one place the count lives.
     pub fn total_themes(&self) -> usize {
-        self.themes.values().map(Vec::len).sum()
+        total_records(&self.themes)
     }
 
     /// Mint an unused theme id. `Theme$id` targets `Uuid`, like a component's,
@@ -1857,6 +1859,23 @@ fn record_named<'a, T>(
     records
         .iter()
         .find(|record| record_name(record) == Some(name))
+}
+
+/// How many records one of this store's (appId, environmentName)-keyed
+/// collections holds, counted over every app environment in it.
+///
+/// The one place the record-count rule lives: every resource of this service that
+/// is addressed by (appId, environmentName, id) is held one list per app
+/// environment and bounded by how many of them the WHOLE store holds, not by how
+/// many any one app environment does, so the per-kind methods above
+/// ([`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::total_components`] and
+/// its counterparts) differ only in which collection they count — the same shape
+/// [`classify_id_miss`], [`record_named`], [`remove_record`] and
+/// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_unused_id`] factor
+/// the store's sibling per-kind rules into. So an edit to how this store is
+/// counted reaches every kind's bound at once, instead of some of them.
+fn total_records<T>(collections: &HashMap<EnvironmentKey, Vec<T>>) -> usize {
+    collections.values().map(Vec::len).sum()
 }
 
 /// A seed from the operating system, for the ids one store mints.
