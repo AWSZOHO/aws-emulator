@@ -19,14 +19,17 @@
 //! them.
 //!
 //! The table below spans the class the rule generalises over: the operations whose single
-//! ARN used to be scoped by the shared gate alone (`GetGateway`, `GetHypervisor`,
-//! `DisassociateGatewayFromServer`) crossed with both ARN members of the two-ended
-//! `AssociateGatewayToServer`, each crossed with the ways an ARN can be out of scope —
-//! four Regions differing in whether they hold records of their own, in continent prefix,
-//! in sharing the owning Region's prefix and in being the Region an unsigned request falls
-//! back to, plus a resource type the member does not name.
+//! ARN is scoped by the shared gate alone (`GetGateway`, `GetHypervisor`,
+//! `DisassociateGatewayFromServer`, `GetVirtualMachine` — between them naming each of the
+//! three kinds of resource this service mints) crossed with both ARN members of the
+//! two-ended `AssociateGatewayToServer`,
+//! each crossed with the ways an ARN can be out of scope — four Regions differing in whether
+//! they hold records of their own, in continent prefix, in sharing the owning Region's prefix
+//! and in being the Region an unsigned request falls back to, plus EVERY resource type the
+//! member does not name, so each of the three classifications the gate makes is presented to
+//! every member that does not name it.
 //!
-//! Those three operations are a NAMED SUBSET and not this service's census of the operations
+//! Those four operations are a NAMED SUBSET and not this service's census of the operations
 //! that resolve a single ARN: that census is `regional_single_resource_scope`'s `cases()`,
 //! which spans every input member the model declares to carry one of this service's resource
 //! ARNs and is checked against the model there, so it is the one table a new single-ARN
@@ -35,13 +38,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
 
-use backup_gateway::state::service_state;
+use backup_gateway::state::{service_state, VirtualMachineInventory};
 
 use crate::gateway_lifecycle::{
     build_engine, build_router, call_in_region, create_body, issued_activation_key_for, Reply,
@@ -73,32 +77,41 @@ const WRONG_REGION_MESSAGE: &str = "The resource does not belong to the region."
 struct Arns {
     gateway: String,
     hypervisor: String,
+    machine: String,
 }
 
-/// The resource-type segment of the ARN the member under test carries, and the segment that
-/// makes an ARN name the OTHER kind — the two types this service mints
-/// (`crate::state::MintedResource`), as they appear in a minted ARN.
+/// The resource-type segment of the ARN the member under test carries, and the segments that
+/// make an ARN name ANOTHER kind — every type this service mints
+/// (`crate::state::MintedResource`, which declares one for the gateway, one for the
+/// hypervisor and one for the virtual machine), as they appear in a minted ARN.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Gateway,
     Hypervisor,
+    VirtualMachine,
 }
 
 impl Kind {
-    /// The resource-type segment of an ARN of this kind.
+    /// Every kind this service mints an ARN for, written out here rather than read off the
+    /// crate so the table does not depend on the code under test.
+    const EVERY: [Kind; 3] = [Kind::Gateway, Kind::Hypervisor, Kind::VirtualMachine];
+
+    /// The resource-type segment of an ARN of this kind, as a minted ARN spells it
+    /// (`crate::state::GATEWAY_RESOURCE_TYPE`, `HYPERVISOR_RESOURCE_TYPE` and
+    /// `VIRTUAL_MACHINE_RESOURCE_TYPE`).
     fn segment(self) -> &'static str {
         match self {
             Kind::Gateway => "gateway",
             Kind::Hypervisor => "hypervisor",
+            Kind::VirtualMachine => "vm",
         }
     }
 
-    /// The kind the member under test does NOT name, for the wrong-type row.
-    fn other(self) -> Kind {
-        match self {
-            Kind::Gateway => Kind::Hypervisor,
-            Kind::Hypervisor => Kind::Gateway,
-        }
+    /// Every kind the member under test does NOT name, one wrong-resource-type row each: the
+    /// gate classifies an ARN into all three, so a member that names one of them has to
+    /// refuse an ARN of either other kind identically.
+    fn others(self) -> impl Iterator<Item = Kind> {
+        Self::EVERY.into_iter().filter(move |kind| *kind != self)
     }
 }
 
@@ -115,13 +128,13 @@ struct Case {
     body: fn(&Arns, &str) -> Value,
 }
 
-/// The three operations whose single ARN the shared gate alone scopes, plus BOTH ARN members
-/// of the one operation that resolves two: the rule is about the member that carried the ARN,
-/// not about how many a request carries.
+/// One operation per kind of resource this service mints whose single ARN the shared gate
+/// alone scopes, plus BOTH ARN members of the one operation that resolves two: the rule is
+/// about the member that carried the ARN, not about how many a request carries.
 ///
 /// A named subset of this service's single-ARN operations, not a census of them — the census
 /// is `regional_single_resource_scope`'s `cases()`, checked against the model there.
-const CASES: [Case; 5] = [
+const CASES: [Case; 6] = [
     Case {
         operation: "GetGateway",
         member: "GatewayArn",
@@ -152,6 +165,12 @@ const CASES: [Case; 5] = [
         kind: Kind::Hypervisor,
         body: |held, arn| json!({ "GatewayArn": held.gateway, "ServerArn": arn }),
     },
+    Case {
+        operation: "GetVirtualMachine",
+        member: "ResourceArn",
+        kind: Kind::VirtualMachine,
+        body: |_, arn| json!({ "ResourceArn": arn }),
+    },
 ];
 
 /// How one row puts the ARN out of scope for the request.
@@ -160,34 +179,46 @@ enum OutOfScope {
     /// Another Region's segment: the ARN is well-formed and names the kind the member does,
     /// but not at the endpoint the request reached.
     Region(&'static str),
-    /// A resource type the member that carried the ARN does not name.
-    Kind,
+    /// A resource type the member that carried the ARN does not name — one row per other
+    /// kind this service mints, so no classification the gate makes is left unpresented.
+    Kind(Kind),
 }
 
-/// The ways an ARN can be out of scope, and why each is a row: the Region rows differ in
-/// what that Region holds and in how its name stands to the owning Region's.
-const OUT_OF_SCOPE: [(&str, OutOfScope); 5] = [
+/// The Regions an ARN can be out of scope by, and why each is a row: they differ in what that
+/// Region holds and in how its name stands to the owning Region's.
+const OUT_OF_SCOPE_REGIONS: [(&str, &str); 4] = [
     (
         "another continent's region, holding records of its own",
-        OutOfScope::Region(NEIGHBOUR),
+        NEIGHBOUR,
     ),
-    (
-        "a region holding no record at all",
-        OutOfScope::Region("ap-southeast-2"),
-    ),
+    ("a region holding no record at all", "ap-southeast-2"),
     (
         "the region beside the owner's, sharing its prefix",
-        OutOfScope::Region("us-west-1"),
+        "us-west-1",
     ),
     (
         "the region an unsigned request falls back to",
-        OutOfScope::Region("us-east-1"),
-    ),
-    (
-        "a resource type the member does not name",
-        OutOfScope::Kind,
+        "us-east-1",
     ),
 ];
+
+/// Every way the ARN `case`'s member carries can be out of scope: each Region that did not
+/// mint the record, and each resource type this service mints that the member does not name.
+fn out_of_scope_rows(case: &Case) -> Vec<(String, OutOfScope)> {
+    let regions = OUT_OF_SCOPE_REGIONS
+        .into_iter()
+        .map(|(row, region)| (row.to_string(), OutOfScope::Region(region)));
+    let kinds = case.kind.others().map(|kind| {
+        (
+            format!(
+                "a resource type the member does not name ({})",
+                kind.segment()
+            ),
+            OutOfScope::Kind(kind),
+        )
+    });
+    regions.chain(kinds).collect()
+}
 
 /// An ARN of this service naming `resource_type`/`id` in `region`, spelled out here rather
 /// than built by the code under test.
@@ -204,11 +235,12 @@ fn out_of_scope_arn(case: &Case, held: &Arns, scope: OutOfScope) -> String {
     let own = match case.kind {
         Kind::Gateway => &held.gateway,
         Kind::Hypervisor => &held.hypervisor,
+        Kind::VirtualMachine => &held.machine,
     };
     let id = resource_id_of(own);
     match scope {
         OutOfScope::Region(region) => arn_in(region, case.kind.segment(), id),
-        OutOfScope::Kind => arn_in(OWNER, case.kind.other().segment(), id),
+        OutOfScope::Kind(kind) => arn_in(OWNER, kind.segment(), id),
     }
 }
 
@@ -216,7 +248,7 @@ fn out_of_scope_arn(case: &Case, held: &Arns, scope: OutOfScope) -> String {
 fn expected_message(scope: OutOfScope) -> &'static str {
     match scope {
         OutOfScope::Region(_) => WRONG_REGION_MESSAGE,
-        OutOfScope::Kind => UNEXPECTED_TYPE_MESSAGE,
+        OutOfScope::Kind(_) => UNEXPECTED_TYPE_MESSAGE,
     }
 }
 
@@ -232,8 +264,14 @@ async fn served(router: &MultiServiceRouter, region: &str, operation: &str, body
 }
 
 /// One region's records: a gateway and a hypervisor, each minted by the endpoint of that
-/// region over the wire, so every ARN below is one this service really holds.
-async fn seed_region(router: &MultiServiceRouter, region: &str, host: &str) -> Arns {
+/// region over the wire, plus one virtual machine of that hypervisor's inventory, so every
+/// ARN below is one this service really holds — one per kind of resource it mints.
+async fn seed_region(
+    engine: &Arc<engine::InMemoryEngine>,
+    router: &MultiServiceRouter,
+    region: &str,
+    host: &str,
+) -> Arns {
     let activation_key = issued_activation_key_for(router, region).await;
     let created = served(
         router,
@@ -256,9 +294,36 @@ async fn seed_region(router: &MultiServiceRouter, region: &str, host: &str) -> A
         .unwrap_or_else(|| panic!("no HypervisorArn in {:?}", imported.body))
         .to_string();
 
+    // No operation of this model mints a virtual machine: a machine reaches the service as
+    // part of the inventory of the hypervisor it runs on, in that hypervisor's own region,
+    // which is the channel `record_virtual_machine` stands for (the sibling
+    // `regional_single_resource_scope` seeds one the same way).
+    let machine = {
+        let state = service_state(&**engine).expect("the in-memory engine must expose this state");
+        let mut store = state.lock();
+        store
+            .record_virtual_machine(
+                region,
+                &hypervisor,
+                VirtualMachineInventory {
+                    name: format!("vm-{region}"),
+                    host_name: format!("vm-{region}"),
+                    path: "/Datacenter/vm/0".to_string(),
+                    last_backup_date: None,
+                    vmware_tags: Vec::new(),
+                },
+                SystemTime::now(),
+            )
+            .unwrap_or_else(|| {
+                panic!("the store must record a machine on the hypervisor imported in {region}")
+            })
+            .arn
+    };
+
     Arns {
         gateway,
         hypervisor,
+        machine,
     }
 }
 
@@ -274,6 +339,20 @@ fn persisted_server_arn(engine: &Arc<engine::InMemoryEngine>, gateway_arn: &str)
         .clone()
 }
 
+/// The virtual-machine inventory the STORE holds, read out of the store rather than off the
+/// wire: the count, so nothing was added or removed, and each record under test, so a
+/// refused call left the machine it named exactly as it found it.
+fn persisted_machines(engine: &Arc<engine::InMemoryEngine>, arns: [&str; 2]) -> (usize, Vec<String>) {
+    let state = service_state(&**engine).expect("the in-memory engine must expose this state");
+    let store = state.lock();
+    (
+        store.virtual_machine_count(),
+        arns.iter()
+            .map(|arn| format!("{:?}", store.virtual_machine(arn)))
+            .collect(),
+    )
+}
+
 /// The rule: one gate decides the Region/kind scope of every single ARN a request names,
 /// before anything is read or written — so each operation that resolves one ARN and each
 /// ARN member of the operation that resolves two answer an out-of-scope ARN with the same
@@ -285,11 +364,13 @@ async fn one_gate_decides_the_scope_of_every_single_arn_a_request_names() {
     let engine = build_engine();
     let router = build_router(&engine);
 
-    let owner = seed_region(&router, OWNER, OWNER_HOST).await;
-    let neighbour = seed_region(&router, NEIGHBOUR, NEIGHBOUR_HOST).await;
+    let owner = seed_region(&engine, &router, OWNER, OWNER_HOST).await;
+    let neighbour = seed_region(&engine, &router, NEIGHBOUR, NEIGHBOUR_HOST).await;
+    let machines = [owner.machine.as_str(), neighbour.machine.as_str()];
+    let seeded_machines = persisted_machines(&engine, machines);
 
     for case in &CASES {
-        for (row, scope) in OUT_OF_SCOPE {
+        for (row, scope) in out_of_scope_rows(case) {
             let arn = out_of_scope_arn(case, &owner, scope);
             let label = format!("{}/{} on {row}", case.operation, case.member);
 
@@ -326,6 +407,12 @@ async fn one_gate_decides_the_scope_of_every_single_arn_a_request_names() {
                     persisted_server_arn(&engine, gateway)
                 );
             }
+            assert_eq!(
+                persisted_machines(&engine, machines),
+                seeded_machines,
+                "case {label:?}: the virtual-machine inventory must be untouched, got {:?}",
+                persisted_machines(&engine, machines)
+            );
         }
     }
 
@@ -351,7 +438,9 @@ async fn one_gate_decides_the_scope_of_every_single_arn_a_request_names() {
         persisted_server_arn(&engine, &owner.gateway)
     );
 
-    // And it round-trips through the read whose ARN goes through the very same gate.
+    // And it round-trips through the reads whose ARNs go through the very same gate — one
+    // per kind of resource this service mints, so each classification the gate makes is
+    // driven in scope as well as out of it.
     let read = served(
         &router,
         OWNER,
@@ -364,6 +453,19 @@ async fn one_gate_decides_the_scope_of_every_single_arn_a_request_names() {
         Some(resource_id_of(&owner.hypervisor)),
         "GetGateway must report the associated server's HypervisorId, got {:?}",
         read.body
+    );
+    let machine_read = served(
+        &router,
+        OWNER,
+        "GetVirtualMachine",
+        &json!({ "ResourceArn": owner.machine }),
+    )
+    .await;
+    assert_eq!(
+        machine_read.str_at("/VirtualMachine/ResourceArn"),
+        Some(owner.machine.as_str()),
+        "GetVirtualMachine must resolve the machine of its own region, got {:?}",
+        machine_read.body
     );
 
     // The neighbour's records are untouched by every call above, and its own endpoint still
