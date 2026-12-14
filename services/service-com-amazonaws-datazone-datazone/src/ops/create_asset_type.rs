@@ -8,14 +8,20 @@
 //!
 //! The documented prerequisites (`smithy_query(query="doc",shape="CreateAssetType")`)
 //! are what this handler enforces: the domain and the owning project must be valid and
-//! active, and the type's name must be unique within the domain — a duplicate name is
-//! refused with the `ConflictException` the operation models. The operation models NO
+//! active. A create under a name the domain ALREADY holds does not mint a second type and
+//! is not refused either: it appends the next REVISION to that name — the only way an asset
+//! type's schema evolves, since the model declares no update operation for one and makes
+//! `revision` a required output here and on `GetAssetType`. Only the project that owns the
+//! name may add to it, so a create naming another owner is refused with the
+//! `ConflictException` the operation models. The operation models NO
 //! `ResourceNotFoundException`, so an unknown domain or project is refused with
 //! `ValidationException`, naming the member that does not resolve.
 //!
 //! `createdBy`/`updatedBy` are the CALLER's principal (derived from the request's SigV4
-//! scope), never anything the request body carries, and a freshly created type carries
-//! revision `crate::state::FIRST_REVISION`. `originDomainId`/`originProjectId` report
+//! scope), never anything the request body carries; `createdAt`/`createdBy` report the
+//! revision that brought the name into being and `updatedAt`/`updatedBy` the revision this
+//! call records, which for a first create are the same one
+//! (`crate::state::FIRST_REVISION`). `originDomainId`/`originProjectId` report
 //! where a type was ORIGINALLY created, which for a type created here is this domain's
 //! own create call, so they stay absent (no cross-domain association is served).
 //!
@@ -193,8 +199,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, date_time, now_ms, AssetType, AssetTypeForm,
-            DOMAIN_STATUS_AVAILABLE, FIRST_REVISION, PROJECT_STATUS_ACTIVE,
+            caller_user_id, date_time, now_ms, AssetType, AssetTypeForm, AssetTypeRevision,
+            DOMAIN_STATUS_AVAILABLE, PROJECT_STATUS_ACTIVE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -263,21 +269,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        // Prerequisite: "The name of the asset type must be unique within the domain —
-        // duplicate names will cause failure." The stored name is the identifier a later
-        // read addresses the type by, so a second type of that name would hide the first.
-        if domain.asset_types.contains_key(&input.name) {
-            return Err(CreateAssetTypeErrorModeled::ConflictException(ConflictException {
-                message: format!(
-                    "Asset type {} already exists in domain {}",
-                    input.name, input.domain_identifier
-                ),
-            })
-            .into());
-        }
-        // The store is bounded, so a create loop cannot grow the emulator's heap
-        // without limit; the refusal is the error the operation already models.
-        if domain.asset_types.len() >= crate::state::MAX_ASSET_TYPES_PER_DOMAIN {
+        // The name already in the domain decides whether this create MINTS the asset type
+        // or appends the next revision to it — the one way a type's schema evolves, since
+        // the model declares no update operation for it. Only the project that owns the
+        // name may add to it: the name is taken as far as any other project is concerned.
+        let existing = domain.asset_types.get(&input.name);
+        if let Some(existing) = existing {
+            if existing.owning_project_id != input.owning_project_identifier {
+                return Err(CreateAssetTypeErrorModeled::ConflictException(ConflictException {
+                    message: format!(
+                        "asset type {} in domain {} is owned by project {}",
+                        input.name, input.domain_identifier, existing.owning_project_id
+                    ),
+                })
+                .into());
+            }
+            // The history is bounded, so a re-create loop cannot grow the emulator's heap
+            // without limit; the refusal is the error the operation already models.
+            if existing.revisions.len() >= crate::state::MAX_ASSET_TYPE_REVISIONS {
+                return Err(CreateAssetTypeErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator keeps at most {} revisions of one asset type",
+                            crate::state::MAX_ASSET_TYPE_REVISIONS
+                        ),
+                    },
+                )
+                .into());
+            }
+        } else if domain.asset_types.len() >= crate::state::MAX_ASSET_TYPES_PER_DOMAIN {
+            // The store is bounded for the same reason, with the same refusal.
             return Err(CreateAssetTypeErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
                     message: format!(
@@ -288,14 +309,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // Revision numbers never go backwards, even once an earlier revision is gone: the
+        // next one is one past the greatest ever stored under this name.
+        let revision = existing.map_or(1, AssetType::next_revision_number);
 
         let principal = caller_user_id();
-        let asset_type = AssetType {
-            name: input.name,
-            domain_id: input.domain_identifier.clone(),
-            // No update operation is modelled for an asset type, so the revision a
-            // created type carries is the first one.
-            revision: FIRST_REVISION.to_string(),
+        let stored = AssetTypeRevision {
+            revision,
             description: input.description,
             forms: input
                 .forms_input
@@ -314,35 +334,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 })
                 .collect(),
-            owning_project_id: input.owning_project_identifier,
             created_at_ms: now,
-            created_by: principal.clone(),
-            updated_at_ms: now,
-            updated_by: principal,
+            created_by: principal,
         };
+        // The type came into being with its FIRST revision and was last changed by the one
+        // this call records, which is what `createdAt`/`createdBy` and
+        // `updatedAt`/`updatedBy` report for a revisioned type.
+        let first = existing
+            .and_then(AssetType::first_revision)
+            .map_or((stored.created_at_ms, stored.created_by.clone()), |first| {
+                (first.created_at_ms, first.created_by.clone())
+            });
 
         let output = CreateAssetTypeOutput {
-            domain_id: asset_type.domain_id.clone(),
-            name: asset_type.name.clone(),
-            revision: asset_type.revision.clone(),
-            description: asset_type.description.clone(),
-            forms_output: crate::state::asset_type_forms_output(&asset_type),
-            owning_project_id: Some(asset_type.owning_project_id.clone()),
+            domain_id: input.domain_identifier.clone(),
+            name: input.name.clone(),
+            revision: stored.revision_string(),
+            description: stored.description.clone(),
+            forms_output: crate::state::asset_type_forms_output(&stored),
+            owning_project_id: Some(input.owning_project_identifier.clone()),
             // The type was created HERE, so there is no other domain or project it
             // originated in.
             origin_domain_id: None,
             origin_project_id: None,
-            created_at: Some(date_time(asset_type.created_at_ms)),
-            created_by: Some(asset_type.created_by.clone()),
-            updated_at: Some(date_time(asset_type.updated_at_ms)),
-            updated_by: Some(asset_type.updated_by.clone()),
+            created_at: Some(date_time(first.0)),
+            created_by: Some(first.1),
+            updated_at: Some(date_time(stored.created_at_ms)),
+            updated_by: Some(stored.created_by.clone()),
         };
 
-        // The checks above proved the domain is there; store the asset type under it.
+        // The checks above proved the domain is there; store the revision under it,
+        // minting the asset type when this is its first.
         if let Some(domain) = store.domains.get_mut(&input.domain_identifier) {
             domain
                 .asset_types
-                .insert(asset_type.name.clone(), asset_type);
+                .entry(input.name.clone())
+                .or_insert_with(|| AssetType {
+                    name: input.name,
+                    domain_id: input.domain_identifier,
+                    owning_project_id: input.owning_project_identifier,
+                    revisions: std::collections::BTreeMap::new(),
+                })
+                .revisions
+                .insert(revision, stored);
         }
         Ok(output)
     }

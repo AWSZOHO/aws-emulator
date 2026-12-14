@@ -171,6 +171,13 @@ pub use search_query::*;
 mod types_search;
 pub use types_search::*;
 
+/// The asset TYPES of a domain: the named, revisioned schemas an asset is created against,
+/// and the forms each revision of one declares. A concern of its own, so it lives in its own
+/// module beside this one; everything it declares is re-exported here, so a handler reaches
+/// it as `crate::state::…` like the rest of the store.
+mod asset_types;
+pub use asset_types::*;
+
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
 /// in-progress (`DELETING` -> gone).
 ///
@@ -630,8 +637,7 @@ impl Domain {
             .values()
             .find(|asset_type| {
                 asset_type
-                    .forms
-                    .values()
+                    .forms_of_every_revision()
                     .any(|form| binds_it(&form.type_name))
             })
             .map(|asset_type| DeletionBlocker {
@@ -2299,43 +2305,6 @@ pub fn stored_forms(
         .collect())
 }
 
-/// The asset-type revision an asset (or a new revision of one) is bound to, or the
-/// message a `typeRevision` that names no revision of that type is refused with.
-///
-/// "--type-revision (if used) must match a valid revision of the asset type"
-/// (smithy_query query="doc" shape="CreateAsset"): a pinned revision is checked against
-/// the revision the STORED type is at, and a type no store holds — one the SERVICE
-/// defines, such as `amazon.datazone.RelationalTable` — carries no revision to check
-/// against, so a pin on it is taken as given. A request that pins none keeps `fallback`
-/// (the revision the asset is already bound to, for a new revision of an existing
-/// asset), else takes the revision the stored type is at, else the first revision.
-///
-/// Shared by `CreateAsset` and `CreateAssetRevision` so the two cannot read one
-/// `typeRevision` differently.
-pub fn asset_type_revision(
-    domain: &Domain,
-    type_identifier: &str,
-    pinned: Option<&str>,
-    fallback: Option<&str>,
-) -> Result<String, String> {
-    let stored = domain
-        .asset_types
-        .get(type_identifier)
-        .map(|asset_type| asset_type.revision.as_str());
-    if let (Some(pinned), Some(stored)) = (pinned, stored) {
-        if pinned != stored {
-            return Err(format!(
-                "typeRevision {pinned} is not a revision of asset type {type_identifier}, which is at revision {stored}"
-            ));
-        }
-    }
-    Ok(pinned
-        .or(fallback)
-        .or(stored)
-        .unwrap_or(FIRST_REVISION)
-        .to_string())
-}
-
 /// One metadata form attached to an asset: the stored form of the modelled
 /// `FormInput`/`FormOutput` pair.
 #[derive(Debug, Clone, Default)]
@@ -2931,111 +2900,6 @@ pub fn policy_type_of_detail(detail: &crate::ops::types::PolicyGrantDetail) -> &
         D::createProjectFromProjectProfile(_) => "CREATE_PROJECT_FROM_PROJECT_PROFILE",
         D::useAssetType(_) => "USE_ASSET_TYPE",
     }
-}
-
-/// One stored DataZone asset type, at one revision.
-///
-/// An asset type is a named, revisioned schema: the metadata forms an asset of that
-/// type carries. `CreateAssetType` mints revision [`FIRST_REVISION`] and the model
-/// declares no update operation for it, so a stored type keeps the revision it was
-/// created at.
-#[derive(Debug, Clone)]
-pub struct AssetType {
-    pub name: String,
-    pub domain_id: String,
-    pub revision: String,
-    pub description: Option<String>,
-    /// The metadata forms attached to the type, keyed by form name. A `BTreeMap` so the
-    /// forms are reported in one stable order whatever order the request listed them in;
-    /// the modelled `FormsOutputMap` is bounded at 10 entries, which the request-level
-    /// constraint on `formsInput` already enforces.
-    pub forms: BTreeMap<String, AssetTypeForm>,
-    pub owning_project_id: String,
-    pub created_at_ms: i64,
-    pub created_by: String,
-    pub updated_at_ms: i64,
-    pub updated_by: String,
-}
-
-/// One metadata form attached to an asset type: the stored form of the modelled
-/// `FormEntryOutput` (`typeName`, `typeRevision`, `required`).
-#[derive(Debug, Clone)]
-pub struct AssetTypeForm {
-    pub type_name: String,
-    pub type_revision: String,
-    pub required: Option<bool>,
-}
-
-/// The form type whose form EVERY asset type carries: the common details of an asset, one
-/// of the form types the service defines ([`MANAGED_FORM_TYPES`]), so it is registered in
-/// every domain and a form of it resolves without any `CreateFormType`.
-pub const ASSET_COMMON_DETAILS_FORM_TYPE_NAME: &str = "amazon.datazone.AssetCommonDetailsFormType";
-
-/// The `formName` that form is reported under.
-///
-/// The naming convention the service's own forms follow: the type's name with the service
-/// namespace and the `Type` suffix dropped, which is also how the form of a job run node is
-/// named after its type ([`JOB_RUN_FORM_NAME`] for `amazon.datazone.JobRunFormType`).
-/// Unqualified, as `FormName`'s own pattern requires (smithy_query shape="FormName").
-pub const ASSET_COMMON_DETAILS_FORM_NAME: &str = "AssetCommonDetailsForm";
-
-/// The most forms a type REPORTS: the modelled `FormsOutputMap` is bounded at 10 entries
-/// (smithy_query shape="FormsOutputMap"), which is also the bound on the `formsInput` a
-/// create may name, so a type whose create filled the map has no room left for the form the
-/// service attaches.
-pub const MAX_TYPE_FORMS: usize = 10;
-
-/// The forms an asset type REPORTS: the ones its create named, plus the common details form
-/// the service attaches to every asset type.
-///
-/// Recorded behaviour: an asset type created with forms of its own is reported carrying
-/// those forms and the common details form beside them — the service defines that form for
-/// every asset, so every type declares it and no create has to. A create that named a form
-/// of that type itself already supplies it, under the name it chose, so the type carries one
-/// such form either way rather than two; and a create that filled the modelled map leaves no
-/// entry for it ([`MAX_TYPE_FORMS`]).
-///
-/// The one projection every reader of an asset type uses (`CreateAssetType`, `GetAssetType`,
-/// `SearchTypes`), so they cannot report one stored type's forms differently.
-#[must_use]
-pub fn asset_type_forms_output(
-    asset_type: &AssetType,
-) -> std::collections::HashMap<String, crate::ops::types::FormEntryOutput> {
-    let mut forms: std::collections::HashMap<String, crate::ops::types::FormEntryOutput> =
-        asset_type
-            .forms
-            .iter()
-            .map(|(form_name, form)| {
-                (
-                    form_name.clone(),
-                    crate::ops::types::FormEntryOutput {
-                        type_name: form.type_name.clone(),
-                        type_revision: form.type_revision.clone(),
-                        required: form.required,
-                    },
-                )
-            })
-            .collect();
-    let already_declared = asset_type
-        .forms
-        .values()
-        .any(|form| form.type_name == ASSET_COMMON_DETAILS_FORM_TYPE_NAME);
-    if !already_declared && forms.len() < MAX_TYPE_FORMS {
-        forms.insert(
-            ASSET_COMMON_DETAILS_FORM_NAME.to_string(),
-            crate::ops::types::FormEntryOutput {
-                type_name: ASSET_COMMON_DETAILS_FORM_TYPE_NAME.to_string(),
-                // The service defines the type once, so the form is of its first revision,
-                // which is the revision every domain registers it at
-                // ([`managed_form_types`]).
-                type_revision: FIRST_REVISION.to_string(),
-                // The stored type records no requirement for a form the service attached
-                // rather than a create, so none is reported for it.
-                required: None,
-            },
-        );
-    }
-    forms
 }
 
 /// The most domains this emulator stores.
@@ -4361,6 +4225,7 @@ impl ResourceKind {
             // sentence of their own rather than the "<Kind> not found" form. Still a
             // fixed text naming only the kind, so it echoes nothing back either.
             Self::FormType => FORM_TYPE_NOT_FOUND_MESSAGE.to_string(),
+            Self::AssetType => ASSET_TYPE_NOT_FOUND_MESSAGE.to_string(),
             Self::Asset => ASSET_NOT_FOUND_MESSAGE.to_string(),
             Self::Glossary => GLOSSARY_NOT_FOUND_MESSAGE.to_string(),
             Self::GlossaryTerm => GLOSSARY_TERM_NOT_FOUND_MESSAGE.to_string(),

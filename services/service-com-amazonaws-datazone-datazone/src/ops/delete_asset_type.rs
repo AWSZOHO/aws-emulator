@@ -3,11 +3,16 @@
 //! @op DeleteAssetType
 //!
 //! Removes a stored asset type from its domain in [`crate::state`], so the next
-//! `GetAssetType` answers `ResourceNotFoundException` and a second `DeleteAssetType` on
-//! the same identifier does too.
+//! `GetAssetType` answers `ResourceNotFoundException`.
 //!
-//! The documented prerequisites (`smithy_query(query="doc",shape="DeleteAssetType")`)
-//! are what this handler enforces: "The asset type must exist in the domain" and "The
+//! The delete is IDEMPOTENT over the type name: recorded behaviour is an empty 204 for a
+//! delete whose domain holds no type under the identifier, so a repeat of a delete that
+//! already landed — and a name nothing was ever stored under — answer the same 204 and
+//! change nothing. The `ResourceNotFoundException` the operation models is what a request
+//! addressing a DOMAIN this store does not serve is refused with.
+//!
+//! The other documented prerequisite (`smithy_query(query="doc",shape="DeleteAssetType")`)
+//! is what this handler enforces: "The
 //! asset type must not be in use (e.g., assigned to any asset). If used, deletion will
 //! fail." An asset type some stored asset is of is refused with the `ConflictException`
 //! the operation models, naming the asset type and the stored asset that prevented the
@@ -197,17 +202,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // "The asset type must exist in the domain": an asset type is stored under the
-        // `TypeName` that IS the `identifier` addressing it, so the identifier is looked
-        // up exactly as `GetAssetType` looks it up — an identifier that reads an asset
-        // type is the identifier that deletes it, and no other.
+        // An asset type is stored under the `TypeName` that IS the `identifier` addressing
+        // it, so the identifier is looked up exactly as `GetAssetType` looks it up — an
+        // identifier that reads an asset type is the identifier that deletes it, and no
+        // other. A name the domain holds no type under leaves NOTHING to remove and is not
+        // refused: recorded behaviour is an empty 204 for such a delete, so the call is
+        // idempotent over the type name and the resource whose absence this operation
+        // reports as a miss is the DOMAIN the path addresses.
         if !domain.asset_types.contains_key(&input.identifier) {
-            return Err(DeleteAssetTypeErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: ResourceKind::AssetType.not_found_message(),
-                },
-            )
-            .into());
+            return Ok(DeleteAssetTypeOutput {});
         }
         // "The asset type must not be in use (e.g., assigned to any asset). If used,
         // deletion will fail." Checked BEFORE the removal, so a refused delete leaves
@@ -224,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing addresses one revision of an asset type — `DeleteAssetType` takes no
         // `revision` member (smithy_query operation="DeleteAssetType") — so the whole
-        // record goes.
+        // record goes, every revision of it with the name.
         domain.asset_types.remove(&input.identifier);
         Ok(DeleteAssetTypeOutput {})
     }

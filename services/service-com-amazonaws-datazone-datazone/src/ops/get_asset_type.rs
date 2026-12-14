@@ -8,7 +8,9 @@
 //!
 //! Prerequisite from the model's own documentation: "The asset type with identifier must
 //! exist in the domain. ResourceNotFoundException." — so an unknown domain, an unknown
-//! type, or a `revision` the stored type is not at is refused with 404.
+//! type, or a `revision` the stored type's history does not hold is refused with 404. A call
+//! that names no `revision` reports the LATEST one the type is at, which is the revision the
+//! newest `CreateAssetType` under that name recorded.
 //!
 //! ## Shape of an operation
 //!
@@ -211,37 +213,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::ResourceKind::AssetType.not_found_message(),
                 })
             })?;
-        // `revision` selects WHICH revision to report; the only one stored is the one the
-        // type was created at, so any other revision names a resource that is not there.
-        if let Some(requested) = input.revision.as_deref() {
-            if requested != asset_type.revision {
-                return Err(GetAssetTypeErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        // Both misses collapse to the one kind-only message: it names
-                        // the resource kind and never a value the request supplied,
-                        // the requested revision included.
-                        message: crate::state::ResourceKind::AssetType.not_found_message(),
-                    },
-                )
-                .into());
-            }
-        }
+        // A request naming a `revision` addresses exactly that revision; one naming none
+        // reports the LATEST stored, which is the revision the newest create under this
+        // name recorded. Both misses collapse to the one kind-only message: it names the
+        // resource kind and never a value the request supplied, the requested revision
+        // included.
+        let not_found = || {
+            GetAssetTypeErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::ResourceKind::AssetType.not_found_message(),
+            })
+        };
+        let revision = match input.revision.as_deref() {
+            Some(wanted) => asset_type.revision(wanted).ok_or_else(not_found)?,
+            None => asset_type.latest_revision().ok_or_else(not_found)?,
+        };
+        // The type came into being with its FIRST revision and was last changed by the one
+        // being reported, which is what the two timestamp pairs mean for a revisioned type.
+        let first = asset_type.first_revision().unwrap_or(revision);
 
         Ok(GetAssetTypeOutput {
             domain_id: asset_type.domain_id.clone(),
             name: asset_type.name.clone(),
-            revision: asset_type.revision.clone(),
-            description: asset_type.description.clone(),
-            forms_output: crate::state::asset_type_forms_output(asset_type),
+            revision: revision.revision_string(),
+            description: revision.description.clone(),
+            forms_output: crate::state::asset_type_forms_output(revision),
             owning_project_id: asset_type.owning_project_id.clone(),
             // The stored type was created in this domain and project, so it has no other
             // domain or project it originated in.
             origin_domain_id: None,
             origin_project_id: None,
-            created_at: Some(date_time(asset_type.created_at_ms)),
-            created_by: Some(asset_type.created_by.clone()),
-            updated_at: Some(date_time(asset_type.updated_at_ms)),
-            updated_by: Some(asset_type.updated_by.clone()),
+            created_at: Some(date_time(first.created_at_ms)),
+            created_by: Some(first.created_by.clone()),
+            updated_at: Some(date_time(revision.created_at_ms)),
+            updated_by: Some(revision.created_by.clone()),
         })
     }
 }

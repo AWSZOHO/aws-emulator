@@ -9,8 +9,9 @@
 //! The rules under test, each asserted over a TABLE of inputs rather than one request:
 //!
 //! 1. Deleting a stored asset type that nothing uses removes the record: the call
-//!    answers 204 and the type stops being readable, so a second delete of the same
-//!    identifier is a miss and the name is creatable again.
+//!    answers 204 and the type stops being readable, and the name is creatable again.
+//!    The delete is IDEMPOTENT over the type name, so a repeat of it — and a name the
+//!    domain holds no type under at all — answers the same empty 204 and removes nothing.
 //! 2. "The asset type must not be in use (e.g., assigned to any asset). If used,
 //!    deletion will fail." (`smithy_query(query="doc",shape="DeleteAssetType")`): an
 //!    asset type a stored asset is OF is refused with `ConflictException` naming the
@@ -18,10 +19,10 @@
 //!    nothing; once that asset is gone the delete goes through. The reference is matched
 //!    in whole, the way a read addresses an asset type, so an asset whose type merely
 //!    shares a segment or a prefix of the name does not block it.
-//! 3. A delete is scoped to the domain in the request path and addresses an asset type
-//!    by the identifier that reads it, so a name stored in another domain, or in no
-//!    domain, is a `ResourceNotFoundException` naming the KIND and never the caller's
-//!    identifier.
+//! 3. A delete is scoped to the domain in the request path and reaches only the type that
+//!    path addresses, so a name stored in another domain is left where it is, and a
+//!    delete addressed to a domain the store serves no record of is denied rather than
+//!    answered at all.
 
 use crate::harness::Emulator;
 use serde_json::{json, Map, Value};
@@ -31,9 +32,10 @@ use serde_json::{json, Map, Value};
 const NAME_MAX: usize = 256;
 
 /// The `ResourceNotFoundException` message the service answers for an asset type it
-/// cannot find: a fixed sentence naming the resource KIND rather than the caller's
-/// identifier (`crate::state::ResourceKind::AssetType`).
-const ASSET_TYPE_NOT_FOUND: &str = "Asset type not found";
+/// cannot find on a READ: a fixed sentence naming the resource by its API type name
+/// rather than the caller's identifier (`crate::state::ASSET_TYPE_NOT_FOUND_MESSAGE`).
+const ASSET_TYPE_NOT_FOUND: &str =
+    "The given AssetType doesn't exist. Try creating AssetType before accessing it.";
 
 /// The `AccessDeniedException` message a request inside a domain the caller holds
 /// nothing on is denied with: the operation name only.
@@ -258,18 +260,33 @@ async fn deleting_an_unused_asset_type_removes_the_record() {
             after.body
         );
 
-        // A second delete of the same identifier is a miss, naming the KIND only.
+        // A second delete of the same identifier has nothing left to remove and answers
+        // the same empty 204: the delete is idempotent over the type name.
         let again = dz.delete_asset_type_named(&domain, &case.name).await;
         assert_eq!(
-            (again.status, again.error_code.as_str(), again.s("message")),
+            (again.status, again.body.as_object().map(Map::len)),
+            (204, Some(0)),
+            "case {label:?}: expected a second delete to answer an empty 204, got {} {:?}",
+            again.status,
+            again.body
+        );
+        // It removed nothing further: the name is still not readable, and still
+        // creatable.
+        let after_repeat = dz.get_asset_type_named(&domain, &case.name).await;
+        assert_eq!(
+            (
+                after_repeat.status,
+                after_repeat.error_code.as_str(),
+                after_repeat.s("message")
+            ),
             (
                 404,
                 "ResourceNotFoundException",
                 ASSET_TYPE_NOT_FOUND.to_string()
             ),
-            "case {label:?}: expected a second delete to miss, got {} {:?}",
-            again.status,
-            again.body
+            "case {label:?}: the repeat delete must leave the name unreadable, got {} {:?}",
+            after_repeat.status,
+            after_repeat.body
         );
 
         // Nothing of the deleted record is left: the name is creatable again, at the
@@ -293,6 +310,7 @@ async fn deleting_an_unused_asset_type_removes_the_record() {
                 "AssetCommonDetailsForm": {
                     "typeName": "amazon.datazone.AssetCommonDetailsFormType",
                     "typeRevision": "1",
+                    "required": false,
                 },
             })),
             "case {label:?}: the re-created type must carry only its own forms, got {:?}",
@@ -505,8 +523,11 @@ async fn delete_asset_type_is_scoped_to_the_domain_that_stores_it() {
         .await;
 
     // Each row names something this domain does not store; the stored type is the
-    // control. An unknown DOMAIN is not an existence answer at all: the delete is scoped
-    // to a domain the caller holds nothing on, so authorization decides it first.
+    // control. A name the domain holds no type under leaves nothing to remove, so the
+    // delete answers the same empty 204 it answers for the stored name — and removes
+    // nothing, which the reads after the table assert. An unknown DOMAIN is not an
+    // existence answer at all: the delete is scoped to a domain the caller holds nothing
+    // on, so authorization decides it first.
     let cases: [(&str, &str, &str, u16, &str); 5] = [
         (
             "a well-formed domain id that was never created",
@@ -521,22 +542,22 @@ async fn delete_asset_type_is_scoped_to_the_domain_that_stores_it() {
             "a name stored only in another domain",
             domain.as_str(),
             "ElsewhereType",
-            404,
-            "ResourceNotFoundException",
+            204,
+            "",
         ),
         (
             "a name no domain stores",
             domain.as_str(),
             "NoSuchAssetTypeHere",
-            404,
-            "ResourceNotFoundException",
+            204,
+            "",
         ),
         (
             "the stored name in another case",
             domain.as_str(),
             "storedtype",
-            404,
-            "ResourceNotFoundException",
+            204,
+            "",
         ),
         ("the stored name", domain.as_str(), "StoredType", 204, ""),
     ];
@@ -549,28 +570,13 @@ async fn delete_asset_type_is_scoped_to_the_domain_that_stores_it() {
             answer.status,
             answer.body
         );
-        match code {
-            "AccessDeniedException" => assert_eq!(
+        if code == "AccessDeniedException" {
+            assert_eq!(
                 answer.s("message"),
                 NOT_PERMITTED,
                 "case {label:?}: the denial must name the operation only, got {:?}",
                 answer.body
-            ),
-            "ResourceNotFoundException" => {
-                assert_eq!(
-                    answer.s("message"),
-                    ASSET_TYPE_NOT_FOUND,
-                    "case {label:?}: the miss must name the KIND only, got {:?}",
-                    answer.body
-                );
-                assert!(
-                    !answer.s("message").contains(identifier),
-                    "case {label:?}: a not-found message must not echo the caller's \
-                     identifier, got {:?}",
-                    answer.s("message")
-                );
-            }
-            _ => {}
+            );
         }
     }
 

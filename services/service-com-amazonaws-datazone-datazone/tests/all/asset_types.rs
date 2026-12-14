@@ -14,8 +14,10 @@
 //!    at the first revision, projecting every `formsInput` entry into `formsOutput`
 //!    (the form type NAME its `typeIdentifier` resolves to, plus `typeRevision` and
 //!    `required`), and `GetAssetType` reports exactly that stored record.
-//! 2. A name is unique WITHIN a domain: a duplicate is refused with `ConflictException`
-//!    and leaves the stored type alone, while the same name in another domain is fine.
+//! 2. A name is scoped to ONE domain and is RE-CREATABLE: a second create under a name a
+//!    domain already holds publishes the next revision of it, which is what a read that
+//!    names no revision then reports, while the same name in another domain is a type of
+//!    its own at its own first revision.
 //! 3. The documented prerequisites are enforced: an unknown domain or owning project is
 //!    refused, and a domain that is not available cannot take an asset type.
 //! 4. An asset type is stored under its domain, so it disappears when the domain does.
@@ -135,7 +137,9 @@ impl AssetTypeCase {
 
     /// The `formsOutput` the response must carry for this row: every `formsInput` entry,
     /// plus the common details form the service attaches to every asset type — unless the
-    /// row's own forms already name one of that type or fill the modelled map.
+    /// row's own forms already name one of that type or fill the modelled map. The
+    /// attached form carries the declaration the SERVICE makes for it: the common details
+    /// of an asset are not required of one, so `required` is reported as `false`.
     fn expected_forms_output(&self) -> Value {
         let mut forms = Map::new();
         for form in &self.forms {
@@ -163,7 +167,7 @@ impl AssetTypeCase {
         if !declared && forms.len() < 10 {
             forms.insert(
                 "AssetCommonDetailsForm".to_string(),
-                json!({ "typeName": common, "typeRevision": "1" }),
+                json!({ "typeName": common, "typeRevision": "1", "required": false }),
             );
         }
         Value::Object(forms)
@@ -412,7 +416,7 @@ async fn created_asset_types_are_persisted_and_reported_by_get() {
 }
 
 #[tokio::test]
-async fn an_asset_type_name_is_unique_within_its_domain() {
+async fn an_asset_type_name_is_scoped_to_its_domain_and_re_created_as_a_revision() {
     let dz = Emulator::new();
     let domain = dz.available_domain("unique-names-domain").await;
     let other_domain = dz.available_domain("other-names-domain").await;
@@ -420,7 +424,8 @@ async fn an_asset_type_name_is_unique_within_its_domain() {
     let other_project = dz.project(&other_domain, "Other Owner").await;
 
     // Every row of the table is created once, then once again with a DIFFERENT
-    // description: the second call is refused and the first record stands.
+    // description: the second call publishes the next REVISION of that name, and a read
+    // that names no revision reports it.
     for case in asset_type_cases() {
         let label = &case.label;
         let created = dz
@@ -434,29 +439,38 @@ async fn an_asset_type_name_is_unique_within_its_domain() {
 
         let mut repeat = case.body(&project);
         repeat["description"] = json!("a second create of the same name");
-        let conflict = dz.create_asset_type(&domain, repeat).await;
+        let revised = dz.create_asset_type(&domain, repeat).await;
         assert_eq!(
-            (conflict.status, conflict.error_code.as_str()),
-            (409, "ConflictException"),
-            "case {label:?}: expected 409 ConflictException for a duplicate name, got {} {:?}",
-            conflict.status,
-            conflict.body
+            (revised.status, revised.s("revision").as_str()),
+            (201, "2"),
+            "case {label:?}: expected 201 at revision 2 for a re-create of the name, got {} {:?}",
+            revised.status,
+            revised.body
         );
 
         let got = dz.get_asset_type(&domain, &case.name, "").await;
         assert_eq!(
-            got.body, created.body,
-            "case {label:?}: a refused duplicate must leave the stored type alone"
+            got.body, revised.body,
+            "case {label:?}: a read that names no revision must report the newest one"
+        );
+        let first = dz.get_asset_type(&domain, &case.name, "?revision=1").await;
+        assert_eq!(
+            first.body, created.body,
+            "case {label:?}: the earlier revision must still read back as it was created"
         );
 
-        // The name is unique within ONE domain: another domain may carry it too.
+        // The name is scoped to ONE domain: another domain may carry it too, at its own
+        // first revision.
         let elsewhere = dz
             .create_asset_type(&other_domain, case.body(&other_project))
             .await;
         assert_eq!(
-            elsewhere.status, 201,
-            "case {label:?}: the same name in another domain must be accepted, got {} {:?}",
-            elsewhere.status, elsewhere.body
+            (elsewhere.status, elsewhere.s("revision").as_str()),
+            (201, "1"),
+            "case {label:?}: the same name in another domain must be a type of its own at \
+             revision 1, got {} {:?}",
+            elsewhere.status,
+            elsewhere.body
         );
         assert_eq!(
             elsewhere.s("domainId"),

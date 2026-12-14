@@ -38,6 +38,16 @@ const MISSING_PROJECT_ID: &str = "nosuchproject000";
 /// `^(?!\.)[\w\.]*\w$` with length 1..513 (smithy_query shape="AssetTypeIdentifier").
 const MISSING_ASSET_TYPE_ID: &str = "NoSuchAssetType";
 
+/// The fixed `ResourceNotFoundException` message the service answers for a project it
+/// cannot find: the resource KIND and nothing the caller sent.
+const PROJECT_NOT_FOUND: &str = "Project not found";
+
+/// The same, for an asset type — worded the way a missing form type's and a missing
+/// asset's are, with the resource named by its API type name
+/// (`crate::state::ASSET_TYPE_NOT_FOUND_MESSAGE`).
+const ASSET_TYPE_NOT_FOUND: &str =
+    "The given AssetType doesn't exist. Try creating AssetType before accessing it.";
+
 /// One duplicate-name case: the first request, then a SECOND request carrying the same
 /// `name` but different other members, which must still be refused.
 struct DuplicateCase {
@@ -263,8 +273,8 @@ async fn a_name_whose_domain_is_gone_can_be_used_again() {
     );
 }
 
-/// One not-found case: a request that cannot resolve, and the resource KIND whose name
-/// the message must carry.
+/// One not-found case: a request that cannot resolve, and the fixed message the service
+/// answers for that resource KIND.
 struct NotFoundCase {
     label: &'static str,
     method: &'static str,
@@ -272,7 +282,11 @@ struct NotFoundCase {
     /// substituted with a real domain id and a real project id.
     uri: String,
     body: Option<Value>,
-    expect_kind: &'static str,
+    /// The whole message the service answers: fixed text naming the resource kind by the
+    /// wording recorded for that kind — `"<Kind> not found"` for some, the
+    /// `"The given <ApiTypeName> doesn't exist. …"` sentence for others — and never a
+    /// value the caller sent.
+    expect_message: String,
     /// The caller-supplied identifier the message must NOT echo.
     identifier: String,
 }
@@ -323,7 +337,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "GET",
             uri: format!("/v2/domains/{domain_a}/projects/{MISSING_PROJECT_ID}"),
             body: None,
-            expect_kind: "Project",
+            expect_message: PROJECT_NOT_FOUND.to_string(),
             identifier: MISSING_PROJECT_ID.to_string(),
         },
         NotFoundCase {
@@ -333,7 +347,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "GET",
             uri: format!("/v2/domains/{domain_b}/projects/{project_id}"),
             body: None,
-            expect_kind: "Project",
+            expect_message: PROJECT_NOT_FOUND.to_string(),
             identifier: project_id.clone(),
         },
         NotFoundCase {
@@ -341,7 +355,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "DELETE",
             uri: format!("/v2/domains/{domain_b}/projects/{project_id}"),
             body: None,
-            expect_kind: "Project",
+            expect_message: PROJECT_NOT_FOUND.to_string(),
             identifier: project_id.clone(),
         },
         NotFoundCase {
@@ -349,7 +363,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "PATCH",
             uri: format!("/v2/domains/{domain_b}/projects/{project_id}"),
             body: Some(json!({ "description": "wrong domain" })),
-            expect_kind: "Project",
+            expect_message: PROJECT_NOT_FOUND.to_string(),
             identifier: project_id.clone(),
         },
         NotFoundCase {
@@ -357,7 +371,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "PATCH",
             uri: format!("/v2/domains/{domain_a}/projects/{MISSING_PROJECT_ID}"),
             body: Some(json!({ "description": "no such project" })),
-            expect_kind: "Project",
+            expect_message: PROJECT_NOT_FOUND.to_string(),
             identifier: MISSING_PROJECT_ID.to_string(),
         },
         NotFoundCase {
@@ -365,7 +379,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "GET",
             uri: format!("/v2/domains/{domain_a}/asset-types/{MISSING_ASSET_TYPE_ID}"),
             body: None,
-            expect_kind: "Asset type",
+            expect_message: ASSET_TYPE_NOT_FOUND.to_string(),
             identifier: MISSING_ASSET_TYPE_ID.to_string(),
         },
         NotFoundCase {
@@ -373,7 +387,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "GET",
             uri: format!("/v2/domains/{domain_a}/asset-types/{asset_type_id}?revision=99"),
             body: None,
-            expect_kind: "Asset type",
+            expect_message: ASSET_TYPE_NOT_FOUND.to_string(),
             identifier: asset_type_id.clone(),
         },
         NotFoundCase {
@@ -381,7 +395,7 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
             method: "GET",
             uri: format!("/v2/domains/{domain_b}/asset-types/{asset_type_id}"),
             body: None,
-            expect_kind: "Asset type",
+            expect_message: ASSET_TYPE_NOT_FOUND.to_string(),
             identifier: asset_type_id.clone(),
         },
     ];
@@ -399,8 +413,9 @@ async fn resource_not_found_messages_name_the_kind_and_never_the_identifier() {
         let message = answer.s("message");
         assert_eq!(
             message,
-            format!("{} not found", case.expect_kind),
-            "case {:?}: the message must name the resource kind only, got {message:?}",
+            case.expect_message,
+            "case {:?}: the message must be the fixed text for the resource kind, got \
+             {message:?}",
             case.label
         );
         assert!(

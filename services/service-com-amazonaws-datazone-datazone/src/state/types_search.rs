@@ -136,7 +136,7 @@ pub fn type_entries(domain: &Domain, scope: &str, managed: bool) -> Vec<TypeEntr
         TYPES_SEARCH_SCOPE_ASSET_TYPE if !managed => domain
             .asset_types
             .values()
-            .map(asset_type_entry)
+            .filter_map(asset_type_entry)
             .collect(),
         TYPES_SEARCH_SCOPE_FORM_TYPE => domain
             .form_types
@@ -161,24 +161,28 @@ pub fn type_entries(domain: &Domain, scope: &str, managed: bool) -> Vec<TypeEntr
     }
 }
 
-/// One stored asset type as a searchable entry, projected exactly as `GetAssetType`
-/// reports it.
-fn asset_type_entry(asset_type: &AssetType) -> TypeEntry {
+/// One stored asset type as a searchable entry, read at its LATEST revision — the revision
+/// `GetAssetType` reports when a call names none, so a search and that read describe one
+/// asset type alike. A record with no revision at all, which no create leaves behind, is no
+/// entry.
+fn asset_type_entry(asset_type: &AssetType) -> Option<TypeEntry> {
+    let latest = asset_type.latest_revision()?;
+    let first = asset_type.first_revision().unwrap_or(latest);
     let item = AssetTypeItem {
         domain_id: asset_type.domain_id.clone(),
         name: asset_type.name.clone(),
-        revision: asset_type.revision.clone(),
-        description: asset_type.description.clone(),
-        forms_output: super::asset_type_forms_output(asset_type),
+        revision: latest.revision_string(),
+        description: latest.description.clone(),
+        forms_output: super::asset_type_forms_output(latest),
         owning_project_id: asset_type.owning_project_id.clone(),
         // The stored type was created in this domain and project, so it has no other
         // domain or project it originated in.
         origin_domain_id: None,
         origin_project_id: None,
-        created_at: Some(date_time(asset_type.created_at_ms)),
-        created_by: Some(asset_type.created_by.clone()),
-        updated_at: Some(date_time(asset_type.updated_at_ms)),
-        updated_by: Some(asset_type.updated_by.clone()),
+        created_at: Some(date_time(first.created_at_ms)),
+        created_by: Some(first.created_by.clone()),
+        updated_at: Some(date_time(latest.created_at_ms)),
+        updated_by: Some(latest.created_by.clone()),
     };
     let mut entry = TypeEntry {
         name: asset_type.name.clone(),
@@ -191,23 +195,25 @@ fn asset_type_entry(asset_type: &AssetType) -> TypeEntry {
     put(
         &mut entry,
         ATTRIBUTE_REVISION,
-        Some(asset_type.revision.clone()),
+        Some(latest.revision_string()),
     );
-    put(&mut entry, "description", asset_type.description.clone());
+    put(&mut entry, "description", latest.description.clone());
     put(
         &mut entry,
         ATTRIBUTE_OWNING_PROJECT_ID,
         Some(asset_type.owning_project_id.clone()),
     );
-    put(&mut entry, "createdBy", Some(asset_type.created_by.clone()));
-    put(&mut entry, "updatedBy", Some(asset_type.updated_by.clone()));
+    put(&mut entry, "createdBy", Some(first.created_by.clone()));
+    put(&mut entry, "updatedBy", Some(latest.created_by.clone()));
+    // The asset type came into being with its FIRST revision and was last changed by its
+    // latest one, which is what the two timestamp attributes mean for a revisioned type.
     entry
         .numbers
-        .insert(ATTRIBUTE_CREATION_TIME, asset_type.created_at_ms);
+        .insert(ATTRIBUTE_CREATION_TIME, first.created_at_ms);
     entry
         .numbers
-        .insert(ATTRIBUTE_LAST_UPDATED_TIME, asset_type.updated_at_ms);
-    entry
+        .insert(ATTRIBUTE_LAST_UPDATED_TIME, latest.created_at_ms);
+    Some(entry)
 }
 
 /// One stored metadata form type as a searchable entry, read at its LATEST revision — the
