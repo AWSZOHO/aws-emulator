@@ -362,26 +362,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of the caller's query, so it runs OUTSIDE the catalog lock: the page's
         // records (at most `MAX_RESULTS_CEILING` of them), and the names the
         // catalog answers for their address components, are copied out and the
-        // guard released, so no caller's query can hold the catalog against the
-        // others while its own response is assembled.
+        // guard released, the one way this crate states that rule
+        // ([`crate::state::copied_out`]).
         type PagedResult = (
             crate::state::PlaceRecord,
             crate::state::Scored,
             Option<TranslationDetails>,
         );
-        let page: Vec<PagedResult> = candidates
-            .iter()
-            .map(|candidate| {
-                let place = state.places[candidate.index].clone();
-                let translations = state.translations_of(
-                    &place,
-                    political_view.as_deref(),
-                    &requested_translations,
-                );
-                (place, *candidate, translations)
-            })
-            .collect();
-        drop(state);
+        let page: Vec<PagedResult> = crate::state::copied_out(state, |state| {
+            crate::state::page_records(state, &candidates)
+                .into_iter()
+                .map(|(place, candidate)| {
+                    let translations = state.translations_of(
+                        &place,
+                        political_view.as_deref(),
+                        &requested_translations,
+                    );
+                    (place, candidate, translations)
+                })
+                .collect()
+        });
 
         // The query is tokenized ONCE for the whole response, not once per result,
         // and the language a result's text is rendered in is resolved against it:

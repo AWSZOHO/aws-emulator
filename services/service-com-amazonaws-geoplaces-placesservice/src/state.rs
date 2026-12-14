@@ -37,6 +37,8 @@ use crate::ops::types::{
 };
 mod naming;
 pub use naming::*;
+mod page;
+pub use page::*;
 mod query_id;
 pub use query_id::*;
 mod seed;
@@ -1249,9 +1251,9 @@ pub struct Scored {
 }
 
 /// One query TERM a free-form query names: a category or a business chain the
-/// catalog holds, as [`ComAmazonawsGeoplacesPlacesserviceState::query_terms`]
-/// finds it. It is what a `Query` suggestion stands for — the follow-on query a
-/// caller can run instead of one place.
+/// catalog holds, as [`QueryVocabulary::terms`] finds it. It is what a `Query`
+/// suggestion stands for — the follow-on query a caller can run instead of one
+/// place.
 #[derive(Debug, Clone)]
 pub struct QueryTerm {
     /// The term as the catalog spells it, which is the suggestion's `Title`.
@@ -3597,148 +3599,6 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                 })
             })
             .collect()
-    }
-
-    /// The query TERMS a free-form query names: the categories and the business
-    /// chains carried by the records it matched, whose own words account for every
-    /// word of the query.
-    ///
-    /// Suggest answers "relevant places, points of interest, QUERY TERMS or
-    /// SEARCH CATEGORY" and "possible matches or refinements that can be used to
-    /// formulate a more accurate query", and `QueryType` enumerates exactly two
-    /// kinds of such term — a category and a business chain — so these are the
-    /// terms a `Query` suggestion can stand for. Best-matching term first, then
-    /// alphabetically, so one catalog always suggests the same terms in the same
-    /// order.
-    pub fn query_terms(&self, query: &str, candidates: &[Scored]) -> Vec<QueryTerm> {
-        let tokens = normalize_tokens(query);
-        let mut found: Vec<QueryTerm> = Vec::new();
-        for candidate in candidates {
-            let place = &self.places[candidate.index];
-            let vocabulary = place
-                .categories
-                .iter()
-                .map(|category| (QUERY_TYPE_CATEGORY, category.name.clone()))
-                .chain(
-                    place
-                        .business_chains
-                        .iter()
-                        .map(|chain| (QUERY_TYPE_BUSINESS_CHAIN, chain.clone())),
-                );
-            for (query_type, term) in vocabulary {
-                // The term answers the query only when its own words account for
-                // every word the caller typed: a query naming a place and nothing
-                // about what it IS suggests no category to search by.
-                let Some(score) = score_against(&normalize_tokens(&term), &tokens) else {
-                    continue;
-                };
-                if found
-                    .iter()
-                    .any(|kept| kept.query_type == query_type && kept.term == term)
-                {
-                    continue;
-                }
-                found.push(QueryTerm {
-                    term,
-                    query_type,
-                    score,
-                });
-            }
-        }
-        found.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.term.cmp(&right.term))
-        });
-        found
-    }
-
-    /// The refinements of a free-form query: for each word the caller typed that
-    /// is NOT a whole word of anything the query matched, the shortest word of
-    /// those matches it is the leading part of, reported with the span it
-    /// replaces.
-    ///
-    /// A `QueryRefinement` is "the query term to be used in place of the original
-    /// term" with the `[StartIndex, EndIndex)` span of that original term, so a
-    /// refinement is a WORD-level substitution grounded in the catalog's own text:
-    /// a partially typed word is refined to the word it completes to. A word that
-    /// already spells a term of a matched record is complete, so there is nothing
-    /// to refine about it. At most `limit` refinements are reported, in the order
-    /// the words occur in the query.
-    ///
-    /// `query` is the text the request carried, so every span reported is an
-    /// offset into it: a caller slicing its own query text with one gets the
-    /// original term back.
-    pub fn query_refinements(
-        &self,
-        query: &str,
-        candidates: &[Scored],
-        limit: usize,
-    ) -> Vec<Refinement> {
-        if limit == 0 {
-            return Vec::new();
-        }
-        let vocabulary = self.refinement_vocabulary(candidates);
-        let complete: Vec<String> = vocabulary
-            .iter()
-            .map(|word| word.to_lowercase())
-            .collect();
-        let mut refinements: Vec<Refinement> = Vec::new();
-        for (typed, normalized, start_index, end_index) in QueryTokens::new(query).spans() {
-            if complete.iter().any(|word| word == normalized) {
-                continue;
-            }
-            let completion = vocabulary
-                .iter()
-                .filter(|word| {
-                    let lowered = word.to_lowercase();
-                    lowered != normalized && lowered.starts_with(normalized)
-                })
-                .min_by(|left, right| {
-                    left.chars()
-                        .count()
-                        .cmp(&right.chars().count())
-                        .then_with(|| left.cmp(right))
-                });
-            let Some(completion) = completion else {
-                continue;
-            };
-            refinements.push(Refinement {
-                original_term: typed.to_string(),
-                refined_term: completion.clone(),
-                start_index,
-                end_index,
-            });
-            if refinements.len() == limit {
-                break;
-            }
-        }
-        refinements
-    }
-
-    /// The words a refinement may complete a partially typed word to: the words
-    /// of the text the matched records REPORT (every name they are known by and
-    /// their assembled label) and of the vocabulary they are found by (their
-    /// categories, food types and business chains), each kept as the catalog
-    /// spells it, sorted and deduplicated so one query always refines to the same
-    /// word.
-    fn refinement_vocabulary(&self, candidates: &[Scored]) -> Vec<String> {
-        let mut words: Vec<String> = Vec::new();
-        for candidate in candidates {
-            let place = &self.places[candidate.index];
-            let mut sources: Vec<String> = place.names().map(str::to_string).collect();
-            sources.push(place.assembled_label());
-            sources.extend(place.categories.iter().map(|category| category.name.clone()));
-            sources.extend(place.food_types.iter().cloned());
-            sources.extend(place.business_chains.iter().cloned());
-            for source in &sources {
-                words.extend(display_words(source));
-            }
-        }
-        words.sort();
-        words.dedup();
-        words
     }
 
     /// Every record a structured query matches, in no particular order.

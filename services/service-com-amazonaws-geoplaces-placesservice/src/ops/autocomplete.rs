@@ -318,13 +318,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Composing the items is the one part of this handler driven by the LENGTH
         // of the caller's query, so it runs OUTSIDE the catalog lock: the records it
         // reports (at most `AUTOCOMPLETE_MAX_RESULTS_CEILING` of them) are copied
-        // out and the guard released, so no caller's query can hold the catalog
-        // against the others while its own response is assembled.
-        let page: Vec<(crate::state::PlaceRecord, crate::state::Scored)> = candidates
-            .iter()
-            .map(|candidate| (state.places[candidate.index].clone(), *candidate))
-            .collect();
-        drop(state);
+        // out and the guard released, the one way this crate states that rule
+        // ([`crate::state::copied_out`]).
+        let page = crate::state::copied_out(state, |state| {
+            crate::state::page_records(state, &candidates)
+        });
 
         // The query is tokenized ONCE for the whole response, not once per result,
         // and the language a completion's text is rendered in is resolved against

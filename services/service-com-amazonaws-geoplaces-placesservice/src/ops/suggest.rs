@@ -359,14 +359,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             language: input.language.clone(),
         };
 
+        // Composing the suggestions is the part of this handler driven by the
+        // LENGTH of the caller's query, so it runs OUTSIDE the catalog lock: the
+        // page's records and the vocabulary the candidates carry are copied out
+        // and the guard released, the one way this crate states that rule
+        // ([`crate::state::copied_out`]).
+        let page_size = limit.min(candidates.len());
+        let (page, vocabulary) = crate::state::copied_out(state, |state| {
+            (
+                crate::state::page_records(state, &candidates[..page_size]),
+                state.query_vocabulary(&candidates),
+            )
+        });
+
         // The places the query names come first — Suggest is asked for "places or
         // point of interests candidates" — and the query terms that generalise them
         // follow, with the whole list bounded by `MaxResults`.
-        let mut result_items: Vec<SuggestResultItem> = candidates
+        let mut result_items: Vec<SuggestResultItem> = page
             .iter()
-            .take(limit)
-            .map(|candidate| {
-                let place = &state.places[candidate.index];
+            .map(|(place, candidate)| {
                 // The suggestion's text is rendered in the requested `Language`,
                 // falling back to the entry's own.
                 let title = place.title_modeled_in(view, language);
@@ -405,7 +416,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        for term in state.query_terms(query_text, &candidates) {
+        for term in vocabulary.terms(query_text) {
             if result_items.len() >= limit {
                 break;
             }
@@ -430,9 +441,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refinement replaces one span of the query with the catalog word it
         // completes to, so a query whose every word is already a whole catalog term
         // is refined no further.
-        let refinements = state.query_refinements(
+        let refinements = vocabulary.refinements(
             query_text,
-            &candidates,
             crate::state::SUGGEST_MAX_QUERY_REFINEMENTS.page_size(input.max_query_refinements),
         );
 
