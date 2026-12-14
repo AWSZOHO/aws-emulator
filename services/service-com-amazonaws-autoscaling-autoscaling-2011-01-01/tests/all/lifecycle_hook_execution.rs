@@ -40,8 +40,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 
-use crate::support::{borrowed, ec2_query, emulator, p, query, seed_subnets, tag_value, tag_values,
-    xml_unescape};
+use crate::support::{
+    borrowed, ec2_query, emulator, p, query, seed_subnets, tag_value, tag_values,
+    time_out_every_hold, xml_unescape,
+};
 
 /// The launch source every group here launches from, created over Amazon EC2's own wire
 /// because an instance is only launched from a template that can produce one.
@@ -405,28 +407,6 @@ fn launch_still_in_flight(engine: &std::sync::Arc<engine::InMemoryEngine>, group
         instance.lifecycle_state = PENDING.to_string();
         instance.transition_due =
             Some(std::time::SystemTime::now() + std::time::Duration::from_secs(3_600));
-    }
-}
-
-/// Backdate every hold the group has taken, so each one's own deadline has passed.
-///
-/// The shortest `HeartbeatTimeout` the service accepts is far longer than a test may wait, so
-/// a row that is about the hook's own deadline drives the CLOCK: the deadline the hold stored
-/// is moved into the past and the next read materialises what that instant made due, exactly
-/// as it would have on its own.
-pub(crate) fn time_out_every_hold(engine: &std::sync::Arc<engine::InMemoryEngine>, group: &str) {
-    let state = autoscaling::state::service_state(&**engine)
-        .expect("the Auto Scaling store is mounted on this engine");
-    let mut store = state.lock();
-    let stored = store
-        .groups
-        .get_mut(group)
-        .unwrap_or_else(|| panic!("the group {group:?} must be stored"));
-    for instance in &mut stored.instances {
-        for action in &mut instance.pending_lifecycle_actions {
-            action.heartbeat_due = std::time::SystemTime::UNIX_EPOCH;
-            action.global_due = std::time::SystemTime::UNIX_EPOCH;
-        }
     }
 }
 

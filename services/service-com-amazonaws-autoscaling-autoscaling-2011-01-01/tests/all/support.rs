@@ -981,6 +981,29 @@ pub async fn described_group_until(
     }
 }
 
+/// Backdate every hold the group `group` has taken, so each one's own deadline has passed.
+///
+/// THE ONE COPY of that clock drive for the suites here. The shortest `HeartbeatTimeout` the
+/// service accepts is far longer than a test may wait, so a row that is about the hook's own
+/// deadline drives the CLOCK rather than sitting through it: the deadline the hold stored is
+/// moved into the past, and the next read of the store materialises what that instant made due
+/// exactly as it would have on its own.
+pub fn time_out_every_hold(engine: &Arc<engine::InMemoryEngine>, group: &str) {
+    let state = autoscaling::state::service_state(&**engine)
+        .expect("the Auto Scaling store is mounted on this engine");
+    let mut store = state.lock();
+    let stored = store
+        .groups
+        .get_mut(group)
+        .unwrap_or_else(|| panic!("the group {group:?} must be stored for its holds to time out"));
+    for instance in &mut stored.instances {
+        for action in &mut instance.pending_lifecycle_actions {
+            action.heartbeat_due = ::std::time::SystemTime::UNIX_EPOCH;
+            action.global_due = ::std::time::SystemTime::UNIX_EPOCH;
+        }
+    }
+}
+
 /// The `LaunchTemplateId` the group under `name` reports, read back through
 /// `DescribeAutoScalingGroups` — what a suite asserting which launch template a group resolved
 /// reads.

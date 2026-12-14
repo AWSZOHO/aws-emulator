@@ -33,7 +33,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 
 use crate::support::{
-    borrowed, new_engine, p, query, router_with, tag_value, tag_values, xml_unescape,
+    borrowed, new_engine, p, query, router_with, tag_value, tag_values, time_out_every_hold,
+    xml_unescape,
 };
 
 /// What an EXPLICIT empty `NotificationTargetARN` does, in its own file beside this one:
@@ -1383,28 +1384,6 @@ fn held_actions(
                 .collect::<Vec<(String, String, String)>>()
         })
         .collect()
-}
-
-/// Backdate every hold the group has taken, so each one's own deadline has passed.
-///
-/// The shortest `HeartbeatTimeout` the service accepts ([`MIN_HEARTBEAT_TIMEOUT`]) is far
-/// longer than a test may wait, so a row drives the CLOCK rather than waiting for it: the
-/// deadline the hold stored is moved into the past, and the next read of the store
-/// materialises what that instant made due exactly as it would have on its own.
-fn time_out_every_hold(engine: &std::sync::Arc<engine::InMemoryEngine>, group: &str) {
-    let state = autoscaling::state::service_state(&**engine)
-        .expect("the Auto Scaling store is mounted on this engine");
-    let mut store = state.lock();
-    let stored = store
-        .groups
-        .get_mut(group)
-        .unwrap_or_else(|| panic!("the group {group:?} must be stored for its holds to time out"));
-    for instance in &mut stored.instances {
-        for action in &mut instance.pending_lifecycle_actions {
-            action.heartbeat_due = std::time::SystemTime::UNIX_EPOCH;
-            action.global_due = std::time::SystemTime::UNIX_EPOCH;
-        }
-    }
 }
 
 /// One row of the hold table.

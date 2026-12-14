@@ -28,10 +28,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::lifecycle_hook_execution::{
     complete, create_group, fixture, held_actions, poll_states, put_hook, refusal_of,
-    reported_states, set_capacity, time_out_every_hold, ABANDON, CONTINUE, DEADLINE, IN_SERVICE,
-    LAUNCHING, PENDING_WAIT, POLL, TERMINATING, TERMINATING_WAIT,
+    reported_states, set_capacity, ABANDON, CONTINUE, DEADLINE, IN_SERVICE, LAUNCHING,
+    PENDING_WAIT, POLL, TERMINATING, TERMINATING_WAIT,
 };
-use crate::support::query;
+use crate::support::{query, time_out_every_hold};
 
 /// The Query error code every semantic refusal of these two doors carries.
 const VALIDATION_ERROR: &str = "ValidationError";

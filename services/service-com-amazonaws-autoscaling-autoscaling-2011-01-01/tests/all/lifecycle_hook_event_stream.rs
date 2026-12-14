@@ -20,12 +20,20 @@
 //!    hook abandoned under a group whose retention trigger keeps the instance — is published
 //!    under that step's UNSUCCESSFUL `detail-type`, with the terminal status code such a step
 //!    ends in and a status message naming the lifecycle action that was abandoned and why.
-//!    The rows span both transitions, both results a callback may carry, and both ways a hold
-//!    comes to be abandoned (the callback, and the hook's own deadline).
+//!    The rows span both transitions, both results a callback may carry, both ways a hold
+//!    comes to be abandoned (the callback, and the hook's own deadline), and — for the hold
+//!    its own deadline resolves — the deadlines a hook may state.
 //!
 //! EventBridge and Amazon SQS are mounted BESIDE Auto Scaling and Amazon EC2 on the SAME
 //! engine, so a publication travels the real in-process callback, through the real bus, to a
 //! real SQS target: nothing here reads the publisher's own queue.
+//!
+//! NOTHING HERE WAITS FOR A DEADLINE TO PASS. Every leg waits for the CONDITION it is waiting
+//! on — one envelope on the target queue — and the one leg whose hold is resolved by the
+//! hook's own deadline rather than by a callback drives that deadline on the store's own clock
+//! ([`time_out_every_hold`]) instead of sitting through it: the shortest deadline the service
+//! accepts is longer than any row may wait, so a row that sat through it would be decided by
+//! how fast the host ran rather than by what the service published.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,7 +44,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 use service_com_amazonaws_ec2_amazonec2 as ec2_service;
 
-use crate::support::{borrowed, create_launch_template, p, query, seed_subnets};
+use crate::lifecycle_hooks::{MAX_HEARTBEAT_TIMEOUT, MIN_HEARTBEAT_TIMEOUT};
+use crate::support::{borrowed, create_launch_template, p, query, seed_subnets, time_out_every_hold};
 
 /// The `source` every event of this service carries, and the detail types this suite
 /// asserts — all written out here rather than imported, so a wrong constant in the
@@ -72,14 +81,28 @@ const STATUS_CANCELLED: &str = "Cancelled";
 /// `LifecycleActionToken` shape.
 const TOKEN_LENGTH: usize = 36;
 
-/// The smallest `HeartbeatTimeout` the service accepts, from the model's own documentation
-/// for `PutLifecycleHookType$HeartbeatTimeout` ("The range is from 30 to 7200 seconds") —
-/// the shortest deadline a row can let run out.
-const MIN_HEARTBEAT_TIMEOUT: i32 = 30;
-
 /// A heartbeat timeout far above what a row driven by its callback needs, so no row that
 /// completes its hold itself can have the deadline resolve the hold underneath it.
 const UNREACHED_HEARTBEAT_TIMEOUT: i32 = 3600;
+
+/// The deadlines a hook may state that the deadline rows let run out: both published bounds
+/// of `HeartbeatTimeout` (`crate::lifecycle_hooks::MIN_HEARTBEAT_TIMEOUT` and
+/// `MAX_HEARTBEAT_TIMEOUT`, "The range is from 30 to 7200 seconds") and one in between.
+///
+/// What the rule generalises over here is that the hold is resolved by the hook's OWN
+/// deadline whatever that deadline states — and because no row sits through one
+/// ([`time_out_every_hold`]), the longest costs exactly what the shortest does.
+const DEADLINE_HEARTBEATS: &[i32] = &[MIN_HEARTBEAT_TIMEOUT, 300, MAX_HEARTBEAT_TIMEOUT];
+
+/// The shortest stated deadline a row may assert the hold is still STANDING under: one whose
+/// span is minutes rather than seconds.
+///
+/// Everything a row does between taking the hold and looking is in-process work measured in
+/// milliseconds, so under a deadline this long the hold is still held when the row looks
+/// however loaded the host is — which is what keeps that assertion about the service's rule
+/// rather than about the host's speed. A row stating the shortest deadline the service accepts
+/// asserts only the resolution.
+const DEADLINE_WITH_ROOM_TO_SPARE: i32 = 300;
 
 /// The launch source every group here launches from, created over Amazon EC2's own wire
 /// because an instance is only launched from a template that can produce one.
@@ -91,18 +114,16 @@ const RULE: &str = "autoscaling-hook-events";
 /// How often a poll re-reads the target queue.
 const POLL: Duration = Duration::from_millis(25);
 
-/// How long a poll keeps trying before it gives up, for a leg whose hold is resolved by a
-/// CALLBACK: the lifecycle span the service owes a transition with ample margin for a loaded
-/// test machine. A poll waits for the CONDITION and returns as soon as it holds, so the
-/// margin costs nothing when the publication is prompt.
-fn callback_budget() -> Duration {
+/// How long a poll keeps trying before it gives up: the lifecycle span the service owes a
+/// transition with ample margin for a loaded test machine.
+///
+/// ONE budget for every leg, because no leg waits for a deadline to pass — a hold resolved by
+/// its own deadline has that deadline crossed on the store's clock ([`time_out_every_hold`]),
+/// so every leg waits only for the publication the resolution owes. A poll waits for the
+/// CONDITION and returns as soon as it holds, so the margin costs nothing when the publication
+/// is prompt, and nothing in a row is decided by the wall clock.
+fn publication_budget() -> Duration {
     autoscaling::state::LIFECYCLE_TRANSITION + Duration::from_secs(90)
-}
-
-/// The same, for the leg that waits for the hook's own DEADLINE to run out: the shortest
-/// deadline the service accepts, and then the same margin.
-fn deadline_budget() -> Duration {
-    callback_budget() + Duration::from_secs(u64::from(MIN_HEARTBEAT_TIMEOUT.unsigned_abs()))
 }
 
 /// One emulator: Auto Scaling, Amazon EC2, EventBridge and Amazon SQS over ONE shared
@@ -133,9 +154,13 @@ async fn sqs(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16,
 }
 
 /// An emulator whose default bus delivers every Auto Scaling event to one SQS queue, with a
-/// launch template to launch from and a subnet to place into; answers the queue's url and
-/// that subnet.
-async fn fixture(case: &str) -> (MultiServiceRouter, String, String) {
+/// launch template to launch from and a subnet to place into; answers the engine the four
+/// services share, the queue's url and that subnet.
+///
+/// The engine is answered because a row that lets a hook's own deadline resolve its hold
+/// crosses that deadline on the store's clock rather than waiting for it
+/// ([`time_out_every_hold`]).
+async fn fixture(case: &str) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, String, String) {
     let (router, engine) = emulator();
     create_launch_template(&router, TEMPLATE).await;
     let subnet = seed_subnets(&engine, 1)
@@ -222,7 +247,7 @@ async fn fixture(case: &str) -> (MultiServiceRouter, String, String) {
         json!(0),
         "case {case:?}: PutTargets reported a failed entry: {body}"
     );
-    (router, url, subnet)
+    (router, engine, url, subnet)
 }
 
 /// Create one group with `desired` capacity, carrying `extra` request members.
@@ -487,7 +512,7 @@ async fn a_held_lifecycle_action_names_the_move_it_stands_inside() {
     for (index, row) in DIRECTION_ROWS.iter().enumerate() {
         let case = row.case;
         // A fresh emulator per row, so one row's envelopes cannot be read for another.
-        let (router, url, subnet) = fixture(case).await;
+        let (router, _engine, url, subnet) = fixture(case).await;
         let group = format!("hold-direction-{index}");
         let hook = "gate";
         let mut buffer: Vec<Value> = Vec::new();
@@ -515,7 +540,7 @@ async fn a_held_lifecycle_action_names_the_move_it_stands_inside() {
                 case,
                 &url,
                 LAUNCH_SUCCESSFUL,
-                callback_budget(),
+                publication_budget(),
                 &mut buffer,
             )
             .await;
@@ -537,7 +562,7 @@ async fn a_held_lifecycle_action_names_the_move_it_stands_inside() {
             case,
             &url,
             row.detail_type,
-            callback_budget(),
+            publication_budget(),
             &mut buffer,
         )
         .await;
@@ -571,6 +596,10 @@ struct OutcomeRow {
     /// The result the callback carries, or `None` to let the hook's own deadline resolve it
     /// with its `DefaultResult`.
     result: Option<&'static str>,
+    /// The `HeartbeatTimeout` the row's hook states, in seconds: the deadline that resolves
+    /// the hold on a row whose `result` is `None`, and one no row driven by its callback can
+    /// reach ([`UNREACHED_HEARTBEAT_TIMEOUT`]).
+    heartbeat: i32,
     /// Whether the group's retention trigger keeps an instance whose termination was
     /// abandoned (`RetentionTriggers$TerminateHookAbandon`).
     retains: bool,
@@ -591,6 +620,7 @@ const OUTCOME_ROWS: &[OutcomeRow] = &[
         case: "a launch the hook let carry on",
         transition: LAUNCHING,
         result: Some(CONTINUE),
+        heartbeat: UNREACHED_HEARTBEAT_TIMEOUT,
         retains: false,
         published: LAUNCH_SUCCESSFUL,
         withheld: LAUNCH_UNSUCCESSFUL,
@@ -601,6 +631,7 @@ const OUTCOME_ROWS: &[OutcomeRow] = &[
         case: "a launch the callback abandoned",
         transition: LAUNCHING,
         result: Some(ABANDON),
+        heartbeat: UNREACHED_HEARTBEAT_TIMEOUT,
         retains: false,
         published: LAUNCH_UNSUCCESSFUL,
         withheld: LAUNCH_SUCCESSFUL,
@@ -611,6 +642,7 @@ const OUTCOME_ROWS: &[OutcomeRow] = &[
         case: "a termination the hook let carry on",
         transition: TERMINATING,
         result: Some(CONTINUE),
+        heartbeat: UNREACHED_HEARTBEAT_TIMEOUT,
         retains: false,
         published: TERMINATE_SUCCESSFUL,
         withheld: TERMINATE_UNSUCCESSFUL,
@@ -621,6 +653,7 @@ const OUTCOME_ROWS: &[OutcomeRow] = &[
         case: "a termination the callback abandoned under a group that retains the instance",
         transition: TERMINATING,
         result: Some(ABANDON),
+        heartbeat: UNREACHED_HEARTBEAT_TIMEOUT,
         retains: true,
         published: TERMINATE_UNSUCCESSFUL,
         withheld: TERMINATE_SUCCESSFUL,
@@ -631,10 +664,14 @@ const OUTCOME_ROWS: &[OutcomeRow] = &[
 
 /// The row whose hold nobody completes: the hook's own deadline runs out and its
 /// `DefaultResult` is what resolves the action.
+///
+/// Its `heartbeat` is filled in per row by the test that drives it, which spans the deadlines
+/// a hook may state ([`DEADLINE_HEARTBEATS`]).
 const DEADLINE_ROW: OutcomeRow = OutcomeRow {
     case: "a launch nobody completed, abandoned by the hook's own deadline",
     transition: LAUNCHING,
     result: None,
+    heartbeat: MIN_HEARTBEAT_TIMEOUT,
     retains: false,
     published: LAUNCH_UNSUCCESSFUL,
     withheld: LAUNCH_SUCCESSFUL,
@@ -653,25 +690,31 @@ async fn a_settled_held_step_is_announced_under_its_own_outcome() {
 }
 
 /// The same rule, for the hold that is abandoned by the hook's own deadline rather than by a
-/// callback: its own test, because this is the one leg that waits for a deadline to run out.
+/// callback: its own test, because this is the one leg whose hold no callback resolves.
+///
+/// One row per deadline a hook may state ([`DEADLINE_HEARTBEATS`]), each crossed on the
+/// store's own clock rather than waited out, so what the row proves is the service's rule and
+/// not the host's speed.
 #[tokio::test]
 async fn a_launch_nobody_completes_is_abandoned_by_the_hooks_deadline() {
-    drive_outcome_row(&DEADLINE_ROW, "deadline").await;
+    for (index, heartbeat) in DEADLINE_HEARTBEATS.iter().enumerate() {
+        let row = OutcomeRow {
+            heartbeat: *heartbeat,
+            ..DEADLINE_ROW
+        };
+        drive_outcome_row(&row, &format!("deadline-{index}")).await;
+    }
 }
 
 /// Drive one outcome row end to end: hold the step, end the hold the way the row says, and
 /// assert the envelope the settled step is published as.
 async fn drive_outcome_row(row: &OutcomeRow, group: &str) {
-    let case = row.case;
+    let case = format!("{} ({} second deadline)", row.case, row.heartbeat);
+    let case = case.as_str();
     let hook = "gate";
-    let (router, url, subnet) = fixture(case).await;
+    let (router, engine, url, subnet) = fixture(case).await;
     let mut buffer: Vec<Value> = Vec::new();
-    // The hold's own deadline must only resolve the action on the row that waits for it.
-    let heartbeat = if row.result.is_some() {
-        UNREACHED_HEARTBEAT_TIMEOUT
-    } else {
-        MIN_HEARTBEAT_TIMEOUT
-    };
+    let heartbeat = row.heartbeat;
     // A hook whose DefaultResult is what the deadline applies, and which is never reached on
     // a row that completes the hold itself.
     let default_result = row.result.unwrap_or(ABANDON);
@@ -705,7 +748,7 @@ async fn drive_outcome_row(row: &OutcomeRow, group: &str) {
             case,
             &url,
             LAUNCH_SUCCESSFUL,
-            callback_budget(),
+            publication_budget(),
             &mut buffer,
         )
         .await;
@@ -729,7 +772,7 @@ async fn drive_outcome_row(row: &OutcomeRow, group: &str) {
         case,
         &url,
         held_type,
-        callback_budget(),
+        publication_budget(),
         &mut buffer,
     )
     .await;
@@ -738,6 +781,23 @@ async fn drive_outcome_row(row: &OutcomeRow, group: &str) {
 
     if let Some(result) = row.result {
         complete(&router, case, group, hook, &token, result).await;
+    } else {
+        // The hold stands until its OWN deadline: while that deadline is still ahead, the step
+        // it holds is settled by nothing. Asserted where the stated deadline leaves room no
+        // loaded host can use up ([`DEADLINE_WITH_ROOM_TO_SPARE`]).
+        if row.heartbeat >= DEADLINE_WITH_ROOM_TO_SPARE {
+            buffer.extend(drain(&router, case, &url).await);
+            assert_absent(case, &buffer, row.published);
+        }
+        // NOBODY completes this hold: the hook's own deadline is what resolves it, with the
+        // `DefaultResult` the hook stated. That deadline is crossed on the store's own clock
+        // rather than sat through — the shortest one the service accepts is longer than a row
+        // may wait, and a row that waited for it would be decided by how fast the host ran —
+        // so the instant the hold stored is moved into the past and the next read materialises
+        // what that instant made due, exactly as the clock would have on its own. The read is
+        // the poll below: it calls Amazon SQS, which hands over what this service's clock owes
+        // before it decides what there is to deliver.
+        time_out_every_hold(&engine, group);
     }
 
     let settled = await_event(
@@ -745,11 +805,7 @@ async fn drive_outcome_row(row: &OutcomeRow, group: &str) {
         case,
         &url,
         row.published,
-        if row.result.is_some() {
-            callback_budget()
-        } else {
-            deadline_budget()
-        },
+        publication_budget(),
         &mut buffer,
     )
     .await;
