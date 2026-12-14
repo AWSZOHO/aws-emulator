@@ -474,11 +474,12 @@ pub fn refusing_violations_with_mapped_echoes_and_leaves<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> RefusingWithLeaves {
-    let (refusing, leaves) = refusing_and_leaves_of_input::<O::Input>(
+    let (refusing, leaves) = refusing_and_leaves_of_input(
         protocol,
         req,
         O::INPUT_SCHEMA,
         Echoes::MappedRenderings,
+        read_input::<O::Input>,
     );
     let (echoed, lists) = echoed_with_collections(refusing);
     (echoed, lists, leaves)
@@ -1339,20 +1340,21 @@ fn refusing_of_unread(unread: SerdeError) -> Result<Refusing, SerdeError> {
 /// is about the input TYPE, so this body is the whole of what a second read would have
 /// monomorphised again, and everything it reaches is compiled once for every operation of
 /// every service.
-fn refusing_and_leaves_of_input<T: DeserializableStruct + SerializableStruct>(
+fn refusing_and_leaves_of_input(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     schema: &Schema,
     echoes: Echoes,
+    read: ReadInput,
 ) -> (Refusing, Vec<(String, String)>) {
     let mut deserializer = match prepared_input_reader(protocol, req, schema) {
         Ok(deserializer) => deserializer,
         Err(stated) => return (stated.unwrap_or_default(), Vec::new()),
     };
-    let read = <T as DeserializableStruct>::deserialize(&mut *deserializer);
+    let read = read(&mut *deserializer);
     drop(deserializer);
     match read {
-        Ok(built) => refusing_and_leaves_of_built_input(&built, schema, echoes),
+        Ok(built) => refusing_and_leaves_of_built_input(&*built, schema, echoes),
         Err(unread) => (refusing_of_unread(unread).unwrap_or_default(), Vec::new()),
     }
 }
