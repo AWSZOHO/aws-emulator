@@ -3494,7 +3494,10 @@ pub struct Connection {
     pub compatible_compute_environments: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#AuthenticationConfiguration")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#AuthenticationConfiguration",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct AuthenticationConfiguration {
     pub authentication_type: Option<String>,
@@ -3502,6 +3505,11 @@ pub struct AuthenticationConfiguration {
     pub kms_key_arn: Option<String>,
     pub credential_broker_properties: Option<CredentialBrokerProperties>,
     pub o_auth2_properties: Option<OAuth2Properties>,
+    /// The `__type` discriminator the Data Catalog writes onto this nested structure, which
+    /// the read projection stamps rather than the record carrying it
+    /// (`crate::state::AUTHENTICATION_CONFIGURATION_TYPE_TAG`). Declared from this crate's
+    /// overlay model, as [`Capabilities::__type`] is.
+    pub __type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#OAuth2Properties")]

@@ -6,8 +6,12 @@
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::integration_table_properties`]), keyed by
 //! the `ResourceArn` the request named and the `TableName` it carried. One call states the
 //! configuration of the ONE leg its `ResourceArn` names, so a call stating both sides is
-//! refused; a create for a pair that already has a record writes THAT record, leaving the
-//! side it does not state as stored. `GetIntegrationTableProperties` reads the record back
+//! refused; a create for a pair that already has a record is refused as the duplicate it is,
+//! with the modelled `AlreadyExistsException` directing the caller to
+//! `UpdateIntegrationTableProperties`. What a served create ANSWERS with is the record it
+//! wrote — the published model declares the response no member, while the service reports
+//! that record, so the members are declared from this crate's overlay model.
+//! `GetIntegrationTableProperties` reads the record back
 //! through the ARN of an integration LEG, so a record this call writes against a replicated
 //! table's own ARN — a value the create takes — is not readable through that ARN.
 //!
@@ -89,7 +93,6 @@
 //! * `InvalidInputException` (HTTP 400) — The input provided was not valid.
 //! * `ResourceNotFoundException` (HTTP 404) — The resource could not be found.
 //! * `ValidationException` (HTTP 400) — A value could not be validated.
-
 #[allow(unused_imports)]
 use super::types::*;
 
@@ -104,10 +107,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `CreateIntegrationTablePropertiesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#CreateIntegrationTableProperties")]
+// The operation's MODELED errors, plus the one shape widened in through `extra_errors`:
+// `AlreadyExistsException`, "a resource to be created or added already exists", which this
+// SERVICE models (`CreateConnection` lists it) and this operation's own `errors` list omits,
+// while RECORDED behaviour is that a second create for a pair already recorded is answered
+// with exactly that class. Widening it in is what lets the refusal carry the service's own
+// shape — and so the envelope every other Glue failure is rendered in — rather than a
+// synthetic one.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#CreateIntegrationTableProperties",
+    extra_errors = ["AlreadyExistsException"]
+)]
 #[derive(Debug)]
 pub enum CreateIntegrationTablePropertiesErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    AlreadyExistsException(AlreadyExistsException),
     EntityNotFoundException(EntityNotFoundException),
     InternalServerException(InternalServerException),
     InternalServiceException(InternalServiceException),
@@ -288,12 +302,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // One record per (resource, table) pair: a create for a pair that already has one
-        // is that record's next write and adds no second record, so nothing here refuses it
-        // as a duplicate.
+        // One record per (resource, table) pair, and this operation is what OPENS one: a
+        // create for a pair this account already holds a record for is a duplicate, refused
+        // with the sentence that names the pair and directs the caller to the write that
+        // modifies a stored record.
         let key = (input.resource_arn.clone(), input.table_name.clone());
-        let stored_already = store.integration_table_properties.contains_key(&key);
-        if !stored_already && !store.can_store_integration_table_properties() {
+        if store.integration_table_properties.contains_key(&key) {
+            return Err(
+                CreateIntegrationTablePropertiesErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        message: Some(
+                            crate::service::integration_properties::table_properties_already_exist(
+                                &input.resource_arn,
+                                &input.table_name,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        if !store.can_store_integration_table_properties() {
             // The store is resident memory and this create is reachable by any caller, so
             // the number of records one process will hold is bounded. This operation models
             // no limit error, so the refusal is the closest client error it does model.
@@ -312,28 +341,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let stored = store
-            .integration_table_properties
-            .entry(key)
-            .or_insert_with(|| {
-                crate::state::IntegrationTablePropertiesEntry::from_create_input(&input)
-            });
-        if stored_already {
-            stored.apply_create(&input);
-        }
+        let record = crate::state::IntegrationTablePropertiesEntry::from_create_input(&input);
 
         ::tracing::info!(
             operation = "CreateIntegrationTableProperties",
-            resource = %stored.resource_arn,
-            table = %stored.table_name,
-            stored_already,
+            resource = %record.resource_arn,
+            table = %record.table_name,
             "wrote the integration table properties of a replicated table"
         );
 
-        // `CreateIntegrationTablePropertiesResponse` models no member at all, so what this
-        // create reports is the 200 itself; `GetIntegrationTableProperties` serves the
-        // record that is now stored.
-        Ok(CreateIntegrationTablePropertiesOutput {})
+        // The write answers with the record it wrote — the pair it is held under and the
+        // configuration now on it — which is what `GetIntegrationTableProperties` serves for
+        // the same pair and what the sibling resource-property write reports for its record.
+        let answered = CreateIntegrationTablePropertiesOutput {
+            resource_arn: Some(record.resource_arn.clone()),
+            table_name: Some(record.table_name.clone()),
+            source_table_config: record.source_table_config.clone(),
+            target_table_config: record.target_table_config.clone(),
+        };
+        // The pair is one this store holds no record for — a pair it does hold earns the
+        // duplicate refusal above — so this write OPENS the record rather than reaching one.
+        store.integration_table_properties.insert(key, record);
+
+        Ok(answered)
     }
 }
 

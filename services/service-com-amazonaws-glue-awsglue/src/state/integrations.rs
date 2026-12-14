@@ -340,22 +340,6 @@ impl IntegrationTablePropertiesEntry {
         }
     }
 
-    /// Apply a create for a pair this store ALREADY holds a record for: the side the
-    /// request states replaces the stored one, and a side it does not state is left as
-    /// stored.
-    ///
-    /// The source and the target configuration of one table are written by separate calls —
-    /// each against the ARN of its own leg — so a write that states one side says nothing
-    /// about the other and must not erase it.
-    pub fn apply_create(&mut self, input: &CreateIntegrationTablePropertiesInput) {
-        if input.source_table_config.is_some() {
-            self.source_table_config = input.source_table_config.clone();
-        }
-        if input.target_table_config.is_some() {
-            self.target_table_config = input.target_table_config.clone();
-        }
-    }
-
     /// Apply an UPDATE of this record: each MEMBER of the side the request states replaces
     /// the stored one, and a member the request leaves out — like the whole side it leaves
     /// out — is left as stored.

@@ -741,6 +741,30 @@ pub fn is_cron_expression(expression: &str) -> bool {
 /// unfetchable. `VersionString` is a string, so the id is formatted as one.
 pub const FIRST_TABLE_VERSION_ID: &str = "0";
 
+/// `Connection$ConnectionSchemaVersion` for a connection of `connection_type` whose
+/// definition states per-compute-environment properties exactly when
+/// `states_compute_environment_properties`.
+///
+/// "Version 2 supports properties for specific compute environments"
+/// (`Connection$ConnectionSchemaVersion`, range 1..2), and version 1 is the schema whose whole
+/// configuration is the `ConnectionProperties` key space — "these key-value pairs define
+/// parameters for the connection when using the version 1 Connection schema". So a definition
+/// is at version 2 as soon as it states anything that key space has no place for: a
+/// per-compute-environment property map, or a connection of one of the per-source connector
+/// kinds, whose properties the service states per compute environment rather than as the
+/// documented `ConnectionParameters` of a legacy kind (`ConnectionInput$ConnectionType` lists
+/// those kinds and the parameters each takes — [`LEGACY_CONNECTION_TYPES`]).
+pub fn connection_schema_version(
+    connection_type: &str,
+    states_compute_environment_properties: bool,
+) -> i32 {
+    if states_compute_environment_properties || is_unified_connection_type(connection_type) {
+        CONNECTION_SCHEMA_VERSION_V2
+    } else {
+        CONNECTION_SCHEMA_VERSION_V1
+    }
+}
+
 /// A stored connection definition: the `Connection` every read projects, plus the tags the
 /// create carried.
 #[derive(Debug, Clone)]
@@ -758,9 +782,18 @@ impl ConnectionEntry {
     ///
     /// `CreationTime` and `LastUpdatedTime` are both the instant of the create (nothing has
     /// updated the definition yet), `LastUpdatedBy` is the principal that issued it, and
-    /// `ConnectionSchemaVersion` is 2 exactly when the input carried the
-    /// per-compute-environment property maps version 2 adds ("Version 2 supports properties
-    /// for specific compute environments"), else 1.
+    /// `ConnectionSchemaVersion` is the schema the definition needs
+    /// ([`connection_schema_version`]).
+    ///
+    /// `Status` is `READY`: the create writes the whole connection definition synchronously
+    /// and nothing here exchanges a token for it, so no creation of this store is still in
+    /// flight — which is the same status `CreateConnection` reports for the write.
+    /// `AuthenticationConfiguration` is the configuration the input declared, or — for a type
+    /// the service authorizes with the caller's own identity, which leaves a create nothing to
+    /// declare — the one the service supplies for that type
+    /// ([`service_supplied_authentication_type`]), and
+    /// `CompatibleComputeEnvironments` is what the catalog publishes for the type
+    /// ([`compatible_compute_environments`]).
     pub fn from_input(
         input: &ConnectionInput,
         last_updated_by: Option<String>,
@@ -790,39 +823,63 @@ impl ConnectionEntry {
                 creation_time: Some(at),
                 last_updated_time: Some(at),
                 last_updated_by,
-                // `Status`/`StatusReason` report the outcome of VALIDATING the connection
-                // ("Can be one of: READY, IN_PROGRESS, or FAILED"), and this emulator
-                // connects to nothing, so it reports no status and no validation instant
-                // rather than inventing one.
-                status: None,
+                // "The status of the connection. Can be one of: READY, IN_PROGRESS, or
+                // FAILED": the progress of the connection's CREATION, which
+                // `CreateConnectionStatus` reports for the write that made it. Writing a
+                // connection definition is synchronous and nothing here exchanges a token for
+                // it, so the connection is ready the moment it is stored.
+                status: Some(CONNECTION_STATUS_READY.to_string()),
+                // `StatusReason` is "the reason for the connection status" and
+                // `LastConnectionValidationTime` "a timestamp of the time this connection was
+                // last validated": a ready connection needs no reason, and nothing here has
+                // reached the data source to validate it.
                 status_reason: None,
                 last_connection_validation_time: None,
                 // The authentication configuration a read reports is the one the input
                 // declared, with its credentials left where they were: an
                 // `AuthenticationConfigurationInput` carries secrets
                 // (`BasicAuthenticationCredentials`, OAuth2 credentials) that the response
-                // shape has no member for, and nothing here copies them into one.
-                authentication_configuration: input.authentication_configuration.as_ref().map(
-                    |configuration| crate::ops::types::AuthenticationConfiguration {
-                        authentication_type: configuration.authentication_type.clone(),
-                        secret_arn: configuration.secret_arn.clone(),
-                        kms_key_arn: configuration.kms_key_arn.clone(),
-                        // "Credential broker settings used to obtain OAuth tokens for this
-                        // connection": no `AuthenticationConfigurationInput` of this store
-                        // carries any, so a read reports none rather than a broker nothing
-                        // configured.
-                        credential_broker_properties: None,
-                        o_auth2_properties: None,
-                    },
-                ),
-                connection_schema_version: Some(if compute_environment_properties {
-                    CONNECTION_SCHEMA_VERSION_V2
-                } else {
-                    CONNECTION_SCHEMA_VERSION_V1
-                }),
+                // shape has no member for, and nothing here copies them into one. Where the
+                // input declared none, it is the one the SERVICE supplies for the connection's
+                // type, which is a configuration only for a type reached with the caller's own
+                // identity — every other type is reached with credentials only the client can
+                // state.
+                authentication_configuration: input
+                    .authentication_configuration
+                    .as_ref()
+                    .map(
+                        |configuration| crate::ops::types::AuthenticationConfiguration {
+                            authentication_type: configuration.authentication_type.clone(),
+                            secret_arn: configuration.secret_arn.clone(),
+                            kms_key_arn: configuration.kms_key_arn.clone(),
+                            // "Credential broker settings used to obtain OAuth tokens for this
+                            // connection": no `AuthenticationConfigurationInput` of this store
+                            // carries any, so a read reports none rather than a broker nothing
+                            // configured.
+                            credential_broker_properties: None,
+                            o_auth2_properties: None,
+                            // Stamped by the read projection, not stored
+                            // ([`Self::to_connection`]).
+                            __type: None,
+                        },
+                    )
+                    .or_else(|| {
+                        service_supplied_authentication_type(&input.connection_type).map(
+                            |authentication_type| crate::ops::types::AuthenticationConfiguration {
+                                authentication_type: Some(authentication_type.to_string()),
+                                ..Default::default()
+                            },
+                        )
+                    }),
+                connection_schema_version: Some(connection_schema_version(
+                    &input.connection_type,
+                    compute_environment_properties,
+                )),
                 // "A list of compute environments compatible with the connection" is a
-                // property of the connection TYPE, which this emulator does not model.
-                compatible_compute_environments: None,
+                // property of the connection TYPE, which the service publishes per type.
+                compatible_compute_environments: compatible_compute_environments(
+                    &input.connection_type,
+                ),
             },
             tags: tags.cloned().unwrap_or_default(),
         }
@@ -872,12 +929,19 @@ impl ConnectionEntry {
     /// per-compute-environment one — because a per-environment map may itself carry a
     /// `PASSWORD`, and "without returning the password" is about the password, not about
     /// one member.
+    ///
+    /// The `__type` tag of the nested `AuthenticationConfiguration` belongs to this
+    /// projection rather than to the record, exactly as the Data Catalog's other nested tags
+    /// do ([`tagged_principal_permissions`]).
     pub fn to_connection(
         &self,
         hide_password: bool,
         compute_environment: Option<&str>,
     ) -> Connection {
         let mut connection = self.definition.clone();
+        if let Some(configuration) = connection.authentication_configuration.as_mut() {
+            configuration.__type = Some(AUTHENTICATION_CONFIGURATION_TYPE_TAG.to_string());
+        }
         let overrides = match compute_environment {
             Some(COMPUTE_ENVIRONMENT_SPARK) => connection.spark_properties.clone(),
             Some(COMPUTE_ENVIRONMENT_ATHENA) => connection.athena_properties.clone(),

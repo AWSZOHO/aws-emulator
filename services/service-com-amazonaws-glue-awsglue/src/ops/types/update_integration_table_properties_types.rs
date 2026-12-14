@@ -20,8 +20,18 @@ pub struct UpdateIntegrationTablePropertiesInput {
     pub target_table_config: Option<TargetTableConfig>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#UpdateIntegrationTablePropertiesResponse")]
+/// The record this write answers with, declared from this crate's overlay model for the same
+/// reason [`CreateIntegrationTablePropertiesOutput`] is: the published model gives the
+/// response no member, while the service answers the write with the record it left behind.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#UpdateIntegrationTablePropertiesResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateIntegrationTablePropertiesOutput {
+    pub resource_arn: Option<String>,
+    pub table_name: Option<String>,
+    pub source_table_config: Option<SourceTableConfig>,
+    pub target_table_config: Option<TargetTableConfig>,
 }
 

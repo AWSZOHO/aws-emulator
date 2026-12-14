@@ -132,13 +132,14 @@ fn padded(prefix: &str, length: usize) -> String {
     value
 }
 
-/// Write one record through `CreateIntegrationTableProperties`.
+/// Write one record through `CreateIntegrationTableProperties`, which answers with the
+/// record it wrote.
 async fn create_properties(router: &MultiServiceRouter, body: &Value) {
     let created = ok(router, "CreateIntegrationTableProperties", body).await;
     assert_eq!(
-        created,
-        json!({}),
-        "the create must answer an empty body, got {created}"
+        created.get("TableName"),
+        body.get("TableName"),
+        "the create must report the table it wrote, got {created}"
     );
 }
 
@@ -360,13 +361,19 @@ async fn an_update_overrides_the_members_it_states_and_keeps_the_rest() {
             status, 200,
             "case {case}: the update must be served, got {status} with {answered}"
         );
-        // `UpdateIntegrationTablePropertiesResponse` models no member at all, so the write
-        // reports the 200 and nothing else.
+        // The write answers with the record it leaves behind, which is what the read below
+        // serves for the same pair.
         assert_eq!(
-            answered,
-            json!({}),
-            "case {case}: the update must answer an empty body, got {answered}"
+            answered.get("ResourceArn").and_then(Value::as_str),
+            Some(resource_arn.as_str()),
+            "case {case}: the update must report the resource it wrote, got {answered}"
         );
+        assert_eq!(
+            answered.get("TableName").and_then(Value::as_str),
+            Some(table.as_str()),
+            "case {case}: the update must report the table it wrote, got {answered}"
+        );
+        assert_echoed(case, expected, &answered);
 
         let read = get_properties(&router, &resource_arn, &table).await;
         assert_eq!(

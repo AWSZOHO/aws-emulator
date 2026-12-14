@@ -10,7 +10,10 @@
 //! What the call carries is the OVERRIDE to apply, so each MEMBER of the side it states
 //! replaces the stored one and a member it leaves out — like the whole side it leaves out —
 //! is left as stored ([`crate::state::IntegrationTablePropertiesEntry::apply_update`]). That
-//! is what separates this write from the create, which RESTATES the side it names.
+//! is what separates this write from the create, which RESTATES the side it names. What it
+//! ANSWERS with is the record it leaves behind, exactly as the create answers with the one it
+//! wrote: the published model declares the response no member, while the service reports that
+//! record, so the members are declared from this crate's overlay model.
 //!
 //! The record is reached the way the read and the delete of one reach it: through the ARN of
 //! an integration LEG and the table it overrides, so a pair this account holds no record for
@@ -311,9 +314,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "wrote an override onto the integration table properties of a replicated table"
         );
 
-        // `UpdateIntegrationTablePropertiesResponse` models no member at all, so what this
-        // write reports is the 200 itself; `GetIntegrationTableProperties` serves the record
-        // as it now stands.
-        Ok(UpdateIntegrationTablePropertiesOutput {})
+        // The write answers with the record it leaves behind, exactly as the create does and
+        // as `GetIntegrationTableProperties` serves it.
+        Ok(UpdateIntegrationTablePropertiesOutput {
+            resource_arn: Some(stored.resource_arn.clone()),
+            table_name: Some(stored.table_name.clone()),
+            source_table_config: stored.source_table_config.clone(),
+            target_table_config: stored.target_table_config.clone(),
+        })
     }
 }

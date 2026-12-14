@@ -11,8 +11,7 @@
 //!
 //! * a record is addressed by the `ResourceArn` naming one leg of the integration AND the
 //!   `TableName` it overrides, and there is ONE record per pair — so a create for a pair
-//!   that already has one writes that record, each stated side replacing the stored one and
-//!   each unstated side left alone;
+//!   that already has one is refused as a duplicate, with the stored record left alone;
 //! * a read reaches a record only through the ARN of an integration LEG (the Glue
 //!   connection of the source, the Glue database of the target): a create against a
 //!   replicated table's own ARN is accepted and that record is not readable through it;
@@ -312,13 +311,19 @@ async fn created_integration_table_properties_are_read_back_from_the_store() {
         request["ResourceArn"] = json!(resource_arn);
         request["TableName"] = json!(table);
         let created = create_properties(&router, &request).await;
-        // `CreateIntegrationTablePropertiesResponse` models no member at all, so the create
-        // reports the 200 and nothing else.
+        // The create answers with the record it wrote, which is what the read below serves
+        // for the same pair.
         assert_eq!(
-            created,
-            json!({}),
-            "case {case}: the create must answer an empty body, got {created}"
+            created.get("ResourceArn").and_then(Value::as_str),
+            Some(resource_arn.as_str()),
+            "case {case}: the create must report the resource it wrote, got {created}"
         );
+        assert_eq!(
+            created.get("TableName").and_then(Value::as_str),
+            Some(table.as_str()),
+            "case {case}: the create must report the table it wrote, got {created}"
+        );
+        assert_echoed(case, config, &created);
 
         let read = get_properties(&router, &resource_arn, table).await;
         assert_eq!(
@@ -407,54 +412,50 @@ async fn one_record_per_resource_and_table_pair() {
     }
 }
 
-/// A create for a pair that already has a record writes THAT record: it answers 200 rather
-/// than refusing a duplicate, replaces the side it states and leaves the side it does not
-/// state as stored — and the store still holds one record per pair.
+/// A create for a pair that already has a record is refused as the duplicate it is: the
+/// modelled `AlreadyExistsException`, naming the resource and the source table the request
+/// addressed and directing the caller to the update, with the stored record left exactly as
+/// the first create wrote it.
+///
+/// The rows differ along what the second create states: the same side with another value,
+/// the OTHER side, a side restated without one of its members, and the identical request
+/// repeated.
 #[tokio::test]
-async fn a_second_create_for_one_pair_writes_the_record_it_already_has() {
+async fn a_second_create_for_one_pair_is_refused_as_a_duplicate() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(engine.clone());
 
     let source = |key: &str| json!({ "SourceTableConfig": { "PrimaryKey": [key] } });
     let target = |name: &str| json!({ "TargetTableConfig": { "TargetTableName": name } });
 
-    // (case, the first create's configuration, the second create's, what must then be read)
-    let cases: Vec<(&str, Value, Value, Value)> = vec![
+    // (case, the first create's configuration, the second create's)
+    let cases: Vec<(&str, Value, Value)> = vec![
         (
-            "the same side with another value replaces it",
+            "the same side with another value",
             target("first"),
             target("second"),
-            target("second"),
         ),
         (
-            "the other side added leaves the first side stored",
+            "the other side of the integration",
             target("kept_target"),
             source("added-key"),
-            json!({
-                "TargetTableConfig": { "TargetTableName": "kept_target" },
-                "SourceTableConfig": { "PrimaryKey": ["added-key"] },
-            }),
         ),
         (
-            "a member dropped from a restated side is dropped",
+            "a side restated without one of its members",
             json!({
                 "TargetTableConfig": { "TargetTableName": "full", "UnnestSpec": "TOPLEVEL" },
             }),
             target("narrowed"),
-            json!({
-                "TargetTableConfig": { "TargetTableName": "narrowed", "UnnestSpec": null },
-            }),
         ),
         (
-            "the identical create repeated changes nothing",
-            target("idempotent"),
+            "the identical create repeated",
             target("idempotent"),
             target("idempotent"),
         ),
     ];
 
-    for (index, (case, first, second, expected)) in cases.iter().enumerate() {
-        let database = format!("upserted-{index}");
+    for (index, (case, first, second)) in cases.iter().enumerate() {
+        let database = format!("duplicated-{index}");
         create_database(&router, &database).await;
         let resource_arn = database_arn(&database);
         let table = format!("table-{index}");
@@ -463,22 +464,44 @@ async fn a_second_create_for_one_pair_writes_the_record_it_already_has() {
         request["ResourceArn"] = json!(resource_arn);
         request["TableName"] = json!(table);
         create_properties(&router, &request).await;
+        let stored = get_properties(&router, &resource_arn, &table).await;
 
         let mut again = second.clone();
         again["ResourceArn"] = json!(resource_arn);
         again["TableName"] = json!(table);
         let (status, body) = call(&router, "CreateIntegrationTableProperties", &again).await;
         assert_eq!(
-            status, 200,
-            "case {case}: a second create for one pair must answer 200, got {status} with {body}"
+            status, 400,
+            "case {case}: a second create for one pair must be refused, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("AlreadyExistsException"),
+            "case {case}: expected AlreadyExistsException, got {}",
+            error_code(&body)
+        );
+        let expected = format!(
+            "The table property already exists for resource arn: {resource_arn} and source \
+             table name: {table}. Please use the UpdateIntegrationTableProperties API to \
+             modify the property."
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            error_message(&body)
         );
 
+        // The refused create wrote nothing: the record still carries what the first create
+        // stored, which is what an UpdateIntegrationTableProperties would have changed.
         let read = get_properties(&router, &resource_arn, &table).await;
-        assert_echoed(case, expected, &read);
+        assert_eq!(
+            read, stored,
+            "case {case}: a refused create must leave the record as stored; expected \
+             {stored}, got {read}"
+        );
     }
 
-    // One record per pair: the second create of each row wrote the record its row's pair
-    // already had rather than adding one.
+    // One record per pair: the refused creates added none.
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let held = state.lock().integration_table_properties.len();
     assert_eq!(
@@ -810,9 +833,9 @@ async fn a_resource_arn_naming_an_absent_resource_is_refused() {
         )
         .await;
         assert_eq!(
-            created,
-            json!({}),
-            "case {case}: the create must answer an empty body, got {created}"
+            created.get("ResourceArn").and_then(Value::as_str),
+            Some(resource_arn.as_str()),
+            "case {case}: the create must report the resource it wrote, got {created}"
         );
     }
 }
@@ -841,9 +864,9 @@ async fn a_record_is_read_back_only_through_an_integration_leg() {
     )
     .await;
     assert_eq!(
-        created,
-        json!({}),
-        "case a create against a table ARN: expected an empty body, got {created}"
+        created.get("ResourceArn").and_then(Value::as_str),
+        Some(table_arn("orphans", "orders").as_str()),
+        "case a create against a table ARN: expected the record it wrote, got {created}"
     );
     // And a record was written: the store holds it under the pair the create named.
     create_properties(
@@ -926,8 +949,9 @@ async fn a_record_is_read_back_only_through_an_integration_leg() {
 
 /// The store holds a bounded number of records: the create at the ceiling succeeds, the one
 /// past it is refused with the closest client error this operation models, a create for a
-/// pair that already HAS a record still succeeds at the ceiling (the bound is on records,
-/// not on writes), and freeing a slot lets a new pair take one again.
+/// pair that already HAS a record is refused as a duplicate rather than as a record too many
+/// (the pair is recorded, so the bound is not what stops it), and freeing a slot lets a new
+/// pair take one again.
 #[tokio::test]
 async fn a_create_past_the_integration_table_properties_ceiling_is_refused() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -976,10 +1000,11 @@ async fn a_create_past_the_integration_table_properties_ceiling_is_refused() {
         "case one record too many: expected InvalidInputException, got {body}"
     );
 
-    // A write to a record the store already holds adds nothing, so it is served at the
-    // ceiling.
-    create_properties(
+    // A create for a pair the store already holds is the duplicate refusal, not the bound's:
+    // the record it names exists, so nothing about the ceiling decides it.
+    let (status, body) = call(
         &router,
+        "CreateIntegrationTableProperties",
         &json!({
             "ResourceArn": database_arn("bounded"),
             "TableName": "last-pair",
@@ -987,12 +1012,21 @@ async fn a_create_past_the_integration_table_properties_ceiling_is_refused() {
         }),
     )
     .await;
+    assert_eq!(
+        status, 400,
+        "case a duplicate at the ceiling: expected 400, got {status} with {body}"
+    );
+    assert!(
+        error_code(&body).ends_with("AlreadyExistsException"),
+        "case a duplicate at the ceiling: expected AlreadyExistsException, got {}",
+        error_code(&body)
+    );
     let read = get_properties(&router, &database_arn("bounded"), "last-pair").await;
     assert_eq!(
         read.pointer("/TargetTableConfig/TargetTableName")
             .and_then(Value::as_str),
-        Some("again"),
-        "case a write at the ceiling: expected the target table the write stated, got {read}"
+        Some("last"),
+        "case a duplicate at the ceiling: expected the stored target table, got {read}"
     );
 
     {

@@ -20,8 +20,25 @@ pub struct CreateIntegrationTablePropertiesInput {
     pub target_table_config: Option<TargetTableConfig>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CreateIntegrationTablePropertiesResponse")]
+/// The record one write of a replicated table's override properties answers with, as the
+/// recorded wire traffic carries it: the pair the record is held under and the configuration
+/// the write left on it.
+///
+/// `CreateIntegrationTablePropertiesResponse` is declared with no member at all in the
+/// published model, while the service answers this write with the record it wrote — the same
+/// thing the modelled response of the sibling resource-property write carries
+/// (`CreateIntegrationResourcePropertyResponse` echoes the `ResourceArn` and the side's
+/// properties). So the members are declared from this crate's overlay model, as
+/// [`Capabilities`] is.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#CreateIntegrationTablePropertiesResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateIntegrationTablePropertiesOutput {
+    pub resource_arn: Option<String>,
+    pub table_name: Option<String>,
+    pub source_table_config: Option<SourceTableConfig>,
+    pub target_table_config: Option<TargetTableConfig>,
 }
 

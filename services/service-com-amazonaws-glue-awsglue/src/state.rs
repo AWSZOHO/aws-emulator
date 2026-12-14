@@ -592,6 +592,14 @@ pub const CONNECTION_SCHEMA_VERSION_V1: i32 = 1;
 /// See [`CONNECTION_SCHEMA_VERSION_V1`].
 pub const CONNECTION_SCHEMA_VERSION_V2: i32 = 2;
 
+/// `Connection$Status` for a connection whose creation is complete: "the status of the
+/// connection. Can be one of: `READY`, `IN_PROGRESS`, or `FAILED`", one of the modelled
+/// `ConnectionStatus` values ([`crate::ops::types::CONNECTION_STATUS_VALUES`]).
+///
+/// It is also what `CreateConnectionResponse$CreateConnectionStatus` reports for that
+/// write, the two being one status of one connection.
+pub const CONNECTION_STATUS_READY: &str = "READY";
+
 /// The three values the model's `ComputeEnvironment` enum carries, which
 /// `GetConnection$ApplyOverrideForComputeEnvironment` names one of.
 pub const COMPUTE_ENVIRONMENT_SPARK: &str = "SPARK";
@@ -980,6 +988,11 @@ pub const GLUE_TABLE_TYPE_TAG: &str = "GlueTable";
 /// The `__type` tag the Data Catalog writes onto the `DataQualityGlueTable` nested inside a
 /// `DataSource`. See [`GLUE_TABLE_TYPE_TAG`].
 pub const DATA_QUALITY_GLUE_TABLE_TYPE_TAG: &str = "DataQualityGlueTable";
+
+/// The `__type` tag the Data Catalog writes onto the `AuthenticationConfiguration` nested
+/// inside a `Connection`. See [`PRINCIPAL_PERMISSIONS_TYPE_TAG`] for the rule: the tag is the
+/// structure's own Smithy shape name, unqualified.
+pub const AUTHENTICATION_CONFIGURATION_TYPE_TAG: &str = "AuthenticationConfiguration";
 
 /// A stored grant as the catalog REPORTS it: the stored members plus the `__type` tag.
 ///

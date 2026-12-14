@@ -16,11 +16,14 @@
 //! for an inline definition, the generic subject for a stored connection
 //! (`crate::state::messages`).
 //!
-//! Past both, the test is an attempt to reach the data source the definition points at. That
-//! source is outside this emulator, which opens no connection to anything outside itself —
-//! the same reason a stored connection carries no validation status
-//! ([`crate::state::ConnectionEntry::from_input`]) — so the attempt reaches nothing and the
-//! call reports that rather than a success nothing verified.
+//! Past both, the test is an attempt to reach the data source the definition points at.
+//! Where the connection carries CREDENTIALS, that source is outside this emulator, which
+//! opens no connection to anything outside itself, so the attempt reaches nothing and the
+//! call reports that rather than a success nothing verified. Where it carries NONE — the
+//! service authorizes it with the caller's own identity
+//! ([`crate::state::carries_no_credentials`]) — the call is asked to validate credentials
+//! the connection does not supply, so there is nothing for it to fail on and it answers the
+//! empty 200 its output shape models.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -196,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which definition is under test is decided on the request alone. "Providing both at
         // the same time will cause an error", and a request providing NEITHER names no
         // connection to test at all, so both are refused before any state is read.
-        let connection_type = match (
+        let (connection_type, authentication_type) = match (
             input.connection_name.as_deref(),
             input.test_connection_input.as_ref(),
         ) {
@@ -268,7 +271,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                inline.connection_type.clone()
+                (
+                    inline.connection_type.clone(),
+                    inline
+                        .authentication_configuration
+                        .as_ref()
+                        .and_then(|configuration| configuration.authentication_type.clone()),
+                )
             }
             // The stored definition the name addresses: "if only name is provided, the
             // operation will get the connection and use that for testing", so the connection
@@ -332,10 +341,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .clone()
                     .unwrap_or_default();
                 // The same restriction on the kind, read off the stored definition: the rule
-                // is the connection's, not the request form's. The credentials of a stored
-                // connection are NOT re-read here — the record keeps none of them
-                // (`ConnectionEntry::from_input`), and the field-level reading above is of
-                // the configuration a REQUEST carries.
+                // is the connection's, not the request form's. What is read off the record
+                // beside it is the authentication TYPE it was stored with, never a credential:
+                // the record keeps none of them (`ConnectionEntry::from_input`), and the
+                // field-level reading above is of the configuration a REQUEST carries.
                 if !crate::state::is_unified_connection_type(&connection_type) {
                     return Err(TestConnectionErrorModeled::ValidationException(
                         ValidationException {
@@ -347,13 +356,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                connection_type
+                let authentication_type = entry
+                    .definition
+                    .authentication_configuration
+                    .as_ref()
+                    .and_then(|configuration| configuration.authentication_type.clone());
+                (connection_type, authentication_type)
             }
         };
 
-        // The definition is one this operation supports and carries what it needs, so what is
-        // left is the connection itself. It would be made to a data source outside this
-        // emulator, which reaches none, so the attempt is reported as the failure it is.
+        // "Tests a connection to a service to validate the service credentials that you
+        // provide": a connection the service authorizes with the caller's own identity
+        // provides none, so this call is asked to validate nothing and has nothing to fail
+        // on. Its output shape models no member, so what it answers is the 200 itself.
+        if crate::state::carries_no_credentials(&connection_type, authentication_type.as_deref()) {
+            ::tracing::info!(
+                operation = "TestConnection",
+                connection_type = %connection_type,
+                "a Glue connection that supplies no credentials of its own has none to validate"
+            );
+            return Ok(TestConnectionOutput {});
+        }
+
+        // The definition carries credentials this call would have to validate against the data
+        // source it points at. That source is outside this emulator, which reaches none, so
+        // the attempt is reported as the failure it is.
         ::tracing::info!(
             operation = "TestConnection",
             connection_type = %connection_type,

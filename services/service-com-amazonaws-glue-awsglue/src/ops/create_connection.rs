@@ -4,8 +4,11 @@
 //! IMPLEMENTED: persists the connection definition the request's `ConnectionInput`
 //! describes in the addressed Data Catalog, which is what `GetConnection` reports back.
 //! `CreationTime` and `LastUpdatedTime` are the instant of the create, `LastUpdatedBy` the
-//! principal that issued it, and `ConnectionSchemaVersion` is 2 exactly when the input
-//! carried the per-compute-environment property maps version 2 adds, else 1.
+//! principal that issued it, and the schema version, authentication configuration and
+//! compatible compute environments the definition needs are derived where it is stored
+//! ([`crate::state::ConnectionEntry::from_input`]). The `CreateConnectionStatus` this call
+//! answers is the connection's own `Status`, so the write and the read that follows it
+//! report one status of one connection.
 //!
 //! A name already taken in that catalog is refused with the modelled
 //! `AlreadyExistsException`, a `CatalogId` this emulator does not hold with
@@ -14,9 +17,9 @@
 //!
 //! Members this handler stores but does not act on: `ValidateCredentials` and
 //! `ValidateForComputeEnvironments` ask Glue to CONNECT to the data source with the
-//! supplied credentials, which this emulator does not do — so it reports no connection
-//! `Status`, no `StatusReason` and no `LastConnectionValidationTime` rather than a
-//! validation outcome nothing produced.
+//! supplied credentials, which this emulator does not do — so the stored definition carries
+//! no `StatusReason` and no `LastConnectionValidationTime` rather than a validation outcome
+//! nothing produced.
 //!
 //! ## Shape of an operation
 //!
@@ -280,6 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+        let status = entry.definition.status.clone();
         catalog.connections.insert(name.clone(), entry);
         ::tracing::info!(
             operation = "CreateConnection",
@@ -289,13 +293,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(CreateConnectionOutput {
-            // `CreateConnectionStatus` reports the progress of a create that "can take
-            // some time for certain authentication types, for example when creating an
-            // OAuth connection with token exchange over VPC". Writing a connection
-            // DEFINITION is synchronous and nothing here exchanges a token, so there is no
-            // in-flight creation to report a status for — which is what the service
-            // answers for such a connection: a 200 with an empty body.
-            create_connection_status: None,
+            // "The status of the connection creation request. The request can take some time
+            // for certain authentication types, for example when creating an OAuth connection
+            // with token exchange over VPC." Writing a connection DEFINITION is synchronous
+            // and nothing here exchanges a token, so this create is complete when it answers,
+            // and the status it reports is the one the stored connection now carries rather
+            // than a second reading of the same progress.
+            create_connection_status: status,
         })
     }
 }

@@ -6,7 +6,7 @@
 //! connection to create or update", i.e. the WHOLE client-settable definition, so an
 //! update writes every member it carries over the stored definition and CLEARS every
 //! member it omits — a later read reports exactly what the update sent, with
-//! `ConnectionSchemaVersion` recomputed from the per-compute-environment maps it carries.
+//! `ConnectionSchemaVersion` recomputed from the definition it leaves behind.
 //! The server-set members keep their own rules: the create's `CreationTime` never moves,
 //! `LastUpdatedTime` becomes the instant of the update, and the tags the create recorded
 //! are not touched by it.
@@ -336,9 +336,16 @@ async fn an_update_replaces_the_whole_stored_connection_definition() {
              {after}",
             row.case
         );
-        // Nothing connected to the data source, so the update reports no validation
-        // outcome, exactly as the create does not.
-        for member in ["Status", "StatusReason", "LastConnectionValidationTime"] {
+        // The connection's own status is reported after the update as after the create: the
+        // definition is written synchronously, so it is ready. Nothing connected to the data
+        // source, so no validation outcome is reported beside it.
+        assert_eq!(
+            after.get("Status").and_then(Value::as_str),
+            Some("READY"),
+            "case {:?}: a written connection definition is ready, got {after}",
+            row.case
+        );
+        for member in ["StatusReason", "LastConnectionValidationTime"] {
             assert!(
                 after.get(member).is_none_or(Value::is_null),
                 "case {:?}: nothing validated this connection, so {member} must be absent, \

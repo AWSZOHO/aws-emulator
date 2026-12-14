@@ -232,6 +232,21 @@ pub fn table_properties_miss(resource_arn: &str, table_name: &str) -> String {
     }
 }
 
+/// The sentence a create of integration table properties is refused with when this account
+/// already holds a record for the pair the request names.
+///
+/// RECORDED template: fixed text around its two variable parts, both taken from the request —
+/// the `ResourceArn` the record is held under and the `TableName` it overrides, which the
+/// service names as the SOURCE table name ("the name of the table to be replicated") — and
+/// closing with the operation a client changes a stored record through.
+pub fn table_properties_already_exist(resource_arn: &str, table_name: &str) -> String {
+    format!(
+        "The table property already exists for resource arn: {resource_arn} and source table \
+         name: {table_name}. Please use the UpdateIntegrationTableProperties API to modify the \
+         property."
+    )
+}
+
 /// The sentence a miss of the RECORD carries: the lookup this surface makes in the
 /// per-resource namespace it keeps, named as the service names it.
 ///

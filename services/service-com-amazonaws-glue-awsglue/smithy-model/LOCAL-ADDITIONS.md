@@ -25,18 +25,42 @@ here is a stub, because the value is written by its own generated type.
 `GlueTable$__type`, `DataQualityGlueTable$__type`, `Property$__type`,
 `AuthConfiguration$__type`, `Capabilities$__type`, `RestConfiguration$__type`,
 `ConnectorAuthenticationConfiguration$__type`, `PrincipalPermissions$__type`,
-`ErrorDetail$__type`
+`ErrorDetail$__type`, `AuthenticationConfiguration$__type`
 
 - **What AWS does**: the Data Catalog's awsJson1.1 serializer tags the nested structures it
   answers with a `__type` member whose value is that structure's own Smithy shape name,
   unqualified, so a client that dispatches on the tag can identify the entry. The snapshot
   declares the member on none of them.
 - **Where it is stamped**: `crate::state::reported_data_source` for the two table shapes
-  inside a `DataSource`, and the connection-type catalog's own builders
+  inside a `DataSource`, the connection-type catalog's own builders
   (`crate::state::connection_type_catalog`) for the shapes of the connection-type
-  document. The tag belongs to the projection, not to the stored record: a request may send
+  document, and `crate::state::ConnectionEntry::to_connection` for the
+  `AuthenticationConfiguration` nested inside a `Connection`. The tag belongs to the
+  projection, not to the stored record: a request may send
   a structure with or without a tag of its own, and every read answers with this service's
   own either way.
+
+## The record an integration table-property WRITE answers with
+
+`CreateIntegrationTablePropertiesResponse$ResourceArn`, `$TableName`, `$SourceTableConfig`,
+`$TargetTableConfig`, and the same four members of
+`UpdateIntegrationTablePropertiesResponse`
+
+- **What AWS does**: each write of a replicated table's override properties answers with the
+  record it wrote — the pair the record is held under and the configuration now on it — which
+  is what `GetIntegrationTableProperties` serves for the same pair, and what the modelled
+  response of the sibling resource-property write already carries
+  (`CreateIntegrationResourcePropertyResponse` answers the `ResourceArn` and the side's
+  processing properties). The snapshot declares both table-property responses with no member
+  at all.
+- **Where they are filled**: `crate::ops::create_integration_table_properties` and
+  `crate::ops::update_integration_table_properties`, each from the
+  `crate::state::IntegrationTablePropertiesEntry` it just wrote — never from the request — so
+  a write and the read of the same record cannot disagree.
+
+`tests/all/integration_table_properties.rs` pins what the create answers for each row of its
+round-trip table, and `tests/all/integration_table_property_updates.rs` what the update
+answers after applying an override.
 
 ## The condition that makes a connection-type property required
 

@@ -262,6 +262,57 @@ pub fn connection_type_family(connection_type: &str) -> Option<ConnectionFamily>
     connection_type_entry(connection_type).map(|entry| entry.family)
 }
 
+/// The authentication the SERVICE supplies for a connection of `connection_type` whose create
+/// states none, or `None` wherever the credentials are the client's to state.
+///
+/// A create states credentials in `AuthenticationConfigurationInput`, and a type the catalog
+/// publishes as reachable with the caller's own identity ALONE
+/// ([`AUTHENTICATION_TYPE_IAM`]) leaves it nothing to state: such a connection "carries no
+/// credentials of its own", so the one authentication it is reached with is known from the
+/// type and is what a read of the connection reports. A type published with any other
+/// authentication type, or with a choice of several, is reached with credentials only the
+/// client holds, so a create that states none leaves the connection with no authentication
+/// configuration at all.
+pub fn service_supplied_authentication_type(connection_type: &str) -> Option<&'static str> {
+    match connection_type_entry(connection_type)?.authentication_types {
+        [published] if *published == AUTHENTICATION_TYPE_IAM => Some(AUTHENTICATION_TYPE_IAM),
+        _ => None,
+    }
+}
+
+/// Whether a connection of `connection_type` whose definition states `stated` as its
+/// `AuthenticationType` carries NO credentials of its own, i.e. is reached with the identity
+/// the caller's credentials speak for: either the definition states that authentication and the
+/// catalog publishes it for the type, or the definition states none and the type is published
+/// as taking it alone ([`service_supplied_authentication_type`]).
+pub fn carries_no_credentials(connection_type: &str, stated: Option<&str>) -> bool {
+    match stated {
+        Some(stated) => {
+            stated == AUTHENTICATION_TYPE_IAM
+                && connection_type_entry(connection_type).is_some_and(|entry| {
+                    entry
+                        .authentication_types
+                        .contains(&AUTHENTICATION_TYPE_IAM)
+                })
+        }
+        None => service_supplied_authentication_type(connection_type).is_some(),
+    }
+}
+
+/// The compute environments a connection of `connection_type` is compatible with
+/// (`Connection$CompatibleComputeEnvironments`, "a list of compute environments compatible
+/// with the connection"), or `None` for a type published as usable from none at all.
+///
+/// Compatibility is a property of the connection TYPE, so this is the very list the catalog
+/// publishes for that type ([`ConnectionTypeEntry::compute_environments`]) and the one
+/// `DescribeConnectionType` and `ListConnectionTypes` report in their `Capabilities` — a read
+/// of a connection and a read of its type cannot disagree about where the connection can be
+/// used.
+pub fn compatible_compute_environments(connection_type: &str) -> Option<Vec<String>> {
+    let published = connection_type_entry(connection_type)?.compute_environments;
+    (!published.is_empty()).then(|| published_values(published))
+}
+
 /// Everything `DescribeConnectionType` reports about one connection type — a connector the
 /// service itself ships ([`describe_connection_type`]) or one this account registered
 /// ([`RegisteredConnectionTypeEntry::details`]).
