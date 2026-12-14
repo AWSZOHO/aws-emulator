@@ -43,7 +43,7 @@ pub struct GetPaymentManagerOutput {
     pub kms_key_arn: Option<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     GetPaymentManagerOutput,
     GET_PAYMENT_MANAGER_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#GetPaymentManagerResponse",

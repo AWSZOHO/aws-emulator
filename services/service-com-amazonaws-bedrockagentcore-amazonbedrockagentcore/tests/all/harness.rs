@@ -90,6 +90,9 @@ pub(crate) fn create_memory_with_strategies(
             // A container this fixture stands up is the caller's own: no resource of the
             // control plane manages it.
             managed_by_resource_arn: None,
+            // No extraction job of this container has failed, which is what the control
+            // plane reports as its extraction health.
+            failed_extraction_jobs: std::collections::BTreeMap::new(),
         },
     );
 }

@@ -50,7 +50,7 @@ pub struct CreateBrowserOutput {
     pub status: String,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreateBrowserOutput,
     CREATE_BROWSER_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreateBrowserResponse",

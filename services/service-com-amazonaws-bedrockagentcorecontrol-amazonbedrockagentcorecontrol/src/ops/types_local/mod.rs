@@ -34,5 +34,13 @@ pub mod date_time_wire;
 #[path = "../types/harness_types.rs"]
 pub mod harness_types;
 
+/// The extraction health every answer carrying a `Memory` reports, and the schemas and
+/// codecs `Memory` and `MemoryStrategy` need because the model declares no member for it.
+/// Declared after [`date_time_wire`], whose macros it calls.
+#[path = "../types/memory_extraction_health.rs"]
+pub mod memory_extraction_health;
+
 #[allow(unused_imports)]
 pub use harness_types::*;
+#[allow(unused_imports)]
+pub use memory_extraction_health::*;

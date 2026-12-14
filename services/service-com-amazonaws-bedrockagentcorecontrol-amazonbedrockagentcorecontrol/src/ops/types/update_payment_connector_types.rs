@@ -43,7 +43,7 @@ pub struct UpdatePaymentConnectorOutput {
     pub authorization_url: Option<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     UpdatePaymentConnectorOutput,
     UPDATE_PAYMENT_CONNECTOR_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#UpdatePaymentConnectorResponse",

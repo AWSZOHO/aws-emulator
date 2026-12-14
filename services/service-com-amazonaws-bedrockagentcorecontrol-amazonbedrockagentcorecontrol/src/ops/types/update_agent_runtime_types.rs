@@ -55,7 +55,7 @@ pub struct UpdateAgentRuntimeOutput {
     pub status: String,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     UpdateAgentRuntimeOutput,
     UPDATE_AGENT_RUNTIME_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#UpdateAgentRuntimeResponse",

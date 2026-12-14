@@ -34,7 +34,7 @@ pub struct DeleteCodeInterpreterOutput {
     pub last_updated_at: ::aws_smithy_types::DateTime,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     DeleteCodeInterpreterOutput,
     DELETE_CODE_INTERPRETER_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#DeleteCodeInterpreterResponse",

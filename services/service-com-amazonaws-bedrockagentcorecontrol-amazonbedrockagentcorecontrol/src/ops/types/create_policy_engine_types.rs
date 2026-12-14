@@ -51,7 +51,7 @@ pub struct CreatePolicyEngineOutput {
         Option<std::collections::HashMap<String, PolicyInformationProviderConfiguration>>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreatePolicyEngineOutput,
     CREATE_POLICY_ENGINE_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreatePolicyEngineResponse",

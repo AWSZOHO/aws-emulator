@@ -68,7 +68,7 @@ pub struct UpdateGatewayOutput {
     pub workload_identity_template_arn: Option<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     UpdateGatewayOutput,
     UPDATE_GATEWAY_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#UpdateGatewayResponse",

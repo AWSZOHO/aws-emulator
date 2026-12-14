@@ -58,7 +58,7 @@ pub struct GetAgentRuntimeOutput {
     pub quarantine_status: Option<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     GetAgentRuntimeOutput,
     GET_AGENT_RUNTIME_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#GetAgentRuntimeResponse",

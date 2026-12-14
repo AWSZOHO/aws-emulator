@@ -9,6 +9,12 @@
 
 use super::*;
 
+// The structure the `extractionHealth` member of `Memory` and of `MemoryStrategy` targets.
+// The model declares neither the member nor the structure, so both live outside this
+// rendered module tree — see `crate::ops::types_local::memory_extraction_health`, which also
+// carries those two shapes' schemas and codecs.
+use crate::ops::types_local::memory_extraction_health::ExtractionHealth;
+
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#AccessDeniedException")]
@@ -2000,7 +2006,13 @@ pub struct ContentConfiguration {
     pub level: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#Memory")]
+/// `Memory`. Its schema and codec come from [`agentcore_schema_and_codec!`] rather than
+/// `#[smithy_macros::smithy(shape = ...)]` because the recorded wire carries
+/// `extractionHealth`, which the model declares no member for and the derive therefore
+/// refuses — see `types/memory_extraction_health.rs`, which holds both blocks and the
+/// structure that member targets.
+///
+/// The member list there is the model's, member for member, with the recorded member last.
 #[derive(Debug, Clone)]
 pub struct Memory {
     pub arn: String,
@@ -2019,9 +2031,12 @@ pub struct Memory {
     pub namespace_keys: Option<Vec<NamespaceKeyEntry>>,
     pub stream_delivery_resources: Option<StreamDeliveryResources>,
     pub managed_by_resource_arn: Option<String>,
+    /// The member the model does not declare; see `types/memory_extraction_health.rs`.
+    pub extraction_health: Option<ExtractionHealth>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#MemoryStrategy")]
+/// `MemoryStrategy`. Its schema and codec come from [`agentcore_schema_and_codec!`] for the
+/// same reason [`Memory`]'s do: each recorded strategy carries its own `extractionHealth`.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStrategy {
     pub strategy_id: String,
@@ -2036,6 +2051,8 @@ pub struct MemoryStrategy {
     pub status: Option<String>,
     pub memory_record_schema: Option<MemoryRecordSchema>,
     pub record_expiry_duration_days: Option<i32>,
+    /// The member the model does not declare; see `types/memory_extraction_health.rs`.
+    pub extraction_health: Option<ExtractionHealth>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#StrategyConfiguration")]

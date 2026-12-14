@@ -20,11 +20,13 @@
 //!    transient". The rows differ along the kind of strategy added (one per member of the
 //!    `MemoryStrategyInput` union), how many are added at once, and whether the memory
 //!    already held strategies.
-//! 2. A memory READ reports the members `Memory` and `MemoryStrategy` declare and no
-//!    member they do not: the upstream model carries no `extractionHealth` on either, so
-//!    neither the memory nor an entry of `memory.strategies` reports one. The rows differ
-//!    along how many strategies the memory holds and along whether the clock still owes
-//!    the memory a transition.
+//! 2. A memory READ reports the members `Memory` and `MemoryStrategy` declare, plus the one
+//!    every recorded answer carrying a memory adds to both: `extractionHealth`, whose
+//!    `failedMemoryExtractionJobCount` is the failures recorded against that memory, or
+//!    against that one strategy — `0` while none has failed, and never an absent member, so
+//!    a client can tell "healthy, zero failures" from "the service reported no health". The
+//!    rows differ along how many strategies the memory holds and along whether the clock
+//!    still owes the memory a transition.
 //! 3. A `memoryId` naming no stored memory is refused with the operation's modelled
 //!    `ResourceNotFoundException` (HTTP 404), worded as this service words a memory it
 //!    cannot find: the operation that was asking and the id the request carried. The rows
@@ -299,11 +301,10 @@ async fn a_strategy_an_update_adds_is_active_when_the_update_returns() {
     }
 }
 
-/// Rule 2: a memory read reports the members `Memory` and `MemoryStrategy` declare and
-/// no member they do not — the upstream model dropped `extractionHealth` from both, so
-/// neither level carries one.
+/// Rule 2: a memory read reports the members `Memory` and `MemoryStrategy` declare, and the
+/// `extractionHealth` every recorded answer carrying a memory adds to both.
 #[tokio::test]
-async fn a_memory_read_reports_no_member_the_model_does_not_declare() {
+async fn a_memory_read_reports_the_member_set_every_answer_carries() {
     let router = router();
     let inputs = strategy_inputs();
 
@@ -348,10 +349,11 @@ async fn a_memory_read_reports_no_member_the_model_does_not_declare() {
             status, 200,
             "case {case:?}: expected HTTP 200 from GetMemory, got {status} ({creating})"
         );
-        assert!(
-            creating["memory"]["extractionHealth"].is_null(),
-            "case {case:?}: a read inside the CREATING span reports no extractionHealth, got \
-             {}",
+        assert_eq!(
+            creating["memory"]["extractionHealth"],
+            json!({"failedMemoryExtractionJobCount": 0}),
+            "case {case:?}: a read inside the CREATING span reports the memory's extraction \
+             health, got {}",
             creating["memory"]["extractionHealth"]
         );
 
@@ -392,9 +394,10 @@ async fn a_memory_read_reports_no_member_the_model_does_not_declare() {
                 "case {case:?}: the memory must report its {member}, got {memory}"
             );
         }
-        assert!(
-            memory["extractionHealth"].is_null(),
-            "case {case:?}: the memory reports no extractionHealth, got {}",
+        assert_eq!(
+            memory["extractionHealth"],
+            json!({"failedMemoryExtractionJobCount": 0}),
+            "case {case:?}: the memory reports the extraction health of its strategies, got {}",
             memory["extractionHealth"]
         );
         assert_eq!(
@@ -406,7 +409,7 @@ async fn a_memory_read_reports_no_member_the_model_does_not_declare() {
         );
         for strategy in strategies(&memory) {
             // The same for `MemoryStrategy`: every member it declares required is
-            // reported, and the member the refreshed model dropped is not.
+            // reported, and so is the strategy's own extraction health.
             for member in [
                 "strategyId",
                 "name",
@@ -420,9 +423,10 @@ async fn a_memory_read_reports_no_member_the_model_does_not_declare() {
                     text(&strategy, "strategyId")
                 );
             }
-            assert!(
-                strategy["extractionHealth"].is_null(),
-                "case {case:?}: strategy {} reports no extractionHealth, got {strategy}",
+            assert_eq!(
+                strategy["extractionHealth"],
+                json!({"failedMemoryExtractionJobCount": 0}),
+                "case {case:?}: strategy {} reports its own extraction health, got {strategy}",
                 text(&strategy, "strategyId")
             );
         }

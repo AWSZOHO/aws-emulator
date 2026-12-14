@@ -43,7 +43,7 @@ pub struct CreateGatewayRuleOutput {
     pub system: Option<SystemManagedBlock>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreateGatewayRuleOutput,
     CREATE_GATEWAY_RULE_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreateGatewayRuleResponse",

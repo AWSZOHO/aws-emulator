@@ -41,7 +41,7 @@ pub struct GetRegistryOutput {
     pub updated_at: ::aws_smithy_types::DateTime,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     GetRegistryOutput,
     GET_REGISTRY_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#GetRegistryResponse",

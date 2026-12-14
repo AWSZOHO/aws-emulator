@@ -38,7 +38,7 @@ pub struct UpdateCapacityProviderOutput {
     pub last_updated_at: ::aws_smithy_types::DateTime,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     UpdateCapacityProviderOutput,
     UPDATE_CAPACITY_PROVIDER_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#UpdateCapacityProviderOutput",

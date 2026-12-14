@@ -42,7 +42,7 @@ pub struct GetPaymentConnectorOutput {
     pub credentials_updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     GetPaymentConnectorOutput,
     GET_PAYMENT_CONNECTOR_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#GetPaymentConnectorResponse",

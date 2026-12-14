@@ -332,16 +332,26 @@ macro_rules! agentcore_member_value {
     };
 }
 
-/// The schema, the serializer and the deserializer for one structure, from its member list:
-/// everything `#[smithy_macros::smithy(shape = ...)]` emits for an output shape, with
-/// `@timestampFormat` honoured.
+/// The schema and the SERIALIZER for one structure, from its member list, without the
+/// deserializer [`agentcore_schema_and_codec!`] adds: what a shape this service only ever
+/// WRITES needs.
 ///
 /// Each member entry is `(CONST, field, "wireName", index, req|opt, kind)`; `req` is a
-/// `@required` member (a bare Rust field, refused when absent on the wire) and `opt` an
-/// `Option` one. The entries must be given in the model's member order, which is the order
+/// `@required` member (a bare Rust field) and `opt` an `Option` one. The entries must be
+/// given in the model's member order, which is the order
 /// `smithy_query(query="shape", shape=...)` lists them in and the order each struct declares
 /// its fields in.
-macro_rules! agentcore_schema_and_codec {
+///
+/// WHY THE DESERIALIZER IS SEPARATE. `smithy_server_runtime::Operation` requires
+/// `Input: DeserializableStruct + SerializableStruct` and `Output: SerializableStruct` alone
+/// (`vendor/smithy-server-runtime/src/operation.rs`), so a top-level RESPONSE shape — and
+/// any shape reached only from one — is never read off the wire by this server: the
+/// generated `deserialize` for it is a trait impl the linker keeps whatever nothing calls it,
+/// and this service's one test binary links every service crate under a code-size budget.
+/// A shape that IS read — an operation input, or a structure a deserializing shape holds as
+/// a member — takes [`agentcore_schema_and_codec!`] instead, which emits both halves from the
+/// same member list, so the two forms cannot disagree about a shape's wire layout.
+macro_rules! agentcore_schema_and_serializer {
     (
         $ty:ident, $schema_static:ident, $shape:literal, $ns:literal, $local:literal,
         $( ( $cname:ident, $field:ident, $wire:literal, $idx:literal, $presence:tt, $($kind:tt)+ ) ),+ $(,)?
@@ -376,6 +386,24 @@ macro_rules! agentcore_schema_and_codec {
                 Ok(())
             }
         }
+    };
+}
+
+/// The schema, the serializer and the deserializer for one structure, from its member list:
+/// everything `#[smithy_macros::smithy(shape = ...)]` emits for an output shape, with
+/// `@timestampFormat` honoured.
+///
+/// The same member entries [`agentcore_schema_and_serializer!`] takes, which this expands to
+/// for everything but the deserializer — so one member list produces both directions.
+macro_rules! agentcore_schema_and_codec {
+    (
+        $ty:ident, $schema_static:ident, $shape:literal, $ns:literal, $local:literal,
+        $( ( $cname:ident, $field:ident, $wire:literal, $idx:literal, $presence:tt, $($kind:tt)+ ) ),+ $(,)?
+    ) => {
+        agentcore_schema_and_serializer!(
+            $ty, $schema_static, $shape, $ns, $local,
+            $( ( $cname, $field, $wire, $idx, $presence, $($kind)+ ) ),+
+        );
 
         impl ::aws_smithy_schema_server::DeserializableStruct for $ty {
             fn deserialize(

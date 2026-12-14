@@ -40,7 +40,7 @@ pub struct GetBrowserProfileOutput {
     pub last_saved_browser_id: Option<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     GetBrowserProfileOutput,
     GET_BROWSER_PROFILE_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#GetBrowserProfileResponse",

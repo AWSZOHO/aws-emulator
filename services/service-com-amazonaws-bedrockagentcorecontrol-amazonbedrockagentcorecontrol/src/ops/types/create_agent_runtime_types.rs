@@ -54,7 +54,7 @@ pub struct CreateAgentRuntimeOutput {
     pub status: String,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreateAgentRuntimeOutput,
     CREATE_AGENT_RUNTIME_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreateAgentRuntimeResponse",

@@ -175,6 +175,8 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             tags: BTreeMap::new(),
             removal_due_at: None,
             managed_by_resource_arn: Some(harness_arn.to_string()),
+            // No extraction job of this memory has run, let alone failed.
+            failed_extraction_jobs: BTreeMap::new(),
         };
         let configuration = HarnessManagedMemoryConfiguration {
             arn: Some(record.arn.clone()),

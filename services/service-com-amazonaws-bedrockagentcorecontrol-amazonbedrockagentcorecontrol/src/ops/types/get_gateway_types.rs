@@ -52,7 +52,7 @@ pub struct GetGatewayOutput {
     pub workload_identity_template_arn: Option<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     GetGatewayOutput,
     GET_GATEWAY_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#GetGatewayResponse",

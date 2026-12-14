@@ -44,9 +44,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// (`smithy_query(query="operation",operation="UpdateMemory")`).
 const MAX_DESCRIPTION_LEN: usize = 4096;
 
-/// `eventExpiryDuration`'s published bounds on this request, `range 3..3650`.
+/// `eventExpiryDuration`'s floor on this request (`range 3..3650`) and the ceiling the
+/// service enforces for it (`state::MAX_EVENT_EXPIRY_DURATION_DAYS`), which is the tighter
+/// of the two.
 const MIN_EVENT_EXPIRY_DAYS: i64 = 3;
-const MAX_EVENT_EXPIRY_DAYS: i64 = 3650;
+const MAX_EVENT_EXPIRY_DAYS: i64 = 365;
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -190,7 +192,8 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "both members replaced, the description at its longest and the expiry at \
-                   its published maximum, with two strategies added to one the create minted",
+                   the ceiling the service enforces, with two strategies added to one the \
+                   create minted",
             create: json!({
                 "description": "the memory a test created",
                 "eventExpiryDuration": 30,
@@ -261,14 +264,15 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The member the model no longer declares, asserted ABSENT wherever a read used to
-/// carry it: the upstream model dropped `extractionHealth` from `Memory` and from
-/// `MemoryStrategy`, so a read that still carried one would report a member the model
-/// does not declare.
-fn assert_no_extraction_health(case: &str, level: &str, carrier: &Value) {
-    assert!(
-        carrier["extractionHealth"].is_null(),
-        "case {case:?}: {level} reports no extractionHealth, got {}",
+/// The extraction health every answer carrying a memory reports, asserted wherever a read
+/// carries one: `failedMemoryExtractionJobCount` is the number of extraction jobs that have
+/// failed for that memory, or for that one strategy — `0` here, because nothing has failed
+/// for a memory a test just created, and never an absent member.
+fn assert_extraction_health(case: &str, level: &str, carrier: &Value) {
+    assert_eq!(
+        carrier["extractionHealth"],
+        json!({"failedMemoryExtractionJobCount": 0}),
+        "case {case:?}: {level} reports its extraction health, got {}",
         carrier["extractionHealth"]
     );
 }
@@ -317,7 +321,7 @@ fn assert_strategy(case: &str, name: &str, strategy_type: &str, strategy: &Value
             "case {case:?}: strategy {name:?} must report its {member}, got {strategy}"
         );
     }
-    assert_no_extraction_health(case, &format!("strategy {name:?}"), strategy);
+    assert_extraction_health(case, &format!("strategy {name:?}"), strategy);
 }
 
 /// The rule: a memory read projects the record the last accepted mutation left.
@@ -347,15 +351,14 @@ async fn a_memory_read_reports_the_record_the_last_mutation_left() {
     for (row, id) in table.iter().zip(ids.iter()) {
         let case = row.case;
 
-        // A read reports the members the model declares and no member it does not: the
-        // upstream model dropped `extractionHealth`, so neither the memory nor a strategy
-        // of it carries one.
+        // A read reports the members the model declares, plus the extraction health every
+        // recorded answer carrying a memory adds to the memory and to each strategy of it.
         let (status, before) = get_memory(&router, id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from GetMemory, got {status} ({before})"
         );
-        assert_no_extraction_health(case, "the memory", &before["memory"]);
+        assert_extraction_health(case, "the memory", &before["memory"]);
 
         let (status, updated) = update_memory(&router, id, &row.update).await;
         assert_eq!(
@@ -380,7 +383,7 @@ async fn a_memory_read_reports_the_record_the_last_mutation_left() {
             "case {case:?}: expected eventExpiryDuration {}, got {}",
             row.event_expiry_duration, memory["eventExpiryDuration"]
         );
-        assert_no_extraction_health(case, "the memory", &memory);
+        assert_extraction_health(case, "the memory", &memory);
         assert_eq!(
             strategy_count(&memory),
             row.strategies.len(),

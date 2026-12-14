@@ -184,6 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
+        // The retention the request asks for is held to the ceiling the service enforces
+        // for it before anything is minted: a memory is never created with a retention
+        // AWS would not have stored.
+        crate::state::checked_event_expiry_duration(
+            Some(input.event_expiry_duration),
+            Self::INPUT_SCHEMA,
+        )
+        .map_err(CreateMemoryErrorModeled::ValidationException)?;
+
         // Everything a requested strategy needs that the store does not: read off
         // its union member, filled with what the model requires a reported
         // strategy to carry, refused here if the list is longer than one memory
@@ -304,6 +313,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // service manages it, so strategy changes and its deletion go through
             // the memory's own operations.
             managed_by_resource_arn: None,
+            // No extraction job of this memory has run, let alone failed, so every
+            // strategy it holds reports zero failures.
+            failed_extraction_jobs: ::std::collections::BTreeMap::new(),
         };
         let output = CreateMemoryOutput {
             memory: Some(record.memory(now)),

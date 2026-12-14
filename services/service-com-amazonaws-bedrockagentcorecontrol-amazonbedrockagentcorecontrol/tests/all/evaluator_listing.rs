@@ -9,11 +9,13 @@
 //! The rule under test, read off the Smithy model rather than off any one recorded request
 //! (`smithy_query(query="operation",operation="ListEvaluators")` and
 //! `smithy_query(query="shape",shape="EvaluatorSummary")`): the listing reports the
-//! evaluators the account holds, each entry carrying every member `EvaluatorSummary`
+//! evaluators available to the account — the builtin catalog the SERVICE publishes and the
+//! evaluators the account created — each entry carrying every member `EvaluatorSummary`
 //! declares off the same record that evaluator's own read answers from, paged by
 //! `maxResults` (modelled range 1..100) with a `nextToken` only while results are left; an
 //! evaluator the clock has already removed is not among them, and a token this service did
-//! not issue is the modelled `ValidationException` (HTTP 400).
+//! not issue is the modelled `ValidationException` (HTTP 400). What the published catalog
+//! itself carries is pinned by `tests/all/builtin_evaluator_catalog.rs`.
 //!
 //! The rows differ along what the rule generalises over: how many evaluators the account
 //! holds against the page size asked for (none, fewer than a page, exactly a page, more than
@@ -40,6 +42,14 @@ const ACCOUNT: &str = "000000000000";
 /// `maxResults`'s modelled ceiling (range 1..100), which is also how many entries a page
 /// holds when the caller names no page size.
 const MAX_PAGE_SIZE: usize = 100;
+
+/// How many evaluators the SERVICE itself publishes, which every listing reports beside the
+/// account's own: the catalog of `src/state/builtin_evaluators.rs`, whose contents
+/// `tests/all/builtin_evaluator_catalog.rs` pins.
+const PUBLISHED_BUILTIN_EVALUATORS: usize = 10;
+
+/// The `evaluatorId` prefix of every entry of that catalog (`EvaluatorId`'s builtin branch).
+const BUILTIN_PREFIX: &str = "Builtin.";
 
 /// A customer managed key inside `KmsKeyArn`'s pattern
 /// `^arn:aws(|-cn|-us-gov):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$`.
@@ -217,61 +227,50 @@ fn listed_entry(body: &Value, evaluator_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// One row: how many evaluators the account holds, and the page size the listing asks for.
+/// One row: how many evaluators the account created, and the page size the listing asks for.
+///
+/// What the first page must carry and whether a token comes back are COMPUTED from those two
+/// and the size of the published catalog, which every listing reports as well: the rule is
+/// "one page holds at most `maxResults` of the available evaluators, and a token comes back
+/// only while more are left", whatever the account itself created.
 struct Row {
     case: &'static str,
     held: usize,
     /// The `maxResults` each page asks for, or `None` to let the service's own page hold.
     page_size: Option<usize>,
-    /// How many entries the first page must carry.
-    first_page: usize,
-    /// Whether the first page must carry a `nextToken`.
-    more: bool,
 }
 
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "an account holding no evaluator at all",
+            case: "an account that created no evaluator at all: the published catalog alone",
             held: 0,
             page_size: None,
-            first_page: 0,
-            more: false,
         },
         Row {
-            case: "fewer evaluators than the page asks for",
+            case: "fewer available evaluators than the page asks for",
             held: 2,
-            page_size: Some(5),
-            first_page: 2,
-            more: false,
+            page_size: Some(MAX_PAGE_SIZE),
         },
         Row {
-            case: "exactly as many evaluators as the page asks for",
+            case: "exactly as many available evaluators as the page asks for",
             held: 3,
-            page_size: Some(3),
-            first_page: 3,
-            more: false,
+            page_size: Some(PUBLISHED_BUILTIN_EVALUATORS + 3),
         },
         Row {
-            case: "more evaluators than the page asks for",
+            case: "more available evaluators than the page asks for",
             held: 4,
             page_size: Some(1),
-            first_page: 1,
-            more: true,
         },
         Row {
-            case: "a page asking for the modelled maximum, with more evaluators held",
+            case: "a page asking for the modelled maximum, with more evaluators available",
             held: MAX_PAGE_SIZE + 1,
             page_size: Some(MAX_PAGE_SIZE),
-            first_page: MAX_PAGE_SIZE,
-            more: true,
         },
         Row {
             case: "more evaluators than one page holds, with no maxResults named",
             held: MAX_PAGE_SIZE + 1,
             page_size: None,
-            first_page: MAX_PAGE_SIZE,
-            more: true,
         },
     ]
 }
@@ -286,6 +285,12 @@ async fn the_listing_pages_over_every_evaluator_the_account_holds() {
             // `CustomEvaluatorName` is `^[a-zA-Z][a-zA-Z0-9_]{0,47}$`.
             created.insert(create_named(&router, &format!("Evaluator_{index}")).await);
         }
+        // Every evaluator the listing may report: the account's own and the published
+        // catalog beside them.
+        let available = created.len() + PUBLISHED_BUILTIN_EVALUATORS;
+        let page = row.page_size.unwrap_or(MAX_PAGE_SIZE);
+        let first_page = available.min(page);
+        let more = available > first_page;
 
         let query = row
             .page_size
@@ -299,19 +304,18 @@ async fn the_listing_pages_over_every_evaluator_the_account_holds() {
         );
         assert_eq!(
             listed_ids(&first.body).len(),
-            row.first_page,
-            "case {case:?}: expected {} entries on the first page, got {}",
-            row.first_page,
+            first_page,
+            "case {case:?}: expected {first_page} entries on the first page, got {}",
             first.body
         );
         assert_eq!(
             first.body.get("nextToken").is_some(),
-            row.more,
+            more,
             "case {case:?}: expected nextToken to be present only while results are left, got {}",
             first.body
         );
 
-        // Walking the pages reports every evaluator the account holds, exactly once.
+        // Walking the pages reports every evaluator available to the account, exactly once.
         let mut walked: Vec<String> = Vec::new();
         let mut page = first;
         loop {
@@ -330,14 +334,26 @@ async fn the_listing_pages_over_every_evaluator_the_account_holds() {
             );
         }
         let seen: BTreeSet<String> = walked.iter().cloned().collect();
+        assert!(
+            created.iter().all(|id| seen.contains(id)),
+            "case {case:?}: expected the pages to report every evaluator the account created, \
+             got {walked:?}"
+        );
         assert_eq!(
-            seen, created,
-            "case {case:?}: expected the pages to report every evaluator the account holds, got \
+            seen.len(),
+            available,
+            "case {case:?}: expected the pages to report every available evaluator, got \
              {walked:?}"
+        );
+        assert!(
+            seen.iter()
+                .all(|id| created.contains(id) || id.starts_with(BUILTIN_PREFIX)),
+            "case {case:?}: expected every entry the account did not create to be a published \
+             builtin, got {walked:?}"
         );
         assert_eq!(
             walked.len(),
-            created.len(),
+            seen.len(),
             "case {case:?}: expected each evaluator once across the pages, got {walked:?}"
         );
     }
@@ -583,10 +599,11 @@ async fn an_evaluator_the_clock_removed_is_not_listed() {
     })
     .await;
     let listed = list(&router, "").await;
-    assert_eq!(
-        listed_ids(&listed.body),
-        vec![kept.clone()],
-        "case {case:?}: expected only the evaluator that was not deleted, got {}",
+    let ids = listed_ids(&listed.body);
+    assert!(
+        ids.contains(&kept) && !ids.contains(&deleted),
+        "case {case:?}: expected the evaluator that was not deleted and not the one that was, \
+         got {}",
         listed.body
     );
 }

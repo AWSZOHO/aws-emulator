@@ -55,7 +55,7 @@ pub struct CreateGatewayTargetOutput {
     pub certificate_configurations: Option<Vec<CertificateConfiguration>>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreateGatewayTargetOutput,
     CREATE_GATEWAY_TARGET_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreateGatewayTargetResponse",

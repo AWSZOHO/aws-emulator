@@ -150,7 +150,7 @@ pub fn evaluator_locked_conflict(evaluator_id: &str) -> ConflictException {
 /// evaluators "An Amazon Web Services-provided evaluator" names
 /// (`smithy_query doc shape=GetEvaluatorResponse member=evaluatorType`), e.g.
 /// `Builtin.Helpfulness`. No create of this account mints an id in that branch.
-const BUILTIN_EVALUATOR_ID_PREFIX: &str = "Builtin.";
+pub const BUILTIN_EVALUATOR_ID_PREFIX: &str = "Builtin.";
 
 /// Whether `evaluator_id` addresses a BUILT-IN evaluator of the service rather than one this
 /// account created: the id is in `EvaluatorId`'s built-in branch

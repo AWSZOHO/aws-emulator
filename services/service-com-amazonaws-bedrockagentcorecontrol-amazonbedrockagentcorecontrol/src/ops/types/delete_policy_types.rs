@@ -42,7 +42,7 @@ pub struct DeletePolicyOutput {
     pub status_reasons: Vec<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     DeletePolicyOutput,
     DELETE_POLICY_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#DeletePolicyResponse",

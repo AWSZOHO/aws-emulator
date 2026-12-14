@@ -60,7 +60,7 @@ pub struct UpdatePolicyEngineOutput {
         Option<std::collections::HashMap<String, PolicyInformationProviderConfiguration>>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     UpdatePolicyEngineOutput,
     UPDATE_POLICY_ENGINE_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#UpdatePolicyEngineResponse",

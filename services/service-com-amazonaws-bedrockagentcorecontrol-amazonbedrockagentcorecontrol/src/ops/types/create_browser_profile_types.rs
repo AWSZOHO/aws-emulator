@@ -37,7 +37,7 @@ pub struct CreateBrowserProfileOutput {
     pub status: String,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreateBrowserProfileOutput,
     CREATE_BROWSER_PROFILE_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreateBrowserProfileResponse",

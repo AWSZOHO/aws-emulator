@@ -429,22 +429,26 @@ async fn a_supplied_namespace_is_kept_and_only_an_absent_one_is_defaulted() {
     }
 }
 
-/// `eventExpiryDuration` is accepted on each published bound of its range and refused one
-/// past either of them.
+/// `eventExpiryDuration` is accepted inside the window the service enforces for it and
+/// refused one past either end.
 ///
-/// Source for the range: `CreateMemoryInput$eventExpiryDuration`, `range 3..3650`
-/// (`smithy_query operation=CreateMemory`).
+/// Source for the window: `CreateMemoryInput$eventExpiryDuration` is `range 3..3650`
+/// (`smithy_query operation=CreateMemory`), and the service holds the same member to a
+/// tighter ceiling of 365 days — `state::MAX_EVENT_EXPIRY_DURATION_DAYS`, the bound the model
+/// itself declares where it states this member's range most recently
+/// (`HarnessManagedMemoryConfiguration$eventExpiryDuration`, `range 3..365`).
 #[tokio::test]
 async fn event_expiry_duration_is_accepted_inside_its_range_and_refused_outside_it() {
     let router = router();
 
     // (case, the duration sent, expected status)
-    let rows: [(&str, i64, u16); 5] = [
+    let rows: [(&str, i64, u16); 6] = [
         ("one below the minimum", 2, 400),
         ("the published minimum", 3, 202),
         ("a value in the middle", 90, 202),
-        ("the published maximum", 3650, 202),
-        ("one past the maximum", 3651, 400),
+        ("the ceiling the service enforces", 365, 202),
+        ("one past that ceiling", 366, 400),
+        ("the maximum the model's own range admits", 3650, 400),
     ];
 
     for (index, (case, duration, expected_status)) in rows.into_iter().enumerate() {

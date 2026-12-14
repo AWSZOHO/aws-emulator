@@ -44,7 +44,7 @@ pub struct UpdateGatewayRuleOutput {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     UpdateGatewayRuleOutput,
     UPDATE_GATEWAY_RULE_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#UpdateGatewayRuleResponse",

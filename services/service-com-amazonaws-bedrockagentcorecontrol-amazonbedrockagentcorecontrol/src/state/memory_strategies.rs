@@ -466,7 +466,10 @@ pub fn prepared_strategies(
 /// reports, under the `strategy_id` minted for it.
 ///
 /// `status` is left unset: it is the clock's, computed on every read of the
-/// memory from the ids its last mutation minted and removed.
+/// memory from the ids its last mutation minted and removed. `extractionHealth`
+/// is left unset for the same reason — it is read off the failures the memory
+/// record holds for this strategy on every read
+/// ([`super::MemoryRecord::memory`]).
 pub fn memory_strategy(
     prepared: PreparedStrategy,
     strategy_id: String,
@@ -485,5 +488,6 @@ pub fn memory_strategy(
         status: None,
         memory_record_schema: prepared.memory_record_schema,
         record_expiry_duration_days: prepared.record_expiry_duration_days,
+        extraction_health: None,
     }
 }

@@ -47,7 +47,7 @@ pub struct CreatePolicyOutput {
     pub status_reasons: Vec<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreatePolicyOutput,
     CREATE_POLICY_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreatePolicyResponse",

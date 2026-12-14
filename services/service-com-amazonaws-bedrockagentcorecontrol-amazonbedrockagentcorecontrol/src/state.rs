@@ -144,6 +144,11 @@ use crate::ops::types::{
 
 // The harness shapes the scaffold's generator declined, so they are hand-authored and
 // declared outside the rendered `types/` module tree. See `crate::ops::types_local`.
+// The structure the recorded `extractionHealth` member carries, hand-authored for the same
+// reason the harness shapes are: the model declares no member for it. See
+// `crate::ops::types_local::memory_extraction_health`.
+use crate::ops::types_local::memory_extraction_health::ExtractionHealth;
+
 use crate::ops::types_local::harness_types::{
     Harness, HarnessAgentCoreRuntimeEnvironment, HarnessAgentCoreRuntimeEnvironmentRequest,
     HarnessEnvironmentArtifact, HarnessEnvironmentProvider, HarnessEnvironmentProviderRequest,
@@ -1327,6 +1332,16 @@ pub struct MemoryRecord {
     /// DISASSOCIATED from its manager (`DeleteHarness` with
     /// `deleteManagedMemory=false`) carries none from then on.
     pub managed_by_resource_arn: Option<String>,
+    /// How many extraction jobs have FAILED for each of this memory's strategies,
+    /// keyed by `strategyId`; a strategy with no entry has had none fail.
+    ///
+    /// What the `extractionHealth` every answer carrying a memory reports is read
+    /// off ([`Self::memory`]): the memory's own count is the total over its
+    /// strategies, and each strategy reports its own. Held here rather than
+    /// rendered at the wire so a read and a mutation cannot report one memory's
+    /// extraction differently, and so a failure recorded for one strategy is not
+    /// reported for another.
+    pub failed_extraction_jobs: BTreeMap<String, i32>,
 }
 
 impl MemoryRecord {
@@ -1384,6 +1399,10 @@ impl MemoryRecord {
             .retain(|strategy| !removed.contains(&strategy.strategy_id));
         self.creating_strategy_ids
             .retain(|strategy_id| !removed.contains(strategy_id));
+        // The failures recorded against a strategy go with the strategy: a later
+        // one minted under the same id would otherwise inherit them.
+        self.failed_extraction_jobs
+            .retain(|strategy_id, _| !removed.contains(strategy_id));
     }
 
     /// The namespace variable keys this memory's live strategies REFERENCE
@@ -1432,6 +1451,45 @@ impl MemoryRecord {
         keys
     }
 
+    /// The extraction health this memory reports: how many extraction jobs have
+    /// failed across every strategy it holds.
+    ///
+    /// Summed over the per-strategy counts rather than counted a second time, so
+    /// the memory's total and the strategies' own figures cannot disagree. A
+    /// strategy whose removal has settled is not counted: it is no longer the
+    /// memory's, and no read reports it.
+    fn extraction_health(&self, now: SystemTime) -> ExtractionHealth {
+        let failed = self
+            .strategies
+            .iter()
+            .filter(|strategy| {
+                self.deleting_strategy_ids
+                    .get(&strategy.strategy_id)
+                    .is_none_or(|due| now < *due)
+            })
+            .map(|strategy| {
+                self.strategy_extraction_health(&strategy.strategy_id)
+                    .failed_memory_extraction_job_count
+            })
+            .sum();
+        ExtractionHealth {
+            failed_memory_extraction_job_count: failed,
+        }
+    }
+
+    /// The extraction health one of this memory's strategies reports: the failures
+    /// recorded against that strategy, zero for a strategy none of whose
+    /// extraction jobs has failed.
+    fn strategy_extraction_health(&self, strategy_id: &str) -> ExtractionHealth {
+        ExtractionHealth {
+            failed_memory_extraction_job_count: self
+                .failed_extraction_jobs
+                .get(strategy_id)
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
     /// This memory as the `Memory` shape every operation that reports one
     /// carries, rendered from the stored record so a create and a later read
     /// cannot differ on a member no state justifies.
@@ -1448,6 +1506,7 @@ impl MemoryRecord {
             })
             .map(|strategy| MemoryStrategy {
                 status: Some(self.strategy_status_at(&strategy.strategy_id, now).to_string()),
+                extraction_health: Some(self.strategy_extraction_health(&strategy.strategy_id)),
                 ..strategy.clone()
             })
             .collect();
@@ -1472,6 +1531,10 @@ impl MemoryRecord {
             // Set only on a memory another resource manages: the harness that
             // created it for itself, until a delete disassociates it.
             managed_by_resource_arn: self.managed_by_resource_arn.clone(),
+            // Reported by every answer that carries a memory, so a client reading
+            // extraction health can tell "healthy, zero failures" from "the
+            // service reported no health at all".
+            extraction_health: Some(self.extraction_health(now)),
         }
     }
 
@@ -1628,6 +1691,11 @@ pub mod online_evaluation_configs;
 /// modification. Re-exported, so a handler names `crate::state::…` for it exactly
 /// as it does for the resources beside it.
 pub mod evaluators;
+/// The builtin evaluator catalog the SERVICE publishes: the AWS-owned evaluators every
+/// account can evaluate with, which no request of that account creates, and the merge of
+/// that catalog with the account's own evaluators every listing reports. Re-exported, so a
+/// handler names `crate::state::…` for it exactly as it does for the evaluators beside it.
+pub mod builtin_evaluators;
 /// The endpoint every agent runtime is created WITH: the service-managed one, how it
 /// tracks the runtime's newest published version, and why it does not block the
 /// runtime's own delete. Re-exported, so a handler names `crate::state::…` for it
@@ -1744,6 +1812,7 @@ pub use listings::*;
 pub use oauth2_credential_providers::*;
 pub use online_evaluation_configs::*;
 pub use evaluators::*;
+pub use builtin_evaluators::*;
 pub use memory_strategies::*;
 pub use payment_connector_deletion::*;
 pub use payment_connectors::*;

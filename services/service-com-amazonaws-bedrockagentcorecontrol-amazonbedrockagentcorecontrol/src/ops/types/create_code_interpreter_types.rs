@@ -41,7 +41,7 @@ pub struct CreateCodeInterpreterOutput {
     pub status: String,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreateCodeInterpreterOutput,
     CREATE_CODE_INTERPRETER_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreateCodeInterpreterResponse",

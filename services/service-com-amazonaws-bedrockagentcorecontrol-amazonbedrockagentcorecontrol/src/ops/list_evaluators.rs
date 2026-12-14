@@ -176,22 +176,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // maximum. The page walk is `crate::state`'s, so every listing of this service pages
         // by one rule.
         let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);
-        // Each evaluator is reported off the same record a read of it answers from — the status
-        // and the modification lock included, both computed at `now` rather than stored, so a
-        // listing and a read cannot disagree about one evaluator. The listing also covers the
-        // `Builtin.…` and `ThirdParty.…` evaluators the SERVICE provides, which this emulator
-        // holds none of — no operation mints one and `GetEvaluator` resolves none — so what it
-        // reports is the evaluators this account created.
+        // "Lists all available evaluators, including both builtin evaluators provided by the
+        // service and custom evaluators created by the user": the service's own catalog
+        // merged with this account's evaluators, in one ascending `evaluatorId` order, so a
+        // page can end anywhere in the merged set and the next one resumes strictly after it.
+        // Each account-owned entry is reported off the same record a read of it answers from
+        // — the status and the modification lock included, both computed at `now` rather than
+        // stored — so a listing and a read cannot disagree about one evaluator.
+        let catalog = store.evaluator_catalog(now);
         let (evaluators, next_token) = crate::state::page_over(
-            &store.evaluators,
+            &catalog,
             resume_after.as_deref(),
             page_size,
-            |record| {
-                Some(record.summary(
-                    now,
-                    store.evaluator_locked_for_modification(&record.evaluator_id),
-                ))
-            },
+            |summary| Some(summary.clone()),
         );
 
         Ok(ListEvaluatorsOutput {

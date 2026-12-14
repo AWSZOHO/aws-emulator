@@ -42,7 +42,7 @@ pub struct CreatePaymentConnectorOutput {
     pub authorization_url: Option<String>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreatePaymentConnectorOutput,
     CREATE_PAYMENT_CONNECTOR_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreatePaymentConnectorResponse",

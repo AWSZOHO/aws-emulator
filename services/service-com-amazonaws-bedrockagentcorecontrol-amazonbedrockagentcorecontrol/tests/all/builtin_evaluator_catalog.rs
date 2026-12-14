@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The builtin evaluator catalog `ListEvaluators` publishes — end to end over HTTP.
+//!
+//! Each test drives the service the way the router does: an `http::Request` through
+//! [`MultiServiceRouter::dispatch`], so the wire protocol (`restJson1`), the boundary
+//! constraint validation and the handlers all run against the one shared engine.
+//!
+//! The rule under test: `ListEvaluators` "lists all available evaluators, including both
+//! builtin evaluators provided by the service and custom evaluators created by the user"
+//! (`smithy_query(query="operation",operation="ListEvaluators")`), and its `evaluators` member
+//! is `@required` — so an account that has created nothing is still served the catalog the
+//! SERVICE owns: each entry `evaluatorType` `Builtin`, `provider` `AWS`, `status` `ACTIVE`,
+//! locked for modification, with the account-less, region-less ARN
+//! `EvaluatorArn`'s pattern admits for exactly that family
+//! (`^arn:aws[a-zA-Z-]*:bedrock-agentcore:::evaluator/(Builtin|ThirdParty)\.[a-zA-Z0-9._-]+$`,
+//! `smithy_query(query="shape",shape="EvaluatorArn")`), an `evaluatorId` and `evaluatorName`
+//! that are the `Builtin.<Name>` token itself, a level `EvaluatorLevel` declares and a
+//! description. The catalog is not created by any call, so nothing an account does adds to it
+//! or takes from it and its instants are the same on every read.
+//!
+//! The rows differ along the entry: every published one is held to the shape above, including
+//! entries no report cites, and along what the account itself did — nothing at all, or created
+//! an evaluator of its own, which the listing reports BESIDE the catalog.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService;
+
+/// The region the rows sign for. No ARN of the catalog carries it — that is the point of the
+/// builtin ARN form — so the listing reports the same catalog whichever region signs.
+const REGION: &str = "us-east-1";
+
+/// The `evaluatorId` prefix of every entry of the catalog, from `EvaluatorId`'s builtin branch
+/// (`^(Builtin\.[a-zA-Z0-9._-]+|…)$`).
+const BUILTIN_PREFIX: &str = "Builtin.";
+
+/// `EvaluatorLevel`'s whole value set (`smithy_query(query="shape",shape="EvaluatorLevel")`),
+/// one of which every entry publishes.
+const EVALUATOR_LEVELS: [&str; 3] = ["TOOL_CALL", "TRACE", "SESSION"];
+
+/// `EvaluatorDescription`'s published maximum, `length 1..200`
+/// (`smithy_query(query="shape",shape="EvaluatorSummary")`).
+const MAX_DESCRIPTION_LEN: usize = 200;
+
+/// `maxResults`'s modelled ceiling (range 1..100).
+const MAX_PAGE_SIZE: usize = 100;
+
+fn router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::default();
+    router.register_service(EmulatedService::new(engine));
+    router
+}
+
+/// A SigV4 `Authorization` header for this service, which is what the router routes on.
+fn authorization() -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/bedrock-agentcore/\
+         aws4_request, SignedHeaders=host, Signature=abc"
+    )
+}
+
+async fn send(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let payload = body.map_or_else(Bytes::new, |value| {
+        Bytes::from(serde_json::to_vec(value).expect("the request body serializes"))
+    });
+    let mut request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", authorization())
+        .header("host", "bedrock-agentcore-control.us-east-1.amazonaws.com");
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    let request = request.body(payload).expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, parsed)
+}
+
+/// One page of the listing: `ListEvaluators` is `POST /evaluators`, with `maxResults` and
+/// `nextToken` carried as query parameters.
+async fn list(router: &MultiServiceRouter, query: &str) -> (u16, Value) {
+    send(router, "POST", &format!("/evaluators{query}"), None).await
+}
+
+fn text(body: &Value, member: &str) -> String {
+    body.get(member)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Every entry one page reported.
+fn entries(body: &Value) -> Vec<Value> {
+    body["evaluators"].as_array().cloned().unwrap_or_default()
+}
+
+/// Walk every page of the listing with `page_size` entries each, and hand back every entry in
+/// the order the pages reported them.
+async fn whole_catalog(router: &MultiServiceRouter, case: &str, page_size: usize) -> Vec<Value> {
+    let mut walked: Vec<Value> = Vec::new();
+    let mut query = format!("?maxResults={page_size}");
+    loop {
+        let (status, body) = list(router, &query).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from ListEvaluators, got {status} ({body})"
+        );
+        walked.extend(entries(&body));
+        let Some(token) = body.get("nextToken").and_then(Value::as_str) else {
+            return walked;
+        };
+        query = format!("?maxResults={page_size}&nextToken={token}");
+    }
+}
+
+/// A fresh account is served the whole catalog, every entry in the published form.
+#[tokio::test]
+async fn a_fresh_account_is_served_the_builtin_catalog() {
+    let router = router();
+    let case = "an account that has created no evaluator";
+
+    let (status, body) = list(&router, "").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from ListEvaluators, got {status} ({body})"
+    );
+    let published = entries(&body);
+    assert!(
+        !published.is_empty(),
+        "case {case:?}: the service publishes its builtin evaluators with no customer action, \
+         got {body}"
+    );
+
+    for entry in &published {
+        let evaluator_id = text(entry, "evaluatorId");
+        let entry_case = format!("{case}: the entry {evaluator_id:?}");
+        assert!(
+            evaluator_id.starts_with(BUILTIN_PREFIX),
+            "case {entry_case}: every entry of a fresh account is a builtin, got {entry}"
+        );
+        assert_eq!(
+            (
+                text(entry, "evaluatorName"),
+                text(entry, "evaluatorArn"),
+                text(entry, "evaluatorType"),
+                text(entry, "provider"),
+                text(entry, "status"),
+                entry.get("lockedForModification").cloned(),
+            ),
+            (
+                evaluator_id.clone(),
+                format!("arn:aws:bedrock-agentcore:::evaluator/{evaluator_id}"),
+                "Builtin".to_string(),
+                "AWS".to_string(),
+                "ACTIVE".to_string(),
+                Some(json!(true)),
+            ),
+            "case {entry_case}: expected the published builtin form, got {entry}"
+        );
+        assert!(
+            EVALUATOR_LEVELS.contains(&text(entry, "level").as_str()),
+            "case {entry_case}: expected a level EvaluatorLevel declares, got {entry}"
+        );
+        let description = text(entry, "description");
+        assert!(
+            !description.is_empty() && description.len() <= MAX_DESCRIPTION_LEN,
+            "case {entry_case}: expected a description inside EvaluatorDescription's \
+             length 1..{MAX_DESCRIPTION_LEN}, got {description:?}"
+        );
+        assert!(
+            !entry["createdAt"].is_null() && !entry["updatedAt"].is_null(),
+            "case {entry_case}: expected both instants of the publication, got {entry}"
+        );
+        // The catalog is the service's: it carries no customer managed key, and no
+        // configuration is reported by a listing at all.
+        assert!(
+            entry.get("kmsKeyArn").is_none() && entry.get("evaluatorConfig").is_none(),
+            "case {entry_case}: expected neither a kmsKeyArn nor an evaluatorConfig, got {entry}"
+        );
+    }
+}
+
+/// The catalog holds the builtin evaluators AWS publishes, including entries no report cites.
+#[tokio::test]
+async fn the_catalog_holds_the_published_builtin_evaluators() {
+    let router = router();
+    let case = "the published catalog";
+    let listed: BTreeSet<String> = whole_catalog(&router, case, MAX_PAGE_SIZE)
+        .await
+        .iter()
+        .map(|entry| text(entry, "evaluatorId"))
+        .collect();
+
+    // The response-quality metrics the AgentCore models name as the service's own, and —
+    // beyond the ones any report cites — the tool-use and goal evaluators the same family
+    // publishes.
+    for expected in [
+        "Builtin.Correctness",
+        "Builtin.Faithfulness",
+        "Builtin.Helpfulness",
+        "Builtin.ResponseRelevance",
+        "Builtin.ToolUse",
+        "Builtin.Goal.Accuracy",
+    ] {
+        assert!(
+            listed.contains(expected),
+            "case {case:?}: expected the catalog to publish {expected}, got {listed:?}"
+        );
+    }
+}
+
+/// The catalog is published, not created: two reads report the same entries and the same
+/// instants, and an evaluator the account creates is reported BESIDE it rather than instead
+/// of it.
+#[tokio::test]
+async fn the_catalog_is_published_and_unchanged_by_what_the_account_does() {
+    let router = router();
+    let case = "the catalog across two reads and one create";
+
+    let first = whole_catalog(&router, case, MAX_PAGE_SIZE).await;
+    let again = whole_catalog(&router, case, MAX_PAGE_SIZE).await;
+    assert_eq!(
+        first, again,
+        "case {case:?}: the catalog is not created by any call, so two reads report it \
+         identically, instants included"
+    );
+
+    let created = send(
+        &router,
+        "POST",
+        "/evaluators/create",
+        Some(&json!({
+            "evaluatorName": "accountOwnedJudge",
+            "evaluatorConfig": {"codeBased": {"lambdaConfig": {
+                "lambdaArn": "arn:aws:lambda:us-east-1:000000000000:function:evaluatorJudge",
+                "lambdaTimeoutInSeconds": 30
+            }}},
+            "level": "TOOL_CALL"
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.0, 202,
+        "setup: expected HTTP 202 from CreateEvaluator, got {} ({})",
+        created.0, created.1
+    );
+    let own = text(&created.1, "evaluatorId");
+
+    let merged = whole_catalog(&router, case, MAX_PAGE_SIZE).await;
+    let merged_ids: Vec<String> = merged
+        .iter()
+        .map(|entry| text(entry, "evaluatorId"))
+        .collect();
+    assert!(
+        merged_ids.contains(&own),
+        "case {case:?}: expected the account's own evaluator among the entries, got {merged_ids:?}"
+    );
+    for entry in &first {
+        assert!(
+            merged.contains(entry),
+            "case {case:?}: expected the published entry {} to be reported unchanged beside the \
+             account's own, got {merged_ids:?}",
+            text(entry, "evaluatorId")
+        );
+    }
+}
+
+/// The catalog pages by `maxResults` like every other listing of this service: each page holds
+/// at most what was asked for, a token comes back only while entries are left, and walking the
+/// pages reports each entry exactly once.
+#[tokio::test]
+async fn the_catalog_pages_by_max_results() {
+    let router = router();
+    let whole: Vec<String> = whole_catalog(&router, "the whole catalog", MAX_PAGE_SIZE)
+        .await
+        .iter()
+        .map(|entry| text(entry, "evaluatorId"))
+        .collect();
+    assert!(
+        whole.len() > 1,
+        "the catalog must hold more than one entry for paging to be observable, got {whole:?}"
+    );
+
+    // Page sizes inside `maxResults`'s modelled range 1..100: the smallest, one that splits
+    // the catalog, and one larger than the catalog itself.
+    for page_size in [1, whole.len().div_ceil(2), MAX_PAGE_SIZE] {
+        let case = format!("a page size of {page_size}");
+        let (status, body) = list(&router, &format!("?maxResults={page_size}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from ListEvaluators, got {status} ({body})"
+        );
+        assert!(
+            entries(&body).len() <= page_size,
+            "case {case:?}: expected at most {page_size} entries on a page, got {body}"
+        );
+        assert_eq!(
+            body.get("nextToken").is_some(),
+            whole.len() > entries(&body).len(),
+            "case {case:?}: expected a nextToken only while entries are left, got {body}"
+        );
+
+        let walked: Vec<String> = whole_catalog(&router, &case, page_size)
+            .await
+            .iter()
+            .map(|entry| text(entry, "evaluatorId"))
+            .collect();
+        assert_eq!(
+            walked, whole,
+            "case {case:?}: expected the pages to report every entry exactly once, in one order"
+        );
+    }
+}

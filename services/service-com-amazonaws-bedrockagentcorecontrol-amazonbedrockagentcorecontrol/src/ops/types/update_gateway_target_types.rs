@@ -55,7 +55,7 @@ pub struct UpdateGatewayTargetOutput {
     pub certificate_configurations: Option<Vec<CertificateConfiguration>>,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     UpdateGatewayTargetOutput,
     UPDATE_GATEWAY_TARGET_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#UpdateGatewayTargetResponse",

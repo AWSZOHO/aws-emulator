@@ -41,7 +41,7 @@ pub struct CreateAgentRuntimeEndpointOutput {
     pub created_at: ::aws_smithy_types::DateTime,
 }
 
-agentcore_schema_and_codec!(
+agentcore_schema_and_serializer!(
     CreateAgentRuntimeEndpointOutput,
     CREATE_AGENT_RUNTIME_ENDPOINT_OUTPUT_SCHEMA,
     "com.amazonaws.bedrockagentcorecontrol#CreateAgentRuntimeEndpointResponse",

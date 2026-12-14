@@ -739,7 +739,7 @@ async fn the_update_refuses_what_the_model_states_it_must() {
         .collect();
 
     // (case, memoryId, body, expected status, expected error code)
-    let rows: [(&str, String, Value, u16, &str); 11] = [
+    let rows: [(&str, String, Value, u16, &str); 12] = [
         (
             "a memoryId naming no stored memory",
             "noSuchMemory-0123456789".to_string(),
@@ -802,7 +802,9 @@ async fn the_update_refuses_what_the_model_states_it_must() {
             "<no __type>",
         ),
         (
-            // `eventExpiryDuration` is `range 3..3650` on this request.
+            // `eventExpiryDuration` is `range 3..3650` on this request, and the service
+            // holds the member to a tighter ceiling of 365 days
+            // (`state::MAX_EVENT_EXPIRY_DURATION_DAYS`).
             "an eventExpiryDuration one below the published minimum",
             id.clone(),
             json!({"eventExpiryDuration": 2}),
@@ -810,16 +812,23 @@ async fn the_update_refuses_what_the_model_states_it_must() {
             "ValidationException",
         ),
         (
-            "an eventExpiryDuration at the published maximum",
+            "an eventExpiryDuration at the ceiling the service enforces",
             id.clone(),
-            json!({"eventExpiryDuration": 3650}),
+            json!({"eventExpiryDuration": 365}),
             202,
             "<no __type>",
         ),
         (
-            "an eventExpiryDuration one past the published maximum",
+            "an eventExpiryDuration one past that ceiling",
             id.clone(),
-            json!({"eventExpiryDuration": 3651}),
+            json!({"eventExpiryDuration": 366}),
+            400,
+            "ValidationException",
+        ),
+        (
+            "an eventExpiryDuration at the maximum the model's own range admits",
+            id.clone(),
+            json!({"eventExpiryDuration": 3650}),
             400,
             "ValidationException",
         ),
