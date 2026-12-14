@@ -23,8 +23,8 @@ use super::harness::{
 // The store bounds the handlers refuse past, imported from the crate so these
 // tests cannot drift from the caps the handlers enforce.
 use service_com_amazonaws_pcaconnectorad_pcaconnectorad::state::{
-    CONNECTOR_ACTIVATION_DELAY, MAX_ACCESS_CONTROL_ENTRIES_PER_TEMPLATE, MAX_CONNECTORS,
-    MAX_TEMPLATES_PER_CONNECTOR,
+    template_name_report, CONNECTOR_ACTIVATION_DELAY, MAX_ACCESS_CONTROL_ENTRIES_PER_TEMPLATE,
+    MAX_CONNECTORS, MAX_TEMPLATES_PER_CONNECTOR,
 };
 
 // The values the model declares for `IpAddressType`, read off the crate's own
@@ -1034,6 +1034,396 @@ async fn create_template_on_a_connector_that_does_not_exist_is_resource_not_foun
             case.name
         );
     }
+}
+
+/// `GetTemplate` for `template_arn` — the read every update below is proved through.
+async fn get_template(router: &MultiServiceRouter, template_arn: &str) -> (u16, Value) {
+    call(
+        router,
+        "GET",
+        &format!("/templates/{}", encode_label(template_arn)),
+        None,
+    )
+    .await
+}
+
+/// `UpdateTemplate` carrying only the members a case supplies: both of them are
+/// optional (`smithy_query(query="operation",operation="UpdateTemplate")`), so a
+/// request naming neither is a well-formed call this service still has to answer.
+async fn update_template(
+    router: &MultiServiceRouter,
+    template_arn: &str,
+    definition: Option<&Value>,
+    reenroll_all_certificate_holders: Option<bool>,
+) -> (u16, Value) {
+    let mut body = serde_json::Map::new();
+    if let Some(definition) = definition {
+        body.insert("Definition".to_string(), definition.clone());
+    }
+    if let Some(reenroll) = reenroll_all_certificate_holders {
+        body.insert(
+            "ReenrollAllCertificateHolders".to_string(),
+            Value::Bool(reenroll),
+        );
+    }
+    call(
+        router,
+        "PATCH",
+        &format!("/templates/{}", encode_label(template_arn)),
+        Some(&Value::Object(body)),
+    )
+    .await
+}
+
+/// One `UpdateTemplate` call applied to a template, and what that template reports
+/// afterwards.
+struct UpdateCase {
+    /// Why this row is here: which of the two optional members the request carries.
+    case: &'static str,
+    /// The definition the request submits, or `None` for a request carrying none.
+    definition: Option<fn() -> Value>,
+    /// What the request says about re-enrolling every certificate holder, or `None`
+    /// when it says nothing at all.
+    reenroll: Option<bool>,
+    /// The revision the template carries once the call has been answered.
+    expected_major: i64,
+    expected_minor: i64,
+    /// The schema version reported beside the definition, which is the version of
+    /// the definition union the template now carries.
+    expected_policy_schema: i64,
+}
+
+/// The rule the model publishes for a template's revision: "Template updates will
+/// increment the minor revision. Re-enrolling all certificate holders will increment
+/// the major revision." (`smithy_query(query="doc",shape="TemplateRevision")`).
+///
+/// The rows are applied IN ORDER to one template created from `TEMPLATE_CASES[0]`,
+/// which starts at major 1 / minor 0 carrying a `TemplateV2` definition, and they span
+/// what the rule generalises over: a definition with and without the flag, the flag
+/// alone, the flag declined, a request carrying neither member, and each version of the
+/// definition union — whose number is the schema version reported beside it.
+const UPDATE_CASES: &[UpdateCase] = &[
+    UpdateCase {
+        case: "a definition alone increments the minor revision",
+        definition: Some(template_v2),
+        reenroll: None,
+        expected_major: 1,
+        expected_minor: 1,
+        expected_policy_schema: 2,
+    },
+    UpdateCase {
+        case: "a definition of another union version, re-enrolment declined",
+        definition: Some(template_v3),
+        reenroll: Some(false),
+        expected_major: 1,
+        expected_minor: 2,
+        expected_policy_schema: 3,
+    },
+    UpdateCase {
+        case: "re-enrolment alone increments the major revision",
+        definition: None,
+        reenroll: Some(true),
+        expected_major: 2,
+        expected_minor: 2,
+        expected_policy_schema: 3,
+    },
+    UpdateCase {
+        case: "a definition together with re-enrolment increments both",
+        definition: Some(template_v4),
+        reenroll: Some(true),
+        expected_major: 3,
+        expected_minor: 3,
+        expected_policy_schema: 4,
+    },
+    UpdateCase {
+        case: "a request carrying neither member changes nothing",
+        definition: None,
+        reenroll: None,
+        expected_major: 3,
+        expected_minor: 3,
+        expected_policy_schema: 4,
+    },
+    UpdateCase {
+        case: "a definition back at the first union version, re-enrolment declined",
+        definition: Some(template_v2),
+        reenroll: Some(false),
+        expected_major: 3,
+        expected_minor: 4,
+        expected_policy_schema: 2,
+    },
+];
+
+#[tokio::test]
+async fn update_template_persists_the_definition_and_advances_the_published_revision() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let template_name = "UpdatedTemplate";
+    let (status, parsed) = create_template(
+        &router,
+        &connector_arn,
+        template_name,
+        &(TEMPLATE_CASES[0].definition)(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateTemplate must answer the modelled 200, got {status} / {parsed}"
+    );
+    let template_arn = parsed["TemplateArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: CreateTemplate returned no TemplateArn: {parsed}"))
+        .to_string();
+
+    let (status, created) = get_template(&router, &template_arn).await;
+    assert_eq!(
+        status, 200,
+        "setup: GetTemplate must read the new template back, got {status} / {created}"
+    );
+    let created_at = created["Template"]["CreatedAt"].clone();
+
+    // What the update is applied to: the definition the template carries now, which a
+    // call submitting none leaves exactly where it is.
+    let mut carried = (TEMPLATE_CASES[0].definition)();
+    for case in UPDATE_CASES {
+        let submitted = case.definition.map(|definition| definition());
+        let (status, parsed) = update_template(
+            &router,
+            &template_arn,
+            submitted.as_ref(),
+            case.reenroll,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: UpdateTemplate must answer the modelled 200, got {status} / {parsed}",
+            case.case
+        );
+        if let Some(submitted) = submitted {
+            carried = submitted;
+        }
+
+        let (status, read) = get_template(&router, &template_arn).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: GetTemplate must read the updated template back, got {status} / {read}",
+            case.case
+        );
+        let template = &read["Template"];
+        assert_eq!(
+            template["Definition"], carried,
+            "case {:?}: the definition in force must be the last one submitted, got {template}",
+            case.case
+        );
+        assert_eq!(
+            template["PolicySchema"].as_i64(),
+            Some(case.expected_policy_schema),
+            "case {:?}: PolicySchema is the version of the definition carried, got {template}",
+            case.case
+        );
+        assert_eq!(
+            template["Revision"],
+            json!({
+                "MajorRevision": case.expected_major,
+                "MinorRevision": case.expected_minor,
+            }),
+            "case {:?}: expected revision {}.{}, got {template}",
+            case.case,
+            case.expected_major,
+            case.expected_minor
+        );
+        // An update changes the template's configuration, not its identity.
+        assert_eq!(
+            template["Arn"].as_str(),
+            Some(template_arn.as_str()),
+            "case {:?}: the ARN must be the one addressed, got {template}",
+            case.case
+        );
+        assert_eq!(
+            template["Name"].as_str(),
+            Some(template_name),
+            "case {:?}: an update carries no name, so the name must stand, got {template}",
+            case.case
+        );
+        assert_eq!(
+            template["Status"].as_str(),
+            Some("ACTIVE"),
+            "case {:?}: an updated template stays ACTIVE, got {template}",
+            case.case
+        );
+        assert_eq!(
+            template["CreatedAt"], created_at,
+            "case {:?}: an update must not move CreatedAt, got {template}",
+            case.case
+        );
+        let updated_at = template["UpdatedAt"].as_f64().unwrap_or_default();
+        assert!(
+            updated_at >= created_at.as_f64().unwrap_or_default(),
+            "case {:?}: UpdatedAt must not predate CreatedAt, got {template}",
+            case.case
+        );
+    }
+}
+
+#[tokio::test]
+async fn update_template_on_a_template_that_does_not_exist_is_resource_not_found() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let held = template_for_entries(&router, "HeldThroughRefusals").await;
+
+    // Two ways a well-formed `TemplateArn` resolves to nothing, each addressed by a
+    // request carrying a different set of the operation's optional members: the
+    // refusal is about the TEMPLATE, whatever else the request asks for.
+    let definition = (TEMPLATE_CASES[2].definition)();
+    let absent: [(&str, String, Option<&Value>, Option<bool>); 3] = [
+        (
+            "a template never created under an existing connector",
+            unminted_template_arn(&connector_arn),
+            Some(&definition),
+            Some(true),
+        ),
+        (
+            "a template under a connector that was never created",
+            unminted_template_arn(&format!(
+                "{}99999999-8888-4777-a666-555555555555",
+                connector_arn_prefix()
+            )),
+            None,
+            Some(true),
+        ),
+        (
+            "a template addressed by a request carrying neither member",
+            unminted_template_arn(&connector_arn),
+            None,
+            None,
+        ),
+    ];
+
+    for (case, template_arn, definition, reenroll) in absent {
+        let (status, parsed) =
+            update_template(&router, &template_arn, definition, reenroll).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: a template that does not exist is a 404, got {status} / {parsed}"
+        );
+        assert_eq!(
+            parsed["__code"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException, got {parsed}"
+        );
+        let expected = format!("Template was not found: {template_arn}.");
+        assert_eq!(
+            parsed["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected message {expected:?}, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceId"].as_str(),
+            Some(template_arn.as_str()),
+            "case {case:?}: the refusal must echo the identifier as supplied, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceType"].as_str(),
+            Some("Template"),
+            "case {case:?}: the refusal must name the resource type, got {parsed}"
+        );
+
+        // The refused update minted nothing: the same read is still a 404.
+        let (status, parsed) = get_template(&router, &template_arn).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: a refused update must persist nothing, got {status} / {parsed}"
+        );
+    }
+
+    // And it touched no template this store DOES hold.
+    let (status, read) = get_template(&router, &held).await;
+    assert_eq!(
+        status, 200,
+        "the held template must still be readable, got {status} / {read}"
+    );
+    assert_eq!(
+        read["Template"]["Revision"],
+        json!({ "MajorRevision": 1, "MinorRevision": 0 }),
+        "a refusal of another ARN must not advance a held template's revision, got {read}"
+    );
+}
+
+#[tokio::test]
+async fn an_update_whose_superseded_name_breaks_the_expression_is_refused_before_the_lookup() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let (status, parsed) = create_template(
+        &router,
+        &connector_arn,
+        "SupersedingTemplate",
+        &(TEMPLATE_CASES[0].definition)(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateTemplate must answer the modelled 200, got {status} / {parsed}"
+    );
+    let template_arn = parsed["TemplateArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: CreateTemplate returned no TemplateArn: {parsed}"))
+        .to_string();
+    let absent = unminted_template_arn(&connector_arn);
+
+    // Each entry of a definition's `SupersededTemplates` targets `TemplateName`, whose
+    // expression the boundary validator skips, so this handler applies it — before the
+    // template is resolved, which is why an absent ARN earns the same refusal.
+    let offending = [
+        ("a comma, one of the excluded characters", "bad,name"),
+        ("a value that is whitespace end to end", " "),
+        ("a tab, outside the printable class", "bad\tname"),
+    ];
+    for (case, name) in offending {
+        let mut definition = (TEMPLATE_CASES[0].definition)();
+        definition["TemplateV2"]["SupersededTemplates"] = json!([name]);
+        let expected = template_name_report(std::iter::once(name))
+            .unwrap_or_else(|| panic!("case {case:?}: the expression must refuse {name:?}"));
+
+        for (addressed, arn) in [
+            ("a template this store holds", &template_arn),
+            ("a template it does not hold", &absent),
+        ] {
+            let (status, parsed) =
+                update_template(&router, arn, Some(&definition), Some(true)).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} against {addressed}: a name the expression does not admit is \
+                 refused with 400, got {status} / {parsed}"
+            );
+            assert_eq!(
+                parsed["__code"].as_str(),
+                Some("ValidationException"),
+                "case {case:?} against {addressed}: expected ValidationException, got {parsed}"
+            );
+            assert_eq!(
+                parsed["message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?} against {addressed}: expected message {expected:?}, got {parsed}"
+            );
+        }
+    }
+
+    // Every refusal above wrote nothing: the template still carries what it was
+    // created with, at the revision it was created at.
+    let (status, read) = get_template(&router, &template_arn).await;
+    assert_eq!(
+        status, 200,
+        "the template must still be readable, got {status} / {read}"
+    );
+    assert_eq!(
+        read["Template"]["Definition"],
+        (TEMPLATE_CASES[0].definition)(),
+        "a refused update must leave the definition in force, got {read}"
+    );
+    assert_eq!(
+        read["Template"]["Revision"],
+        json!({ "MajorRevision": 1, "MinorRevision": 0 }),
+        "a refused update must advance no revision, got {read}"
+    );
 }
 
 #[tokio::test]

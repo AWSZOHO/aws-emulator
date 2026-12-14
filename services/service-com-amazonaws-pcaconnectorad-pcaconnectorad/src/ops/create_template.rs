@@ -289,12 +289,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The template schema version is the version of the definition union the
-        // caller supplied: v2, v3 or v4.
-        let policy_schema = match &input.definition {
-            TemplateDefinition::TemplateV2(_) => 2,
-            TemplateDefinition::TemplateV3(_) => 3,
-            TemplateDefinition::TemplateV4(_) => 4,
-        };
+        // caller supplied, derived in the one place this service derives it
+        // (`crate::state::template_policy_schema`), so a later update of the
+        // definition reports the same way this create does.
+        let policy_schema = crate::state::template_policy_schema(&input.definition);
 
         let template_id = crate::state::new_resource_id();
         let arn = crate::state::template_arn(&input.connector_arn, &template_id);

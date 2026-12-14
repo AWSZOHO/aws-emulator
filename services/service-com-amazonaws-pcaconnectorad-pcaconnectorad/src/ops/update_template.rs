@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes a new configuration onto a template this service holds and advances the
+//! revision the model publishes for it: "Template updates will increment the minor
+//! revision. Re-enrolling all certificate holders will increment the major revision."
+//! (`smithy_query(query="doc",shape="TemplateRevision")`). The schema version reported
+//! beside the definition is derived from it in the one place this service derives it
+//! ([`crate::state::template_policy_schema`]), so the two cannot disagree after an
+//! update that changes which version of the definition union the template carries.
+//!
+//! Modelled input validation precedes the lookup, exactly as `CreateTemplate` orders
+//! it: a definition's `SupersededTemplates` entries target `TemplateName`, whose
+//! expression the boundary validator skips ([`crate::state::TEMPLATE_NAME_PATTERN`]),
+//! so a request that is invalid in itself is refused for that rather than for the
+//! template it also happens to name. A refused update writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +192,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTemplate"))
+        // Modelled input validation runs BEFORE the template is resolved: every
+        // `SupersededTemplates` entry of the submitted definition targets
+        // `TemplateName`, whose expression the boundary validator skips (see
+        // `crate::state::TEMPLATE_NAME_PATTERN`), so a request that is invalid in
+        // itself is refused for that whatever it names.
+        if let Some(definition) = &input.definition {
+            let submitted_names = crate::state::superseded_templates(definition)
+                .iter()
+                .map(String::as_str);
+            if let Some(report) = crate::state::template_name_report(submitted_names) {
+                return Err(crate::scaffolded::Scaffolded::validation(report));
+            }
+        }
+
+        // IAM decides before anything is read or written, so a caller whose policies do
+        // not allow this action is told it is not authorized rather than told anything
+        // about the template the request named — including whether it exists.
+        if let Some(message) =
+            crate::state::authorize(&*self.engine, ctx, Self::NAME, &input.template_arn)
+        {
+            return Err(UpdateTemplateErrorModeled::AccessDeniedException(
+                AccessDeniedException { message },
+            )
+            .into());
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTemplateErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the pca-connector-ad state store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(record) = store.templates.get_mut(&input.template_arn) else {
+            return Err(UpdateTemplateErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::not_found_message(
+                        crate::state::RESOURCE_TYPE_TEMPLATE,
+                        &input.template_arn,
+                    ),
+                    resource_id: input.template_arn.clone(),
+                    resource_type: crate::state::RESOURCE_TYPE_TEMPLATE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // "Template updates will increment the minor revision": the definition the
+        // request carries replaces the stored one, and the schema version reported
+        // beside it is re-derived from it so the two stay one fact. A request carrying
+        // no definition updates no configuration, so it advances no minor revision.
+        if let Some(definition) = input.definition {
+            record.policy_schema = crate::state::template_policy_schema(&definition);
+            record.definition = definition;
+            record.revision.minor_revision = record.revision.minor_revision.saturating_add(1);
+            record.updated_at = now;
+        }
+        // "Re-enrolling all certificate holders will increment the major revision" —
+        // the automatic major-version increase this member asks for, which is what
+        // makes every member of the groups allowed to enroll with the template receive
+        // a new certificate. A request that does not ask for it leaves the major
+        // revision where it is.
+        if input.reenroll_all_certificate_holders.unwrap_or(false) {
+            record.revision.major_revision = record.revision.major_revision.saturating_add(1);
+            record.updated_at = now;
+        }
+
+        Ok(UpdateTemplateOutput)
     }
 }
+

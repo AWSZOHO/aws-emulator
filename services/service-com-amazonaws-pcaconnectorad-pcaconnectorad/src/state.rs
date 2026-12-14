@@ -308,6 +308,21 @@ pub fn superseded_templates(definition: &TemplateDefinition) -> &[String] {
     .unwrap_or_default()
 }
 
+/// The `PolicySchema` a template carries for `definition`: "the template schema version"
+/// (`smithy_query(query="doc",shape="Template",member="PolicySchema")`), which is the
+/// version of the definition union the caller supplied — v2, v3 or v4.
+///
+/// DERIVED from the definition and never stored independently of it, so a definition a
+/// create or an update persisted and the schema version reported beside it cannot
+/// disagree.
+#[must_use]
+pub fn template_policy_schema(definition: &TemplateDefinition) -> i32 {
+    match definition {
+        TemplateDefinition::TemplateV2(_) => 2,
+        TemplateDefinition::TemplateV3(_) => 3,
+        TemplateDefinition::TemplateV4(_) => 4,
+    }
+}
 
 /// One persisted connector. Mirrors the modelled `Connector`/`ConnectorSummary`
 /// members, plus the bookkeeping the wire shapes do not carry (`seq` for stable
