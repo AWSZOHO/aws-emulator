@@ -49,7 +49,6 @@ use serde_json::Value;
 
 use super::staged_object;
 use super::Refusal;
-use crate::state::provisioner::attribute_text;
 use crate::state::template_url;
 
 /// The property that carries an api's definition as an Amazon S3 OBJECT, under the one name
@@ -57,12 +56,6 @@ use crate::state::template_url;
 /// `AWS::ApiGatewayV2::Api.BodyS3Location`. Stated here because the sentence a failed read
 /// reports names it.
 pub(in crate::state) const BODY_S3_LOCATION: &str = "BodyS3Location";
-
-/// The members that reference states, as both types publish them: the bucket holding the
-/// object, its key, and the object version to read ("for versioning-enabled buckets").
-const LOCATION_BUCKET: &str = "Bucket";
-const LOCATION_KEY: &str = "Key";
-const LOCATION_VERSION: &str = "Version";
 
 /// The code a refusal of one of these reads carries, which is the `HandlerErrorCode` class the
 /// provider reports it under.
@@ -204,24 +197,11 @@ pub(in crate::state) async fn read_definition(
 /// none.
 ///
 /// The reference is the object stating the members both types publish; a value that resolved
-/// to TEXT addresses the same object, and is read through the one reading of an addressed
-/// object this crate holds.
+/// to TEXT addresses the same object. Both are read through the ONE reading of such a
+/// reference this crate holds ([`staged_object::addressed`]), which every provider that
+/// resolves one shares.
 fn addressed(location: &Value) -> Option<template_url::Object> {
-    let Some(members) = location.as_object() else {
-        return template_url::addressed_object(&attribute_text(location));
-    };
-    let stated = |member: &str| {
-        members
-            .get(member)
-            .filter(|value| !value.is_null())
-            .map(attribute_text)
-            .filter(|text| !text.is_empty())
-    };
-    Some(template_url::Object {
-        bucket: stated(LOCATION_BUCKET)?,
-        key: stated(LOCATION_KEY)?,
-        version: stated(LOCATION_VERSION),
-    })
+    staged_object::addressed(location)
 }
 
 #[cfg(test)]

@@ -2599,6 +2599,14 @@ impl Owner {
             Self::ApiGatewayRestApi(_) if code == apigateway_definitions::READ_FAILED => {
                 super::HANDLER_ERROR_SERVICE_FAILED
             }
+            // And so does the state machine's provider, which reads the definition a
+            // declaration holds in Amazon S3 itself
+            // ([`step_functions_state_machine::read_definition`]).
+            Self::StepFunctionsStateMachine
+                if code == step_functions_state_machine::READ_FAILED =>
+            {
+                super::HANDLER_ERROR_SERVICE_FAILED
+            }
             // Its MODELLED errors are mapped per TYPE, because each of these types has a
             // provider of its own: the module that owns a type states the mapping its provider
             // was recorded wording ([`apigateway_rest_api::handler_error_class`]).

@@ -29,7 +29,43 @@
 //! they were materialising ([`super::appsync_s3_documents`]). So this module answers WHAT the
 //! read reported and leaves the wording to the provider that asked for it.
 
+use serde_json::Value;
+
+use crate::state::provisioner::attribute_text;
 use crate::state::template_url;
+
+/// The members a declaration's Amazon S3 REFERENCE states, under the names every type that
+/// publishes one spells them: the bucket holding the object, its key, and the object version to
+/// read ("for versioning-enabled buckets").
+const LOCATION_BUCKET: &str = "Bucket";
+const LOCATION_KEY: &str = "Key";
+const LOCATION_VERSION: &str = "Version";
+
+/// The Amazon S3 object one STATED reference addresses, or `None` for a value that addresses
+/// none.
+///
+/// One reading for every provider that resolves such a reference, exactly as [`text`] is the one
+/// read: the reference states the object through the members above, and a value that resolved to
+/// TEXT addresses the same object — read through the one reading of a caller-addressed object
+/// this crate holds ([`template_url::addressed_object`]), so `s3://<bucket>/<key>` and either
+/// http(s) addressing style name the same object the members do.
+pub(super) fn addressed(location: &Value) -> Option<template_url::Object> {
+    let Some(members) = location.as_object() else {
+        return template_url::addressed_object(&attribute_text(location));
+    };
+    let stated = |member: &str| {
+        members
+            .get(member)
+            .filter(|value| !value.is_null())
+            .map(attribute_text)
+            .filter(|text| !text.is_empty())
+    };
+    Some(template_url::Object {
+        bucket: stated(LOCATION_BUCKET)?,
+        key: stated(LOCATION_KEY)?,
+        version: stated(LOCATION_VERSION),
+    })
+}
 
 /// Why a read of a staged object served no document.
 ///

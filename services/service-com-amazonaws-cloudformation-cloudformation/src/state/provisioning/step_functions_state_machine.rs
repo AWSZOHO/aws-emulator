@@ -19,8 +19,19 @@
 //! Amazon States Language document as TEXT, `Definition` is that same document as a template
 //! OBJECT ("the Amazon States Language definition of the state machine […] you can specify
 //! the definition in JSON or YAML"), and `DefinitionS3Location` names an object holding it.
-//! The first two are the definition itself, so each becomes `CreateStateMachine`'s
-//! `definition`; the third is refused rather than served with a document nothing read.
+//! The first two are the definition itself; the third says WHERE that text is rather than what
+//! it means, so it is RESOLVED — the object it addresses is read from this emulator's own
+//! Amazon S3 ([`read_definition`]) and the bytes it holds become the definition, exactly as a
+//! declaration stating the same text inline would. That is how real templates ship a workflow
+//! over the inline size limit (`aws cloudformation package`, the CDK and the SAM transform's
+//! own `DefinitionUri` all emit the reference), so a reference nothing reads is a workflow that
+//! cannot be deployed at all.
+//!
+//! A read the provider could not be given fails the resource with what AMAZON S3 answered —
+//! that service's own sentence with its SDK's diagnostic of the refused call — reported under
+//! the plugin's class for a service that failed ([`READ_FAILED`]), because the read is this
+//! provider's own step and there is no error code of Step Functions' to map: a client reading
+//! it sees an object to stage rather than a template to fix.
 //!
 //! Over whichever form carried it, `DefinitionSubstitutions` ("specify values for the
 //! placeholder variables in your state machine definition") replaces each `${Key}` with the
@@ -40,6 +51,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use super::staged_object::{self, ReadFailure, UNIDENTIFIED_FAILURE};
 use super::{
     call_json_rpc, lower_camel, upper_camel, Created, Readiness, Refusal, Removal, AWS_JSON_1_0,
 };
@@ -71,6 +83,7 @@ const STATUS_DELETING: &str = "DELETING";
 /// (`smithy_query(query="operation",operation="CreateStateMachine")`).
 const STATE_MACHINE_PROPERTIES: &[&str] = &[
     "Definition",
+    DEFINITION_S3_LOCATION,
     "DefinitionString",
     "DefinitionSubstitutions",
     "EncryptionConfiguration",
@@ -81,6 +94,25 @@ const STATE_MACHINE_PROPERTIES: &[&str] = &[
     "Tags",
     "TracingConfiguration",
 ];
+
+/// The property that states the workflow as the TEMPLATE's own document, and the one that
+/// states it as text.
+const DEFINITION: &str = "Definition";
+const DEFINITION_STRING: &str = "DefinitionString";
+
+/// The property that names the Amazon S3 OBJECT holding the definition, whose members are the
+/// bucket, the key and the object version — the same `{Bucket, Key, Version}` reference every
+/// other type that publishes one states ([`staged_object::addressed`]).
+const DEFINITION_S3_LOCATION: &str = "DefinitionS3Location";
+
+/// The code a refusal of THIS provider's own read of that object carries, which is the
+/// `HandlerErrorCode` class the failure is reported under.
+///
+/// The provider classified the failure itself: the read is its own step, so there is no error
+/// code of AWS Step Functions' to pass on and nothing for the plugin to map — and an exception
+/// it has no mapping for falls in the class for a service that failed, which is what
+/// [`super::Owner::handler_error_class`] reads this code as.
+pub(super) const READ_FAILED: &str = super::HANDLER_ERROR_SERVICE_FAILED;
 
 /// The properties that are a CONFIGURATION of the machine: each is the API member of the
 /// same name with its initial letter lower-cased, and so is every member inside it, because
@@ -129,7 +161,7 @@ pub(super) async fn create(
     request.insert("name".to_string(), Value::String(name.clone()));
     request.insert(
         "definition".to_string(),
-        Value::String(definition(&resource.properties)?),
+        Value::String(definition_document(ctx, region, &resource.properties).await?),
     );
     request.insert("roleArn".to_string(), Value::String(role_arn(resource)?));
     if let Some(declared) = text_property(&resource.properties, "StateMachineType") {
@@ -219,7 +251,7 @@ pub(super) async fn update(
     );
     request.insert(
         "definition".to_string(),
-        Value::String(definition(declared)?),
+        Value::String(definition_document(ctx, region, declared).await?),
     );
     if let Some(role) = text_property(declared, "RoleArn") {
         request.insert("roleArn".to_string(), Value::String(role));
@@ -483,41 +515,130 @@ fn role_arn(resource: &StoredResource) -> Result<String, Refusal> {
     })
 }
 
-/// The Amazon States Language document the declaration states, with its placeholder
-/// variables replaced.
+/// Which form the declaration states the workflow in.
+#[derive(Debug)]
+enum Stated {
+    /// The document ITSELF, as the text a request carries it as.
+    Document(String),
+    /// The Amazon S3 reference naming the object that holds it.
+    Location(Value),
+}
+
+/// The form the declaration states the workflow in, or the refusal for a declaration that
+/// states no single workflow.
 ///
 /// The forms are ALTERNATIVES — the type takes one definition — so a declaration stating
 /// more than one states no single workflow and is refused rather than deployed with
 /// whichever form this emulator happened to prefer.
-fn definition(properties: &Value) -> Result<String, Refusal> {
-    let stated = match (
-        text_property(properties, "DefinitionString"),
-        properties.get("Definition").filter(|value| !value.is_null()),
-    ) {
-        (Some(_), Some(_)) => {
-            return Err(Refusal {
-                code: "InvalidRequest".to_string(),
-                message: format!(
-                    "{STEP_FUNCTIONS_STATE_MACHINE} states both a Definition and a \
-                     DefinitionString, which name two workflows where the type takes one"
-                ),
-            })
-        }
-        (Some(text), None) => text,
-        // "Definition: the Amazon States Language definition of the state machine": the
-        // template carries the document itself, so its JSON text is the definition.
-        (None, Some(document)) => document.to_string(),
-        (None, None) => {
-            return Err(Refusal {
-                code: "InvalidRequest".to_string(),
-                message: format!(
-                    "{STEP_FUNCTIONS_STATE_MACHINE} requires a Definition or a DefinitionString, \
-                     which this declaration does not state"
-                ),
-            })
-        }
+fn stated_definition(properties: &Value) -> Result<Stated, Refusal> {
+    let mut stated: Vec<(&str, Stated)> = Vec::new();
+    // "Definition: the Amazon States Language definition of the state machine": the template
+    // carries the document itself, so its JSON text is the definition.
+    if let Some(document) = properties.get(DEFINITION).filter(|value| !value.is_null()) {
+        stated.push((DEFINITION, Stated::Document(document.to_string())));
+    }
+    if let Some(text) = text_property(properties, DEFINITION_STRING) {
+        stated.push((DEFINITION_STRING, Stated::Document(text)));
+    }
+    if let Some(location) = properties
+        .get(DEFINITION_S3_LOCATION)
+        .filter(|value| !value.is_null())
+    {
+        stated.push((DEFINITION_S3_LOCATION, Stated::Location(location.clone())));
+    }
+    if stated.len() > 1 {
+        let named: Vec<String> = stated
+            .iter()
+            .map(|(property, _)| format!("a {property}"))
+            .collect();
+        return Err(Refusal {
+            code: "InvalidRequest".to_string(),
+            message: format!(
+                "{STEP_FUNCTIONS_STATE_MACHINE} states {}, which name {} workflows where the \
+                 type takes one",
+                named.join(" and "),
+                stated.len(),
+            ),
+        });
+    }
+    stated.pop().map(|(_, form)| form).ok_or_else(|| Refusal {
+        code: "InvalidRequest".to_string(),
+        message: format!(
+            "{STEP_FUNCTIONS_STATE_MACHINE} requires a {DEFINITION}, a {DEFINITION_STRING} or a \
+             {DEFINITION_S3_LOCATION}, which this declaration does not state"
+        ),
+    })
+}
+
+/// The Amazon States Language document the declaration states, with its placeholder
+/// variables replaced.
+///
+/// A declaration that states the definition as an Amazon S3 REFERENCE is resolved first: the
+/// object it addresses is read ([`read_definition`]) and its bytes are the document, so the
+/// substitutions are applied to whichever form carried it and the create is made with exactly
+/// what a declaration stating that text inline would make it with.
+async fn definition_document(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    properties: &Value,
+) -> Result<String, Refusal> {
+    let document = match stated_definition(properties)? {
+        Stated::Document(text) => text,
+        Stated::Location(location) => read_definition(ctx, region, &location).await?,
     };
-    substituted(&stated, properties)
+    substituted(&document, properties)
+}
+
+/// The TEXT of the definition `location` addresses, read from this emulator's own Amazon S3.
+///
+/// `location` is the reference as the declaration states it — the `{Bucket, Key, Version}`
+/// members the type publishes, or text addressing the same object — read through the one
+/// reading of such a reference this crate holds ([`staged_object::addressed`]), and the read
+/// itself is the one a resource PROVIDER of this crate makes of a staged object
+/// ([`staged_object::text`]). Nothing here opens a socket or leaves the host, and nothing is
+/// read from the reference but the object it addresses.
+///
+/// The read is bounded by the definition's own modelled length ([`MAX_DEFINITION_BYTES`]),
+/// which is what the object has to hold to be one: a document past it is no definition a state
+/// machine could carry, so it is not read at all.
+async fn read_definition(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    location: &Value,
+) -> Result<String, Refusal> {
+    let object = staged_object::addressed(location).ok_or_else(|| {
+        // Text that addresses no object was never a reference to one, which is the sentence
+        // this service words about a member carrying such text.
+        read_refusal(&crate::state::template_url::not_a_readable_object(
+            DEFINITION_S3_LOCATION,
+        ))
+    })?;
+    staged_object::text(ctx, region, &object, MAX_DEFINITION_BYTES)
+        .await
+        .map_err(|failure| {
+            // What the read reported: the exception an Amazon S3 client raises for a refusal
+            // that service answered — its own message with that SDK's diagnostic of the call,
+            // which is what the provider caught — an object past the bound as the sentence
+            // about the definition's length, and a read that served no document with nothing
+            // identified about it.
+            let answered = match &failure {
+                ReadFailure::TooLarge => too_long_sentence(),
+                answered => staged_object::s3_exception(answered)
+                    .unwrap_or_else(|| UNIDENTIFIED_FAILURE.to_string()),
+            };
+            read_refusal(&answered)
+        })
+}
+
+/// The refusal this provider reports for a definition it could not read: what the read
+/// answered, passed on as it came — this provider reports the called service's own exception
+/// rather than wording one of its own ([`super::Owner::handler_message`]) — under the class the
+/// plugin puts an exception it has no mapping for in ([`READ_FAILED`]).
+fn read_refusal(answered: &str) -> Refusal {
+    Refusal {
+        code: READ_FAILED.to_string(),
+        message: answered.to_string(),
+    }
 }
 
 /// `definition` with every `${Key}` the declaration's `DefinitionSubstitutions` names
@@ -576,6 +697,16 @@ fn substituted(definition: &str, properties: &Value) -> Result<String, Refusal> 
         Some(refusal) => Err(refusal),
         None => Ok(document),
     }
+}
+
+/// What a READ reports for an object past [`MAX_DEFINITION_BYTES`]: it was not read at all,
+/// which is a different thing from a read Amazon S3 would not serve. Fixed text naming the
+/// member the reference was carried on, with nothing of the request in it.
+fn too_long_sentence() -> String {
+    format!(
+        "{DEFINITION_S3_LOCATION} addresses a document longer than the {MAX_DEFINITION_BYTES} \
+         bytes a state machine definition may carry"
+    )
 }
 
 /// The refusal for a definition longer than a state machine's may be, or `None` for one
@@ -751,6 +882,17 @@ mod tests {
             materialised: false,
             deletion_policy: None,
             update_replace_policy: None,
+        }
+    }
+
+    /// The document an INLINE declaration states, with its placeholders replaced — the sync
+    /// half of [`definition_document`], over the two forms that carry the definition itself.
+    fn definition(properties: &Value) -> Result<String, Refusal> {
+        match stated_definition(properties)? {
+            Stated::Document(text) => substituted(&text, properties),
+            Stated::Location(location) => {
+                panic!("the case states the definition inline, got the reference {location}")
+            }
         }
     }
 
@@ -942,14 +1084,153 @@ mod tests {
     /// A property the type does not publish is refused rather than dropped.
     #[test]
     fn an_unpublished_property_is_refused() {
+        // `StateMachineRevisionId` is an ATTRIBUTE the type reports, not a property a
+        // declaration states.
         let refused = refuse_unmapped_properties(&declared(serde_json::json!({
             "DefinitionString": "{}",
-            "DefinitionS3Location": { "Bucket": "b", "Key": "k" },
+            "StateMachineRevisionId": "r1",
         })));
         assert!(
             refused.is_err(),
             "case {:?}: expected a refusal naming the unapplied property, got {refused:?}",
-            "DefinitionS3Location"
+            "StateMachineRevisionId"
         );
+    }
+
+    /// RULE: each of the three forms the type publishes states ONE workflow — the two that
+    /// carry the document itself and the one that REFERENCES the object holding it — a
+    /// declaration stating more than one is refused, and so is one stating none.
+    ///
+    /// The rows differ along what the rule generalises over: which form is stated, the shape
+    /// the reference is written in (the members the type publishes, and text addressing the
+    /// same object), and how many forms the declaration states at once.
+    #[test]
+    fn the_declaration_states_exactly_one_definition_form() {
+        // (case, the declared properties, the form it states — `None` is a refusal)
+        let rows: &[(&str, Value, Option<Stated>)] = &[
+            (
+                "the document as text",
+                serde_json::json!({ "DefinitionString": "{}" }),
+                Some(Stated::Document("{}".to_string())),
+            ),
+            (
+                "the document as the template's own object",
+                serde_json::json!({ "Definition": { "StartAt": "P" } }),
+                Some(Stated::Document(r#"{"StartAt":"P"}"#.to_string())),
+            ),
+            (
+                "a reference stating the members the type publishes",
+                serde_json::json!({
+                    "DefinitionS3Location": { "Bucket": "defs", "Key": "workflow.asl.json" },
+                }),
+                Some(Stated::Location(serde_json::json!({
+                    "Bucket": "defs",
+                    "Key": "workflow.asl.json",
+                }))),
+            ),
+            (
+                "a reference naming an object version",
+                serde_json::json!({
+                    "DefinitionS3Location": { "Bucket": "defs", "Key": "w.json", "Version": "v7" },
+                }),
+                Some(Stated::Location(serde_json::json!({
+                    "Bucket": "defs",
+                    "Key": "w.json",
+                    "Version": "v7",
+                }))),
+            ),
+            (
+                "a reference that resolved to an s3 uri",
+                serde_json::json!({ "DefinitionS3Location": "s3://defs/w.json" }),
+                Some(Stated::Location(serde_json::json!("s3://defs/w.json"))),
+            ),
+            (
+                "the document and the reference both",
+                serde_json::json!({
+                    "DefinitionString": "{}",
+                    "DefinitionS3Location": { "Bucket": "defs", "Key": "w.json" },
+                }),
+                None,
+            ),
+            (
+                "both inline forms",
+                serde_json::json!({ "DefinitionString": "{}", "Definition": {} }),
+                None,
+            ),
+            (
+                "all three at once",
+                serde_json::json!({
+                    "DefinitionString": "{}",
+                    "Definition": {},
+                    "DefinitionS3Location": { "Bucket": "defs", "Key": "w.json" },
+                }),
+                None,
+            ),
+            (
+                "no workflow at all",
+                serde_json::json!({ "RoleArn": "arn:aws:iam::0:role/r" }),
+                None,
+            ),
+        ];
+        for (case, properties, expected) in rows {
+            let stated = stated_definition(properties);
+            match (expected, &stated) {
+                (Some(Stated::Document(wanted)), Ok(Stated::Document(got))) => assert_eq!(
+                    got, wanted,
+                    "case {case:?}: expected the document {wanted:?}, got {got:?}"
+                ),
+                (Some(Stated::Location(wanted)), Ok(Stated::Location(got))) => assert_eq!(
+                    got, wanted,
+                    "case {case:?}: expected the reference {wanted}, got {got}"
+                ),
+                (None, Err(_)) => {}
+                _ => panic!("case {case:?}: expected {expected:?}, got {stated:?}"),
+            }
+        }
+    }
+
+    /// RULE: a reference the provider could not read fails the resource with what AMAZON S3
+    /// answered, passed on as it came, under the class the plugin reports an exception it has
+    /// no mapping for.
+    ///
+    /// The rows differ along what the read answered, which is what the rule generalises over.
+    #[test]
+    fn a_failed_read_reports_what_amazon_s3_answered() {
+        let rows: &[(&str, String)] = &[
+            (
+                "a key the bucket holds nothing under",
+                "The specified key does not exist. (Service: S3, Status Code: 404, Request ID: \
+                 A1, Extended Request ID: B2) (SDK Attempt Count: 1)"
+                    .to_string(),
+            ),
+            (
+                "a read the provider was not permitted to make",
+                "Access Denied (Service: S3, Status Code: 403, Request ID: C3, Extended Request \
+                 ID: D4) (SDK Attempt Count: 1)"
+                    .to_string(),
+            ),
+            (
+                "an object past the length a definition may carry",
+                too_long_sentence(),
+            ),
+            (
+                "a read that served no document, with nothing identified",
+                UNIDENTIFIED_FAILURE.to_string(),
+            ),
+        ];
+        for (case, answered) in rows {
+            let refusal = read_refusal(answered);
+            assert_eq!(
+                &refusal.message, answered,
+                "case {case:?}: expected what the read answered, got {:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.code, READ_FAILED,
+                "case {case:?}: expected the class the provider reports its own failed read \
+                 under, got {:?}",
+                refusal.code
+            );
+        }
     }
 }
