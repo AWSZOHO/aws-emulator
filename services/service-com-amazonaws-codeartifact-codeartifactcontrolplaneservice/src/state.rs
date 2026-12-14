@@ -39,6 +39,12 @@ pub mod package_version_events;
 /// `encryptionKey` against KMS, and of the managed key a create that names none asks for.
 pub mod domain_encryption;
 
+/// The ONE conversion of a stored instant into the timestamp a response reports, at the
+/// millisecond precision this service publishes.
+pub mod wire_timestamps;
+
+pub use wire_timestamps::wire_timestamp;
+
 /// This service's SigV4 signing name, which is also the service segment of every ARN
 /// it mints (`arn:aws:codeartifact:...`).
 pub const SERVICE_SIGNING_NAME: &str = "codeartifact";
@@ -933,7 +939,7 @@ impl Domain {
             owner: Some(self.owner.clone()),
             arn: Some(self.arn.clone()),
             status: Some(self.status.clone()),
-            created_time: Some(self.created_time.into()),
+            created_time: Some(wire_timestamp(self.created_time)),
             encryption_key: self.encryption_key.clone(),
             repository_count: self.repository_count(),
             asset_size_bytes: self.asset_size_bytes(),
@@ -963,7 +969,7 @@ impl Domain {
             owner: Some(self.owner.clone()),
             arn: Some(self.arn.clone()),
             status: Some(self.status.clone()),
-            created_time: Some(self.created_time.into()),
+            created_time: Some(wire_timestamp(self.created_time)),
             encryption_key: self.encryption_key.clone(),
         }
     }
@@ -1103,7 +1109,7 @@ impl Domain {
             pattern: Some(group.pattern.clone()),
             domain_name: Some(group.domain_name.clone()),
             domain_owner: Some(group.domain_owner.clone()),
-            created_time: Some(group.created_time.into()),
+            created_time: Some(wire_timestamp(group.created_time)),
             contact_info: group.contact_info.clone(),
             description: group.description.clone(),
             origin_configuration: Some(PackageGroupOriginConfiguration {
@@ -1480,7 +1486,7 @@ impl Repository {
             description: self.description.clone(),
             upstreams: Some(self.upstreams.clone()),
             external_connections: Some(self.external_connections.clone()),
-            created_time: Some(self.created_time.into()),
+            created_time: Some(wire_timestamp(self.created_time)),
         }
     }
 
@@ -1494,7 +1500,7 @@ impl Repository {
             domain_owner: Some(self.domain_owner.clone()),
             arn: Some(self.arn.clone()),
             description: self.description.clone(),
-            created_time: Some(self.created_time.into()),
+            created_time: Some(wire_timestamp(self.created_time)),
         }
     }
 
@@ -1899,7 +1905,7 @@ impl PackageVersion {
             source_code_repository: metadata
                 .as_ref()
                 .and_then(|metadata| metadata.repository_url.clone()),
-            published_time: Some(self.published_time.into()),
+            published_time: Some(wire_timestamp(self.published_time)),
             licenses: Some(licenses),
             revision: Some(self.revision()),
             status: Some(self.status.clone()),
@@ -1927,7 +1933,7 @@ impl PackageVersion {
     /// than per version.
     pub fn summary(&self) -> PackageVersionSummary {
         PackageVersionSummary {
-            published_time: Some(self.published_time.into()),
+            published_time: Some(wire_timestamp(self.published_time)),
             version: self.version.clone(),
             revision: Some(self.revision()),
             status: self.status.clone(),

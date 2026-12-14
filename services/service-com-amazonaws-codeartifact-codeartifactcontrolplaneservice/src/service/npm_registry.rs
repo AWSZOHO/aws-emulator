@@ -985,9 +985,11 @@ fn retain_from_upstreams(
     record_created(store, resolved, &package.coordinate(), &retained, now);
 }
 
-/// `SystemTime` as RFC 3339, the spelling a packument's `time` map carries.
+/// `SystemTime` as RFC 3339, the spelling a packument's `time` map carries — at the same
+/// millisecond resolution every instant this service reports is published at
+/// ([`crate::state::wire_timestamp`]).
 fn rfc3339(at: SystemTime) -> Option<String> {
-    ::aws_smithy_types::DateTime::from(at)
+    crate::state::wire_timestamp(at)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .ok()
 }

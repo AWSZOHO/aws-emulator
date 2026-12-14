@@ -292,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetAuthorizationTokenOutput {
             authorization_token: Some(token),
-            expiration: Some(::aws_smithy_types::DateTime::from(expiration)),
+            expiration: Some(crate::state::wire_timestamp(expiration)),
         })
     }
 }
