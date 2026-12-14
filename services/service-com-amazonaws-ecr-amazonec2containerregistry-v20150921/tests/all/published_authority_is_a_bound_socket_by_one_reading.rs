@@ -5,17 +5,14 @@
 //!
 //! The rule under test: **an authority this service publishes for a repository is a `host:port` a
 //! client can open a connection to as it stands — its host names the interface this emulator's
-//! listeners are bound on, by the tree's one reading of that question (an address of that
-//! interface, or a name RFC 6761 reserves under the loopback zone, which is the zone this
-//! registry's own labels are written over), and its port is the port the socket serving that
-//! registry answers on — and that question is decided by a single reading wherever it is asked:
+//! listeners are bound on and its port is the port the socket serving that
+//! registry answers on, by the tree's one reading of that question — and that question is decided
+//! by a single reading wherever it is asked:
 //! by this service, by its own suites, and by a consumer in another crate that follows the
-//! published value.** The readings are
-//! `service_common::data_plane_addressing::names_the_loopback_interface` for the host a published
-//! name is written over — the same reading this service's own socket admits a published name by —
-//! and `service_common::data_plane_addressing::authority_names_a_bound_socket`, re-exported by
-//! this crate as `state::authority_names_a_bound_socket`, for the `host:port` of the SOCKET that
-//! name is written over, because the crate publishing such an address
+//! published value.** The reading is
+//! `service_common::data_plane_addressing::authority_names_a_bound_socket`, re-exported by
+//! this crate as `state::authority_names_a_bound_socket`, because the crate publishing such an
+//! address
 //! is the one a reader of it already holds; a second implementation of the same question drifts
 //! the moment the core binds, or stops binding, a spelling only one copy was taught, and then a
 //! consumer accepts an address the services would refuse or refuses one they publish.
@@ -96,8 +93,8 @@ fn published_authority(
          {path:?}"
     );
     assert!(
-        addressing::names_the_loopback_interface(addressing::host_only(&authority)),
-        "case {case:?}: expected the authority of {uri:?} to be a host of the interface \
+        authority_names_a_bound_socket(&authority),
+        "case {case:?}: expected the authority of {uri:?} to be a `host:port` of the interface \
          this emulator binds its listeners on, got {authority:?}"
     );
     let port = addressing::addressed_port(Some(&authority));
@@ -106,8 +103,9 @@ fn published_authority(
         "case {case:?}: expected the authority of {uri:?} to carry the port the socket serving \
          that registry answers on, got {port:?}"
     );
-    // The TRANSPORT half, by the reading this crate re-exports for every consumer of a published
-    // value: the socket those labels are written over is a `host:port` of the bound interface.
+    // The TRANSPORT half, by the same reading, which every consumer of a published value asks
+    // through this crate: the socket this registry is served on is a `host:port` of the bound
+    // interface.
     let socket = registry_socket_address(engine, region);
     assert!(
         authority_names_a_bound_socket(&socket),

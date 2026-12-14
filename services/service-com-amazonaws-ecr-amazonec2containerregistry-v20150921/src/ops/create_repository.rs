@@ -422,10 +422,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     repo.merge_tags(tags);
 
                     // Published under the ADDRESS this emulator serves this repository's own
-                    // registry at, with that registry's own labels after it
-                    // (`crate::state::registry_socket`): the prefix the repository's
-                    // `repositoryUri` carries ahead of its name — an address the client that
-                    // was handed it can open a connection to, naming the registry holding it.
+                    // registry at (`crate::state::registry_socket`): the authority the
+                    // repository's `repositoryUri` carries ahead of its name — an address the
+                    // client that was handed it can open a connection to, which serves the
+                    // registry holding it and no other.
                     let repository = repo.to_repository(&published_authority);
                     store
                         .repositories

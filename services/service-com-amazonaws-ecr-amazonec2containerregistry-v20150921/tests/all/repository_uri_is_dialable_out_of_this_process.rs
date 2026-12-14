@@ -5,9 +5,8 @@
 //! image all depend on.
 //!
 //! The rule under test: **a URI an operation publishes for a client to DIAL carries, as its
-//! authority, an address this emulator ANSWERS ON — a host that resolves to the interface the
-//! core binds its listeners on (a loopback address, the literal `localhost`, or a name RFC 6761
-//! reserves UNDER that zone, and never a host AWS publishes its own endpoints at) with the port
+//! authority, an address this emulator ANSWERS ON — an ADDRESS LITERAL of the interface the
+//! core binds its listeners on, never a name, with the port
 //! of the socket serving the resource — so the value is usable as it stands.**
 //!
 //! ```text
@@ -20,12 +19,12 @@
 //! names — as well as read. The one layout AWS documents for a registry
 //! (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is a name of AWS's own zone: in that
-//! zone it resolves at genuine Amazon ECR, so what this emulator publishes writes those same
-//! labels over a zone that leads back to the interface the core bound — the loopback zone, which
-//! RFC 6761 reserves together with "any names falling within '.localhost.'" for the loopback
-//! interface, so a resolver answers such a name with the address the core bound. A name in any
-//! OTHER zone would be published for nobody: the call succeeds, and the client's next connect
-//! fails with nothing in the response to react to.
+//! zone it resolves at genuine Amazon ECR. Writing those same labels over the loopback zone RFC
+//! 6761 reserves is no better for the CLIENT THAT WAS HANDED THEM: a resolver inside this process
+//! answers such a name, and the resolver on the machine a client outside it runs on answers
+//! neither it nor any other name of this emulator's own. So what is published is the ADDRESS of
+//! the socket serving the registry. A name of any kind would be published for nobody: the call
+//! succeeds, and the client's next connect fails with nothing in the response to react to.
 //!
 //! What this suite adds to its siblings — which read the member off every response shape
 //! (`crate::repository_uri_on_every_repository_shaped_response`) and against the authority the
@@ -52,12 +51,6 @@ use crate::wire::{
     emulator_served_at_with_engine, given_layer_in_region, ok_in_region, registry_connect_and_get,
     registry_region_served_at, REGISTRY_ID,
 };
-
-/// The DNS zone RFC 6761 reserves for the loopback interface, together with every name under it
-/// ("any names falling within '.localhost.'"). A published authority is held against this
-/// exactly: the literal name, a loopback address literal, or a name in that zone — and a name in
-/// any other zone fails the rows below.
-const LOOPBACK_NAME: &str = "localhost";
 
 /// The DNS suffixes AWS publishes its OWN endpoints under, spelled out here rather than imported
 /// so that an address this service announces slipping into one of them fails this suite.
@@ -127,21 +120,16 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Whether `host` is one a client out of this process may ADDRESS: a host that resolves to the
-/// interface the core binds its listeners on — an address in `127.0.0.0/8`, the IPv6 loopback,
-/// the literal [`LOOPBACK_NAME`], or a name RFC 6761 reserves under that zone. A name in any
-/// other zone is NOT one of them, which is the whole point of the check.
+/// Whether `host` is one a client out of this process may ADDRESS: an ADDRESS LITERAL of the
+/// interface the core binds its listeners on — a literal in `127.0.0.0/8`, or the IPv6 loopback,
+/// bracketed or not. A NAME is not one of them, which is the whole point of the check: the
+/// resolver on the machine such a client runs on answers no name of this emulator's own, neither
+/// one in AWS's zone nor one under the zone RFC 6761 reserves for the loopback interface.
 fn addressable_out_of_this_process(host: &str) -> bool {
-    let named = host
-        .trim()
+    host.trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if named == LOOPBACK_NAME || named.ends_with(&format!(".{LOOPBACK_NAME}")) {
-        return true;
-    }
-    named
         .parse::<std::net::IpAddr>()
         .is_ok_and(|address| address.is_loopback())
 }
@@ -171,8 +159,8 @@ fn assert_dialable(case: &str, uri: &str, name: &str) -> String {
     assert!(
         addressable_out_of_this_process(host),
         "case {case:?}: expected the host of {uri:?} to be an address a client out of this \
-         process can open a connection to — the interface the core binds its listeners on — got \
-         {host:?}, which no client resolves"
+         process can open a connection to — an address literal of the interface the core binds \
+         its listeners on — got {host:?}, which no client outside this process resolves"
     );
     let port = ::service_common::data_plane_addressing::addressed_port(Some(&authority));
     assert!(

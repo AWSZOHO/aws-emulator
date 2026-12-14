@@ -153,16 +153,17 @@ pub fn registry_socket_address(engine: &Arc<engine::InMemoryEngine>, region: &st
 }
 
 /// RULE: the authority a repository is published at is one this emulator ANSWERS AT and a client
-/// can open a connection to as it stands — a host of the interface the core binds its listeners
-/// on, by the tree's one reading of that question (an address of that interface, or a name RFC
-/// 6761 reserves under the loopback zone, which is where this registry writes its own labels),
-/// the port the socket serving that registry answers on, no scheme, no path, and never a name in
-/// a zone AWS serves its own endpoints in.
+/// can open a connection to as it stands — a `host:port` of a socket this emulator has BOUND, by
+/// the tree's one reading of that question
+/// (`service_common::data_plane_addressing::authority_names_a_bound_socket`: a host of the
+/// interface the core binds its listeners on, and the port the socket serving that registry
+/// answers on), no scheme, no path, and never a name — neither one in a zone AWS serves its own
+/// endpoints in nor one this emulator announces in a zone of its own, since no resolver on the
+/// machine a client outside this process runs on answers either.
 ///
 /// Asserted here, once, because every suite that reads a published repository URI reads the
-/// same authority out of it. WHICH registry holds the repository is said by that authority's own
-/// labels and by the registry the address they are written over SERVES
-/// ([`registry_region_served_at`]), and is reported beside the value by the members
+/// same authority out of it. WHICH registry holds the repository is said by the registry that
+/// address SERVES ([`registry_region_served_at`]), and is reported beside the value by the members
 /// modelled for that identity as well — `Repository$registryId` and `Repository$repositoryArn` —
 /// which is what the suites reading those assert.
 pub fn assert_published_registry_authority(case: &str, authority: &str) {
@@ -177,18 +178,10 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
              {authority:?}"
         );
     }
-    let host = service_common::data_plane_addressing::host_only(authority);
     assert!(
-        service_common::data_plane_addressing::names_the_loopback_interface(host),
-        "case {case:?}: a published authority is an address a client can open a connection to — \
-         an address of the interface this emulator binds its listeners on — got the host \
-         {host:?} in {authority:?}"
-    );
-    let port = service_common::data_plane_addressing::addressed_port(Some(authority));
-    assert!(
-        port.is_some_and(|port| (1..=65_535).contains(&port)),
-        "case {case:?}: a published authority carries the port the socket serving that registry \
-         answers on, so a client can dial it as it stands, got {port:?} in {authority:?}"
+        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
+        "case {case:?}: a published authority is an address a client can open a connection to as \
+         it stands — the `host:port` of a socket this emulator bound — got {authority:?}"
     );
 }
 

@@ -3097,9 +3097,9 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// `state/replication_backfill.rs`.
     pub replication_backfills: BTreeMap<String, replication_backfill::ReplicationBackfill>,
     /// The socket this emulator serves each of this account's registries at, by the Region
-    /// whose registry it answers for — holding that socket's own address and the NAME that
-    /// registry is PUBLISHED under over it, which is the authority every repository of it
-    /// carries (`state/registry_socket.rs`).
+    /// whose registry it answers for — holding that socket's own address, which is the
+    /// authority every repository of it is published at, and the NAME that registry is also
+    /// served under over it (`state/registry_socket.rs`).
     ///
     /// A registry of this emulator belongs to one account ([`registry_id`]) and serves one
     /// Region, so the Region identifies one. An entry is added the first time a registry has an
@@ -3116,21 +3116,20 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// `Repository$repositoryUri` carries ahead of the repository's own name — or `None` for a
     /// registry that has no socket of its own.
     ///
-    /// That registry's own documented name (the owning account's registry id, the fixed `dkr`
-    /// and `ecr` labels and the Region) over the zone and the port of the address this emulator
-    /// answers it at ([`registry_socket::published_registry_name`]), so the labels a client
-    /// READS and the address it DIALS are one value. The ONE reading of the record, so what a
+    /// The `host:port` of the socket this emulator answers that registry at
+    /// ([`registry_socket::RegistrySocket::published`]), which is an address a client handed the
+    /// value can open a connection to as it stands. The ONE reading of the record, so what a
     /// repository is published at is read off the same entry by every operation that reports
     /// one, and by every consumer of a published value in another crate.
     ///
-    /// The `host:port` of the socket itself is held beside it
-    /// ([`registry_socket::RegistrySocket::published`]) and answers for the same registry
-    /// ([`Self::region_served_at`]), so a client that dialled the address rather than the name
-    /// reaches it too.
+    /// That registry's own documented name is held beside it
+    /// ([`registry_socket::RegistrySocket::name`]) and answers for the same registry
+    /// ([`Self::region_served_at`]), so a client of this process that resolved the name rather
+    /// than dialling the address reaches it too.
     pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.registry_sockets
             .get(region)
-            .map(registry_socket::RegistrySocket::name)
+            .map(registry_socket::RegistrySocket::published)
     }
 
     /// The Region of the registry a request that arrived at `authority` ADDRESSES: the Region
