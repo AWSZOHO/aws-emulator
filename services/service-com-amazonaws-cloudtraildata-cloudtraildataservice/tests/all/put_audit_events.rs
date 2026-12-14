@@ -1627,6 +1627,187 @@ async fn a_payload_declaring_no_schema_fails_the_whole_request() {
     }
 }
 
+/// What the call must answer for one row of the schema-version table below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchemaOutcome {
+    /// The whole call is refused as `ChannelUnsupportedSchema` and stores nothing.
+    WholeCallUnsupportedSchema,
+    /// The call is served and this event is reported in `failed` under this `errorCode`,
+    /// whose message names this member.
+    PerEvent(&'static str, &'static str),
+    /// The call is served and the event is ingested.
+    Ingested,
+}
+
+/// The member naming the schema an event's content is written in is decided in ONE place,
+/// before any content is read: a payload that does not carry it as a non-empty string
+/// declares no schema and is the whole call's `ChannelUnsupportedSchema`, whatever the rest
+/// of the payload says, and no entry of `failed` ever reports that member — while the
+/// members the content itself is made of are still decided per event in the same call.
+///
+/// The rows span every JSON form that member can take (absent, a number, a boolean, a
+/// list, an object, the empty string, and non-empty strings) and what the
+/// payload around it says (complete content, content missing another required member), so
+/// the member is decided the same way whatever surrounds it.
+#[tokio::test]
+async fn the_schema_version_member_is_decided_before_any_content() {
+    let harness = Harness::new();
+    let arn = channel_arn("9c0d1e2f-3041-4263-8475-768798091021");
+    harness.register(Channel::from_arn(&arn, "Custom").expect("a channel ARN"));
+
+    // (case name, eventData, what the call must answer)
+    let rows: Vec<(&str, String, SchemaOutcome)> = vec![
+        (
+            "no version member at all",
+            audit_event_with(serde_json::json!({ "version": null })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            "a version stated as a number",
+            audit_event_with(serde_json::json!({ "version": 1 })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            "a version stated as a boolean",
+            audit_event_with(serde_json::json!({ "version": true })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            "a version stated as a list",
+            audit_event_with(serde_json::json!({ "version": ["1.0.0"] })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            "a version stated as an object",
+            audit_event_with(serde_json::json!({ "version": { "major": 1 } })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            "an empty version",
+            audit_event_with(serde_json::json!({ "version": "" })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            // The schema a payload is written in is read before the content, so a payload
+            // breaking both is the call's schema refusal, never one entry's missing member.
+            "no version and no eventSource either",
+            audit_event_with(serde_json::json!({ "version": null, "eventSource": null })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            "a version stated as a number and no eventSource either",
+            audit_event_with(serde_json::json!({ "version": 2, "eventSource": null })),
+            SchemaOutcome::WholeCallUnsupportedSchema,
+        ),
+        (
+            // A payload that DOES declare a schema is read as content, and the content's
+            // own members are reported per event.
+            "a version and a missing required member",
+            audit_event_with(serde_json::json!({ "eventSource": null })),
+            SchemaOutcome::PerEvent("FieldNotFound", "eventSource"),
+        ),
+        (
+            "a version and a mistyped member",
+            audit_event_with(serde_json::json!({ "eventSource": 7 })),
+            SchemaOutcome::PerEvent("InvalidData", "eventSource"),
+        ),
+        (
+            "a version and the content the schema requires",
+            AUDIT_EVENT.to_string(),
+            SchemaOutcome::Ingested,
+        ),
+        (
+            "another non-empty version string",
+            audit_event_with(serde_json::json!({ "version": "2" })),
+            SchemaOutcome::Ingested,
+        ),
+    ];
+
+    let mut stored = 0usize;
+    for (index, (case, data, expected)) in rows.iter().enumerate() {
+        let entry = ev(format!("version-{index}"), data.clone());
+        let reply = harness.put(&arn, None, std::slice::from_ref(&entry)).await;
+        match expected {
+            SchemaOutcome::WholeCallUnsupportedSchema => {
+                assert_eq!(
+                    reply.status, 400,
+                    "case {case:?}: a payload declaring no schema is the whole call's \
+                     refusal: expected HTTP 400, got {} with body {}",
+                    reply.status, reply.body
+                );
+                assert_eq!(
+                    reply.error_code(),
+                    "ChannelUnsupportedSchema",
+                    "case {case:?}: expected error code ChannelUnsupportedSchema, got body {}",
+                    reply.body
+                );
+                assert_eq!(
+                    crate::constraint_refusals::message_of(&reply),
+                    "The schema type of the event is not supported.",
+                    "case {case:?}: the refusal must state the sentence the model documents \
+                     for the error shape, got body {}",
+                    reply.body
+                );
+                assert!(
+                    reply.body.get("failed").is_none(),
+                    "case {case:?}: the schema refusal is the whole call's answer, so it \
+                     carries no per-event report, got body {}",
+                    reply.body
+                );
+            }
+            SchemaOutcome::PerEvent(code, member) => {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case:?}: an event's content is a partial failure, not an \
+                     operation error: expected HTTP 200, got {} with body {}",
+                    reply.status, reply.body
+                );
+                let failure = failure_of(&reply, entry.id());
+                let (got_code, got_message) = failure.clone().unwrap_or_default();
+                assert_eq!(
+                    got_code, *code,
+                    "case {case:?}: expected {} in failed[] with errorCode {code}, got \
+                     {failure:?}",
+                    entry.id()
+                );
+                assert!(
+                    got_message.contains(member),
+                    "case {case:?}: the message must name the member it is about \
+                     ({member}), got {got_message:?}"
+                );
+                assert!(
+                    !got_message.contains("version"),
+                    "case {case:?}: no per-event report decides the schema-version member, \
+                     got {got_message:?}"
+                );
+            }
+            SchemaOutcome::Ingested => {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case:?}: expected HTTP 200, got {} with body {}",
+                    reply.status, reply.body
+                );
+                let successful = reply.successful();
+                assert!(
+                    successful.iter().any(|(got, _)| got == entry.id()),
+                    "case {case:?}: expected {} in successful[], got successful \
+                     {successful:?} and failure {:?}",
+                    entry.id(),
+                    failure_of(&reply, entry.id())
+                );
+                stored += 1;
+            }
+        }
+        let log = harness.ingest_log(&arn);
+        assert_eq!(
+            log.len(),
+            stored,
+            "case {case:?}: only an event carrying an audit event's content may be stored, \
+             got {log:?}"
+        );
+    }
+}
+
 /// A registry holding exactly `arns`, each registered the way the CloudTrail control
 /// plane's `CreateChannel` registers one.
 fn registry_of(arns: &[&str]) -> Arc<engine::InMemoryEngine> {

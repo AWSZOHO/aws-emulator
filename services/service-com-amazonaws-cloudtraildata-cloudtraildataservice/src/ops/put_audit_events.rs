@@ -346,12 +346,12 @@ struct SchemaMember {
 /// A member of a nested object is listed AFTER its parent, so a payload whose parent is
 /// absent or is not an object is reported against the parent rather than against each of
 /// its members in turn.
+///
+/// The member naming the SCHEMA itself ([`SCHEMA_VERSION_MEMBER`]) is NOT among these: it
+/// is decided once, before any content is read, as the whole call's refusal (see
+/// [`verdict`]), so this table holds exactly the members whose absence or type is reported
+/// per event.
 const AUDIT_EVENT_SCHEMA: &[SchemaMember] = &[
-    SchemaMember {
-        path: SCHEMA_VERSION_MEMBER,
-        member_type: MemberType::Text,
-        required: true,
-    },
     SchemaMember {
         path: "userIdentity",
         member_type: MemberType::Object,
@@ -551,7 +551,9 @@ fn verdict(event: &AuditEvent) -> Verdict {
 
     // The schema the content is written in, before the content itself: a payload whose
     // `version` is absent or is not a schema version at all declares no schema, and
-    // nothing can be said about which members such a payload is required to carry.
+    // nothing can be said about which members such a payload is required to carry. This is
+    // the ONE place that member is decided — [`AUDIT_EVENT_SCHEMA`] below states only the
+    // members whose verdict is per event.
     if !member_at(&payload, SCHEMA_VERSION_MEMBER)
         .is_some_and(|version| version.as_str().is_some_and(|value| !value.is_empty()))
     {
