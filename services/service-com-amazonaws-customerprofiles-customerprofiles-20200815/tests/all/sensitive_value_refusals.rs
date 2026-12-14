@@ -116,10 +116,10 @@ async fn a_clause_about_a_sensitive_member_states_no_value() {
 /// The members are `SearchProfilesRequest$AdditionalSearchKeys` (`additionalSearchKeysList`,
 /// `@length` 1..4) and `SearchProfilesRequest$LogicalOperator` (`logicalOperator`, which the
 /// model does not mark sensitive), per `smithy_query(query="operation",
-/// operation="SearchProfiles")`. The ONE class whose clause states no value for a
-/// non-sensitive member is the `@range` bound, which `tests/all/modelled_refusal_envelope.rs`
-/// covers: that is a property of the constraint class and not of the member, which is why
-/// neither row here is one.
+/// operation="SearchProfiles")`. Both rows are operations of a surface whose report form
+/// QUOTES the value: the operations of the recommender surface state no value whatever the
+/// member, which `tests/all/recommender_surface_refusal_form.rs` covers, so neither row here
+/// is one of those.
 #[tokio::test]
 async fn a_clause_about_a_member_the_model_does_not_mark_sensitive_states_its_value() {
     let emulator = Emulator::new();

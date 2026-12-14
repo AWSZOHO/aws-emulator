@@ -62,6 +62,11 @@
 //!   the modelled expression for every type but the ones that module records. Like the
 //!   order above it is a property of the TYPE, so every member targeting one type is stated
 //!   alike. The CHECK always runs the model's pattern as written; only the quoting differs.
+//! * **a clause states the value the request carried, or no value at all, according to the
+//!   REPORT FORM the operation answers in**
+//!   ([`super::requirement_clauses::states_no_value`]) — a property of the API surface the
+//!   operation belongs to, so every operation of one surface states every class of clause
+//!   alike.
 //!
 //! THE ONE HALF OF A CLAUSE THAT IS NEITHER: a member the model marks `@sensitive` is one
 //! the service never discloses, so its clause names the member and the requirement and
@@ -92,7 +97,9 @@ use smithy_server_runtime::{
     ServerHttpProtocol, Service, Violation,
 };
 
-use super::requirement_clauses::{published_pattern, withholds_value as clause_withholds_value};
+use super::requirement_clauses::{
+    published_pattern, withholds_value_of as clause_withholds_value_of,
+};
 
 use crate::ops::types::{BadRequestException, SCHEMA_BAD_REQUEST_EXCEPTION};
 
@@ -127,6 +134,15 @@ static MODEL_JSON: smithy_model_embed::CompressedModel =
 /// ([`withholds_value`]).
 static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
     LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON.as_str()));
+
+/// This service's model, as the ONE embedded copy every decision about a refusal's wording
+/// reads it from: the members whose value a clause withholds here, and which operations state
+/// a clause in the valueless report form ([`super::requirement_clauses`]). A second
+/// `include_bytes!` of the same file would put a second copy of it in every binary this crate
+/// is linked into.
+pub(super) fn model_json() -> &'static str {
+    MODEL_JSON.as_str()
+}
 
 /// Whether a clause reported at `member_path` states NO value, because the model marks the
 /// member it names `@sensitive`.
@@ -374,13 +390,18 @@ fn constraint_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<String> {
-    stated_over(refusing_violations_with_echoes::<O>(protocol, req))
+    stated_over(O::NAME, refusing_violations_with_echoes::<O>(protocol, req))
 }
 
 /// The sentence the renderings this service chooses word `refusing` with, or `None` for a
 /// request that broke no constraint. The operation-independent half of
 /// [`constraint_refusal`].
-fn stated_over(refusing: Vec<(Violation, SubmittedEcho)>) -> Option<String> {
+///
+/// `operation` is the operation shape's NAME rather than its type, because the report form a
+/// clause is stated in is the operation's ([`super::requirement_clauses::states_no_value`]):
+/// a name keeps this one body for the whole service where a type parameter would compile one
+/// per operation.
+fn stated_over(operation: &str, refusing: Vec<(Violation, SubmittedEcho)>) -> Option<String> {
     let stated: Vec<Violation> = refusing
         .into_iter()
         .map(|(violation, echo)| {
@@ -401,9 +422,10 @@ fn stated_over(refusing: Vec<(Violation, SubmittedEcho)>) -> Option<String> {
         .map(|violation| in_hashed_enum_order(&violation))
         .collect();
     // The envelope, the member paths, the clause and every requirement are the shared
-    // renderer's and the framework's; the `@pattern` quoting and the members whose value a
-    // clause withholds are the one module's ([`super::requirement_clauses`]), passed in
-    // rather than applied here so this layer and the service-level seam cannot word one
+    // renderer's and the framework's; the `@pattern` quoting and which clauses state NO value
+    // — the report form the OPERATION answers in, and the members this service never
+    // discloses — are the one module's ([`super::requirement_clauses`]), passed in rather
+    // than applied here so this layer and the service-level seam cannot word one
     // clause two ways. Only the MESSAGE is
     // taken: the code that renderer travels with is `ValidationException`, a shape this
     // model does not declare, and the code this service answers with is decided in
@@ -411,7 +433,7 @@ fn stated_over(refusing: Vec<(Violation, SubmittedEcho)>) -> Option<String> {
     aws_validation_refusal_withholding_violations_with(
         &Refusal::Invalid(stated),
         published_pattern,
-        clause_withholds_value,
+        |violation| clause_withholds_value_of(operation, violation),
     )
     .map(|refused| refused.message)
 }

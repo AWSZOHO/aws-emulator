@@ -11,7 +11,9 @@
 //! * a value the model's own constraints refuse is stated in AWS's validation envelope,
 //!   `<n> validation error(s) detected: Value '<value>' at '<member path>' failed to
 //!   satisfy constraint: <requirement>`, with the value withheld for a member the model
-//!   marks `@sensitive`, an enumerated type's value set listed in
+//!   marks `@sensitive` and for every operation of the recommender surface, whose report
+//!   form states none (`tests/all/recommender_surface_refusal_form.rs`), an enumerated
+//!   type's value set listed in
 //!   the order the layer in front of the service walks its own table of the admissible
 //!   values, and a `@pattern` quoted as the service publishes it for the violated member's
 //!   target type;
@@ -94,13 +96,16 @@ fn withheld_clause(member: &str, requirement: &str) -> String {
 ///
 /// The rows differ along which bound was broken (floor, ceiling), where the value travels
 /// (an `@httpQuery` parameter, a body member), and which operation carries it —
-/// `ListDomains$MaxResults` (`maxSize100`, 1..100), `ListRecommenders$MaxResults`
-/// (`ListRecommendersRequestMaxResultsInteger`, 1..100),
-/// `ListRecommenderSchemas$MaxResults` (`maxSize100`) and
+/// `ListDomains$MaxResults` (`maxSize100`, 1..100),
+/// `ListIdentityResolutionJobs$MaxResults` (`maxSize100`) and
 /// `CreateDomain`/`UpdateDomain$DefaultExpirationDays` (`expirationDaysInteger`, 1..1098),
-/// per `smithy_query(query="operation", operation="ListDomains,ListRecommenders,
-/// ListRecommenderSchemas,CreateDomain,UpdateDomain")`; each bound is tested AT the value
-/// one past it.
+/// per `smithy_query(query="operation", operation="ListDomains,ListIdentityResolutionJobs,
+/// CreateDomain,UpdateDomain")`; each bound is tested AT the value one past it.
+///
+/// Every operation here is one that answers the VALUE-QUOTING report form. The operations of
+/// the recommender surface answer the other one, which states no value at all, and
+/// `tests/all/recommender_surface_refusal_form.rs` is where both forms are pinned against
+/// each other.
 #[tokio::test]
 async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke() {
     let emulator = Emulator::new();
@@ -125,12 +130,8 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
         for (_surface, path) in [
             ("domains", format!("/domains?max-results={submitted}")),
             (
-                "recommenders",
-                format!("/domains/{DOMAIN}/recommenders?max-results={submitted}"),
-            ),
-            (
-                "recommender schemas",
-                format!("/domains/{DOMAIN}/recommender-schemas?max-results={submitted}"),
+                "identity-resolution jobs",
+                format!("/domains/{DOMAIN}/identity-resolution-jobs?max-results={submitted}"),
             ),
         ] {
             rows.push(Row {
