@@ -2545,6 +2545,27 @@ impl IngestRefusal {
             ),
         }
     }
+
+    /// How the domain REPORTS an object refused this way on its dead-letter queue, or `None`
+    /// for a refusal that is no such report.
+    ///
+    /// The queue is "used for reporting errors associated with ingesting data from third
+    /// party applications" (`smithy_query(query="doc", shape="CreateDomainRequest",
+    /// member="DeadLetterQueueUrl")`), and an object the ingest could key onto no profile is
+    /// exactly such an error: it is reported there whichever operation took the object in,
+    /// beside the objects the ingest ACCEPTED and could tie to no profile
+    /// ([`Ingested::rejected`]) — the two differ in what the caller is answered, not in what
+    /// the domain has to report.
+    ///
+    /// The capacity refusals are facts about this emulator's own store rather than about the
+    /// object's keys, and an `Object` that is no JSON object at all carries no key the
+    /// service could report a key failure of, so neither is reported there.
+    pub const fn dead_letter_reason(self) -> Option<DeadLetterReason> {
+        match self {
+            Self::KeyMissing => Some(DeadLetterReason::KeyDoesNotExist),
+            Self::NotAnObject | Self::ProfileCapReached | Self::ObjectCapReached => None,
+        }
+    }
 }
 
 /// What one ingest of an object produced: the key the service derived for the object, and

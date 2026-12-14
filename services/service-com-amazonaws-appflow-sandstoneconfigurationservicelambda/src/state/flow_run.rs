@@ -60,8 +60,12 @@ use std::time::{Duration, SystemTime};
 
 use ::indexmap::{IndexMap, IndexSet};
 
+use super::profiles_destination::{deliver_profile_objects, ProfilesDelivery};
 use super::{nothing_transferred, ExecutionOutcome, ExecutionStatus, Flow};
-use crate::ops::types::{ErrorInfo, ExecutionResult, S3DestinationProperties, S3SourceProperties, Task};
+use crate::ops::types::{
+    CustomerProfilesDestinationProperties, ErrorInfo, ExecutionResult, S3DestinationProperties,
+    S3SourceProperties, Task,
+};
 
 /// One field NAME, shared by every record that carries it.
 ///
@@ -210,6 +214,16 @@ const MAX_CELLS_PER_RUN: usize = 10_000_000;
 const MAX_OUTPUT_BYTES_PER_RUN: usize = 32 * 1024 * 1024;
 pub const MAX_DESTINATIONS_PER_RUN: usize = 16;
 
+/// The most records one run DELIVERS to a destination that takes records one by one rather
+/// than as a file — an Amazon Connect Customer Profiles domain, which this emulator ingests
+/// into through that service's own entry point for taking objects in.
+///
+/// CHOSEN, not documented, like the ceilings above, and far below
+/// [`MAX_RECORDS_PER_RUN`]: each of these records is a call into another service of this
+/// process rather than a row of one file, so what it bounds is how many such calls one
+/// request makes. Applied BEFORE the delivery it caps.
+pub const MAX_INGESTED_RECORDS_PER_RUN: usize = 1_000;
+
 /// How long the caller-sized part of one run may take: the parse, the field mapping and
 /// the encode, which run together on the blocking pool.
 ///
@@ -256,6 +270,8 @@ const TOO_MANY_DESTINATIONS: &str =
     "This flow names more destinations than one run of this emulator writes.";
 const TOO_MUCH_OUTPUT_DATA: &str =
     "This flow run would write more data than one run of this emulator writes.";
+const TOO_MANY_INGESTED_RECORDS: &str =
+    "The source location holds more records than one run of this emulator delivers to this destination.";
 const RUN_TOOK_TOO_LONG: &str =
     "This flow run took longer than one run of this emulator is given and was abandoned.";
 
@@ -367,6 +383,13 @@ pub struct RunPlan {
     pub flow_arn: String,
     source: S3SourceProperties,
     destinations: Vec<S3DestinationProperties>,
+    /// The Amazon Connect Customer Profiles destinations the run INGESTS its records into,
+    /// each the domain and profile object type one `destinationFlowConfigList` entry names.
+    /// Held beside the Amazon S3 destinations rather than among them because the two are
+    /// written differently: a file lands at an object-store location, while a record is
+    /// handed to the service that owns the domain
+    /// ([`super::profiles_destination`]).
+    profile_destinations: Vec<CustomerProfilesDestinationProperties>,
     tasks: Vec<Task>,
     /// The ARN of the KMS key the flow's own definition records as the one its data is
     /// encrypted under — see [`object_encryption`] — or `None` for a stored flow that
@@ -381,16 +404,27 @@ pub struct RunPlan {
 /// since the last one (`smithy_query(query="shape", shape="DataPullMode")`).
 pub const DATA_PULL_MODE_INCREMENTAL: &str = "Incremental";
 
+impl RunPlan {
+    /// How many destinations this run writes in all — what the per-run destination ceiling is
+    /// spent against, whichever kind each one is.
+    fn destination_count(&self) -> usize {
+        self.destinations.len() + self.profile_destinations.len()
+    }
+}
+
 impl Flow {
-    /// What a run of this flow would move, or `None` when an endpoint of it is NOT an
-    /// Amazon S3 location.
+    /// What a run of this flow would move, or `None` when an endpoint of it is one this
+    /// emulator performs no transfer to.
     ///
-    /// `None` is the case this emulator performs no transfer for: every other connector is
-    /// an application endpoint reached over an outbound connection this emulator does not
-    /// make, so such a run is reported as not performed rather than as a transfer nothing
-    /// backs. A flow with SEVERAL destinations is planned in full — each one is written —
-    /// and one whose destinations are not all Amazon S3 locations is not planned at all,
-    /// so no run of it reports a partial transfer as a success.
+    /// `None` is the case this emulator performs no transfer for: a connector that is an
+    /// application endpoint reached over an outbound connection this emulator does not make,
+    /// so such a run is reported as not performed rather than as a transfer nothing backs.
+    /// The endpoints it DOES perform are the ones that live in this process: an Amazon S3
+    /// location, which is the one object store every service of this emulator writes an
+    /// object to, and an Amazon Connect Customer Profiles domain, which is a resource of
+    /// another service mounted beside this one. A flow with SEVERAL destinations is planned
+    /// in full — each one is written — and one naming any other kind of destination is not
+    /// planned at all, so no run of it reports a partial transfer as a success.
     pub fn run_plan(&self) -> Option<RunPlan> {
         let source = self
             .source_flow_config
@@ -401,14 +435,21 @@ impl Flow {
             return None;
         }
         let mut destinations = Vec::with_capacity(self.destination_flow_config_list.len());
+        let mut profile_destinations = Vec::new();
         for destination in &self.destination_flow_config_list {
-            destinations.push(destination.destination_connector_properties.s3.clone()?);
+            let properties = &destination.destination_connector_properties;
+            match (&properties.s3, &properties.customer_profiles) {
+                (Some(location), _) => destinations.push(location.clone()),
+                (None, Some(domain)) => profile_destinations.push(domain.clone()),
+                (None, None) => return None,
+            }
         }
         Some(RunPlan {
             flow_name: self.flow_name.clone(),
             flow_arn: self.flow_arn.clone(),
             source,
             destinations,
+            profile_destinations,
             tasks: self.tasks.clone(),
             encryption_key_arn: self.kms_arn.clone(),
             incremental_pull: self.pulls_incrementally(),
@@ -467,12 +508,17 @@ struct ReadSource {
     written: Vec<Written>,
 }
 
-/// The output of the caller-sized phase: the bytes of each destination file, and how many
-/// records they hold.
+/// The output of the caller-sized phase: the bytes of each destination file, how many
+/// records they hold, and those records as the JSON objects a destination that takes records
+/// one by one is handed.
 #[derive(Debug)]
 struct Prepared {
     files: Vec<Vec<u8>>,
     records: i64,
+    /// One rendered object per record, for a run with a destination that INGESTS records
+    /// ([`RunPlan::profile_destinations`]); empty for a run that writes only files, which
+    /// needs no second rendering of what it already encoded.
+    ingested: Vec<String>,
 }
 
 /// Perform the run `execution_id` of the flow `plan` describes, and report its outcome.
@@ -481,11 +527,20 @@ struct Prepared {
 /// now: the transfer itself happens in this call, as it does in AppFlow, and the clock
 /// owes the run only the transition to that status (see [`super::ExecutionOutcome`]).
 ///
-/// Three phases, so no lock is held across the caller-sized work: the object store is read
+/// Four phases, so no lock is held across the caller-sized work: the object store is read
 /// under its guard, the parse and encode run on the blocking pool under
-/// [`RUN_WORK_BUDGET`], and the output is written under the guard again.
+/// [`RUN_WORK_BUDGET`], the output is written under the guard again, and the records a
+/// Customer Profiles destination takes are delivered to the service that owns it, on no lock
+/// at all.
+///
+/// A record that destination would not take is a PUT FAILURE of the run rather than a failed
+/// transfer: "[s]pecifies the failure count for the attempted flow"
+/// (`smithy_query(query="shape", shape="ErrorInfo")`) is where a run accounts for the records
+/// its destination did not accept, and the run still moved what it read. Only a transfer that
+/// could not be made at all ends in the service's modelled failure state.
 pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
     plan: &RunPlan,
     execution_id: &str,
     started_at: SystemTime,
@@ -506,10 +561,17 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
         .collect();
     let tasks = plan.tasks.clone();
     let bodies = read.bodies;
+    let ingests_records = !plan.profile_destinations.is_empty();
     let prepared = ::tokio::time::timeout(
         RUN_WORK_BUDGET,
         ::tokio::task::spawn_blocking(move || {
-            prepare(&bodies, &input_file_type, &tasks, &output_file_types)
+            prepare(
+                &bodies,
+                &input_file_type,
+                &tasks,
+                &output_file_types,
+                ingests_records,
+            )
         }),
     )
     .await;
@@ -523,33 +585,62 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     };
     let data_pull_end_time = SystemTime::now();
 
-    match write_output(engine, plan, &read.written, prepared.files) {
-        Ok(bytes_written) => ExecutionOutcome {
-            status: ExecutionStatus::Successful,
-            result: ExecutionResult {
-                // Nothing went wrong, so there is no error information to report.
-                error_info: None,
-                bytes_processed: Some(read.bytes_processed),
-                bytes_written: Some(bytes_written),
-                records_processed: Some(prepared.records),
-                // One process read the source and wrote the destinations, and no page size
-                // bounded it: `maxPageSize` is "the maximum number of records that Amazon
-                // AppFlow receives in each page of the response from your SAP application"
-                // (`smithy_query(query="shape", shape="ExecutionResult")`), which an
-                // Amazon S3 source has none of — reported as the zero it is, so a client
-                // reading the counter can tell "none" from "not reported".
-                num_parallel_processes: Some(1),
-                max_page_size: Some(0),
-            },
-            // The window of new or updated records this run pulled, for a run that
-            // queried its source for one at all (see [`Flow::pulls_incrementally`]): from
-            // when it began reading the source to when it had finished. A run that
-            // transfers everything the source location holds made no such query, so it
-            // reports neither bound rather than describing a data pull as having happened.
-            data_pull_start_time: plan.incremental_pull.then_some(started_at),
-            data_pull_end_time: plan.incremental_pull.then_some(data_pull_end_time),
+    let bytes_written = match write_output(engine, plan, &read.written, prepared.files) {
+        Ok(bytes_written) => bytes_written,
+        Err(reason) => return failed(reason),
+    };
+
+    // The records a Customer Profiles destination takes, handed to the service that owns the
+    // domain — after the files, and on no lock, because that service writes its own store and
+    // reports what it could not key on its domain's dead-letter queue.
+    let mut delivered = ProfilesDelivery::default();
+    for destination in &plan.profile_destinations {
+        match deliver_profile_objects(
+            ctx,
+            &super::request_region(ctx.parts()),
+            destination,
+            &prepared.ingested,
+        )
+        .await
+        {
+            Ok(delivery) => delivered = delivered.and(delivery),
+            // A delivery that could not be made at all is a transfer that did not happen.
+            Err(reason) => return failed(reason),
+        }
+    }
+
+    ExecutionOutcome {
+        status: ExecutionStatus::Successful,
+        result: ExecutionResult {
+            // The records a destination would not take, counted as the put failures they
+            // are; a run whose destinations took everything they were handed has no error
+            // information to report at all.
+            error_info: (delivered.put_failures > 0).then_some(ErrorInfo {
+                put_failures_count: Some(delivered.put_failures),
+                // The sentence `errorInfo` carries states why a FLOW failed, and this one
+                // did not: what the per-record failures are reported by is the count
+                // beside it.
+                execution_message: None,
+            }),
+            bytes_processed: Some(read.bytes_processed),
+            bytes_written: Some(bytes_written.saturating_add(delivered.bytes_written)),
+            records_processed: Some(prepared.records),
+            // One process read the source and wrote the destinations, and no page size
+            // bounded it: `maxPageSize` is "the maximum number of records that Amazon
+            // AppFlow receives in each page of the response from your SAP application"
+            // (`smithy_query(query="shape", shape="ExecutionResult")`), which an
+            // Amazon S3 source has none of — reported as the zero it is, so a client
+            // reading the counter can tell "none" from "not reported".
+            num_parallel_processes: Some(1),
+            max_page_size: Some(0),
         },
-        Err(reason) => failed(reason),
+        // The window of new or updated records this run pulled, for a run that
+        // queried its source for one at all (see [`Flow::pulls_incrementally`]): from
+        // when it began reading the source to when it had finished. A run that
+        // transfers everything the source location holds made no such query, so it
+        // reports neither bound rather than describing a data pull as having happened.
+        data_pull_start_time: plan.incremental_pull.then_some(started_at),
+        data_pull_end_time: plan.incremental_pull.then_some(data_pull_end_time),
     }
 }
 
@@ -572,7 +663,7 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     // capped before anything is read — a definition past the ceiling is refused where it
     // is stored, and this is what holds for one that was stored before that refusal
     // existed.
-    if plan.destinations.len() > MAX_DESTINATIONS_PER_RUN {
+    if plan.destination_count() > MAX_DESTINATIONS_PER_RUN {
         return Err(TOO_MANY_DESTINATIONS);
     }
 
@@ -677,6 +768,7 @@ fn prepare(
     input_file_type: &str,
     tasks: &[Task],
     output_file_types: &[String],
+    ingests_records: bool,
 ) -> Result<Prepared, &'static str> {
     let mut budget = Budget::new();
     let mapping = FieldMapping::of(tasks);
@@ -689,7 +781,7 @@ fn prepare(
         // The record, field and cell allowances are spent INSIDE the parse, as each record
         // is produced, so a source holding more than one run moves is refused while it is
         // being read rather than after all of it has been materialised.
-        for record in parse_records(body, input_file_type, &mut names, &mut budget)? {
+        for record in records_of_source_file(body, input_file_type, &mut names, &mut budget)? {
             records.push(mapping.applied_to(&record, &mut names));
         }
     }
@@ -715,7 +807,79 @@ fn prepare(
     Ok(Prepared {
         files,
         records: records.len() as i64,
+        ingested: ingested_objects(&records, ingests_records, &mut budget)?,
     })
+}
+
+/// The records of this run as the JSON objects a destination that INGESTS records one by one
+/// is handed, or none at all for a run with no such destination.
+///
+/// Each object is rendered from the record AS HELD, so the destination service receives the
+/// record's fields under the names and in the order the source presented them — the same
+/// rendering a JSON file of this run carries ([`JsonObject`]). The bytes are charged to the
+/// run's output allowance and the deadline is asked between records, exactly as an encode
+/// spends them, and how many records one run delivers this way is capped BEFORE any of them
+/// is rendered.
+fn ingested_objects(
+    records: &[Record],
+    ingests_records: bool,
+    budget: &mut Budget,
+) -> Result<Vec<String>, &'static str> {
+    if !ingests_records {
+        return Ok(Vec::new());
+    }
+    if records.len() > MAX_INGESTED_RECORDS_PER_RUN {
+        return Err(TOO_MANY_INGESTED_RECORDS);
+    }
+    let mut objects = Vec::with_capacity(records.len());
+    for record in records {
+        budget.still_running()?;
+        let object =
+            ::serde_json::to_string(&JsonObject(record)).map_err(|_| RECORDS_NOT_ENCODED)?;
+        budget.spend_output(object.len())?;
+        objects.push(object);
+    }
+    Ok(objects)
+}
+
+/// The records of ONE source file a run transfers: read as the input file type the
+/// definition declares, and — for a file that is not of that type at all — as the OTHER type
+/// `S3InputFileType` names (`smithy_query(query="shape", shape="S3InputFileType")` declares
+/// exactly two).
+///
+/// A file still holds the records it holds whatever the definition said it would, and a
+/// source location carries no per-file declaration — the `s3InputFormatConfig` is the
+/// location's, and a definition may carry none at all — so a run that gave up on such a file
+/// would move nothing for a source this emulator can read perfectly well. This is the rule a
+/// schema discovery over the same files already follows ([`source_fields_in`]), applied where
+/// the records themselves are read, so the fields a definition is expanded against and the
+/// records a run moves come out of one reading of the source.
+///
+/// The allowances and the deadline are spent by the reading that produced the records, as
+/// they are for a file read as the declared type at first ask; only a file the declared
+/// reader could not read AT ALL ([`UNREADABLE_SOURCE`]) is offered to the other one, so a
+/// ceiling a parse met is the run's outcome rather than a reason to parse the file again.
+fn records_of_source_file(
+    body: &[u8],
+    file_type: &str,
+    names: &mut FieldNames,
+    budget: &mut Budget,
+) -> Result<Vec<Record>, &'static str> {
+    match parse_records(body, file_type, names, budget) {
+        Err(reason) if reason == UNREADABLE_SOURCE => {
+            parse_records(body, other_file_type(file_type), names, budget)
+        }
+        read => read,
+    }
+}
+
+/// The other of the two types `S3InputFileType` names.
+fn other_file_type(file_type: &str) -> &'static str {
+    if file_type == FILE_TYPE_CSV {
+        DEFAULT_FILE_TYPE
+    } else {
+        FILE_TYPE_CSV
+    }
 }
 
 /// The WRITE phase: one file per destination, under the object store's guard, answering
@@ -1678,11 +1842,7 @@ fn source_fields_in(
         Ok(()) => Ok(()),
         Err(_) => fields_read_as(
             body,
-            if file_type == FILE_TYPE_CSV {
-                DEFAULT_FILE_TYPE
-            } else {
-                FILE_TYPE_CSV
-            },
+            other_file_type(file_type),
             discovered,
             names,
             budget,

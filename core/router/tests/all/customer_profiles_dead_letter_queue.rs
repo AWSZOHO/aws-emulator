@@ -22,9 +22,13 @@
 //! 2. **An ingested object the service can tie to no profile is reported on its domain's
 //!    dead-letter queue**: one message whose body is the submitted object and whose
 //!    attributes are the domain, the object type, and the class of rejection — a key value
-//!    no profile carries under a type that allows no profile to be created for it, and a key
-//!    value more than one profile carries, which identifies none of them. An object whose
-//!    keys identify exactly one profile is tied to it and reported nowhere.
+//!    no profile carries under a type that allows no profile to be created for it, a key
+//!    value more than one profile carries, which identifies none of them, and an object
+//!    carrying no value at all for a key role its type declares, which the ingest refuses to
+//!    the caller and reports here just the same: the report is about the object's KEYS, so
+//!    every arrival of an unkeyable object reaches the channel the service documents for
+//!    exactly that. An object whose keys identify exactly one profile is tied to it and
+//!    reported nowhere.
 //!
 //! Two crates have to agree for either half to hold — Customer Profiles makes the publish
 //! and takes the decision, Amazon SQS holds the queue, its policy and the messages — so the
@@ -35,7 +39,9 @@
 //! another action), what a condition scopes the grant to (this domain, another domain), the
 //! KIND of queue (standard, FIFO), and whether the queue exists at all. The second table's
 //! rows differ along the class of rejection and along the controls for each: an object whose
-//! key identifies one profile, and one that infers a profile under a type that allows it.
+//! key identifies one profile, one that infers a profile under a type that allows it, and
+//! which key role the object carries no value for (the one identifying the object, the one
+//! tying it to a profile, a value that is empty text).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,10 +72,12 @@ const DOMAIN_NAME_ATTRIBUTE: &str = "DomainName";
 const OBJECT_TYPE_NAME_ATTRIBUTE: &str = "ObjectTypeName";
 const MESSAGE_ATTRIBUTE: &str = "Message";
 
-/// The fixed sentences the two classes of rejection are reported with.
+/// The fixed sentences the classes of rejection are reported with.
 const PROFILE_CREATION_NOT_ALLOWED: &str = "Profile Creation is not allowed";
 const KEYS_BIND_MORE_THAN_ONE_PROFILE: &str =
     "All keys of this object are binding to more than one profiles";
+const KEY_DOES_NOT_EXIST: &str =
+    "The UNIQUE key or PROFILE key does not exist in the profile object";
 
 /// How long a positive expectation keeps looking for a message before giving up, and how
 /// long between looks. Generous: the publish is made before the call is answered, so what is
@@ -854,8 +862,15 @@ fn ticket_keys() -> Value {
 struct IngestRow {
     case: &'static str,
     object_type: &'static str,
-    /// The `accountNumber` the object carries — the only value its `PROFILE` key selects.
-    account_number: &'static str,
+    /// The `ticketId` the object carries — the value its `UNIQUE` key selects — or `None` for
+    /// an object that carries no value for that key role at all.
+    ticket_id: Option<&'static str>,
+    /// The `accountNumber` the object carries — the only value its `PROFILE` key selects — or
+    /// `None` for an object that carries no value for that key role at all.
+    account_number: Option<&'static str>,
+    /// The status `PutProfileObject` answers the object with: 200 for an object the ingest
+    /// took in, 400 for one it refused.
+    status: u16,
     /// The sentence the report's `Message` attribute must carry, or `None` for an object the
     /// ingest ties to a profile and reports nowhere.
     reported: Option<&'static str>,
@@ -927,40 +942,80 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
     let shared_first = given_profile(&emulator, case, domain, "ACC-SHARED").await;
     let shared_second = given_profile(&emulator, case, domain, "ACC-SHARED").await;
 
-    let rows: [IngestRow; 4] = [
+    let rows: [IngestRow; 7] = [
         IngestRow {
             case: "a key value no profile carries, under a type that creates none",
             object_type: "SupportTicket",
-            account_number: "ACC-NOBODY",
+            ticket_id: Some("t-0"),
+            account_number: Some("ACC-NOBODY"),
+            status: 200,
             reported: Some(PROFILE_CREATION_NOT_ALLOWED),
         },
         IngestRow {
             case: "a key value two profiles carry",
             object_type: "SupportTicket",
-            account_number: "ACC-SHARED",
+            ticket_id: Some("t-1"),
+            account_number: Some("ACC-SHARED"),
+            status: 200,
             reported: Some(KEYS_BIND_MORE_THAN_ONE_PROFILE),
         },
         IngestRow {
             case: "a key value exactly one profile carries",
             object_type: "SupportTicket",
-            account_number: "ACC-ONE",
+            ticket_id: Some("t-2"),
+            account_number: Some("ACC-ONE"),
+            status: 200,
             reported: None,
         },
         IngestRow {
             case: "a key value no profile carries, under a type that creates one",
             object_type: "EnrichOnly",
-            account_number: "ACC-INFERRED",
+            ticket_id: Some("t-3"),
+            account_number: Some("ACC-INFERRED"),
+            status: 200,
             reported: None,
+        },
+        // The object carries no value for one of the key ROLES its type declares, so the
+        // ingest can key it onto no profile at all: it is refused, and the domain reports it
+        // on the same channel — the keys are what the report is about, not the operation the
+        // object arrived through.
+        IngestRow {
+            case: "an object carrying no UNIQUE key value, whose PROFILE key identifies one \
+                   profile",
+            object_type: "SupportTicket",
+            ticket_id: None,
+            account_number: Some("ACC-ONE"),
+            status: 400,
+            reported: Some(KEY_DOES_NOT_EXIST),
+        },
+        IngestRow {
+            case: "an object whose UNIQUE key value is empty text",
+            object_type: "SupportTicket",
+            ticket_id: Some(""),
+            account_number: Some("ACC-ONE"),
+            status: 400,
+            reported: Some(KEY_DOES_NOT_EXIST),
+        },
+        IngestRow {
+            case: "an object carrying no PROFILE key value",
+            object_type: "EnrichOnly",
+            ticket_id: Some("t-6"),
+            account_number: None,
+            status: 400,
+            reported: Some(KEY_DOES_NOT_EXIST),
         },
     ];
 
-    for (index, row) in rows.iter().enumerate() {
+    for row in rows.iter() {
         let case = row.case;
-        let object = json!({
-            "ticketId": format!("t-{index}"),
-            "accountNumber": row.account_number,
-        })
-        .to_string();
+        let mut members = ::serde_json::Map::new();
+        if let Some(ticket_id) = row.ticket_id {
+            members.insert("ticketId".to_string(), json!(ticket_id));
+        }
+        if let Some(account_number) = row.account_number {
+            members.insert("accountNumber".to_string(), json!(account_number));
+        }
+        let object = Value::Object(members).to_string();
         let answer = emulator
             .profiles(
                 "PUT",
@@ -970,8 +1025,9 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             .await;
         assert_eq!(
             answer.status,
-            200,
-            "case {case:?}: expected PutProfileObject 200, got {} {}",
+            row.status,
+            "case {case:?}: expected PutProfileObject {}, got {} {}",
+            row.status,
             answer.status,
             answer.text()
         );
@@ -979,11 +1035,23 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
             .as_str()
             .unwrap_or_default()
             .to_string();
-        assert!(
+        assert_eq!(
             !unique_key.is_empty(),
-            "case {case:?}: expected a ProfileObjectUniqueKey, got {}",
+            row.status == 200,
+            "case {case:?}: expected a ProfileObjectUniqueKey only for an object the ingest \
+             took in, got {}",
             answer.text()
         );
+        // An object the ingest refused is answered with the same sentence the report carries:
+        // one fact about the object's keys, worded once.
+        if row.status != 200 {
+            assert_eq!(
+                answer.json()["Message"].as_str(),
+                row.reported,
+                "case {case:?}: expected the refusal to state the class, got {}",
+                answer.text()
+            );
+        }
 
         let held = drained(
             &emulator,
@@ -1017,10 +1085,13 @@ async fn an_object_tied_to_no_profile_is_reported_on_the_domains_dead_letter_que
         }
 
         // The object is held by the profile its keys identify, and by no profile at all when
-        // they identify none: a reported object is tied to neither sharing profile.
+        // they identify none: a reported object is tied to neither sharing profile, and an
+        // object the ingest refused is stored nowhere.
         let expected_holders: Vec<(&str, bool)> = match row.account_number {
-            "ACC-ONE" => vec![(single.as_str(), true)],
-            "ACC-SHARED" => vec![(shared_first.as_str(), false), (shared_second.as_str(), false)],
+            Some("ACC-ONE") => vec![(single.as_str(), row.status == 200)],
+            Some("ACC-SHARED") => {
+                vec![(shared_first.as_str(), false), (shared_second.as_str(), false)]
+            }
             _ => Vec::new(),
         };
         for (profile_id, holds) in expected_holders {

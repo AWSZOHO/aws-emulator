@@ -230,34 +230,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut failed = Vec::new();
             let mut rejected = Vec::new();
             for item in &input.items {
-                match crate::state::ingest_profile_object(
+                let outcome = crate::state::ingest_profile_object(
                     domain,
                     &input.object_type_name,
                     &object_type,
                     &item.object,
                     now,
-                ) {
-                    Ok(ingested) => {
-                        // An object the ingest could tie to no profile is reported on the
-                        // domain's dead-letter queue, exactly as one submitted on its own
-                        // is: the ingest path is shared, so the reporting of its rejections
-                        // is too.
-                        if let Some((reason, queue_url)) =
-                            ingested.rejected.zip(domain.dead_letter_queue_url.clone())
-                        {
-                            rejected.push(crate::state::RejectedObject {
-                                domain_name: input.domain_name.clone(),
-                                object_type_name: input.object_type_name.clone(),
-                                object: item.object.clone(),
-                                reason,
-                                queue_url,
-                            });
-                        }
-                        successful.push(BatchPutProfileObjectResponseItem {
-                            id: item.id.clone(),
-                            profile_object_unique_key: ingested.unique_key,
-                        });
-                    }
+                );
+                // An object the ingest tied to no profile is reported on the domain's
+                // dead-letter queue, exactly as one submitted on its own is: the ingest path
+                // is shared, so the reporting of its rejections is too — both the object an
+                // ingest accepted and could tie to no profile, and the one it refused for
+                // carrying no key value to tie it by.
+                let reported = match &outcome {
+                    Ok(ingested) => ingested.rejected,
+                    Err(refusal) => refusal.dead_letter_reason(),
+                };
+                if let Some((reason, queue_url)) =
+                    reported.zip(domain.dead_letter_queue_url.clone())
+                {
+                    rejected.push(crate::state::RejectedObject {
+                        domain_name: input.domain_name.clone(),
+                        object_type_name: input.object_type_name.clone(),
+                        object: item.object.clone(),
+                        reason,
+                        queue_url,
+                    });
+                }
+                match outcome {
+                    Ok(ingested) => successful.push(BatchPutProfileObjectResponseItem {
+                        id: item.id.clone(),
+                        profile_object_unique_key: ingested.unique_key,
+                    }),
                     Err(refusal) => failed.push(BatchPutProfileObjectErrorItem {
                         id: item.id.clone(),
                         code: refusal.status(),

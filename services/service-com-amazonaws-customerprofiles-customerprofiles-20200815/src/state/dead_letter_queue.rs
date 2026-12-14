@@ -241,6 +241,10 @@ pub enum DeadLetterReason {
     /// Every key value the object carries is held by more than one profile, so no single
     /// profile is identified and the object is tied to none of them.
     KeysBindMoreThanOneProfile,
+    /// The object carries no value for a key role its object type declares — the key that
+    /// identifies the object or the key that ties it to a profile — so the ingest can key it
+    /// onto no profile at all ([`super::IngestRefusal::KeyMissing`]).
+    KeyDoesNotExist,
 }
 
 impl DeadLetterReason {
@@ -252,6 +256,10 @@ impl DeadLetterReason {
             Self::KeysBindMoreThanOneProfile => {
                 "All keys of this object are binding to more than one profiles"
             }
+            // The same sentence the refusal of such an object states, read off the one
+            // constant for it: the fact reported here and the one answered to a caller who
+            // submitted the object directly are the same fact.
+            Self::KeyDoesNotExist => super::KEY_DOES_NOT_EXIST,
         }
     }
 }
@@ -527,6 +535,10 @@ mod tests {
             (
                 DeadLetterReason::KeysBindMoreThanOneProfile,
                 "All keys of this object are binding to more than one profiles",
+            ),
+            (
+                DeadLetterReason::KeyDoesNotExist,
+                "The UNIQUE key or PROFILE key does not exist in the profile object",
             ),
         ];
         for (reason, expected) in rows {

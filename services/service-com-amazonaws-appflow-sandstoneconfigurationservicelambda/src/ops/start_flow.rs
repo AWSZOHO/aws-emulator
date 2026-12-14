@@ -131,7 +131,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartFlowErrorModeled::InternalServerException(InternalServerException {
@@ -232,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a run of one performs nothing.
         let outcome = match plan.as_ref() {
             Some(plan) => {
-                Some(crate::state::perform_run(&*self.engine, plan, &execution_id, now).await)
+                Some(crate::state::perform_run(&*self.engine, ctx, plan, &execution_id, now).await)
             }
             None => None,
         };

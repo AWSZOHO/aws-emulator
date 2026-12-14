@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         // The store is held for the ingest alone: reporting a rejected object is a call to
         // another service, so the lock is released before anything is published.
-        let (ingested, rejected) = {
+        let (outcome, rejected) = {
             let mut store = state.lock();
             let domain = store
                 .domain_mut(&region, &input.domain_name)
@@ -185,23 +185,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // One object per request, through the one ingest path every operation that
             // takes an object in shares.
-            let ingested = crate::state::ingest_profile_object(
+            let outcome = crate::state::ingest_profile_object(
                 domain,
                 &input.object_type_name,
                 &object_type,
                 &input.object,
                 now,
-            )
-            .map_err(|refusal| bad_request(refusal.message(&input.domain_name)))?;
+            );
 
-            // An object the ingest could tie to no profile is reported on the domain's
+            // An object the ingest tied to no profile is reported on the domain's
             // dead-letter queue, "which is used for reporting errors associated with
             // ingesting data from third party applications" — the only channel the service
             // has for telling a client that an accepted call stored nothing against a
-            // profile. Joined exactly as the batch joins it, so the two call sites read
-            // alike.
-            let rejected = ingested
-                .rejected
+            // profile, and the channel an object refused for carrying no key value to tie it
+            // by is reported on as well. Joined exactly as the batch joins it, so the two
+            // call sites read alike.
+            let reported = match &outcome {
+                Ok(ingested) => ingested.rejected,
+                Err(refusal) => refusal.dead_letter_reason(),
+            };
+            let rejected = reported
                 .zip(domain.dead_letter_queue_url.clone())
                 .map(|(reason, queue_url)| crate::state::RejectedObject {
                     domain_name: input.domain_name.clone(),
@@ -210,11 +213,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     reason,
                     queue_url,
                 });
-            (ingested, rejected)
+            (outcome, rejected)
         };
         if let Some(rejected) = rejected {
             crate::state::report_rejected_object(ctx.callback(), &region, &rejected).await;
         }
+        let ingested =
+            outcome.map_err(|refusal| bad_request(refusal.message(&input.domain_name)))?;
 
         Ok(PutProfileObjectOutput {
             profile_object_unique_key: Some(ingested.unique_key),
