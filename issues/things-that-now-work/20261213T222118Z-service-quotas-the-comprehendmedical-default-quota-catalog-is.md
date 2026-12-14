@@ -86,3 +86,16 @@ Model citation: Smithy ListAWSDefaultServiceQuotas -> input {ServiceCode require
 3. Cause 1: replay fixture service-quotas-catalog-list-aws-default-service-quotas-comprehendmedical, step task#1 -- ListAWSDefaultServiceQuotas with ServiceCode="comprehendmedical" (equivalently: aws service-quotas list-aws-default-service-quotas --service-code comprehendmedical against the emulator's data listener).
 4. The call answers HTTP 200 with a valid ListAWSDefaultServiceQuotasResponse, but Quotas contains none of the 31 recorded QuotaCodes; every one is reported "missing ... got None".
 5. Compare against the recorded AWS response for the same fixture, which carries all 31 rows with ServiceName "Amazon Comprehend Medical" and their own QuotaName/Description/Unit/Value/Adjustable.
+
+## Resolution and residual gap
+
+The claim that the catalog entry is EMPTY does not hold against the current checkout: ten rows are already published under `comprehendmedical` with ServiceName "Amazon Comprehend Medical" (the codes this issue does not list). What this fix adds is a row for every code of the 31 whose quota this issue's own evidence binds — which quota the code publishes, at which limit, in which unit and with which adjustability:
+
+* `L-A7AB2FD9` — the call rate of the first-generation synchronous entity-detection operation, 40 per second, a hard limit.
+* `L-DCCE7022` — the call rate of the synchronous ICD-10-CM inference operation, 40 per second, a hard limit, beside the CHARACTER rate already published for the same operation under `L-2D8DD360`: one operation carries a row of each measure and neither borrows the other's figure or adjustability.
+* `L-BC0855C2` — the call rate of an inference-job LISTING operation, 10 per second, adjustable.
+* `L-A02E8922` — the per-FILE batch-job plane, 40 Kilobytes, a hard limit, beside the job-wide plane already published under `L-74A11988`.
+
+The batch class's constructor now takes its plane's own unit and limit, and the sentence rule covers both wordings this service publishes: a name that is already a sentence is published unchanged under `Description`, a name that is not is read as a statement of the maximum ("The maximum individual file size for batch jobs.").
+
+RESIDUAL GAP, still owed: the other 27 QuotaCodes of this ServiceCode — L-067D6AC2, L-0F270C16, L-2E4FECDB, L-2FF7DD8B, L-362B6CD2, L-5C7158CA, L-65E555CE, L-697FACA2, L-6D2451A2, L-861CEBF7, L-898A29B5, L-9160F74C, L-92538F24, L-94FD3525, L-A599138D, L-A7A39B63, L-C66FE385, L-CA412BC4, L-D2B25B86, L-D3E9A826, L-DA25DEBE, L-E2695FEA, L-E5CDCBCE, L-ECD06837, L-F142A440, L-FA0DC70B, L-FFBD9DE3 — are published under no row. Neither this report nor any other source available in this checkout states which quota those codes publish: not the operation or plane each one bounds, not its limit, not its unit, and not whether this service publishes it as adjustable (this service publishes rows of one class both ways round, so adjustability cannot be carried across the class). A QuotaCode identifies ONE quota, so a guessed binding would serve one quota's name, value and sentence under another AWS-minted code — the fault the catalog's own rule exists to avoid. Each of these codes is published the moment its own facts can be sourced, exactly as the four above were.

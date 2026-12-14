@@ -21,14 +21,20 @@ fn per_operation_quota(code: &str, measure: &str, api_name: &str, value: f64) ->
         .describe(&sentence(&name))
 }
 
-/// The sentence this service publishes for a per-operation quota `name`: the name read as a
-/// statement of the maximum it bounds.
+/// The sentence this service publishes for a quota published under `name`: the name read as
+/// a statement of the maximum it bounds.
 ///
 /// The name states the measure mid-sentence, so its leading word is lower case there while
 /// the name itself opens with it capitalised. A measure that already names the maximum — a
 /// size plane, published as `Maximum <plane>` — states that word ONCE: the sentence's own
-/// "maximum" is the measure's leading word rather than a second one in front of it.
+/// "maximum" is the measure's leading word rather than a second one in front of it. And a
+/// name this service already publishes AS a sentence, closing it with a full stop, IS that
+/// sentence: it is published unchanged under both members rather than read into a second
+/// wording of itself.
 fn sentence(name: &str) -> String {
+    if name.ends_with('.') {
+        return name.to_string();
+    }
     let mut characters = name.chars();
     let plane = match characters.next() {
         Some(leading) => leading
@@ -93,20 +99,25 @@ fn maximum_document_size(code: &str, api_name: &str, characters: f64) -> QuotaRo
     .fixed()
 }
 
-/// One BATCH-JOB-SIZE quota: the bytes of input one batch job of an analysis family may
-/// carry, summed over every file submitted to it, as a hard limit.
+/// One BATCH-JOB-SIZE quota: the input a batch job of this service may carry, as a hard
+/// limit, on the plane and in the size unit the quota is published in.
 ///
-/// This service publishes such a row's sentence as the quota's own NAME stated as a
-/// sentence, so both members carry the one text rather than a second wording of it.
+/// This service publishes two such planes — the input summed over every file ONE job
+/// submits, and the size of one individual FILE of a job — so the plane, its unit and its
+/// limit are the row's own; what the class shares is that the bound is a hard one and that
+/// the sentence published for it is the row's own name read as a statement of the maximum
+/// ([`sentence`]), which for a name this service already publishes as a sentence is that
+/// name itself.
 ///
-/// SOURCE: the recorded default-quota listing of this service code, whose ontology-linking
-/// row publishes exactly that text under both members, in `Gigabytes`, as a hard limit.
-fn batch_job_size(code: &str, published: &str, gigabytes: f64) -> QuotaRow {
-    quota(published, gigabytes)
+/// SOURCE: the recorded default-quota listing of this service code, which publishes the
+/// job-wide plane in `Gigabytes` under a name that is itself the sentence, and the
+/// per-file plane in `Kilobytes` under a name the sentence restates.
+fn batch_job_size(code: &str, published: &str, unit: &str, size: f64) -> QuotaRow {
+    quota(published, size)
         .code(code)
-        .unit("Gigabytes")
+        .unit(unit)
         .fixed()
-        .describe(published)
+        .describe(&sentence(published))
 }
 
 /// Amazon Comprehend Medical's published default-quota catalog.
@@ -149,11 +160,31 @@ pub(in crate::state) fn comprehendmedical_quotas() -> Vec<QuotaRow> {
             "L-74A11988",
             "Ontology (ICD10, RxNNorm, SNOMEDCT) Linking maximum batch job size (sum \
              total for all the files submitted in a batch job).",
+            "Gigabytes",
             1.0,
         ),
         // The document an ontology-linking operation accepts: half the entity-detection
         // operation's, because its own input bound is half as long.
         maximum_document_size("L-7D0DECFE", "InferRxNorm", 10_000.0),
+        // The other batch plane: the largest ONE file of a batch job may be, published in
+        // Kilobytes as a hard limit, under a name the sentence restates.
+        batch_job_size(
+            "L-A02E8922",
+            "Maximum individual file size for batch jobs",
+            "Kilobytes",
+            40.0,
+        ),
+        // The first-generation synchronous ENTITY-DETECTION operation's call rate, a hard
+        // limit at the rate this service serves its synchronous operations at.
+        transactions_per_second("L-A7AB2FD9", "DetectEntities", 40.0).fixed(),
+        // A job-LISTING operation's call rate: this service serves its listings at a
+        // quarter the rate of its synchronous operations, and publishes this one as
+        // adjustable.
+        transactions_per_second("L-BC0855C2", "ListRxNormInferenceJobs", 10.0),
+        // The ICD-10-CM plane's CALL rate, beside the TEXT rate published for the same
+        // operation under `L-2D8DD360`: one operation carries a row of each measure, so
+        // neither borrows the other's figure or adjustability.
+        transactions_per_second("L-DCCE7022", "InferICD10CM", 40.0).fixed(),
         characters_per_second("L-EBC89551", "InferRxNorm", 40000.0),
     ]
 }
