@@ -168,14 +168,16 @@ pub fn vpc_peering_pending_acceptance_message(accepter_owner_id: &str) -> String
 /// The `VpcPeeringConnectionStateReason$Message` of a request that could not be set up.
 ///
 /// The sentence the Amazon VPC Peering Guide gives for a peering in this state, in its
-/// lifecycle table: the request named a VPC, an account or an address range that cannot be
-/// peered. It carries no value of its own, so the one cause this emulator can establish — two
-/// overlapping CIDR blocks, "if you create a VPC peering connection request between VPCs with
-/// overlapping CIDR blocks, the VPC peering connection has a status of failed"
-/// (`CreateVpcPeeringConnection`) — is reported in the same words AWS reports every such
-/// failure in.
+/// lifecycle table: the request named a VPC, an account, an address range or an encryption
+/// posture that cannot be peered. `failed` is ONE terminal code shared by all of those
+/// causes, so the sentence names them all and carries no value of its own — the one cause
+/// this emulator can establish, two overlapping CIDR blocks ("if you create a VPC peering
+/// connection request between VPCs with overlapping CIDR blocks, the VPC peering connection
+/// has a status of failed", `CreateVpcPeeringConnection`), is therefore reported in the same
+/// words AWS reports every such failure in.
 pub const VPC_PEERING_CONNECTION_FAILED_MESSAGE: &str =
-    "Failed due to incorrect VPC-ID, Account ID, or overlapping CIDR range";
+    "Failed due to incorrect VPC-ID, Account ID, overlapping CIDR range, or VPC Encryption \
+     Control posture";
 
 /// The `VpcPeeringConnectionStateReason$Message` of a connection being set up after its
 /// owner accepted it: the state's own word, which is what EC2 reports while a peering is

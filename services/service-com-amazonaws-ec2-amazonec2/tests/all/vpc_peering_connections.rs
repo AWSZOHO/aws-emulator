@@ -17,7 +17,8 @@
 //! * A request between VPCs WITH OVERLAPPING CIDR BLOCKS is recorded `failed` instead —
 //!   "If you create a VPC peering connection request between VPCs with overlapping CIDR
 //!   blocks, the VPC peering connection has a status of failed"
-//!   (`CreateVpcPeeringConnection`). The rows differ in how the two ranges meet.
+//!   (`CreateVpcPeeringConnection`) — and is reported with the one fixed sentence EC2 words
+//!   every `failed` peering in. The rows differ in how the two ranges meet.
 //! * A request for a pair a connection of the account ALREADY PEERS is a duplicate, named
 //!   in either direction; one whose earlier connection no longer holds the pair is not.
 //! * `DescribeVpcPeeringConnections` REPORTS THE STORE: the set it answers is the account's
@@ -36,8 +37,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ec2::ops::types::{Tag, VpcPeeringConnectionStateReason};
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, TRANSITION_DELAY,
-    VPC_PEERING_CONNECTION_ALREADY_EXISTS, VPC_PEERING_CONNECTION_FAILED_MESSAGE,
-    VPC_PEERING_CONNECTION_ID_PREFIX, VPC_PEERING_CONNECTION_REQUEST_LIFETIME,
+    VPC_PEERING_CONNECTION_ALREADY_EXISTS, VPC_PEERING_CONNECTION_ID_PREFIX,
+    VPC_PEERING_CONNECTION_REQUEST_LIFETIME,
     VPC_PEERING_CONNECTION_STATE_ACTIVE, VPC_PEERING_CONNECTION_STATE_EXPIRED,
     VPC_PEERING_CONNECTION_STATE_FAILED, VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST,
     VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE, VPC_PEERING_CONNECTION_STATE_PROVISIONING,
@@ -675,6 +676,16 @@ async fn the_clock_moves_a_fresh_request_to_pending_acceptance() {
 // Overlapping address space
 // ---------------------------------------------------------------------------
 
+/// The one sentence EC2 reports beside a `failed` peering, written out here rather than read
+/// off the service's own constant so the wording itself is under test. `failed` is a single
+/// terminal code shared by a wrong VPC id, a wrong account id, a CIDR overlap and an
+/// encryption-control posture, and the sentence names all four; it carries no request- or
+/// state-derived part (`VpcPeeringConnectionStateReason$Message`, "a message that provides
+/// more information about the status, if applicable"), so it is comparable verbatim.
+const FAILED_STATUS_MESSAGE: &str =
+    "Failed due to incorrect VPC-ID, Account ID, overlapping CIDR range, or VPC Encryption \
+     Control posture";
+
 /// One row of the overlap table: two ranges, and whether they meet.
 struct OverlapCase {
     name: &'static str,
@@ -689,9 +700,10 @@ struct OverlapCase {
 /// blocks, the VPC peering connection has a status of failed"
 /// (`CreateVpcPeeringConnection`): every request is TAKEN as `initiating-request` and that is
 /// the state it REACHES, in place of the `pending-acceptance` a request that can still be
-/// answered reaches — and a request that cannot be set up carries no expiry. The rows differ in
-/// how the two ranges meet — identically, one inside the other, one VPC with itself — and in
-/// not meeting at all.
+/// answered reaches — and a request that cannot be set up carries no expiry. Beside that state
+/// EC2 reports [`FAILED_STATUS_MESSAGE`], the one sentence it words every `failed` peering in.
+/// The rows differ in how the two ranges meet — identically, one inside the other, one VPC with
+/// itself — and in not meeting at all.
 #[tokio::test]
 async fn overlapping_cidr_blocks_record_a_failed_request() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -795,8 +807,9 @@ async fn overlapping_cidr_blocks_record_a_failed_request() {
         if case.overlapping {
             assert_eq!(
                 later.status_message,
-                Some(VPC_PEERING_CONNECTION_FAILED_MESSAGE.to_string()),
-                "case {name:?}: expected the failure to say why, got {later:?}",
+                Some(FAILED_STATUS_MESSAGE.to_string()),
+                "case {name:?}: expected the failure to say why, in EC2's wording \
+                 {FAILED_STATUS_MESSAGE:?}, got {later:?}",
                 name = case.name
             );
             assert_eq!(
