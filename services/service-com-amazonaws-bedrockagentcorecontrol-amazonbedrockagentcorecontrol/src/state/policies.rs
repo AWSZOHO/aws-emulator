@@ -18,8 +18,8 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     ConflictException, CreatePolicyEngineInput, CreatePolicyEngineOutput, CreatePolicyInput,
     CreatePolicyOutput, CreatePolicyInformationProviderConfiguration, DeletePolicyEngineOutput,
-    DeletePolicyOutput, GetPolicyEngineOutput, GetPolicyOutput, Policy, PolicyDefinition,
-    PolicyEngine, PolicyInformationProviderConfiguration,
+    DeletePolicyOutput, GetPolicyEngineOutput, GetPolicyOutput, GetPolicySummaryOutput, Policy,
+    PolicyDefinition, PolicyEngine, PolicyInformationProviderConfiguration,
     PolicyInformationProviderCredentialProvider, ResourceNotFoundException,
     UpdatePolicyEngineOutput, UpdatePolicyOutput, UpdatedDescription,
     UpdatedPolicyInformationProviderConfiguration, ValidationException,
@@ -1069,6 +1069,32 @@ impl PolicyRecord {
             definition: created.definition,
             description: created.description,
             status_reasons: created.status_reasons,
+        }
+    }
+
+    /// This policy as `GetPolicySummary`'s response envelope: the METADATA-ONLY
+    /// projection of the very record the full read reports.
+    ///
+    /// `GetPolicySummaryResponse` declares the identifiers, the name, the status,
+    /// the enforcement mode and the two instants, and no `definition`,
+    /// `description` or `statusReasons` — the summary "returns resource
+    /// identifiers, status, and timestamps, but does not include the policy
+    /// definition, description, or status reasons" (`smithy_query doc
+    /// shape=GetPolicySummary`). So it is rendered off the same stored record
+    /// [`Self::create_output`] renders, with the three excluded members dropped:
+    /// a member the summary reported differently from the read of the same
+    /// policy would be a difference no stored state justifies.
+    pub fn summary_output(&self, now: SystemTime) -> GetPolicySummaryOutput {
+        let created = self.create_output(now);
+        GetPolicySummaryOutput {
+            policy_id: created.policy_id,
+            name: created.name,
+            policy_engine_id: created.policy_engine_id,
+            created_at: created.created_at,
+            updated_at: created.updated_at,
+            policy_arn: created.policy_arn,
+            status: created.status,
+            enforcement_mode: created.enforcement_mode,
         }
     }
 
