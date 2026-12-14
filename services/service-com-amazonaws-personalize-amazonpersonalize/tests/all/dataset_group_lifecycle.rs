@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The Personalize dataset-group lifecycle, end to end over the wire.
+//! The Personalize dataset-group lifecycle, end to end over the wire — and the tags the
+//! resources of a dataset group carry, as `ListTagsForResource` reports them.
 //!
 //! Every case drives the production `MultiServiceRouter` with a buffered awsJson1_1
 //! request (`POST /`, `X-Amz-Target: AmazonPersonalize.<Operation>`), so what is asserted
@@ -1537,6 +1538,410 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             error_code(&body).contains("InvalidNextTokenException"),
             "case \"a group token on ListDatasets\": expected InvalidNextTokenException, got \
              {body:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Resource tags
+// ---------------------------------------------------------------------------
+//
+// RULE: a tag listing REPORTS what the store holds for the resource its `resourceArn`
+// addresses — the tag list that resource's create was given, in the order it was given,
+// and an empty list for a resource holding none — writing nothing; an ARN that addresses
+// no resource of this account is refused with `ResourceNotFoundException` worded for the
+// KIND the ARN names, and an ARN outside the modelled `Arn` form is refused as an invalid
+// value before any lookup runs.
+//
+// The rows vary what the rule generalises over: how many tags a resource carries (none
+// through several), the shape of each tag's key and value (each bound of their modelled
+// lengths and every character class their modelled pattern permits), the KIND of resource
+// the ARN addresses (a dataset group, a dataset, an event tracker, and a schema, which
+// carries no tags at all), and the shape of an ARN that resolves to nothing.
+
+/// The longest `tagKey` the model admits: `TagKey` is `len 1..128`
+/// (`smithy_query(query="shape", shape="Tag")`).
+const LONGEST_TAG_KEY: usize = 128;
+
+/// The longest `tagValue` the model admits: `TagValue` is `len 0..256` (same source).
+const LONGEST_TAG_VALUE: usize = 256;
+
+/// A tag as the wire spells it.
+fn tag(key: &str, value: &str) -> Value {
+    json!({ "tagKey": key, "tagValue": value })
+}
+
+/// Create a dataset group carrying `tags` — or carrying no `tags` member at all, for
+/// `None` — and return its ARN.
+async fn create_tagged_group(
+    emulator: &Emulator,
+    name: &str,
+    tags: Option<&[Value]>,
+    case: &str,
+) -> String {
+    let mut body = json!({ "name": name });
+    if let Some(tags) = tags {
+        body["tags"] = Value::Array(tags.to_vec());
+    }
+    let (status, answered) = emulator.call("CreateDatasetGroup", body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateDatasetGroup to answer 200, got {status} {answered:?}"
+    );
+    answered["datasetGroupArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a datasetGroupArn, got {answered:?}"))
+        .to_string()
+}
+
+/// Assert the tag listing of `arn` answers exactly `expected`, twice over: a report must
+/// not change what the next caller sees.
+async fn assert_lists_tags(emulator: &Emulator, arn: &str, expected: &[Value], case: &str) {
+    let (status, body) = emulator
+        .call("ListTagsForResource", json!({ "resourceArn": arn }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ListTagsForResource to answer 200, got {status} {body:?}"
+    );
+    let reported = body["tags"].clone();
+    assert_eq!(
+        reported,
+        Value::Array(expected.to_vec()),
+        "case {case:?}: expected the tags the create persisted, got {reported:?}"
+    );
+    let (again_status, again) = emulator
+        .call("ListTagsForResource", json!({ "resourceArn": arn }))
+        .await;
+    assert_eq!(
+        (again_status, again["tags"].clone()),
+        (status, reported),
+        "case {case:?}: a second listing must report the same, got {again:?}"
+    );
+}
+
+/// Every tag list a create was given is what the listing reports — the same entries, in
+/// the same order — and a resource created with none reports an empty list.
+#[tokio::test]
+async fn a_tag_listing_reports_the_tag_list_the_create_persisted() {
+    let emulator = Emulator::new();
+
+    // The rows vary the COUNT of tags, the LENGTH of a key and a value (each modelled
+    // bound), and the character classes the modelled `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`
+    // pattern admits: letters (including non-ASCII ones), separators, digits and the
+    // punctuation it lists.
+    let rows: Vec<(&str, Option<Vec<Value>>)> = vec![
+        ("no tags member at all", None),
+        ("an empty tag list", Some(vec![])),
+        ("one tag", Some(vec![tag("env", "test")])),
+        (
+            "several tags",
+            Some(vec![
+                tag("env", "test"),
+                tag("team", "personalization"),
+                tag("costCenter", "4711"),
+            ]),
+        ),
+        ("a tag whose value is empty", Some(vec![tag("marker", "")])),
+        (
+            "a key of one character",
+            Some(vec![tag("k", "the shortest key the model admits")]),
+        ),
+        (
+            "a key and a value at their longest",
+            Some(vec![tag(
+                &"k".repeat(LONGEST_TAG_KEY),
+                &"v".repeat(LONGEST_TAG_VALUE),
+            )]),
+        ),
+        (
+            "every character class the pattern admits",
+            Some(vec![
+                tag("key with spaces", "Ünïcode Lettérs"),
+                tag("punctuation_.:/=+-@", "9值_.:/=+-@"),
+            ]),
+        ),
+    ];
+
+    for (index, (case, tags)) in rows.iter().enumerate() {
+        let name = format!("tagged-group-{index}");
+        let arn = create_tagged_group(&emulator, &name, tags.as_deref(), case).await;
+        let expected = tags.clone().unwrap_or_default();
+        assert_lists_tags(&emulator, &arn, &expected, case).await;
+    }
+}
+
+/// Whatever KIND of resource the ARN addresses, the listing reports that resource's own
+/// tags: the ARN alone resolves the resource, so one listing serves every kind the
+/// account holds.
+#[tokio::test]
+async fn a_tag_listing_reports_the_tags_of_every_kind_of_resource_an_arn_addresses() {
+    let emulator = Emulator::new();
+    let case = "resource kinds";
+
+    let group_tags = vec![tag("kind", "dataset-group"), tag("env", "test")];
+    let group = create_tagged_group(&emulator, "kinds-group", Some(&group_tags), case).await;
+    let schema_arn = create_schema(
+        &emulator,
+        "kinds-schema",
+        &avro_schema("Interactions"),
+        case,
+    )
+    .await;
+
+    let dataset_tags = vec![tag("kind", "dataset")];
+    let (status, dataset) = emulator
+        .call(
+            "CreateDataset",
+            json!({
+                "name": "kinds-dataset",
+                "datasetType": "Interactions",
+                "schemaArn": schema_arn,
+                "datasetGroupArn": group,
+                "tags": dataset_tags.clone(),
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateDataset to answer 200, got {status} {dataset:?}"
+    );
+    let dataset_arn = dataset["datasetArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a datasetArn, got {dataset:?}"))
+        .to_string();
+
+    let tracker_tags = vec![tag("kind", "event-tracker"), tag("team", "ingest")];
+    let (status, tracker) = emulator
+        .call(
+            "CreateEventTracker",
+            json!({
+                "name": "kinds-tracker",
+                "datasetGroupArn": group,
+                "tags": tracker_tags.clone(),
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateEventTracker to answer 200, got {status} {tracker:?}"
+    );
+    let tracker_arn = tracker["eventTrackerArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected an eventTrackerArn, got {tracker:?}"))
+        .to_string();
+
+    let rows: Vec<(&str, &str, Vec<Value>)> = vec![
+        ("a dataset group", group.as_str(), group_tags.clone()),
+        ("a dataset", dataset_arn.as_str(), dataset_tags),
+        (
+            "an event tracker",
+            tracker_arn.as_str(),
+            tracker_tags.clone(),
+        ),
+        // `CreateSchema` takes no `tags` member at all, so a schema is a resource that
+        // exists and holds no tags — reported as an empty list, not as a missing resource.
+        ("a schema", schema_arn.as_str(), vec![]),
+    ];
+
+    for (kind, arn, expected) in rows {
+        assert_lists_tags(&emulator, arn, &expected, kind).await;
+    }
+
+    // The listings changed nothing: the group still reads back, with the tags it was
+    // created with, after every one of them.
+    let (status, described) = emulator
+        .call_with_arn("DescribeDatasetGroup", "datasetGroupArn", &group)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the group to survive the listings, got {status} {described:?}"
+    );
+    assert_lists_tags(
+        &emulator,
+        &group,
+        &group_tags,
+        "the group after the listings",
+    )
+    .await;
+}
+
+/// An ARN that addresses no resource of this account is refused as a missing resource, in
+/// the wording Amazon Personalize uses for the KIND the ARN names.
+///
+/// The expectations are written out rather than read from `crate::state`, for the reason
+/// `refusal_wording.rs` gives: a test that asserted the handler's own helper would pass
+/// whatever that helper said.
+#[tokio::test]
+async fn a_tag_listing_refuses_an_arn_that_addresses_nothing() {
+    let emulator = Emulator::new();
+
+    // One resource that DOES exist, so each refusal below is about the ARN and not about
+    // an empty store.
+    let held = create_tagged_group(
+        &emulator,
+        "held-group",
+        Some(&[tag("env", "test")]),
+        "setup",
+    )
+    .await;
+
+    let arn = |resource: &str| format!("arn:aws:personalize:{REGION}:{ACCOUNT}:{resource}");
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "a dataset group that was never created",
+            arn("dataset-group/absent"),
+            format!(
+                "The given dataset group does not exist: {}",
+                arn("dataset-group/absent")
+            ),
+        ),
+        (
+            "a dataset of a group that does exist",
+            arn("dataset/held-group/ITEMS"),
+            format!(
+                "The given dataset does not exist: {}",
+                arn("dataset/held-group/ITEMS")
+            ),
+        ),
+        (
+            "a solution that was never created",
+            arn("solution/absent"),
+            format!(
+                "The given solution does not exist: {}",
+                arn("solution/absent")
+            ),
+        ),
+        (
+            "a version of a solution that was never created",
+            arn("solution/absent/00000001"),
+            format!(
+                "The given solution does not exist: {}",
+                arn("solution/absent/00000001")
+            ),
+        ),
+        (
+            "a campaign that was never created",
+            arn("campaign/absent"),
+            format!("Resource Arn {} does not exist.", arn("campaign/absent")),
+        ),
+        (
+            "a filter that was never created",
+            arn("filter/absent"),
+            format!("Resource Arn {} does not exist.", arn("filter/absent")),
+        ),
+        (
+            "an event tracker that was never created",
+            arn("event-tracker/absent"),
+            format!(
+                "Resource Arn {} does not exist.",
+                arn("event-tracker/absent")
+            ),
+        ),
+        (
+            "a schema that was never created",
+            arn("schema/absent"),
+            format!("Resource Arn {} does not exist.", arn("schema/absent")),
+        ),
+        (
+            "a dataset import job that was never created",
+            arn("dataset-import-job/absent"),
+            format!(
+                "Resource Arn {} does not exist.",
+                arn("dataset-import-job/absent")
+            ),
+        ),
+        (
+            "a kind of resource this service holds none of",
+            arn("recommender/absent"),
+            format!("Resource Arn {} does not exist.", arn("recommender/absent")),
+        ),
+        (
+            "an ARN of this service's form carrying no resource kind",
+            arn("absent"),
+            format!("Resource Arn {} does not exist.", arn("absent")),
+        ),
+    ];
+
+    for (case, absent, expected_message) in rows {
+        let (status, body) = emulator
+            .call("ListTagsForResource", json!({ "resourceArn": &absent }))
+            .await;
+        // An awsJson1_1 service answers every client error with the protocol's one client
+        // status, with the shape in `__type` (`client_error_status.rs`).
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected ListTagsForResource to answer HTTP 400, got {status} \
+             {body:?}"
+        );
+        assert!(
+            error_code(&body).contains("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException, got {body:?}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected_message,
+            "case {case:?}: expected {expected_message:?}, got {message:?}"
+        );
+    }
+
+    // None of the refusals touched the resource the account does hold.
+    assert_lists_tags(
+        &emulator,
+        &held,
+        &[tag("env", "test")],
+        "the held group after the refusals",
+    )
+    .await;
+}
+
+/// An ARN outside the modelled `Arn` form — another service's ARN, say — is refused as an
+/// invalid value before any lookup runs, so it is never reported as a missing resource.
+#[tokio::test]
+async fn a_tag_listing_refuses_an_arn_outside_the_modelled_form() {
+    let emulator = Emulator::new();
+
+    // Each row satisfies `Arn`'s `len 0..256` and breaks its
+    // `^arn:([a-z\d-]+):personalize:.*:.*:.+$` pattern in a different way: another AWS
+    // service, a sibling Personalize endpoint that is its own service, no ARN at all, and
+    // a Personalize ARN whose resource field is empty.
+    let rows: Vec<(&str, String)> = vec![
+        ("an Amazon S3 bucket", "arn:aws:s3:::a-bucket".to_string()),
+        (
+            "another service's resource in this account",
+            format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:model/a-model"),
+        ),
+        (
+            "a sibling Personalize endpoint",
+            format!("arn:aws:personalize-runtime:{REGION}:{ACCOUNT}:campaign/a-campaign"),
+        ),
+        ("not an ARN at all", "a-dataset-group".to_string()),
+        (
+            "a Personalize ARN with an empty resource field",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:"),
+        ),
+    ];
+
+    for (case, foreign) in rows {
+        let (status, body) = emulator
+            .call("ListTagsForResource", json!({ "resourceArn": &foreign }))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected ListTagsForResource to answer HTTP 400, got {status} \
+             {body:?}"
+        );
+        let code = error_code(&body);
+        assert!(
+            !code.contains("ResourceNotFoundException") && !code.contains("NotImplemented"),
+            "case {case:?}: an ARN outside the modelled form is an invalid value, not a \
+             missing resource, got {code:?} in {body:?}"
+        );
+        let message = error_message(&body);
+        assert!(
+            message.contains("resourceArn") && message.contains(&foreign),
+            "case {case:?}: the refusal names the member and the value it refused, got \
+             {message:?}"
         );
     }
 }

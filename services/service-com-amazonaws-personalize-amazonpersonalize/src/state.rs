@@ -20,6 +20,7 @@ pub mod ingested;
 pub mod pipeline;
 #[cfg(test)]
 mod reported_timestamps;
+pub mod tagging;
 pub mod trackers;
 pub mod training;
 
@@ -319,7 +320,7 @@ pub enum MissingResource {
 /// variable part.
 pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> String {
     match resource {
-        MissingResource::Schema => format!("Resource Arn {arn} does not exist."),
+        MissingResource::Schema => arn_generic_not_found_message(arn),
         MissingResource::DatasetGroup => format!("The given dataset group does not exist: {arn}"),
         MissingResource::Dataset => format!("The given dataset does not exist: {arn}"),
         // A solution and a version of one are addressed inside the SAME `solution/...`
@@ -334,8 +335,19 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         | MissingResource::DatasetExportJob
         | MissingResource::Campaign
         | MissingResource::Filter
-        | MissingResource::EventTracker => format!("Resource Arn {arn} does not exist."),
+        | MissingResource::EventTracker => arn_generic_not_found_message(arn),
     }
+}
+
+/// The Arn-generic not-found sentence: the ARN the caller asked about is its one variable
+/// part, and it names neither the kind of resource nor the operation that looked it up.
+///
+/// Every kind but the dataset group, the dataset and the solution reads it, and so does a
+/// lookup whose ARN names a kind this store holds no resources of at all
+/// ([`tagging::not_found_message`]) — a caller must not learn from the wording which
+/// resource kinds this emulator implements.
+pub fn arn_generic_not_found_message(arn: &str) -> String {
+    format!("Resource Arn {arn} does not exist.")
 }
 
 /// What a create whose resource already exists answers, for the ARN of the resource it
