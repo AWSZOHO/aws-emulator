@@ -273,14 +273,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a document that holds other versions cannot be left without one: the default
         // moves (`UpdateDocumentDefaultVersion`) before that version can go. A document
         // whose ONLY version this is has no default to keep and goes whole.
+        //
+        // RECORDED BEHAVIOUR: the sentence Systems Manager states for this refusal is
+        // FIXED — it names neither the version nor the document
+        // ([`crate::state::DEFAULT_VERSION_UNDELETABLE`]), so nothing of the request or of
+        // the store is interpolated into it.
         if selected.version == record.default_version && record.versions.len() > 1 {
             return Err(DeleteDocumentErrorModeled::InvalidDocumentOperation(
                 InvalidDocumentOperation {
-                    message: Some(format!(
-                        "Version {} of document {} is its default version and can't be \
-                         deleted while the document holds other versions",
-                        selected.version, record.name
-                    )),
+                    message: Some(crate::state::DEFAULT_VERSION_UNDELETABLE.to_string()),
                 },
             )
             .into());

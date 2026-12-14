@@ -809,9 +809,16 @@ async fn a_delete_the_service_cannot_serve_is_refused_and_removes_nothing() {
         &json!({ "Name": versioned, "DocumentVersion": "2" }),
     )
     .await;
+    // The number the delete freed counted a version that existed, so the read is answered
+    // with the document at that version being gone rather than with the number being out
+    // of range.
     assert_eq!(
-        (status, error_code(&response).as_str()),
-        (400, "InvalidDocumentVersion"),
+        (status, error_code(&response), error_message(&response)),
+        (
+            400,
+            "InvalidDocument".to_string(),
+            format!("Document with name {versioned} with version 2 does not exist.")
+        ),
         "case after the version delete: the deleted version names nothing, got {status} {response}"
     );
     for held in ["1", "3"] {

@@ -404,6 +404,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 status: crate::state::DOCUMENT_STATUS_CREATING.to_string(),
                 active_due: Some(crate::state::document_active_due(now)),
             }],
+            // The highest version number this document has minted, which for a create is
+            // its first one: an update counts on from it
+            // ([`crate::state::DocumentRecord::highest_minted_version`]).
+            highest_minted_version: crate::state::FIRST_DOCUMENT_VERSION,
             // "The default version" of a document that holds one version is that
             // version; `UpdateDocumentDefaultVersion` is what moves it afterwards.
             default_version: crate::state::FIRST_DOCUMENT_VERSION,

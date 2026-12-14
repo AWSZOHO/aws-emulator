@@ -3499,6 +3499,11 @@ impl ComAmazonawsSsmAmazonssmState {
                     active_due: None,
                 })
                 .collect(),
+            // The highest version number the catalogue has published of this document,
+            // which is its newest revision: the catalogue publishes consecutive revisions
+            // and a published document is not the account's to delete, so nothing of it was
+            // ever minted beyond that one.
+            highest_minted_version: published.default_published_version(),
             default_version: published.default_published_version(),
             // A document Systems Manager publishes is Amazon's to share and already
             // reaches every account, so the account reading it has recorded no share of

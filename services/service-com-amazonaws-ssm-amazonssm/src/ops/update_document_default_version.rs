@@ -194,28 +194,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds no version of names none to make the default and nothing moves. A number
         // too large to count a version is such a number.
         //
-        // The refusal is the sentence Systems Manager words for a default-version switch
-        // that names no version this document holds: fixed text around the NAME and the
-        // VERSION the request carried ([`crate::state::document_version_not_found_message`]),
-        // and nothing read out of the store. The document's latest version number belongs
-        // to the different sentence a version READ (`GetDocument`) is refused with.
+        // The sentence is the one Systems Manager words a default-version switch that names
+        // no version this document holds with: fixed text around the NAME and the VERSION
+        // the request carried ([`crate::state::document_version_not_found_message`]), and
+        // nothing read out of the store. The document's latest version number belongs to
+        // the different sentence a version READ (`GetDocument`) is refused with.
+        //
+        // WHICH miss it is decides the class. A number this document never minted is an
+        // invalid version, which is `InvalidDocumentVersion` ("the document version isn't
+        // valid or doesn't exist"); a number it DID mint and a delete has since removed
+        // names a version that no longer exists — the document at that version is absent,
+        // which is `InvalidDocument` ("the specified SSM document doesn't exist") — because
+        // a version number is never reissued
+        // ([`crate::state::DocumentRecord::next_version`]).
         let requested = input.document_version.as_str();
-        let Some(selected) = requested
-            .parse::<u64>()
-            .ok()
-            .and_then(|version| record.version(version))
-        else {
-            return Err(
+        // The selector is read ONCE, so the version it numbers and the question of whether
+        // that number was deleted cannot be answered off two different readings of it.
+        let numbered = requested.parse::<u64>().ok();
+        let Some(selected) = numbered.and_then(|version| record.version(version)) else {
+            let message = Some(crate::state::document_version_not_found_message(
+                &input.name,
+                requested,
+            ));
+            let deleted = numbered.is_some_and(|version| record.version_was_deleted(version));
+            return Err(if deleted {
+                UpdateDocumentDefaultVersionErrorModeled::InvalidDocument(InvalidDocument {
+                    message,
+                })
+            } else {
                 UpdateDocumentDefaultVersionErrorModeled::InvalidDocumentVersion(
-                    InvalidDocumentVersion {
-                        message: Some(crate::state::document_version_not_found_message(
-                            &input.name,
-                            requested,
-                        )),
-                    },
+                    InvalidDocumentVersion { message },
                 )
-                .into(),
-            );
+            }
+            .into());
         };
         // "The default version of the artifact associated with the document"
         // (`DocumentDefaultVersionDescription$DefaultVersionName`): the `VersionName` the

@@ -27,8 +27,12 @@
 //! name — is the two values read TOGETHER on one load balancer at a time: the member judged as
 //! an address this emulator answers on, with a real connection opened to it, the name beside it
 //! judged as a name AND as the name this emulator's own resolvers answer with that load
-//! balancer's nodes (while the address itself is no name any of them answers), and BOTH read
-//! again after a configuration change, because neither moves while the load balancer lives.
+//! balancer's nodes, and BOTH read again after a configuration change, because neither moves
+//! while the load balancer lives. WHICH values a resolver of this emulator answers at all is
+//! `published_load_balancer_names`' and `dualstack_node_addresses`' subject: a client handed
+//! only the published address resolves that too (`state::published_names::published_names`
+//! states why), so the two values are told apart here by their FORM — one is an address with a
+//! port, the other a name — and not by what resolves.
 //!
 //! The rows differ along what the rule generalises over: the FAMILY (every value the model's
 //! `LoadBalancerTypeEnum` names), the SCHEME (`internal`, `internet-facing`, a request naming
@@ -257,8 +261,11 @@ fn assert_is_a_host_name(case: &str, engine: &Arc<engine::InMemoryEngine>, publi
          {published:?}"
     );
     // And the name is the one every resolver of this emulator answers with this load balancer's
-    // nodes, while the published ADDRESS is no name any of them answers: that is what makes the
-    // two values the two KINDS of value the rule says they are.
+    // nodes, which is what makes it a NAME rather than the address beside it. WHICH values a
+    // resolver answers is not this suite's subject: `state::published_names::published_names`
+    // registers BOTH the host name and the published `DNSName` address, "port and all", because
+    // a client handed only that value resolves it — and `dualstack_node_addresses` pins that
+    // address resolving to the nodes. So the two values are told apart here by their FORM.
     let register = PublishedResourceNameRegister::of(&**engine)
         .expect("the shared engine vends the published-name register");
     let resolved = register.addresses_of(&name);
@@ -266,12 +273,6 @@ fn assert_is_a_host_name(case: &str, engine: &Arc<engine::InMemoryEngine>, publi
         !resolved.is_empty(),
         "case {case:?}: expected {name:?} to resolve to this load balancer's nodes, got \
          {resolved:?}"
-    );
-    let resolved_address = register.addresses_of(published);
-    assert!(
-        resolved_address.is_empty(),
-        "case {case:?}: an address is no name a resolver answers, got {resolved_address:?} for \
-         {published:?}"
     );
 }
 

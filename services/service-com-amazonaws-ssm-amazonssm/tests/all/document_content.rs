@@ -558,10 +558,12 @@ async fn a_version_selector_resolves_to_the_version_the_document_holds() {
             "InvalidDocument",
             "Document with name EchoUnicode with version 2.0 does not exist.",
         ),
+        // The two version selectors are mutually exclusive, so a read carrying both is
+        // refused as the illegal pair it is rather than resolved by either member.
         (
             json!({ "Name": "EchoUnicode", "DocumentVersion": "1", "VersionName": "9.9" }),
-            "InvalidDocument",
-            "Document with name EchoUnicode with version 9.9 does not exist.",
+            "InvalidParameterCombinationException",
+            "Either Document Version: 1 or Version Name: 9.9 must be specified but not both",
         ),
     ] {
         let (status, response) = get(&router, &refused).await;

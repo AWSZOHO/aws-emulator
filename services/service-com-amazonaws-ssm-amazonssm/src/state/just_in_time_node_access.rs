@@ -374,6 +374,7 @@ mod tests {
             tags: ::std::collections::BTreeMap::new(),
             owner: ::engine::emulator_account_id().to_string(),
             versions: Vec::new(),
+            highest_minted_version: super::super::FIRST_DOCUMENT_VERSION,
             default_version: super::super::FIRST_DOCUMENT_VERSION,
             shared_with: ::std::collections::BTreeMap::new(),
             categories: Vec::new(),

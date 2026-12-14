@@ -380,8 +380,9 @@ async fn a_json_document_asked_for_as_yaml_is_converted_in_one_style() {
 /// `InvalidDocumentVersion`.
 ///
 /// The rows differ along the way a request names a version — a version name alone, one
-/// beside a selector that does resolve, a numeric version past the latest — and are
-/// asserted of both document reads, since both resolve a version the same way.
+/// beside a selector (a pair no read takes, which is refused as the illegal combination it
+/// is), a numeric version past the latest — and are asserted of both document reads, since
+/// both resolve a version the same way.
 #[tokio::test]
 async fn a_version_name_no_version_carries_is_a_missing_document() {
     let router = router();
@@ -411,10 +412,12 @@ async fn a_version_name_no_version_carries_is_a_missing_document() {
             format!("Document with name {name} with version 9.9 does not exist."),
         ),
         (
-            "a version name beside a selector that resolves",
+            "a version name beside a selector, which is a pair no read takes",
             json!({ "DocumentVersion": "1", "VersionName": "release-two" }),
-            "InvalidDocument",
-            format!("Document with name {name} with version release-two does not exist."),
+            "InvalidParameterCombinationException",
+            "Either Document Version: 1 or Version Name: release-two must be specified \
+             but not both"
+                .to_string(),
         ),
         (
             "a numeric version the document holds none of",

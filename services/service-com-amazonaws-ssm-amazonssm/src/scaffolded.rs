@@ -598,6 +598,26 @@ pub static INVALID_RESOURCE_ID_SCHEMA: Schema = Schema::new_struct(
     &[&INVALID_RESOURCE_ID_MESSAGE],
 );
 
+/// See [`INVALID_PARAMETER_COMBINATION_SCHEMA`].
+static INVALID_PARAMETER_COMBINATION_MESSAGE: Schema =
+    capital_message_member!("InvalidParameterCombinationException");
+
+/// Schema for the synthetic `InvalidParameterCombinationException` error shape.
+///
+/// The same case as [`INVALID_PARAMETER_SCHEMA`]: this service's model declares no shape of
+/// that name at all, yet the service answers under that code — a request carrying two
+/// members that exclude one another is no constraint violation of either of them. The wire
+/// `__type` comes from [`OperationError::shape_name`] below.
+pub static INVALID_PARAMETER_COMBINATION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterCombinationException",
+        "smithy.framework",
+        "InvalidParameterCombinationException",
+    ),
+    ShapeType::Structure,
+    &[&INVALID_PARAMETER_COMBINATION_MESSAGE],
+);
+
 /// The payload of a refusal this service words under a code of its own: the error code it
 /// answers with, the synthetic shape carrying the member the text travels in, that member,
 /// and the diagnostic itself.
@@ -685,7 +705,8 @@ pub enum Scaffolded<E> {
     /// declares no member at all, which the service nonetheless words
     /// ([`Scaffolded::invalid_resource_id`]); and a code this service's model
     /// declares NO shape for, which the service nonetheless answers under
-    /// ([`Scaffolded::invalid_parameter`], [`Scaffolded::ops_center_invalid_argument`]).
+    /// ([`Scaffolded::invalid_parameter`], [`Scaffolded::invalid_parameter_combination`],
+    /// [`Scaffolded::ops_center_invalid_argument`]).
     /// Answer one of the first two kinds only where the operation models the error code it
     /// carries.
     Worded(WordedRefusal),
@@ -820,6 +841,24 @@ impl<E> Scaffolded<E> {
             code: "InvalidResourceId",
             shape: &INVALID_RESOURCE_ID_SCHEMA,
             member: &INVALID_RESOURCE_ID_MESSAGE,
+            message: message.into(),
+        })
+    }
+
+    /// Refuse a call that names ONE thing by two members that exclude one another, with
+    /// HTTP 400 `InvalidParameterCombinationException` carrying `message` in a `Message`
+    /// member.
+    ///
+    /// The class Systems Manager answers for a pair of members a request may carry one of
+    /// and not both — a document read's two version selectors, say. This service's model
+    /// declares no shape of that name, so the code and the member it travels in are the
+    /// service's own ([`INVALID_PARAMETER_COMBINATION_SCHEMA`]); `message` is the sentence
+    /// the service words such a refusal with.
+    pub fn invalid_parameter_combination(message: impl Into<String>) -> Self {
+        Self::Worded(WordedRefusal {
+            code: "InvalidParameterCombinationException",
+            shape: &INVALID_PARAMETER_COMBINATION_SCHEMA,
+            member: &INVALID_PARAMETER_COMBINATION_MESSAGE,
             message: message.into(),
         })
     }

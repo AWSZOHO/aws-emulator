@@ -11,9 +11,10 @@
 //! instant even if nobody had called.
 //!
 //! "The document version for which you want information. Can be a specific version or the
-//! default version", so the version a request names — by selector or by version name — is
-//! the one reported, and a request that names neither is served the document's DEFAULT
-//! version ([`crate::state::DocumentRecord::select_requested`]).
+//! default version", so the version a request names — by selector or by version name, one
+//! or the other and never both — is the one reported, and a request that names neither is
+//! served the document's DEFAULT version
+//! ([`crate::state::DocumentRecord::select_requested`]).
 //!
 //! Implementing this operation also closes
 //! `issues/.../ssm-describedocument-stub.md`, which asks for exactly this handler;
@@ -185,11 +186,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The document version for which you want information. Can be a specific
         // version or the default version", and a `VersionName` is "unique across all
-        // versions of a document": a read that names neither resolves to the default
-        // version, a SELECTOR no version of the document answers to is the invalid version
-        // it is, and a version NAME no version carries addresses no document at all —
-        // which is a missing document, reported in the one sentence this service states a
-        // name-and-version miss with ([`crate::state::document_version_not_found_message`]).
+        // versions of a document": each member SELECTS the version this read reports, and
+        // the two are mutually exclusive — a request carrying both names one version twice
+        // and is refused before any version is resolved, in the words and under the code
+        // this service states that refusal with
+        // ([`crate::state::version_selector_conflict_message`]).
+        if let Some((document_version, version_name)) = crate::state::conflicting_version_selectors(
+            input.document_version.as_deref(),
+            input.version_name.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+                crate::state::version_selector_conflict_message(document_version, version_name),
+            ));
+        }
+
+        // A read that names neither selector reports the default version; a SELECTOR no
+        // version of the document answers to is the invalid version it is; a number the
+        // document minted and a delete has since removed names a version that no longer
+        // exists, and a version NAME no version carries addresses no document at all —
+        // both of which are a missing document, reported in the one sentence this service
+        // states a name-and-version miss with
+        // ([`crate::state::document_version_not_found_message`]).
         let version = match record.select_requested(
             input.document_version.as_deref(),
             input.version_name.as_deref(),
@@ -206,7 +223,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            Err(crate::state::DocumentVersionRejection::VersionName(requested)) => {
+            Err(crate::state::DocumentVersionRejection::DeletedVersion(requested)
+            | crate::state::DocumentVersionRejection::VersionName(requested)) => {
                 return Err(DescribeDocumentErrorModeled::InvalidDocument(InvalidDocument {
                     message: Some(crate::state::document_version_not_found_message(
                         &input.name,

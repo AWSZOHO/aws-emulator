@@ -267,7 +267,9 @@ async fn a_delete_removes_only_the_version_its_selector_names() {
             row.name
         );
 
-        // The version that went names nothing now, by number or by the name it carried.
+        // The version that went names nothing now, by number or by the name it carried. The
+        // number counted a version the document HELD, so the read is answered with the
+        // document at that version being gone rather than with the number being invalid.
         let removed = row.removed.to_string();
         let (status, response) = describe(
             &router,
@@ -276,8 +278,15 @@ async fn a_delete_removes_only_the_version_its_selector_names() {
         )
         .await;
         assert_eq!(
-            (status, error_code(&response).as_str()),
-            (400, "InvalidDocumentVersion"),
+            (status, error_code(&response), error_message(&response)),
+            (
+                400,
+                "InvalidDocument".to_string(),
+                format!(
+                    "Document with name {} with version {removed} does not exist.",
+                    row.name
+                )
+            ),
             "case {case}: version {removed} names nothing after the delete, got \
              {status} {response}"
         );

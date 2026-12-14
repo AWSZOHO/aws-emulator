@@ -1491,6 +1491,19 @@ pub struct DocumentRecord {
     /// Every version this document holds, oldest first and the newest last. Never empty
     /// for a record that is in the store.
     pub versions: Vec<DocumentVersionRecord>,
+    /// The HIGHEST version number this document has ever minted, whether or not it still
+    /// holds that version.
+    ///
+    /// One number rather than a record of what was removed: version numbers are minted
+    /// consecutively from [`FIRST_DOCUMENT_VERSION`], so this high-water mark decides both
+    /// questions a version number raises. The next version counts on from it
+    /// ([`DocumentRecord::next_version`]), so a number a delete freed is never minted again;
+    /// and a number at or below it that the document no longer holds is one a delete
+    /// removed ([`DocumentRecord::version_was_deleted`]) rather than one never minted, which
+    /// is what tells a read of a REMOVED version from a read of a version out of range
+    /// ([`DocumentVersionRejection`]). It costs the same eight bytes however many versions
+    /// a caller mints and deletes, so nothing a request does makes this grow.
+    pub highest_minted_version: u64,
     /// "The default version", the one a read that names no version resolves to.
     pub default_version: u64,
     /// Who this document is SHARED with, as account id (or `all`) to the document version
@@ -1514,10 +1527,76 @@ pub struct DocumentRecord {
 /// carrying what was asked for so each operation can report it in its own words.
 #[derive(Debug, Clone)]
 pub enum DocumentVersionRejection {
-    /// No version of the document is the one this `DocumentVersion` selector names.
+    /// No version of the document is the one this `DocumentVersion` selector names, and
+    /// the document never minted one it names either.
     Version(String),
+    /// This `DocumentVersion` selector names a version number the document DID mint and a
+    /// delete has since removed ([`DocumentRecord::version_was_deleted`]), so the document at
+    /// that version no longer exists rather than the number being out of range.
+    DeletedVersion(String),
     /// No version of the document carries this `VersionName`.
     VersionName(String),
+}
+
+/// Whether a read names ONE version of a document twice — by `DocumentVersion` and by
+/// `VersionName` at once — and the two values it named it with.
+///
+/// Each member selects the version a read serves, and the two are mutually exclusive: a
+/// read carrying both is refused rather than served the version one of them names, whether
+/// the pair agrees or names two different versions. A member sent EMPTY names nothing, the
+/// way every version selector here reads it, so it is not half of a pair.
+pub fn conflicting_version_selectors<'a>(
+    document_version: Option<&'a str>,
+    version_name: Option<&'a str>,
+) -> Option<(&'a str, &'a str)> {
+    let document_version = document_version.filter(|selector| !selector.is_empty())?;
+    let version_name = version_name.filter(|name| !name.is_empty())?;
+    Some((document_version, version_name))
+}
+
+/// How this service states that a read named a document version by both selectors at once:
+/// fixed text around the two values the request carried, and nothing read out of the store.
+pub fn version_selector_conflict_message(document_version: &str, version_name: &str) -> String {
+    format!(
+        "Either Document Version: {document_version} or Version Name: {version_name} \
+         must be specified but not both"
+    )
+}
+
+/// How this service states that the version a delete named is the document's DEFAULT
+/// version and other versions are held, which `InvalidDocumentOperation` refuses.
+///
+/// RECORDED BEHAVIOUR: the sentence is FIXED — it names neither the version the delete
+/// asked for nor the document it was aimed at, so nothing of the request reaches it and
+/// nothing of the store leaks through it. What the caller has to do is move the default
+/// (`UpdateDocumentDefaultVersion`) before the version can go.
+pub const DEFAULT_VERSION_UNDELETABLE: &str = "Default version of the document can't be deleted.";
+
+/// How this service states that an `UpdateDocument` named a version that is not the
+/// document's latest, which is the only version it appends to: "Currently, Systems Manager
+/// supports updating only the latest version of the document"
+/// (`UpdateDocumentRequest$DocumentVersion`).
+///
+/// RECORDED BEHAVIOUR: the sentence states the document's NAME, twice, and no version
+/// number at all — neither the one the request named nor the latest one it should have.
+pub fn version_not_latest_message(name: &str) -> String {
+    format!(
+        "Version provided for document {name} is not latest. \
+         Please provide the latest version to update document {name}"
+    )
+}
+
+/// How this service states that the `VersionName` an update asked for is one another
+/// version of the same document already carries, which `DuplicateDocumentVersionName`
+/// refuses.
+///
+/// RECORDED BEHAVIOUR: the sentence names the VERSION NAME from the request — the one that
+/// collided — and nothing else of the document or of the version that holds it.
+pub fn duplicate_version_name_message(version_name: &str) -> String {
+    format!(
+        "Document version name {version_name} has already been used for another version \
+         of this document"
+    )
 }
 
 impl DocumentRecord {
@@ -1571,9 +1650,46 @@ impl DocumentRecord {
     }
 
     /// The number the next version of this document carries: each update mints the one
-    /// after the latest.
+    /// after the HIGHEST number this document ever minted
+    /// ([`Self::highest_minted_version`]), which is the latest version's number or — when a
+    /// delete has since removed that version — the number that delete freed. A version
+    /// number is never reissued, so a number a caller once read never comes to name
+    /// different content.
     pub fn next_version(&self) -> u64 {
-        self.latest_version().saturating_add(1)
+        self.highest_minted_version
+            .max(self.latest_version())
+            .saturating_add(1)
+    }
+
+    /// Append `version` as this document's newest version, raising the high-water mark the
+    /// next version counts on from ([`Self::highest_minted_version`]). The one way a version
+    /// joins a document, so that mark can never fall behind the numbers it has minted.
+    pub fn push_version(&mut self, version: DocumentVersionRecord) {
+        self.highest_minted_version = self.highest_minted_version.max(version.version);
+        self.versions.push(version);
+    }
+
+    /// Whether `version` numbers a version this document minted and a delete has since
+    /// removed: a number the document reached but no longer holds
+    /// ([`Self::highest_minted_version`]).
+    pub fn version_was_deleted(&self, version: u64) -> bool {
+        (FIRST_DOCUMENT_VERSION..=self.highest_minted_version).contains(&version)
+            && self.version(version).is_none()
+    }
+
+    /// Why a `DocumentVersion` selector this document holds no version of names none: the
+    /// version it numbers was deleted, or this document never minted one of that number.
+    ///
+    /// Only a selector spelling a NUMBER can name a deleted version: `$LATEST` and
+    /// `$DEFAULT` name whichever version the document holds in that role, so they name a
+    /// deleted version only by naming nothing at all.
+    fn version_selector_rejection(&self, selector: &str) -> DocumentVersionRejection {
+        match selector.parse::<u64>() {
+            Ok(version) if self.version_was_deleted(version) => {
+                DocumentVersionRejection::DeletedVersion(selector.to_string())
+            }
+            _ => DocumentVersionRejection::Version(selector.to_string()),
+        }
     }
 
     /// The version `version` numbers, or `None` when this document holds no such version.
@@ -1620,7 +1736,7 @@ impl DocumentRecord {
         let selected = match (document_version, version_name) {
             (Some(selector), _) => self
                 .select(selector)
-                .ok_or_else(|| DocumentVersionRejection::Version(selector.to_string()))?,
+                .ok_or_else(|| self.version_selector_rejection(selector))?,
             (None, Some(name)) => {
                 return self
                     .version_named(name)
@@ -1787,6 +1903,11 @@ impl DocumentRecord {
     /// Drop the version `version` numbers from this document, reporting whether it held
     /// one. A document whose last version is dropped holds none and is removed whole by
     /// its store ([`ComAmazonawsSsmAmazonssmState::remove_document_version`]).
+    ///
+    /// The high-water mark of what was minted stays where it was
+    /// ([`Self::highest_minted_version`]): the number this dropped is not minted again, and
+    /// a read that names it is answered with the version it named being gone rather than
+    /// with that number being out of range.
     pub fn remove_version(&mut self, version: u64) -> bool {
         let held = self.version(version).is_some();
         self.versions.retain(|candidate| candidate.version != version);

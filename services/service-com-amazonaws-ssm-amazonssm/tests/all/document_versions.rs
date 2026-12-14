@@ -26,6 +26,16 @@ use crate::parameter_store::{call, call_in_region, error_code, error_message, ro
 /// modelled `DocumentVersionLimitExceeded`.
 const MAX_VERSIONS: usize = service_com_amazonaws_ssm_amazonssm::state::MAX_DOCUMENT_VERSIONS;
 
+/// The sentence Systems Manager refuses an `UpdateDocument` whose base is not the
+/// document's latest version with: fixed text around the document NAME, which it states
+/// twice, and no version number at all — not the one the request named, not the latest.
+fn not_latest_message(name: &str) -> String {
+    format!(
+        "Version provided for document {name} is not latest. \
+         Please provide the latest version to update document {name}"
+    )
+}
+
 /// A JSON `Command` document, parameterised by the description its content declares, so
 /// two rows of a table differ in content without differing in anything else.
 fn command_json(description: &str) -> String {
@@ -453,9 +463,9 @@ async fn content_a_version_already_holds_is_refused() {
 }
 
 /// "Currently, Systems Manager supports updating only the latest version of the
-/// document": every selector that names the latest version is accepted, a selector that
-/// names an older one is refused, and a selector that names no version of the document at
-/// all is refused as an invalid version.
+/// document": every selector that names the latest version is accepted, and a selector
+/// that names any other version — an older one, or one the document never minted — is
+/// refused as an invalid document version.
 #[tokio::test]
 async fn only_the_latest_version_can_be_updated() {
     let router = router();
@@ -496,24 +506,26 @@ async fn only_the_latest_version_can_be_updated() {
     }
 
     // The latest version is now 5 and the default is still 1, so each selector below
-    // names a version this operation does not update, or none at all.
-    for (case, selector, expected) in [
+    // names a version this operation does not update, or none at all. A base that is not
+    // the latest is a fault of the VERSION the request named, so every row is refused as
+    // an invalid document version.
+    for (case, selector, expected_message) in [
         (
             "the $DEFAULT selector, which names version 1",
             "$DEFAULT",
-            "InvalidDocumentOperation",
+            Some(not_latest_message(name)),
         ),
-        ("the first version's number", "1", "InvalidDocumentOperation"),
+        (
+            "the first version's number",
+            "1",
+            Some(not_latest_message(name)),
+        ),
         (
             "a version between the first and the latest",
             "3",
-            "InvalidDocumentOperation",
+            Some(not_latest_message(name)),
         ),
-        (
-            "a version the document has not got",
-            "97",
-            "InvalidDocumentVersion",
-        ),
+        ("a version the document has not got", "97", None),
     ] {
         let (status, response) = update(
             &router,
@@ -526,9 +538,16 @@ async fn only_the_latest_version_can_be_updated() {
         .await;
         assert_eq!(
             (status, error_code(&response).as_str()),
-            (400, expected),
+            (400, "InvalidDocumentVersion"),
             "case {case}: got {status} {response}"
         );
+        if let Some(expected) = expected_message {
+            assert_eq!(
+                error_message(&response),
+                expected,
+                "case {case}: the refusal states the service's sentence, got {response}"
+            );
+        }
         let described = describe_ok(&router, case, name, Some("$LATEST")).await;
         assert_eq!(
             described["LatestVersion"],

@@ -14,10 +14,15 @@
 //! copy of a document and nothing is synthesized for a document nobody created.
 //!
 //! The version served is the one the request names, by `DocumentVersion` selector or by
-//! `VersionName`; a request that names neither is served the document's DEFAULT version
+//! `VersionName` — one or the other, never both: the two selectors are mutually exclusive,
+//! so a request carrying the pair is refused `InvalidParameterCombinationException` naming
+//! both values rather than being served the version one of them points at. A request that
+//! names neither is served the document's DEFAULT version
 //! ([`crate::state::DocumentRecord::select_requested`]), which is not necessarily its
 //! latest one. A `VersionName` no version of the document carries addresses no document,
-//! so it is refused as a missing document rather than as an invalid version.
+//! so it is refused as a missing document rather than as an invalid version — and so is a
+//! version NUMBER the document minted and a delete has since removed, which names a version
+//! that no longer exists rather than one out of range.
 //!
 //! WHO may read it is decided first, against the calling principal's identity-based policies
 //! and the document's own resource policy, about the ARN the NAMED document carries
@@ -251,6 +256,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "The document version for which you want information" and "the version of the
+        // artifact associated with the document" each SELECT the version this read serves,
+        // and the two are mutually exclusive: a request carrying both names one version
+        // twice and is refused before any version is resolved, so a caller that sent the
+        // pair by mistake is never served the selector it did not mean. RECORDED
+        // BEHAVIOUR: the refusal carries the code
+        // `InvalidParameterCombinationException`, which this service's model declares no
+        // shape for ([`crate::scaffolded::Scaffolded::invalid_parameter_combination`]), and
+        // states both values the request carried
+        // ([`crate::state::version_selector_conflict_message`]) — whether the pair agrees
+        // on one version or names two.
+        if let Some((document_version, version_name)) = crate::state::conflicting_version_selectors(
+            input.document_version.as_deref(),
+            input.version_name.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+                crate::state::version_selector_conflict_message(document_version, version_name),
+            ));
+        }
+
         // "Returns the document in the specified format … JSON is the default format",
         // so a request that names no format asks for the default one. `DocumentFormat` is
         // a modelled enum and the walk has already refused a value outside its value set;
@@ -281,16 +306,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(missing().into());
         };
 
-        // A version the document does not carry names nothing to report. A `DocumentVersion`
-        // SELECTOR the document holds no version of is refused as the invalid version it is,
-        // naming the number asked for beside the version the document actually holds. A
-        // `VersionName` is "unique across all versions of a document", so a name no version
-        // of it carries addresses no document at all: that is a MISSING DOCUMENT, refused as
-        // `InvalidDocument` ("the specified SSM document doesn't exist") in the sentence this
-        // service reports a name-and-version miss with
-        // ([`crate::state::document_version_not_found_message`]), which names the document
-        // from the request beside the version name it asked for. A request that names
-        // neither is served the document's default version.
+        // A version the document does not carry names nothing to report, and WHICH miss it
+        // is decides the class. A `DocumentVersion` selector the document never minted a
+        // version of is refused as the invalid version it is, naming the number asked for
+        // beside the version the document actually holds. A number the document DID mint
+        // and a delete has since removed is a different miss: the document at that version
+        // does not exist, which is `InvalidDocument` ("the specified SSM document doesn't
+        // exist") in the sentence this service states a name-and-version miss with
+        // ([`crate::state::document_version_not_found_message`]) — the number was never out
+        // of range, the version it counted is gone. A `VersionName` is "unique across all
+        // versions of a document", so a name no version of it carries addresses no document
+        // at all and is refused the same way, naming the version name it asked for. A
+        // request that names neither selector is served the document's default version.
         let version = match record.select_requested(
             input.document_version.as_deref(),
             input.version_name.as_deref(),
@@ -305,6 +332,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         )),
                     },
                 )
+                .into());
+            }
+            Err(crate::state::DocumentVersionRejection::DeletedVersion(requested)) => {
+                return Err(GetDocumentErrorModeled::InvalidDocument(InvalidDocument {
+                    message: Some(crate::state::document_version_not_found_message(
+                        &input.name,
+                        &requested,
+                    )),
+                })
                 .into());
             }
             Err(crate::state::DocumentVersionRejection::VersionName(requested)) => {

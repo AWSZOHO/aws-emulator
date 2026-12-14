@@ -279,6 +279,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // $LATEST variable": a selector naming no version of this document names nothing
         // to update, and one naming a version that is not the latest names a version this
         // operation does not update. A request that names none updates the latest.
+        //
+        // A base that is not the latest is a fault of the VERSION the request named, which
+        // is the class `InvalidDocumentVersion` carries ("the document version isn't valid
+        // or doesn't exist") — not `InvalidDocumentOperation`, which this service answers
+        // for an operation a document's sharing or type forbids. RECORDED BEHAVIOUR: the
+        // sentence names the document and no version number
+        // ([`crate::state::version_not_latest_message`]), so what the caller is told to
+        // supply is "the latest version" rather than a number this call would have to read
+        // out of the store.
         let latest_version = record.latest_version();
         if let Some(requested) = input
             .document_version
@@ -297,13 +306,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
             if selected.version != latest_version {
-                return Err(UpdateDocumentErrorModeled::InvalidDocumentOperation(
-                    InvalidDocumentOperation {
-                        message: Some(format!(
-                            "Systems Manager supports updating only the latest version of the \
-                             document; the latest version of document {} is {latest_version}",
-                            input.name
-                        )),
+                return Err(UpdateDocumentErrorModeled::InvalidDocumentVersion(
+                    InvalidDocumentVersion {
+                        message: Some(crate::state::version_not_latest_message(&input.name)),
                     },
                 )
                 .into());
@@ -353,7 +358,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "This value is unique across all versions of a document, and can't be changed",
         // so a version name another version of this document already carries cannot name
-        // this one.
+        // this one. RECORDED BEHAVIOUR: the refusal states the version NAME that collided
+        // ([`crate::state::duplicate_version_name_message`]) rather than the error shape's
+        // own documentation, so the caller is told which of the names it sent to change.
         if let Some(requested) = input
             .version_name
             .as_deref()
@@ -362,11 +369,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if record.holds_version_name(requested) {
                 return Err(UpdateDocumentErrorModeled::DuplicateDocumentVersionName(
                     DuplicateDocumentVersionName {
-                        message: Some(
-                            "The version name has already been used in this document. Specify a \
-                             different version name, and then try again."
-                                .to_string(),
-                        ),
+                        message: Some(crate::state::duplicate_version_name_message(requested)),
                     },
                 )
                 .into());
@@ -447,7 +450,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::DOCUMENT_STATUS_UPDATING.to_string(),
             active_due: Some(crate::state::document_active_due(now)),
         };
-        record.versions.push(version);
+        record.push_version(version);
 
         // The report is of the version this call minted, which is the document's new
         // latest version; its `DefaultVersion` is the one the document already had.
