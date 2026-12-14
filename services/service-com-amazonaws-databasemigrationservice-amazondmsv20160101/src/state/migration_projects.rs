@@ -180,6 +180,21 @@ pub fn data_provider_absent_message(identifier: &str) -> String {
     format!("Data Provider '{identifier}' does not exist.")
 }
 
+/// What DMS answers a `DeleteMigrationProject` whose `MigrationProjectIdentifier` names no
+/// migration project the account holds.
+///
+/// Recorded behaviour for the wording: all fixed text, with no variable part — the sentence
+/// names the resource KIND and not the identifier the request carried, the way the same
+/// verdict about an instance profile is worded
+/// ([`super::INSTANCE_PROFILE_NOT_FOUND_MESSAGE`]) and a data provider's modify words it
+/// ([`super::DATA_PROVIDER_NOT_FOUND_MESSAGE`]). DMS words this verdict per OPERATION rather
+/// than once for the whole model, so the sentence an operation that resolves a project NAMED
+/// IN ANOTHER RESOURCE'S request answers ([`migration_project_absent_message`]) stays with
+/// that operation.
+pub const MIGRATION_PROJECT_NOT_FOUND_MESSAGE: &str =
+    "DMS can't find the migration project. Check that the migration project exists in your \
+     AWS Region or choose another migration project.";
+
 /// DMS's sentence for a `MigrationProjectIdentifier` that names no migration project the
 /// account holds, naming the value as the CALLER sent it.
 ///

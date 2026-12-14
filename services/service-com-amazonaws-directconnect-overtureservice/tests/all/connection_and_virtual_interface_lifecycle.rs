@@ -10,6 +10,10 @@
 //! The tables span the class each rule generalises over (bandwidth unit, tag count,
 //! MTU, ASN width, name shape, filter combination, page size), so a row is one
 //! instance of a rule rather than the rule itself.
+//!
+//! The last three tests are about a REFUSAL rather than a lifecycle: the order this service
+//! states an enumerated type's admitted value set in, which is a property of the TYPE and not
+//! of the member, the operation or the request that carried the value.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1427,4 +1431,212 @@ async fn each_store_refuses_to_grow_past_the_emulator_memory_ceiling() {
         "case one virtual interface past the ceiling: expected LimitExceededException, got {:?}",
         error_code(&refused)
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// The ORDER a refusal lists an enumerated type's admitted values in, moved here from the
+// router's test target.
+//
+// The rule is about THIS service's own seam — which order it states a value set in — so it
+// belongs in this crate rather than in the target that links every service crate, whose
+// compiled code has to stay inside the link budget. The envelope, the echoed value, the member
+// path and the requirement's wording stay the framework's, which is what the rows below pin
+// beside the order.
+// ---------------------------------------------------------------------------------------
+
+/// The error code AWS answers a constraint refusal with, and the code the framework picks for
+/// one on a JSON protocol.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The order this service states `ResiliencyModel`'s value set in, which is NOT the order the
+/// model declares its members in
+/// (`smithy_query(query="shape",shape="ResiliencyModel")`: `maximum-resiliency,
+/// high-resiliency, basic-resiliency`).
+const RESILIENCY_MODEL_SET: &str = "[basic-resiliency, high-resiliency, maximum-resiliency]";
+
+/// A `resiliencyGroupName` that satisfies the modelled constraints
+/// (`smithy_query(query="operation",operation="CreateResiliencyGroup")`: `@length` 1..255,
+/// `@pattern` `^[a-zA-Z0-9_\-]+$`), so a refusal can only be about the enumerated member under
+/// test.
+const RESILIENCY_GROUP_NAME: &str = "resiliency-group-under-test";
+
+/// The bare shape name of an awsJson error code, without its namespace.
+fn bare_error_code(body: &Value) -> String {
+    error_code(body)
+        .rsplit('#')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The `message` an error envelope carries.
+fn refusal_message(body: &Value) -> String {
+    body["message"].as_str().unwrap_or_default().to_string()
+}
+
+/// The one-error validation envelope over an enum-constraint clause: the value as submitted,
+/// the member path, and the admitted set as the service states it.
+fn one_enum_error(value: &str, member_path: &str, value_set: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member_path}' failed to satisfy \
+         constraint: Member must satisfy enum value set: {value_set}"
+    )
+}
+
+/// The values the bracketed set in `message` lists, in the order it lists them.
+fn stated_values(message: &str) -> Vec<String> {
+    let Some((_, tail)) = message.split_once("enum value set: [") else {
+        return Vec::new();
+    };
+    let Some((set, _)) = tail.split_once(']') else {
+        return Vec::new();
+    };
+    set.split(", ").map(str::to_string).collect()
+}
+
+#[tokio::test]
+async fn a_refused_resiliency_model_lists_the_set_in_the_order_the_service_states_it() {
+    let dx = Emulator::new();
+
+    // (case, the value submitted for intendedResiliencyModel). Every spelling of a value
+    // outside the type a caller can send states ONE set in ONE order: the order belongs to the
+    // type, so nothing about the request moves it.
+    let rows = [
+        ("a name no value carries", "superfast-resiliency"),
+        ("an admitted value miscased", "Basic-Resiliency"),
+        ("an admitted value padded", " high-resiliency"),
+        ("the empty string", ""),
+        ("a value carrying the set's own text", "basic-resiliency, high-resiliency"),
+    ];
+
+    for (case, submitted) in rows {
+        let (status, refused) = dx
+            .call(
+                "CreateResiliencyGroup",
+                json!({
+                    "resiliencyGroupName": RESILIENCY_GROUP_NAME,
+                    "intendedResiliencyModel": submitted,
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, bare_error_code(&refused).as_str()),
+            (400, VALIDATION_EXCEPTION),
+            "case {case:?}: expected 400 {VALIDATION_EXCEPTION}, got {status} with {refused}"
+        );
+        let message = refusal_message(&refused);
+        let expected = one_enum_error(submitted, "intendedResiliencyModel", RESILIENCY_MODEL_SET);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // And the order inside the brackets is the service's: ascending, which the model's
+        // declaration order is not.
+        let listed = stated_values(&message);
+        let mut ascending = listed.clone();
+        ascending.sort_unstable();
+        assert_eq!(
+            listed, ascending,
+            "case {case:?}: the set must be stated ascending, got {listed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_stated_set_does_not_move_when_a_request_breaks_a_second_constraint() {
+    let dx = Emulator::new();
+
+    // A second broken constraint moves the envelope's count and joins two clauses, and leaves
+    // the bracketed set exactly where the one-error envelope has it: a `resiliencyGroupName`
+    // outside its modelled `@pattern`, and a `clientToken` below its modelled `@length`
+    // minimum, each beside the enumerated value.
+    let rows: [(&str, Value); 2] = [
+        (
+            "a name outside its pattern, beside the enumerated value",
+            json!({
+                "resiliencyGroupName": "not a legal name",
+                "intendedResiliencyModel": "superfast-resiliency",
+            }),
+        ),
+        (
+            "a client token below its length minimum, beside the enumerated value",
+            json!({
+                "resiliencyGroupName": RESILIENCY_GROUP_NAME,
+                "intendedResiliencyModel": "superfast-resiliency",
+                "clientToken": "",
+            }),
+        ),
+    ];
+
+    for (case, body) in rows {
+        let (status, refused) = dx.call("CreateResiliencyGroup", body).await;
+        assert_eq!(
+            (status, bare_error_code(&refused).as_str()),
+            (400, VALIDATION_EXCEPTION),
+            "case {case:?}: expected 400 {VALIDATION_EXCEPTION}, got {status} with {refused}"
+        );
+        let message = refusal_message(&refused);
+        let clause = format!(
+            "Value 'superfast-resiliency' at 'intendedResiliencyModel' failed to satisfy \
+             constraint: Member must satisfy enum value set: {RESILIENCY_MODEL_SET}"
+        );
+        assert!(
+            message.contains(&clause),
+            "case {case:?}: expected a clause {clause:?}, got {message:?}"
+        );
+        assert!(
+            message.starts_with("2 validation errors detected: "),
+            "case {case:?}: two broken constraints are two clauses in one envelope, got \
+             {message:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_enum_this_service_pins_no_order_of_is_still_stated_with_every_declared_value() {
+    let dx = Emulator::new();
+
+    // The seam this service edits chooses an ORDER for the sets it states one for and touches
+    // nothing else: a value outside another enumerated type is refused in the same envelope, at
+    // the same member path, listing exactly the values the model declares for it — compared as
+    // a SET, because this service states no order of its own for that type.
+    let declared: Vec<String> =
+        service_com_amazonaws_directconnect_overtureservice::ops::types::REQUEST_BILLING_MODE_VALUES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect();
+
+    for (case, submitted) in [
+        ("a name no billing mode carries", "FreeTier"),
+        ("an admitted billing mode miscased", "payasyougo"),
+    ] {
+        let (status, refused) = dx
+            .call(
+                "UpdateConnectionsBillingMode",
+                json!({"connectionIds": ["dxcon-ffabc123"], "billingMode": submitted}),
+            )
+            .await;
+        assert_eq!(
+            (status, bare_error_code(&refused).as_str()),
+            (400, VALIDATION_EXCEPTION),
+            "case {case:?}: expected 400 {VALIDATION_EXCEPTION}, got {status} with {refused}"
+        );
+        let message = refusal_message(&refused);
+        let frame = format!(
+            "1 validation error detected: Value '{submitted}' at 'billingMode' failed to satisfy \
+             constraint: Member must satisfy enum value set: "
+        );
+        assert!(
+            message.starts_with(&frame),
+            "case {case:?}: expected the envelope {frame:?}, got {message:?}"
+        );
+        let mut listed = stated_values(&message);
+        listed.sort_unstable();
+        let mut expected = declared.clone();
+        expected.sort_unstable();
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected every value the model declares, got {listed:?}"
+        );
+    }
 }

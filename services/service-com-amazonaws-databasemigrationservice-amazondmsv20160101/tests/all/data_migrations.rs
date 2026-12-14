@@ -148,7 +148,11 @@ fn role() -> String {
 /// A migration project of the account, built out of its own resources — an instance profile
 /// and the two data providers it migrates between — so a data migration only ever resolves a
 /// project the account really holds. Answers the project's name and its ARN.
-async fn migration_project(emulator: &Emulator, name: &str) -> (String, String) {
+///
+/// Shared with the suite that covers deleting a project
+/// (`tests/all/migration_project_lifecycle.rs`), so both drive the same prerequisites through
+/// the same operations.
+pub(crate) async fn migration_project(emulator: &Emulator, name: &str) -> (String, String) {
     let profile = format!("{name}-profile");
     emulator
         .ok(

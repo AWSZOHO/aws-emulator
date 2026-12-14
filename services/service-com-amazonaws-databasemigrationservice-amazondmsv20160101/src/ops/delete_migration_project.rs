@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteMigrationProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteMigrationProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteMigrationProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the migration project the request names against the ones the account
+//! holds, refuses the delete while a data migration of the account still belongs to that
+//! project, and otherwise takes the project off the account and answers with the record it
+//! removed, so `DescribeMigrationProjects` no longer reports it. The notes below are the
+//! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +142,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteMigrationProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteMigrationProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteMigrationProject"))
+        // Every answer comes from the store, so `ctx` carries nothing this operation needs:
+        // the project it removes was addressed by an identifier, not by a Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        let identifier = input.migration_project_identifier;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // "The name or Amazon Resource Name (ARN) of the migration project to delete" — the
+        // one reading of that handle every operation naming a project shares, and an
+        // identifier that resolves to nothing is the absent resource this operation models.
+        let Some(arn) = store
+            .migration_project_named(&identifier)
+            .map(|record| record.arn.clone())
+        else {
+            return Err(DeleteMigrationProjectErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    // The sentence names the resource KIND and not the identifier the request
+                    // carried, so every identifier this delete cannot resolve reads alike.
+                    message: Some(crate::state::MIGRATION_PROJECT_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // "The migration project must be closed before you can delete it" (this operation's
+        // doc): a data migration is created against ONE project and migrates what that
+        // project describes, so a project a migration of the account still belongs to is in
+        // use, and the delete is refused as a state the resource cannot be used from rather
+        // than leaving that migration naming a project the account no longer holds.
+        if store.data_migration_in_migration_project(&arn).is_some() {
+            return Err(DeleteMigrationProjectErrorModeled::InvalidResourceStateFault(
+                InvalidResourceStateFault {
+                    message: Some(crate::state::MIGRATION_PROJECT_IN_USE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The project leaves the account HERE: the answer is "the migration project that was
+        // deleted", read through the SAME projection every describe uses — which resolves the
+        // names of the profile and the providers the project names out of the stores that own
+        // them, and those the delete leaves untouched — so the delete reports the record the
+        // last describe reported. Its name is free for the next create from now on.
+        let Some(record) = store.migration_projects.remove(&arn) else {
+            // Unreachable: the ARN was resolved out of this same store under this same lock.
+            return Err(store_unavailable());
+        };
+        let migration_project = store.migration_project_shape(&record);
+
+        Ok(DeleteMigrationProjectOutput {
+            migration_project: Some(migration_project),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the error the
+/// operation does model for a dependency it cannot reach rather than a 501, which would
+/// claim the operation is unimplemented.
+fn store_unavailable() -> DeleteMigrationProjectError {
+    DeleteMigrationProjectErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

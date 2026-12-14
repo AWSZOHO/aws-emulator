@@ -88,6 +88,52 @@ pub const NO_DATA_MIGRATION_MATCHES_MESSAGE: &str =
     "DMS can't find Data Migrations that match the provided filters. Change the filter \
      values, and try again.";
 
+/// How DMS names a data migration inside a refusal about it: the resource id when the caller
+/// addressed the migration by its ARN, and the identifier as sent when the caller addressed
+/// it by name.
+///
+/// Recorded behaviour: a refusal about a migration addressed by ARN names the ARN's last
+/// field — the resource id — rather than the whole ARN the request carried, the way another
+/// AWS service names the bare id of a resource a caller addressed by ARN. A name carries no
+/// fields to read, so it is named as sent.
+pub fn data_migration_label(identifier: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(identifier, DATA_MIGRATION_RESOURCE_TYPE)
+        .unwrap_or(identifier)
+}
+
+/// DMS's sentence for a `DataMigrationIdentifier` that names no data migration the account
+/// holds, naming the migration as [`data_migration_label`] names it.
+///
+/// Recorded behaviour for the wording: the fixed text is AWS's — note the typographic
+/// apostrophe in "can’t" and that the sentence names the resource KIND where the data
+/// provider's sibling sentence says "it" ([`super::data_provider_not_found_message`]) — and
+/// the one variable part is the migration the request addressed. DMS words this verdict per
+/// resource kind and publishes no template to derive one sentence from another, so each is
+/// carried beside the resource it is about.
+pub fn data_migration_absent_message(identifier: &str) -> String {
+    format!(
+        "DMS can’t find the '{}' data migration. Check that the data migration exists in \
+         your Region or choose another data migration.",
+        data_migration_label(identifier)
+    )
+}
+
+/// What DMS answers a `DeleteMigrationProject` for a project a data migration of the account
+/// still belongs to.
+///
+/// A data migration is created against ONE project and migrates the data that project
+/// describes, so the project is in use for as long as the migration holds it and the delete
+/// is refused as a state the resource cannot be used from rather than leaving the migration
+/// naming a project the account no longer holds. Fixed text, with no variable part: it names
+/// neither the project the request addressed nor the migration that belongs to it, the way
+/// the instance profile's sibling verdict is worded
+/// ([`super::INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE`]), where the data provider's names both
+/// ([`super::data_provider_in_use_message`]) — DMS words this verdict per resource KIND and
+/// publishes no template to derive one sentence from another.
+pub const MIGRATION_PROJECT_IN_USE_MESSAGE: &str =
+    "You try to delete a migration project. DMS can't run this operation because the \
+     migration project is being used.";
+
 /// One data migration.
 #[derive(Debug, Clone)]
 pub struct DataMigrationRecord {
@@ -208,5 +254,30 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
         self.data_migrations
             .values()
             .find(|record| record.named_by(identifier))
+    }
+
+    /// The data migration that still belongs to the migration project `migration_project_arn`,
+    /// reported by the handle a caller addresses that migration by (its name, or its ARN when
+    /// it carries no name), or `None` when no migration of the account belongs to it.
+    ///
+    /// A migration project a data migration belongs to is in use, so it cannot be deleted
+    /// ([`MIGRATION_PROJECT_IN_USE_MESSAGE`]): the one reading of "is this project held?"
+    /// lives here, beside the same reading for an instance profile a project runs in
+    /// ([`ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State::migration_project_in_instance_profile`])
+    /// and for a data provider a project names
+    /// ([`ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State::migration_project_holding`]).
+    pub fn data_migration_in_migration_project(
+        &self,
+        migration_project_arn: &str,
+    ) -> Option<String> {
+        self.data_migrations
+            .values()
+            .find(|migration| migration.migration_project_arn == migration_project_arn)
+            .map(|migration| {
+                migration
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| migration.arn.clone())
+            })
     }
 }

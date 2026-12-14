@@ -109,8 +109,9 @@ pub use connection_attributes::{
     unsupported_connection_attribute_message,
 };
 pub use data_migrations::{
-    data_migration_name_in_use_message, DataMigrationRecord, DATA_MIGRATION_NAME_MAX_LEN,
-    DATA_MIGRATION_RESOURCE_TYPE, DATA_MIGRATION_STOPPED, MAX_DATA_MIGRATIONS,
+    data_migration_absent_message, data_migration_label, data_migration_name_in_use_message,
+    DataMigrationRecord, DATA_MIGRATION_NAME_MAX_LEN, DATA_MIGRATION_RESOURCE_TYPE,
+    DATA_MIGRATION_STOPPED, MAX_DATA_MIGRATIONS, MIGRATION_PROJECT_IN_USE_MESSAGE,
     NO_DATA_MIGRATION_MATCHES_MESSAGE,
 };
 pub use data_providers::{
@@ -148,7 +149,8 @@ pub use migration_projects::{
     migration_project_absent_message, migration_project_name_in_use_message,
     DataProviderDescriptorRecord, MigrationProjectRecord, INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE,
     INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE, MAX_MIGRATION_PROJECTS,
-    MIGRATION_PROJECT_RESOURCE_TYPE, NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
+    MIGRATION_PROJECT_NOT_FOUND_MESSAGE, MIGRATION_PROJECT_RESOURCE_TYPE,
+    NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
 };
 pub use orderable_instances::{
     included_storage_for, orderable_replication_instances, OrderableInstanceRecord,

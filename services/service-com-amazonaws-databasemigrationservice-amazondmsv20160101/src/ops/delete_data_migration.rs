@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDataMigration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDataMigration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDataMigration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the data migration the request names against the ones the account
+//! holds, takes it off the account and answers with the record it removed, so
+//! `DescribeDataMigrations` no longer reports it, and the migration project it belonged to is
+//! free to be deleted.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +135,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDataMigration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDataMigrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDataMigration"))
+        // Every answer comes from the store, so `ctx` carries nothing this operation needs:
+        // the migration it removes was addressed by an identifier, not by a Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        let identifier = input.data_migration_identifier;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // "The identifier (name or ARN) of the data migration to delete" — the one reading of
+        // that handle every operation naming a migration shares, and an identifier that
+        // resolves to nothing is the absent resource this operation models.
+        let Some(arn) = store
+            .data_migration_named(&identifier)
+            .map(|record| record.arn.clone())
+        else {
+            return Err(DeleteDataMigrationErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::data_migration_absent_message(&identifier)),
+                },
+            )
+            .into());
+        };
+
+        // The migration leaves the account HERE: the answer is "the deleted data migration",
+        // read through the SAME projection every describe uses — a delete asks for nothing to
+        // be left out, so it reports the settings the create resolved — and the project it
+        // belonged to is held by it no longer.
+        let Some(record) = store.data_migrations.remove(&arn) else {
+            // Unreachable: the ARN was resolved out of this same store under this same lock.
+            return Err(store_unavailable());
+        };
+
+        Ok(DeleteDataMigrationOutput {
+            data_migration: Some(record.to_shape(false)),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the error the
+/// operation does model for a dependency it cannot reach rather than a 501, which would
+/// claim the operation is unimplemented.
+fn store_unavailable() -> DeleteDataMigrationError {
+    DeleteDataMigrationErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

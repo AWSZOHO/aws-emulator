@@ -14,7 +14,9 @@
 //!
 //! Two of the tests are about the generic report's ORDER rather than its words: the order an
 //! enumerated type's value set is listed in, and the order the clauses of one member are
-//! stated in.
+//! stated in. The last three are the forecast `Metric` member's own value set, on both sides:
+//! every value the model declares reaching the operation, every value outside it refused
+//! against the whole set, and the catalog this crate renders from the model being that set.
 //!
 //! Every test drives the service over its real wire protocol through the shared
 //! [`crate::harness`].
@@ -1678,5 +1680,164 @@ async fn every_admitted_dimension_key_passes_the_boundary() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// The forecast `Metric` member's value set, moved here from the router's test target.
+//
+// The rule is this service's alone — a modelled enum member admits on the wire exactly the
+// value set its enum shape declares — so it belongs in this crate rather than in the target
+// that links every service crate, whose compiled code has to stay inside the link budget.
+// ---------------------------------------------------------------------------------------
+
+/// Every operation whose input carries a `Metric` member, from the model
+/// (`smithy_query(query="digest")`: the `Metric` member of `GetCostForecastRequest` and of
+/// `GetUsageForecastRequest`, required on both). The `Metrics` members of `GetCostAndUsage`
+/// and its siblings are deliberately absent: they target a list of plain strings, not this
+/// enum, so no enum value set is checked for them.
+const OPERATIONS_WITH_METRIC: &[&str] = &["GetCostForecast", "GetUsageForecast"];
+
+/// The modelled `Metric` value set, in the model's own order
+/// (`smithy_query(query="shape", shape="Metric")`).
+const METRIC_ENUM: &[&str] = &[
+    "BLENDED_COST",
+    "UNBLENDED_COST",
+    "AMORTIZED_COST",
+    "NET_UNBLENDED_COST",
+    "NET_AMORTIZED_COST",
+    "USAGE_QUANTITY",
+    "NORMALIZED_USAGE_AMOUNT",
+    "LIST_COST",
+    "CONTRACTED_COST",
+    "BILLED_COST",
+    "PUBLIC_EQUIVALENT_BILLED_COST",
+    "PUBLIC_ON_DEMAND_COST",
+    "ESTIMATED_CONTRACTED_COST",
+];
+
+/// How the boundary constraint report names the member under test. A refusal OF this member
+/// carries it; a refusal of anything else, and an answer that is no refusal at all, does not.
+const METRIC_MEMBER_CLAUSE: &str = "at 'metric'";
+
+/// A request for `operation` whose every member other than `Metric` is valid, so the metric is
+/// the only thing under test. Both inputs require `TimePeriod`, `Granularity` and `Metric`.
+fn metric_request(operation: &str, metric: &str) -> Value {
+    assert!(
+        OPERATIONS_WITH_METRIC.contains(&operation),
+        "no request body is defined for {operation}"
+    );
+    json!({
+        "TimePeriod": {"Start": "2026-01-01", "End": "2026-02-01"},
+        "Granularity": "MONTHLY",
+        "Metric": metric,
+    })
+}
+
+/// RULE (one half): every value the modelled `Metric` enum carries is admitted at the boundary
+/// and reaches the operation, for every operation that takes the member. The answer the
+/// handler then gives is that operation's own business — what is asserted here is that the
+/// value was not refused AS A METRIC, so a value the model carries can never be reported as
+/// outside the member's value set.
+#[tokio::test]
+async fn every_modelled_metric_reaches_the_operation() {
+    let emulator = Emulator::start();
+    for operation in OPERATIONS_WITH_METRIC {
+        for metric in METRIC_ENUM {
+            let (status, answered) = emulator.call(operation, &metric_request(operation, metric)).await;
+            let code = error_code(&answered);
+            let message = error_message(&answered);
+            assert_ne!(
+                (status, code.as_str()),
+                (400, "ValidationException"),
+                "case {operation:?} (Metric={metric:?}): a request whose every member is \
+                 modelled must not be refused as invalid input, got {status} {code}: {message:?}"
+            );
+            assert!(
+                !message.contains("enum value set"),
+                "case {operation:?} (Metric={metric:?}): a modelled metric must not fail the \
+                 enum-set validator, got {status} {code}: {message:?}"
+            );
+            assert!(
+                !message.contains(METRIC_MEMBER_CLAUSE),
+                "case {operation:?} (Metric={metric:?}): a modelled metric must not be refused \
+                 as a constraint violation on the member, got {status} {code}: {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE (the other half): a value outside the modelled set is refused 400
+/// `ValidationException`, and the report names the member it refused, echoes the value it
+/// refused and states the whole modelled value set — so a client is told every metric the
+/// member really admits.
+#[tokio::test]
+async fn a_metric_outside_the_modelled_set_is_refused_against_that_set() {
+    let rejected = [
+        ("a near miss on an admissible value", "UNBLENDED_COSTS"),
+        ("an admissible value in the wrong case", "unblended_cost"),
+        ("the empty string", ""),
+        ("an admissible value with surrounding whitespace", " LIST_COST "),
+        ("a value belonging to a different enum", "SAVINGS_PLANS"),
+        // The spelling `GetCostAndUsage$Metrics` takes, which is a list of plain strings
+        // rather than this enum: it is not a `Metric` value and is refused as such.
+        ("a mixed-case metric name", "UnblendedCost"),
+        ("a non-word", "!"),
+    ];
+
+    let emulator = Emulator::start();
+    for operation in OPERATIONS_WITH_METRIC {
+        for (label, metric) in &rejected {
+            let (status, answered) = emulator.call(operation, &metric_request(operation, metric)).await;
+            let message = error_message(&answered);
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {label:?} ({operation} Metric={metric:?}): expected a 400 \
+                 ValidationException, got {status}: {answered}"
+            );
+            assert!(
+                message.contains(METRIC_MEMBER_CLAUSE),
+                "case {label:?} ({operation} Metric={metric:?}): the report must name the \
+                 member it refused, got {message:?}"
+            );
+            assert!(
+                metric.is_empty() || message.contains(metric),
+                "case {label:?} ({operation} Metric={metric:?}): the report must echo the \
+                 refused value, got {message:?}"
+            );
+            for admissible in METRIC_ENUM {
+                assert!(
+                    message.contains(admissible),
+                    "case {label:?} ({operation} Metric={metric:?}): the report must state the \
+                     whole modelled value set, and it does not name {admissible:?}: {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The catalog the service crate renders from the model carries exactly the modelled value
+/// set — the same set the wire admits above, so the two readings of the model cannot drift
+/// apart.
+///
+/// Nothing in the service crate reads `METRIC_VALUES` yet (the operations taking the member
+/// are still scaffolded), so this is its only consumer: without it, a later model update could
+/// rewrite that catalog with no test noticing. [`METRIC_ENUM`] is therefore to be re-derived
+/// from `smithy_query(query="shape", shape="Metric")` whenever the model changes, and never
+/// copied out of `shared_types.rs` — copying the generated catalog into the expectation is what
+/// would make this pin unable to fail.
+#[test]
+fn the_rendered_metric_catalog_is_the_modelled_value_set() {
+    let mut rendered =
+        service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::types::METRIC_VALUES
+            .to_vec();
+    rendered.sort_unstable();
+    let mut modelled = METRIC_ENUM.to_vec();
+    modelled.sort_unstable();
+    assert_eq!(
+        rendered, modelled,
+        "case \"the rendered Metric catalog\": expected the modelled value set {modelled:?}, \
+         got {rendered:?}"
+    );
 }
 
