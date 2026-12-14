@@ -188,7 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // type, so an `analysisRuleType` naming another type is a combination the model
         // cannot refuse at the boundary but the service can — the same pairing the create
         // of the same rule keeps, because the policy this update stores is read back by
-        // the same readers.
+        // the same readers. The BODY is judged before the sub-resource is resolved, the
+        // order this operation has always judged them in, so a request that is both
+        // malformed and addressed at nothing is still answered about its body.
         let policy_type =
             st::configured_table_association_analysis_rule_policy_type(&input.analysis_rule_policy);
         if input.analysis_rule_type != policy_type {
@@ -213,11 +215,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The ASSOCIATION the rule belongs to is resolved before the rule itself: an
+        // association this membership does not hold is the miss every operation that
+        // addresses one reports, and in its own words — the rule-type refusal below would
+        // otherwise promise a remediation on a configured table this membership has no
+        // association with at all.
+        if store
+            .configured_table_association_in(
+                &input.membership_identifier,
+                &input.configured_table_association_identifier,
+            )
+            .is_none()
+        {
+            return Err(
+                UpdateConfiguredTableAssociationAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::configured_table_association_not_found_message(
+                            &input.configured_table_association_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.configured_table_association_identifier,
+                        resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE_ASSOCIATION.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The triple is what the update addresses, and this operation updates an EXISTING
-        // rule, so a triple that resolves to no stored rule — an association this
-        // membership does not hold, or one holding no rule of this type — is refused the
-        // way the read and the delete of the same triple refuse it, and mints nothing. The
-        // model's `ResourceType` catalog (COLLABORATION | CONFIGURED_TABLE |
+        // rule, so an association holding no rule of the requested type — the one miss left
+        // once the membership and the association have resolved — is refused and mints
+        // nothing. An association's rule is the collaboration-side half of a rule the
+        // underlying configured table holds, so the refusal reports the requested type as
+        // one that is not valid for that association and states the remediation that makes
+        // it valid. The model's `ResourceType` catalog (COLLABORATION | CONFIGURED_TABLE |
         // CONFIGURED_TABLE_ASSOCIATION | MEMBERSHIP) names no analysis rule, so the missing
         // resource is reported as the association that would own it.
         //
@@ -237,9 +268,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => Err(
                 UpdateConfiguredTableAssociationAnalysisRuleErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: st::no_such_configured_table_association_analysis_rule_message(
-                            &input.configured_table_association_identifier,
+                        message: st::configured_table_association_analysis_rule_type_not_valid_message(
                             &input.analysis_rule_type,
+                            &input.configured_table_association_identifier,
                         ),
                         resource_id: input.configured_table_association_identifier,
                         resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE_ASSOCIATION.to_string(),

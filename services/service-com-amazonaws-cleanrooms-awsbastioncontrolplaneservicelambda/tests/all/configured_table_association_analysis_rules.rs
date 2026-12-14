@@ -1084,6 +1084,162 @@ async fn an_updated_policy_must_carry_the_policy_of_the_addressed_type() {
     }
 }
 
+/// The refusal an UPDATE answers for a type the association holds no rule of: an
+/// association's rule is the collaboration-side half of a rule the underlying configured
+/// table holds, so the service reports the requested type as one that is not valid for
+/// that association and states the remediation that would make it valid. The requested
+/// type is reported as the request's `analysisRuleType` label carried it.
+fn update_rule_absent_message(rule_type: &str, association_id: &str) -> String {
+    format!(
+        "Analysis rule type {rule_type} isn't valid for configuration table association \
+         {association_id}. Add an analysis rule of the same type to the underlying configured \
+         table, and try again."
+    )
+}
+
+/// The refusal a READ answers for the same pair: the read addresses a rule by its
+/// `(association, type)` pair and names that pair, reporting the type by the INTERNAL name
+/// of its rule class. Asserted beside the update's refusal so the two stay distinct.
+fn read_rule_absent_message(rule_type: &str, association_id: &str) -> String {
+    format!(
+        "No such analysis rule with configuredTableAssociationId: {association_id} and type {}",
+        internal_rule_type_name(rule_type)
+    )
+}
+
+#[tokio::test]
+async fn an_update_refusal_names_the_requested_type_and_the_association() {
+    let emulator = Emulator::new();
+
+    // One association per rule type, each holding a rule of ANOTHER type, so every type of
+    // the catalog is once the type an update asks for and is refused.
+    for rule_type in ALL_RULE_TYPES {
+        let held = ALL_RULE_TYPES
+            .iter()
+            .find(|other| **other != rule_type)
+            .copied()
+            .expect("the catalog holds more than one rule type");
+        let name = format!("updwording-{}", rule_type.to_lowercase());
+        let stored = association(&emulator, &name).await;
+        let (status, created) = emulator
+            .create_association_analysis_rule(
+                &stored.membership_id,
+                &stored.id,
+                held,
+                association_policy(held, None, None),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {rule_type:?}: expected the {held} rule to be created, got {status} with \
+             {created}"
+        );
+
+        let (status, refused) = emulator
+            .update_association_analysis_rule(
+                &stored.membership_id,
+                &stored.id,
+                rule_type,
+                association_policy(rule_type, Some(&[OTHER_RESULT_RECEIVER]), None),
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {rule_type:?}: expected 404 from the update, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ResourceNotFoundException",
+            "case {rule_type:?}: expected ResourceNotFoundException, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            update_rule_absent_message(rule_type, &stored.id),
+            "case {rule_type:?}: expected the requested type and the association with the \
+             remediation, got {:?}",
+            error_message(&refused)
+        );
+        assert_eq!(
+            refused["resourceId"].as_str(),
+            Some(stored.id.as_str()),
+            "case {rule_type:?}: expected resourceId {:?}, got {refused}",
+            stored.id
+        );
+
+        // The READ of the same pair keeps its own sentence, so the two refusals of the
+        // plane stay distinct.
+        let (status, read) = emulator
+            .get_association_analysis_rule(&stored.membership_id, &stored.id, rule_type)
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {rule_type:?}: expected 404 from the read, got {status} with {read}"
+        );
+        assert_eq!(
+            error_message(&read),
+            read_rule_absent_message(rule_type, &stored.id),
+            "case {rule_type:?}: the read names the pair that resolved to nothing, got {:?}",
+            error_message(&read)
+        );
+
+        // The rule the association DOES hold still updates, so the refusals above are the
+        // wording of a miss and not a broken lookup.
+        let (status, updated) = emulator
+            .update_association_analysis_rule(
+                &stored.membership_id,
+                &stored.id,
+                held,
+                association_policy(held, Some(&[OTHER_RESULT_RECEIVER]), None),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {rule_type:?}: the stored {held} rule must still update, got {status} with \
+             {updated}"
+        );
+    }
+}
+
+/// Which resource a refused update reports as the one that was not found, and in whose
+/// words: the three misses the update's path can reach are distinct classes, each with its
+/// own sentence, so a row says which one it addresses.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    /// The membership in the path is one the account does not hold.
+    Membership,
+    /// The membership holds no association under the identifier in the path.
+    Association,
+    /// The association holds no analysis rule of the requested type.
+    RuleType,
+}
+
+impl Refusal {
+    /// The sentence this class of miss carries for the request's own values.
+    fn message(self, membership_id: &str, association_id: &str, rule_type: &str) -> String {
+        match self {
+            Self::Membership => format!(
+                "No such membership: {membership_id} for account {}",
+                account_id()
+            ),
+            Self::Association => {
+                super::addressed_resource_refusals::expected_association_absent_message(
+                    membership_id,
+                    association_id,
+                )
+            }
+            Self::RuleType => update_rule_absent_message(rule_type, association_id),
+        }
+    }
+
+    /// The resource class the refusal reports in `resourceType`.
+    fn resource_type(self) -> &'static str {
+        match self {
+            Self::Membership => "MEMBERSHIP",
+            Self::Association | Self::RuleType => "CONFIGURED_TABLE_ASSOCIATION",
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_update_of_a_triple_holding_no_rule_is_not_found() {
     let emulator = Emulator::new();
@@ -1107,34 +1263,38 @@ async fn an_update_of_a_triple_holding_no_rule_is_not_found() {
          {created}"
     );
 
-    let cases: [(&str, &str, &str, &str); 4] = [
+    let cases: [(&str, &str, &str, &str, Refusal); 4] = [
         (
             "an unknown membership",
             ABSENT_UUID,
             mine.id.as_str(),
             "AGGREGATION",
+            Refusal::Membership,
         ),
         (
             "an unknown association",
             mine.membership_id.as_str(),
             ABSENT_UUID,
             "AGGREGATION",
+            Refusal::Association,
         ),
         (
             "an association of another membership",
             mine.membership_id.as_str(),
             other.id.as_str(),
             "AGGREGATION",
+            Refusal::Association,
         ),
         (
             "a type the association holds no rule for",
             mine.membership_id.as_str(),
             mine.id.as_str(),
             "LIST",
+            Refusal::RuleType,
         ),
     ];
 
-    for (label, membership_id, association_id, rule_type) in cases {
+    for (label, membership_id, association_id, rule_type, refusal) in cases {
         let (status, response) = emulator
             .update_association_analysis_rule(
                 membership_id,
@@ -1151,6 +1311,21 @@ async fn an_update_of_a_triple_holding_no_rule_is_not_found() {
             error_code(&response),
             "ResourceNotFoundException",
             "case {label:?}: expected ResourceNotFoundException from the update, got {response}"
+        );
+        // Each of the three misses the update's path can reach reports its OWN resource and
+        // its own sentence: the membership that holds nothing, the association the
+        // membership does not hold, and the rule type the association has no rule of.
+        assert_eq!(
+            error_message(&response),
+            refusal.message(membership_id, association_id, rule_type),
+            "case {label:?}: expected the {refusal:?} refusal's sentence, got {:?}",
+            error_message(&response)
+        );
+        assert_eq!(
+            response["resourceType"].as_str(),
+            Some(refusal.resource_type()),
+            "case {label:?}: expected resourceType {:?}, got {response}",
+            refusal.resource_type()
         );
 
         // The refused update minted nothing the read can see.
@@ -1179,17 +1354,36 @@ async fn an_update_of_a_triple_holding_no_rule_is_not_found() {
     );
     assert_eq!(
         error_message(&response),
-        format!(
-            "No such analysis rule with configuredTableAssociationId: {} and type {}",
-            mine.id,
-            internal_rule_type_name("CUSTOM")
-        ),
-        "expected the refusal to name the pair, got {:?}",
+        update_rule_absent_message("CUSTOM", &mine.id),
+        "expected the refusal to name the requested type and the association, got {:?}",
         error_message(&response)
     );
     assert_eq!(
         response["resourceType"].as_str(),
         Some("CONFIGURED_TABLE_ASSOCIATION"),
         "expected resourceType CONFIGURED_TABLE_ASSOCIATION, got {response}"
+    );
+
+    // A request that is BOTH addressed at an association this membership does not hold AND
+    // carries the policy of another type is answered about its BODY: the pairing of
+    // `analysisRuleType` and policy member is judged before the sub-resource is resolved, so
+    // the 400 wins over the 404.
+    let (status, response) = emulator
+        .update_association_analysis_rule(
+            &mine.membership_id,
+            ABSENT_UUID,
+            "AGGREGATION",
+            association_policy("LIST", None, None),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "expected the body's refusal to win over the absent association, got {status} with \
+         {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "ValidationException",
+        "expected ValidationException for the mismatched policy member, got {response}"
     );
 }

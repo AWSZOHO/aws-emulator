@@ -672,6 +672,97 @@ async fn a_schema_reports_the_relation_its_association_contributes() {
     }
 }
 
+/// The refusal a collaboration answers for a relation name it holds nothing under: the
+/// service names the pair that resolved to nothing, each half labelled by the input member
+/// it came from, collaboration first, and terminates the sentence with nothing.
+fn schema_absent_message(collaboration_id: &str, name: &str) -> String {
+    format!("No such schema with collaborationId: {collaboration_id} and name: {name}")
+}
+
+/// Relation names the lookup is refused for, spanning what `GetSchema`'s `name` label
+/// generalises over. Source: model member `GetSchemaInput$name` -> `TableAlias`
+/// (@length max 128, @pattern `^[a-zA-Z0-9_](([a-zA-Z0-9_ ]+-)*([a-zA-Z0-9_ ]+))?$`), so
+/// the rows span the shortest name the pattern admits, a name of digits and underscores, a
+/// hyphenated name, and a name at the published maximum length.
+fn absent_relation_names() -> Vec<(&'static str, String)> {
+    vec![
+        ("the shortest name the pattern admits", "a".to_string()),
+        ("digits and underscores", "relation_9_absent".to_string()),
+        ("a hyphenated name", "left_part-right_part".to_string()),
+        ("the maximum length the model allows", "n".repeat(128)),
+    ]
+}
+
+#[tokio::test]
+async fn a_schema_refusal_names_the_collaboration_it_was_addressed_through() {
+    let emulator = Emulator::new();
+
+    // TWO collaborations, each holding one relation: the refusal has to name the
+    // collaboration the request addressed, so the same absent name asked for in each has
+    // to produce two different sentences.
+    let here = contribute(
+        &emulator,
+        Contribution::new("wording-here", "relation_here", "GLUE", 1),
+    )
+    .await;
+    let there = contribute(
+        &emulator,
+        Contribution::new("wording-there", "relation_there", "ATHENA", 2),
+    )
+    .await;
+
+    for (collaboration_id, held_elsewhere) in [
+        (&here.collaboration_id, "relation_there"),
+        (&there.collaboration_id, "relation_here"),
+    ] {
+        let mut rows = absent_relation_names();
+        rows.push((
+            "a name the other collaboration holds",
+            held_elsewhere.to_string(),
+        ));
+        for (why, name) in rows {
+            let (status, body) = emulator.get_schema(collaboration_id, &name).await;
+            assert_eq!(
+                status, 404,
+                "case {why:?} in {collaboration_id}: expected 404, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {why:?} in {collaboration_id}: expected ResourceNotFoundException, got \
+                 {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                schema_absent_message(collaboration_id, &name),
+                "case {why:?} in {collaboration_id}: expected the pair the lookup failed on, \
+                 got {:?}",
+                error_message(&body)
+            );
+            assert_eq!(
+                body["resourceId"].as_str(),
+                Some(name.as_str()),
+                "case {why:?} in {collaboration_id}: the refusal names the relation asked \
+                 for, got {body}"
+            );
+        }
+
+        // The relation each collaboration DOES hold still reads, so the refusals above are
+        // the wording of a miss and not a broken lookup.
+        let held = if collaboration_id == &here.collaboration_id {
+            "relation_here"
+        } else {
+            "relation_there"
+        };
+        let (status, body) = emulator.get_schema(collaboration_id, held).await;
+        assert_eq!(
+            status, 200,
+            "case {held:?}: expected GetSchema 200 in its own collaboration, got {status} with \
+             {body}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_relation_the_collaboration_does_not_hold_is_not_found() {
     let emulator = Emulator::new();
@@ -714,10 +805,7 @@ async fn a_relation_the_collaboration_does_not_hold_is_not_found() {
         );
         assert_eq!(
             error_message(&body),
-            format!(
-                "No schema found with name {name} in collaboration {}.",
-                held.collaboration_id
-            ),
+            schema_absent_message(&held.collaboration_id, name),
             "case {why:?}: expected the not-found wording, got {:?}",
             error_message(&body)
         );

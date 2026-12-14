@@ -5,10 +5,16 @@
 //! reports that resource in `ResourceNotFoundException`'s `resourceId` / `resourceType` —
 //! never a different resource that happens to be nearby in the store.
 //!
-//! Two slices are under test, each asserted over a TABLE whose rows differ along what the
-//! rule generalises over rather than re-running one recorded request:
+//! Three slices are under test, each asserted over a TABLE whose rows differ along what
+//! the rule generalises over rather than re-running one recorded request:
 //!
-//! 1. `GetConfiguredTableAssociationAnalysisRule` — a rule is addressed by the
+//! 1. `GetConfiguredTableAssociation` / `CreateConfiguredTableAssociationAnalysisRule` —
+//!    an association is a sub-resource of ONE membership, so an identifier that membership
+//!    holds no association under is a 404 naming the membership and the table that
+//!    resolved to nothing, whichever of the two operations resolved the pair. The rows span
+//!    identifiers nothing minted, the association of another membership, and an identifier
+//!    that is a real resource of another kind.
+//! 2. `GetConfiguredTableAssociationAnalysisRule` — a rule is addressed by the
 //!    (configured table association, analysis rule type) pair under the membership the
 //!    association belongs to. An association holding no rule of the requested type is a
 //!    404 naming the association and the type BY ITS INTERNAL NAME (the name the
@@ -17,7 +23,7 @@
 //!    their `type`. The rows span every rule type, an association that holds a subset of
 //!    them, an association reached through the wrong membership, a membership the store
 //!    does not hold, and an association whose membership has been deleted.
-//! 2. `GetPrivacyBudgetTemplate` / `DeletePrivacyBudgetTemplate` — a template is addressed
+//! 3. `GetPrivacyBudgetTemplate` / `DeletePrivacyBudgetTemplate` — a template is addressed
 //!    by its id through ONE membership, so a refusal names that pair and reports the
 //!    TEMPLATE as the missing resource. The rows span ids nothing ever minted, an id that
 //!    was minted and then deleted, and a template that exists but belongs to another
@@ -256,6 +262,113 @@ fn association_policy_member(rule_type: &str) -> &'static str {
 /// The refusal a rule-less (association, type) pair answers with.
 fn expected_rule_absent_message(association_id: &str, internal_type: &str) -> String {
     format!("No such analysis rule with configuredTableAssociationId: {association_id} and type {internal_type}")
+}
+
+/// The refusal an operation answers when the membership in its path holds no configured
+/// table association under the identifier it addressed: the service names the resource
+/// class and then the pair that resolved to nothing, the membership first and the
+/// associated table second.
+///
+/// `pub(crate)` so every suite that asserts that refusal reads it from one place.
+pub(crate) fn expected_association_absent_message(
+    membership_id: &str,
+    association_id: &str,
+) -> String {
+    format!(
+        "No configured table association found for membership {membership_id} and table \
+         {association_id}"
+    )
+}
+
+#[tokio::test]
+async fn a_configured_table_association_refusal_names_the_membership_and_the_table() {
+    let emulator = Emulator::new();
+    let (membership_id, association_id, _) =
+        membership_with_association(&emulator, "assoc-wording-here", false).await;
+    // A second membership with an association of its own: an association is a sub-resource
+    // of ONE membership, so each is a row the other's membership does not reach.
+    let (other_membership, other_association, _) =
+        membership_with_association(&emulator, "assoc-wording-there", false).await;
+
+    for (membership, reachable, unreachable) in [
+        (&membership_id, &association_id, &other_association),
+        (&other_membership, &other_association, &association_id),
+    ] {
+        // Rows: identifiers nothing minted, the association of the OTHER membership, and an
+        // identifier that is a real resource of another kind (this membership's own id).
+        let mut rows: Vec<(String, String)> = NEVER_MINTED_IDS
+            .iter()
+            .map(|id| (format!("never minted {id}"), id.to_string()))
+            .collect();
+        rows.push((
+            "the other membership's association".to_string(),
+            unreachable.to_string(),
+        ));
+        rows.push((
+            "a membership id in the association's place".to_string(),
+            membership.to_string(),
+        ));
+
+        for (label, requested) in rows {
+            let expected = expected_association_absent_message(membership, &requested);
+            // Both operations that resolve the pair before doing anything else refuse it
+            // with the one sentence.
+            for (operation, (status, body)) in [
+                (
+                    "GetConfiguredTableAssociation",
+                    emulator.read_table_association(membership, &requested).await,
+                ),
+                (
+                    "CreateConfiguredTableAssociationAnalysisRule",
+                    emulator
+                        .create_association_rule(membership, &requested, RULE_TYPES[0].0)
+                        .await,
+                ),
+            ] {
+                assert_eq!(
+                    status, 404,
+                    "case {operation} {label:?}: expected 404, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ResourceNotFoundException",
+                    "case {operation} {label:?}: expected ResourceNotFoundException, got {body}"
+                );
+                assert_eq!(
+                    error_message(&body),
+                    expected,
+                    "case {operation} {label:?}: the message must name the membership and the \
+                     table that resolved to nothing, got {:?}",
+                    error_message(&body)
+                );
+                assert_eq!(
+                    body["resourceId"].as_str(),
+                    Some(requested.as_str()),
+                    "case {operation} {label:?}: the missing resource is the association, so \
+                     resourceId must be {requested:?}, got {body}"
+                );
+                assert_eq!(
+                    body["resourceType"].as_str(),
+                    Some("CONFIGURED_TABLE_ASSOCIATION"),
+                    "case {operation} {label:?}: expected resourceType \
+                     CONFIGURED_TABLE_ASSOCIATION, got {body}"
+                );
+            }
+        }
+
+        // The association this membership DOES hold still reads, so every refusal above is
+        // the wording of a miss rather than a broken lookup.
+        let (status, body) = emulator.read_table_association(membership, reachable).await;
+        assert_eq!(
+            status, 200,
+            "expected GetConfiguredTableAssociation 200 for {reachable}, got {status} with {body}"
+        );
+        assert_eq!(
+            body["configuredTableAssociation"]["id"].as_str(),
+            Some(reachable.as_str()),
+            "expected the association {reachable:?}, got {body}"
+        );
+    }
 }
 
 #[tokio::test]

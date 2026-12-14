@@ -3253,14 +3253,19 @@ pub fn configured_table_association_analysis_rule_policy_type(
 /// What the service says when the configured table association a request addresses is not
 /// one the membership in its path holds.
 ///
-/// The two variable parts are the identifiers the REQUEST carried: an association is a
-/// sub-resource of one membership, so the refusal names the pair that resolved to
-/// nothing.
+/// The sentence states the resource class that was not found and then the pair that
+/// resolved to nothing, membership first and the associated TABLE second — an association
+/// is a sub-resource of one membership, and the service names an association by the table
+/// it brings into the collaboration. Both variable parts are the identifiers the REQUEST
+/// carried, echoed as sent, and the sentence is not terminated.
 pub fn configured_table_association_not_found_message(
     association_id: &str,
     membership_id: &str,
 ) -> String {
-    format!("configured table association {association_id} not found in membership {membership_id}")
+    format!(
+        "No configured table association found for membership {membership_id} and table \
+         {association_id}"
+    )
 }
 
 /// What the service says when the `(configured table association, analysis rule type)`
@@ -3281,6 +3286,32 @@ pub fn no_such_configured_table_association_analysis_rule_message(
     format!(
         "No such analysis rule with configuredTableAssociationId: {configured_table_association_identifier} and type {}",
         configured_table_association_analysis_rule_type_internal_name(analysis_rule_type)
+    )
+}
+
+/// What the service says when an UPDATE addresses an analysis rule type the configured
+/// table association holds no rule of.
+///
+/// An association's analysis rule is the collaboration-side half of a rule the underlying
+/// configured table holds, so a type the association has no rule of is reported as a type
+/// that is not VALID for that association, followed by the remediation that makes it
+/// valid — add a rule of the same type to the configured table behind the association.
+/// The two variable parts are the `analysisRuleType` label as the request carried it (for
+/// a member of the modelled catalog, its upper-case spelling) and the association
+/// identifier from the path; the sentence is terminated, both of its clauses being whole
+/// sentences.
+///
+/// This is the UPDATE's refusal only: the read and the delete of the same triple address a
+/// rule by its `(association, type)` pair and refuse a miss by naming that pair
+/// ([`no_such_configured_table_association_analysis_rule_message`]).
+pub fn configured_table_association_analysis_rule_type_not_valid_message(
+    analysis_rule_type: &str,
+    configured_table_association_identifier: &str,
+) -> String {
+    format!(
+        "Analysis rule type {analysis_rule_type} isn't valid for configuration table \
+         association {configured_table_association_identifier}. Add an analysis rule of the \
+         same type to the underlying configured table, and try again."
     )
 }
 

@@ -70,12 +70,15 @@ pub const UNDECLARED_COLUMN_TYPE: &str = "string";
 /// The message a schema lookup reports when the collaboration holds no relation under
 /// the requested name.
 ///
-/// Composed from the request's `name` and `collaborationIdentifier`: a relation's name is
-/// unique within ONE collaboration ("the schema relation is referred to by this name when
-/// queried by a protected query"), so the collaboration is what says the lookup failed in
-/// that collaboration's namespace rather than that the name exists nowhere.
+/// The sentence names the PAIR that resolved to nothing, each half labelled by the member
+/// it came from and the collaboration first: a relation's name is unique within ONE
+/// collaboration ("the schema relation is referred to by this name when queried by a
+/// protected query"), so the collaboration is what says the lookup failed in that
+/// collaboration's namespace rather than that the name exists nowhere. Both variable parts
+/// are the request's `collaborationIdentifier` and `name`, echoed as sent, and the sentence
+/// is not terminated.
 pub fn schema_not_found_message(name: &str, collaboration_id: &str) -> String {
-    format!("No schema found with name {name} in collaboration {collaboration_id}.")
+    format!("No such schema with collaborationId: {collaboration_id} and name: {name}")
 }
 
 /// The explanation [`SCHEMA_STATUS_REASON_ANALYSIS_RULE_MISSING`] carries: the data
