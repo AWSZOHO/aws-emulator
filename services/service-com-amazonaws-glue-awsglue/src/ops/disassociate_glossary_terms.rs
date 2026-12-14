@@ -298,12 +298,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The remaining glossary terms associated with the asset", read off the record this
         // wrote, so a later `GetAsset` of the same identifier reports the same set. The two
         // item members are echoed as the request sent them, which for a disassociation from
-        // the asset itself is nothing at all.
+        // the asset itself is nothing at all. The asset is reported under EVERY member name
+        // this surface publishes it as, exactly as the association beside it reports it
+        // (`src/ops/associate_glossary_terms.rs`).
         Ok(DisassociateGlossaryTermsOutput {
             asset_id: Some(input.asset_identifier.clone()),
             iterable_form_name: input.iterable_form_name.clone(),
             item_id: input.item_identifier.clone(),
             glossary_terms: Some(remaining),
+            asset_identifier: Some(input.asset_identifier.clone()),
+            identifier: Some(input.asset_identifier.clone()),
         })
     }
 }

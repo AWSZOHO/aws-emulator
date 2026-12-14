@@ -196,6 +196,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The asset type this asset is an instance of, by NAME — the asset type's own record
+        // resolved through the store, so the name this reports is the name that asset type's
+        // own read reports and cannot drift from it, whichever of the forms the put addressed
+        // the asset type by
+        // (`crate::state::ComAmazonawsGlueAwsglueState::asset_type_by_reference`). An asset
+        // type deleted since the put that stored this asset leaves the identifier that put
+        // supplied, which is all the catalog still holds for it — as does one of the
+        // catalog's OWN definitions, which this surface binds no operation to register.
+        let reported_type = store.asset_type_by_reference(&entry.asset_type_id).map_or_else(
+            || entry.asset_type_id.clone(),
+            |asset_type| asset_type.name.clone(),
+        );
+        // The namespace the asset's type lives in: the namespace half of the type reported
+        // above, where that type is namespace-qualified
+        // (`crate::state::qualified_type_namespace`) and so names a type the Data Catalog
+        // itself defines. A type a client registered carries no namespace — the names a
+        // client can register admit no namespace separator at all — so there is none to
+        // report for an asset that is an instance of one.
+        let namespace = crate::state::qualified_type_namespace(&reported_type)
+            .map(|(namespace, _)| namespace.to_string());
+
         // Every member comes from the store, so two reads of one asset agree and a read
         // after a put reports what that put stored, a read after an association reports the
         // terms that association merged onto the asset, and a read after an attachment
@@ -221,21 +242,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             iterable_forms: Some(std::collections::HashMap::new()),
             asset_forms: Some(entry.reported_form_list()),
             metadata_forms: Some(entry.attachment_form_list()),
-            // The asset type this asset is an instance of, by NAME — the asset type's own
-            // record resolved through the store, so the name this reports is the name that
-            // asset type's own read reports and cannot drift from it, whichever of the
-            // forms the put addressed the asset type by
-            // (`crate::state::ComAmazonawsGlueAwsglueState::asset_type_by_reference`). An
-            // asset type deleted since the put that stored this asset leaves the identifier
-            // that put supplied, which is all the catalog still holds for it.
-            r#type: Some(
-                store
-                    .asset_type_by_reference(&entry.asset_type_id)
-                    .map_or_else(
-                        || entry.asset_type_id.clone(),
-                        |asset_type| asset_type.name.clone(),
-                    ),
-            ),
+            r#type: Some(reported_type),
+            namespace,
         })
     }
 }

@@ -249,8 +249,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Each entry specifies the form type and its JSON content": the form type an entry
-        // names resolves against this store's form types, so an entry naming a form type
-        // that was never registered is refused with the modelled `EntityNotFoundException`.
+        // names resolves against the form types this CATALOG has — this account's own
+        // registry, or a form type the catalog itself defines in a namespace of its own
+        // (`crate::state::ComAmazonawsGlueAwsglueState::holds_form_type_reference`) — so an
+        // entry naming an unqualified form type that was never registered is refused with the
+        // modelled `EntityNotFoundException`, while a namespace-qualified one names a
+        // definition of the catalog's own, which no client can register and no operation of
+        // this surface reads, and so stands as sent.
         // The entry is stored exactly as sent — the form type identifier the client wrote
         // and its content verbatim, which this surface reports back rather than a
         // re-rendering of it.
@@ -259,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (form_name, form) in &input.forms {
             let requested_form_type = crate::state::requested_form_type_identifier(form);
             if let Some(form_type_identifier) = requested_form_type {
-                if store.form_type_by_reference(form_type_identifier).is_none() {
+                if !store.holds_form_type_reference(form_type_identifier) {
                     return Err(PutAssetErrorModeled::EntityNotFoundException(
                         EntityNotFoundException {
                             message: Some(crate::state::form_type_not_found_message(

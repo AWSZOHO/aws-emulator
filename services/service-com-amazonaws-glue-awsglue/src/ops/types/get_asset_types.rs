@@ -18,11 +18,11 @@ pub struct GetAssetInput {
 }
 
 /// `GetAsset`'s response: the ten members the model declares, in the model's own member
-/// order, and the three members the real service reports beside them appended last.
+/// order, and the four members the real service reports beside them appended last.
 ///
 /// Member set and order from `smithy_query(query="operation", operation="GetAsset")`, plus
-/// `AssetForms`, `MetadataForms` and `Type` — members the real service reports and the
-/// on-disk model omits, which is why the schema and the serializer come from
+/// `AssetForms`, `MetadataForms`, `Type` and `Namespace` — members the real service reports
+/// and the on-disk model omits, which is why the schema and the serializer come from
 /// `types/recorded_catalog_members.rs` rather than from the derive (see that module's
 /// note).
 #[derive(Debug, Clone, Default)]
@@ -40,6 +40,7 @@ pub struct GetAssetOutput {
     pub asset_forms: Option<Vec<AssetFormRecord>>,
     pub metadata_forms: Option<Vec<AssetFormRecord>>,
     pub r#type: Option<String>,
+    pub namespace: Option<String>,
 }
 
 glue_schema_and_serializer!(
@@ -100,6 +101,14 @@ glue_schema_and_serializer!(
         r#type,
         "Type",
         12,
+        opt,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_NAMESPACE,
+        namespace,
+        "Namespace",
+        13,
         opt,
         recorded("com.amazonaws.glue.recorded", string)
     ),

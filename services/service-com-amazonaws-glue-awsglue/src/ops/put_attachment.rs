@@ -272,9 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The identifier of the form type for this attachment": the form type is a
         // REFERENCE the attachment carries, not the resource the request addresses, so it is
-        // resolved after the target above. It resolves against this store's form types, and a
-        // write naming a form type that was never registered is refused with the modelled
-        // `InvalidInputException` naming the type it could not resolve
+        // resolved after the target above. It resolves against the form types this CATALOG
+        // has — this account's own registry, or a form type the catalog itself defines in a
+        // namespace of its own
+        // (`crate::state::ComAmazonawsGlueAwsglueState::holds_form_type_reference`) — and a
+        // write naming an unqualified form type that was never registered is refused with the
+        // modelled `InvalidInputException` naming the type it could not resolve
         // (`crate::state::unknown_form_type_message`): the attachment's content is being held
         // to a schema the request names, so an unregistered name makes the request itself
         // unservable rather than addressing an entity that is not there — which is what the
@@ -285,7 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // under (`crate::state::requested_attachment_form_type_identifier`).
         let requested_form_type = crate::state::requested_attachment_form_type_identifier(&input);
         if let Some(form_type_identifier) = requested_form_type {
-            if store.form_type_by_reference(form_type_identifier).is_none() {
+            if !store.holds_form_type_reference(form_type_identifier) {
                 return Err(PutAttachmentErrorModeled::InvalidInputException(
                     InvalidInputException {
                         message: Some(crate::state::unknown_form_type_message(

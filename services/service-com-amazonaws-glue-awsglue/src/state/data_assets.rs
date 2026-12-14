@@ -531,6 +531,59 @@ pub fn requested_attachment_form_type_identifier(
         .or(input.form_type_id.as_deref())
 }
 
+/// The namespace a type identifier of this surface is QUALIFIED by, and the type's own name
+/// inside it, or `None` when the identifier carries no namespace at all.
+///
+/// "`^(?![\.:])([\w.]+(::))?[A-Z]\w*$`" (`smithy_query shape=FormTypeId`): an identifier of a
+/// type this surface addresses is the type's NAME, optionally qualified by the namespace that
+/// DEFINES it, the two halves separated by [`CATALOG_QUALIFIER_SEPARATOR`]. The unqualified
+/// half is the only spelling a client can register a type under — `FormTypeName`'s
+/// `^[A-Z]\w*$` and `AssetTypeName`'s `^(?![0-9_])\w+$|^_\w*[a-zA-Z0-9]\w*$`
+/// (`smithy_query shape=FormTypeName,AssetTypeName`) admit `\w` only, so neither admits the
+/// `:` a namespace is attached with — so a QUALIFIED identifier names no type any client
+/// registered: it names one the Data Catalog itself defines, in a namespace of the catalog's
+/// own, exactly as the catalog's own entries on an asset are spelled
+/// ([`CATALOG_RESOURCE_FORM_NAME`], [`CATALOG_TABLE_ASSET_TYPE_ID`]).
+///
+/// The halves are read as the pattern writes them: the namespace is `[\w.]+` and the name is
+/// `[A-Z]\w*`, so an identifier that is not that two-part spelling carries no namespace.
+///
+/// One copy, shared by the resolution a write's form type reference takes
+/// ([`ComAmazonawsGlueAwsglueState::holds_form_type_reference`]) and by the namespace a read
+/// of an asset reports for the type it is an instance of, so the two cannot disagree about
+/// which identifiers name a type of the catalog's own.
+pub fn qualified_type_namespace(identifier: &str) -> Option<(&str, &str)> {
+    let (namespace, name) = identifier.split_once(CATALOG_QUALIFIER_SEPARATOR)?;
+    let namespace_is_a_word = !namespace.is_empty()
+        && namespace
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '.');
+    let name_is_a_type_name = name
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_uppercase())
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    (namespace_is_a_word && name_is_a_type_name).then_some((namespace, name))
+}
+
+/// The `FormTypeId` a READ of a form reports for the form type reference `identifier` a write
+/// stored on it: the form type's OWN name, which for a reference qualified by the namespace
+/// that defines it ([`qualified_type_namespace`]) is the name inside that namespace.
+///
+/// The namespace belongs to the FORM's name and the form type is named inside it, which is
+/// how the catalog's own form on an asset already reports itself: that form is named
+/// `catalog::Resource` and its form type is reported as `Resource`
+/// ([`CATALOG_RESOURCE_FORM_NAME`], [`CATALOG_RESOURCE_FORM_TYPE_ID`]). A reference carrying
+/// no namespace names a form type of THIS account's registry and is reported exactly as that
+/// form type was registered, which is already its own name
+/// ([`FormTypeEntry::id`]). The WRITE that stored the form echoes the reference as the client
+/// sent it; it is the read that answers from the catalog's record of the form.
+pub fn reported_form_type_id(identifier: &str) -> &str {
+    qualified_type_namespace(identifier).map_or(identifier, |(_, name)| name)
+}
+
 /// The message the catalog refuses an ATTACHMENT write whose form type this account has not
 /// registered with: the value of that refusal's `InvalidInputException$Message`.
 ///
@@ -870,15 +923,19 @@ impl AssetEntry {
         Some(self.catalog_resource_form())
     }
 
-    /// The stored forms as a read reports each of them: the form type the put named, and
-    /// the content rendered from the JSON document that put supplied. Ordered by form name,
-    /// so the list a read reports follows one order.
+    /// The stored forms as a read reports each of them: the form type the put named, by the
+    /// form type's own name ([`reported_form_type_id`]), and the content rendered from the
+    /// JSON document that put supplied. Ordered by form name, so the list a read reports
+    /// follows one order.
     fn reported_forms(&self) -> impl Iterator<Item = (String, AssetFormEntry)> + '_ {
         self.forms.iter().map(|(form_name, form)| {
             (
                 form_name.clone(),
                 AssetFormEntry {
-                    form_type_id: form.form_type_id.clone(),
+                    form_type_id: form
+                        .form_type_id
+                        .as_deref()
+                        .map(|identifier| reported_form_type_id(identifier).to_string()),
                     content: form.content.as_deref().map(compact_json_content),
                 },
             )
@@ -964,14 +1021,18 @@ impl AssetEntry {
             .collect()
     }
 
-    /// The stored attachments as a read reports each of them. Ordered by attachment name, so
-    /// the map and the list a read reports follow one order.
+    /// The stored attachments as a read reports each of them, each one's form type named the
+    /// way a stored form's is ([`reported_form_type_id`]). Ordered by attachment name, so the
+    /// map and the list a read reports follow one order.
     fn reported_attachments(&self) -> impl Iterator<Item = (String, AssetFormEntry)> + '_ {
         self.attachments.iter().map(|(name, attachment)| {
             (
                 name.clone(),
                 AssetFormEntry {
-                    form_type_id: attachment.form_type_id.clone(),
+                    form_type_id: attachment
+                        .form_type_id
+                        .as_deref()
+                        .map(|identifier| reported_form_type_id(identifier).to_string()),
                     content: Some(compact_json_content(&attachment.content)),
                 },
             )
@@ -1429,6 +1490,27 @@ fn catalog_table_reference(identifier: &str) -> Option<(String, String)> {
 }
 
 impl ComAmazonawsGlueAwsglueState {
+    /// Whether the `FormTypeId` `identifier` addresses names a form type this catalog has at
+    /// all: a record of THIS account's registry, or a form type the Data Catalog itself
+    /// defines in a namespace of its own.
+    ///
+    /// A client registers form types under an unqualified name (`PutFormType$Name` targets
+    /// `FormTypeName`), so this account's registry ([`Self::form_type_by_reference`]) is
+    /// where an unqualified reference resolves — and a reference the registry does not hold
+    /// is a form type that does not exist. A NAMESPACE-qualified reference
+    /// ([`qualified_type_namespace`]) names a type of the catalog's own definitions instead,
+    /// which this surface binds no operation to write or read, so there is no registry such a
+    /// reference could be resolved against and it stands as sent — exactly as the asset type
+    /// a put names does ([`AssetEntry::asset_type_id`]).
+    ///
+    /// One copy, shared by every write that holds a form's content to the schema of the form
+    /// type it names — the forms a put stores on the asset and the attachment write — so the
+    /// two cannot disagree about which references this catalog serves.
+    pub fn holds_form_type_reference(&self, identifier: &str) -> bool {
+        self.form_type_by_reference(identifier).is_some()
+            || qualified_type_namespace(identifier).is_some()
+    }
+
     /// The first asset type whose form list REFERENCES the form type `identifier`
     /// addresses, or `None` when no asset type this store holds names it.
     ///

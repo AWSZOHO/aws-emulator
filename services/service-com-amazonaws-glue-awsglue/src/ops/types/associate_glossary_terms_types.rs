@@ -21,12 +21,64 @@ pub struct AssociateGlossaryTermsInput {
     pub client_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#AssociateGlossaryTermsResponse")]
+/// `AssociateGlossaryTerms`'s response: the four members the model declares, in the model's
+/// own member order, and the two members the real service reports beside them appended last.
+///
+/// Member set and order from
+/// `smithy_query(query="operation", operation="AssociateGlossaryTerms")`, plus
+/// `AssetIdentifier` and `Identifier` — the asset the call addressed, echoed under the other
+/// member names this surface publishes it as, which the on-disk model omits, so the schema
+/// and the serializer come from `types/recorded_catalog_members.rs` rather than from the
+/// derive (see that module's note).
 #[derive(Debug, Clone, Default)]
 pub struct AssociateGlossaryTermsOutput {
     pub asset_id: Option<String>,
     pub iterable_form_name: Option<String>,
     pub item_id: Option<String>,
     pub glossary_terms: Option<Vec<String>>,
+    pub asset_identifier: Option<String>,
+    pub identifier: Option<String>,
 }
+
+glue_schema_and_serializer!(
+    AssociateGlossaryTermsOutput,
+    ASSOCIATE_GLOSSARY_TERMS_OUTPUT_SCHEMA,
+    "com.amazonaws.glue#AssociateGlossaryTermsResponse",
+    "com.amazonaws.glue",
+    "AssociateGlossaryTermsResponse",
+    (M_ASSET_ID, asset_id, "AssetId", 0, opt, string),
+    (
+        M_ITERABLE_FORM_NAME,
+        iterable_form_name,
+        "IterableFormName",
+        1,
+        opt,
+        string
+    ),
+    (M_ITEM_ID, item_id, "ItemId", 2, opt, string),
+    (
+        M_GLOSSARY_TERMS,
+        glossary_terms,
+        "GlossaryTerms",
+        3,
+        opt,
+        list_of_string
+    ),
+    (
+        M_ASSET_IDENTIFIER,
+        asset_identifier,
+        "AssetIdentifier",
+        4,
+        opt,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_IDENTIFIER,
+        identifier,
+        "Identifier",
+        5,
+        opt,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+);
 
