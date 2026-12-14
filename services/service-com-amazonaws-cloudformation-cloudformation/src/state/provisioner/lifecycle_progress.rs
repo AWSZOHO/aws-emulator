@@ -641,6 +641,20 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateWorkspace` answers `202 Accepted` with the workspace `CREATING`
+            // ("Workspace is being created"), in which Amazon Managed Grafana serves no Grafana
+            // API for it and takes no change to it, so the resource's creation is held open
+            // until that service reports the workspace `ACTIVE`
+            // ([`databases_and_networks::grafana_workspace_readiness`]). Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::GrafanaWorkspace => {
+                Box::pin(grafana_workspace_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -1331,6 +1345,17 @@ impl Provisioner {
                     physical_resource_id,
                 ))
                 .await
+            }
+            // `DeleteWorkspace` answers `202 Accepted` with the workspace `DELETING`
+            // ("Workspace is being deleted") — the deletion is ACCEPTED, not finished — and
+            // Amazon Managed Grafana goes on serving reads and updates of the id while it takes
+            // the workspace away, so it is still there when the delete answers and the deletion
+            // is finished once that service no longer holds it
+            // ([`databases_and_networks::grafana_workspace_removal`]). Which is what keeps a
+            // stack from reporting a workspace deleted while a client reading the id it
+            // published still gets a live, mutable record.
+            Self::GrafanaWorkspace => {
+                Box::pin(grafana_workspace_removal(ctx, region, physical_resource_id)).await
             }
             _ => Ok(Removal::Gone),
         }

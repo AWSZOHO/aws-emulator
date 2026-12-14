@@ -648,6 +648,256 @@ async fn a_direct_update_persists_and_deleting_the_stack_deletes_the_workspace()
     );
 }
 
+/// Whether `status` is a `StackStatus` a stack OPERATION has settled in: CloudFormation
+/// reports a stack in progress under an `_IN_PROGRESS` status and settles it in a
+/// `_COMPLETE` or a `_FAILED` one, so a client polling a stack operation is waiting for
+/// exactly these.
+fn is_settled_stack_status(status: &str) -> bool {
+    status.ends_with("_COMPLETE") || status.ends_with("_FAILED")
+}
+
+/// Look again at the stack until CloudFormation reports its operation settled, answering the
+/// `DescribeStacks` status and body the poll ended on.
+///
+/// A stack a completed deletion has taken away no longer resolves, which `DescribeStacks`
+/// answers as a refusal — that is the other way a client sees a finished teardown, so it ends
+/// the wait too. Nothing asserts on how long the wait took.
+async fn await_stack_settled(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack_name: &str,
+) -> (u16, String) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let (code, body) =
+            cloudformation(router, "DescribeStacks", &[("StackName", stack_name)]).await;
+        if code != 200 {
+            return (code, body);
+        }
+        if opt_element(&body, "StackStatus").is_some_and(|status| is_settled_stack_status(&status))
+        {
+            return (code, body);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: stack {stack_name} never settled, last read {code} with {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// One row of the teardown-ordering table: a template, the output keys carrying the ids its
+/// workspaces were created under, and whether a direct `UpdateWorkspace` is applied before
+/// the stack is torn down.
+struct TeardownRow {
+    case: &'static str,
+    stack_name: &'static str,
+    template: &'static str,
+    id_outputs: &'static [&'static str],
+    direct_update: bool,
+}
+
+/// The rows differ along what the rule generalises over: how many workspaces one stack
+/// declares, and whether the workspace was changed directly between the create and the
+/// teardown.
+const TEARDOWN_ROWS: &[TeardownRow] = &[
+    TeardownRow {
+        case: "one declared workspace, torn down as created",
+        stack_name: "grafana-ordering-one",
+        template: r#"{"Resources":{"GrafanaWorkspace":{"Type":"AWS::Grafana::Workspace",
+               "Properties":{"AccountAccessType":"CURRENT_ACCOUNT",
+                 "AuthenticationProviders":["SAML"],
+                 "PermissionType":"SERVICE_MANAGED",
+                 "RoleArn":"arn:aws:iam::000000000000:role/grafana-workspace",
+                 "Description":"behav-cfn-initial-description"}}},
+             "Outputs":{"WorkspaceId":{"Value":{"Ref":"GrafanaWorkspace"}}}}"#,
+        id_outputs: &["WorkspaceId"],
+        direct_update: false,
+    },
+    TeardownRow {
+        // The reported shape: the workspace is updated directly, then the stack is torn down.
+        case: "one declared workspace, updated directly before the teardown",
+        stack_name: "grafana-ordering-updated",
+        template: r#"{"Resources":{"GrafanaWorkspace":{"Type":"AWS::Grafana::Workspace",
+               "Properties":{"AccountAccessType":"CURRENT_ACCOUNT",
+                 "AuthenticationProviders":["SAML"],
+                 "PermissionType":"SERVICE_MANAGED",
+                 "RoleArn":"arn:aws:iam::000000000000:role/grafana-workspace",
+                 "Name":"behav-ordering-updated",
+                 "Description":"behav-cfn-initial-description"}}},
+             "Outputs":{"WorkspaceId":{"Value":{"Ref":"GrafanaWorkspace"}}}}"#,
+        id_outputs: &["WorkspaceId"],
+        direct_update: true,
+    },
+    TeardownRow {
+        case: "two declared workspaces, both torn down with the stack",
+        stack_name: "grafana-ordering-two",
+        template: r#"{"Resources":{
+               "Primary":{"Type":"AWS::Grafana::Workspace",
+                 "Properties":{"AccountAccessType":"CURRENT_ACCOUNT",
+                   "AuthenticationProviders":["SAML"],
+                   "PermissionType":"SERVICE_MANAGED",
+                   "Name":"behav-ordering-primary"}},
+               "Secondary":{"Type":"AWS::Grafana::Workspace",
+                 "Properties":{"AccountAccessType":"CURRENT_ACCOUNT",
+                   "AuthenticationProviders":["AWS_SSO"],
+                   "PermissionType":"CUSTOMER_MANAGED",
+                   "RoleArn":"arn:aws:iam::000000000000:role/grafana-workspace",
+                   "Name":"behav-ordering-secondary"}}},
+             "Outputs":{"PrimaryId":{"Value":{"Ref":"Primary"}},
+               "SecondaryId":{"Value":{"Ref":"Secondary"}}}}"#,
+        id_outputs: &["PrimaryId", "SecondaryId"],
+        direct_update: false,
+    },
+];
+
+/// A stack operation is reported settled only once the service that owns each resource it
+/// touched reports that resource in the state the operation asked for: a create completes
+/// once Amazon Managed Grafana reports the workspace `ACTIVE`, and a deletion — which that
+/// service only ACCEPTS, answering `202` with the workspace `DELETING` — completes only once
+/// that service no longer holds the workspace.
+///
+/// So the instant `DescribeStacks` reports the teardown finished, the id the stack published
+/// names nothing: `DescribeWorkspace` and `UpdateWorkspace` both answer `404`
+/// `ResourceNotFoundException`. Nothing here waits for the workspace itself — that is exactly
+/// what a client treating the stack's completed deletion as the barrier does not do.
+#[tokio::test]
+async fn a_stack_operation_is_reported_complete_only_once_grafana_agrees() {
+    for row in TEARDOWN_ROWS {
+        let case = row.case;
+        let router = build_router();
+        let (code, body) = cloudformation(
+            &router,
+            "CreateStack",
+            &[("StackName", row.stack_name), ("TemplateBody", row.template)],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {code} with body {body}"
+        );
+
+        let (code, body) = await_stack_settled(&router, case, row.stack_name).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected DescribeStacks to answer for the created stack, got \
+             {code} with body {body}"
+        );
+        assert_eq!(
+            opt_element(&body, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the stack to be created, got {body}"
+        );
+
+        // Read with no wait of its own: the stack reports its create complete, so every
+        // workspace it declared is already the one that service serves.
+        let outputs = outputs_of(&body);
+        let mut ids = Vec::new();
+        for key in row.id_outputs {
+            let id = outputs
+                .get(*key)
+                .unwrap_or_else(|| panic!("case {case:?}: no {key} output in {body}"))
+                .clone();
+            assert!(
+                is_workspace_id(&id),
+                "case {case:?}: expected a minted workspace id in {key}, got {id:?}"
+            );
+            let (code, described) = grafana(&router, "GET", &format!("/workspaces/{id}"), None).await;
+            assert_eq!(
+                code, 200,
+                "case {case:?}: expected DescribeWorkspace to answer for {id}, got {code} with \
+                 {described}"
+            );
+            assert_eq!(
+                described.pointer("/workspace/status"),
+                Some(&json!("ACTIVE")),
+                "case {case:?}: expected the stack to report CREATE_COMPLETE only once Amazon \
+                 Managed Grafana serves {id}, got {described}"
+            );
+            ids.push(id);
+        }
+
+        if row.direct_update {
+            for id in &ids {
+                let (code, updated) = grafana(
+                    &router,
+                    "PUT",
+                    &format!("/workspaces/{id}"),
+                    Some(json!({"workspaceDescription": "behav-direct-update"})),
+                )
+                .await;
+                assert_eq!(
+                    code, 202,
+                    "case {case:?}: expected UpdateWorkspace to be accepted for {id}, got {code} \
+                     with {updated}"
+                );
+            }
+            // A delete of a workspace whose accepted change is still in flight is refused as a
+            // conflict, so the teardown runs from the settled record — as a client tearing down
+            // after an update has to.
+            for id in &ids {
+                await_workspace_status(&router, id, "ACTIVE", case).await;
+            }
+        }
+
+        let (code, body) =
+            cloudformation(&router, "DeleteStack", &[("StackName", row.stack_name)]).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected HTTP 200 from DeleteStack, got {code} with body {body}"
+        );
+        let (code, body) = await_stack_settled(&router, case, row.stack_name).await;
+        if code == 200 {
+            assert_eq!(
+                opt_element(&body, "StackStatus").as_deref(),
+                Some("DELETE_COMPLETE"),
+                "case {case:?}: expected the teardown to complete, got {body}"
+            );
+        }
+
+        for id in &ids {
+            let expected = format!(
+                "Workspace with id={id} of account={} does not exist.",
+                engine::emulator_account_id()
+            );
+            let (code, described) = grafana(&router, "GET", &format!("/workspaces/{id}"), None).await;
+            assert_eq!(
+                code, 404,
+                "case {case:?}: expected DescribeWorkspace to refuse {id} the instant the \
+                 stack's deletion is reported finished, got {code} with {described}"
+            );
+            assert_eq!(
+                grafana_error_code(&described),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException for {id}, got {described}"
+            );
+            assert_eq!(
+                described.get("message").and_then(Value::as_str),
+                Some(expected.as_str()),
+                "case {case:?}: expected the refusal to name the id and the account, got \
+                 {described}"
+            );
+            let (code, refused) = grafana(
+                &router,
+                "PUT",
+                &format!("/workspaces/{id}"),
+                Some(json!({"workspaceDescription": "after the teardown"})),
+            )
+            .await;
+            assert_eq!(
+                code, 404,
+                "case {case:?}: expected UpdateWorkspace to refuse {id} the instant the stack's \
+                 deletion is reported finished, got {code} with {refused}"
+            );
+            assert_eq!(
+                grafana_error_code(&refused),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException for {id}, got {refused}"
+            );
+        }
+    }
+}
+
 /// A declaration carrying a property `CreateWorkspace` cannot take is not created
 /// differently from what it declares: the stack fails naming the resource, and Amazon
 /// Managed Grafana holds no workspace.

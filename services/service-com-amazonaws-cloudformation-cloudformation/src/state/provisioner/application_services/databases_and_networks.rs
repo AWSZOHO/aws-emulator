@@ -1090,6 +1090,90 @@ pub(crate) async fn delete_workspace(
     }
 }
 
+/// The `WorkspaceStatus` a workspace is SERVED in: the one Amazon Managed Grafana reports a
+/// workspace in once it has finished bringing it up, and the only one in which that service
+/// takes a change to it ("Workspace is active").
+pub(crate) const GRAFANA_WORKSPACE_ACTIVE: &str = "ACTIVE";
+
+/// The `WorkspaceStatus` values a workspace is reported in while Amazon Managed Grafana is
+/// still WORKING on it, out of that enumeration's own list (`smithy_query(query="shape",
+/// shape="WorkspaceStatus")` on that service's model): one being created, one applying a
+/// change, one being upgraded to enterprise and one whose version is being updated each come
+/// back to `ACTIVE` on their own.
+///
+/// A workspace in any other status is in one nothing brings it out of — one that failed to
+/// come up, a degraded one, one being deleted — which is a resource that will never be ready
+/// rather than one that is still coming.
+pub(crate) const GRAFANA_WORKSPACE_STATUSES_COMING_UP: &[&str] =
+    &["CREATING", "UPDATING", "UPGRADING", "VERSION_UPDATING"];
+
+/// The member Amazon Managed Grafana reports a workspace's status under
+/// (`WorkspaceDescription$status`).
+const GRAFANA_WORKSPACE_STATUS_MEMBER: &str = "status";
+
+/// Whether Amazon Managed Grafana reports the workspace a stack created UP.
+///
+/// `CreateWorkspace` answers `202 Accepted` with the workspace `CREATING` ("Workspace is
+/// being created"), in which that service serves no Grafana API for it and takes no change to
+/// it, so the resource's creation is held open until it reports the workspace `ACTIVE` —
+/// which is what makes a stack reporting `CREATE_COMPLETE` a stack whose workspace a client
+/// can immediately call. A status no workspace comes back to `ACTIVE` from, and an id that
+/// service no longer holds a workspace for, is a failure, because nothing is going to bring
+/// it up.
+pub(crate) async fn grafana_workspace_readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Readiness, Refusal> {
+    let Some(workspace) = describe_workspace(ctx, region, physical_resource_id).await? else {
+        return Ok(Readiness::Failed(format!(
+            "Amazon Managed Grafana holds no workspace for {physical_resource_id}"
+        )));
+    };
+    let status = grafana_workspace_status(&workspace);
+    if status == GRAFANA_WORKSPACE_ACTIVE {
+        return Ok(Readiness::Ready);
+    }
+    if GRAFANA_WORKSPACE_STATUSES_COMING_UP.contains(&status.as_str()) {
+        return Ok(Readiness::Pending(status));
+    }
+    Ok(Readiness::Failed(format!(
+        "Amazon Managed Grafana reports the workspace {physical_resource_id} in status {status}"
+    )))
+}
+
+/// Whether Amazon Managed Grafana has finished removing the workspace.
+///
+/// `DeleteWorkspace` answers `202 Accepted` with the workspace `DELETING` ("Workspace is
+/// being deleted") — the deletion is ACCEPTED, not finished — and that service goes on
+/// serving `DescribeWorkspace` and `UpdateWorkspace` for the id while it takes the workspace
+/// away, so the resource is still there when the delete answers and its deletion is finished
+/// only once that service no longer holds the workspace. Which is what keeps a stack from
+/// reporting `DELETE_COMPLETE` while a client reading the id it published still gets a live,
+/// mutable workspace record.
+pub(crate) async fn grafana_workspace_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Removal, Refusal> {
+    Ok(
+        match describe_workspace(ctx, region, physical_resource_id).await? {
+            Some(workspace) => Removal::Pending(grafana_workspace_status(&workspace)),
+            None => Removal::Gone,
+        },
+    )
+}
+
+/// The status Amazon Managed Grafana reports the workspace in, as that service spells it, or
+/// the empty string for a record carrying none — which is neither the served status nor one a
+/// workspace comes back from, so it is read as a workspace that is not coming up.
+fn grafana_workspace_status(workspace: &Value) -> String {
+    workspace
+        .get(GRAFANA_WORKSPACE_STATUS_MEMBER)
+        .and_then(scalar_text)
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // Amazon RDS: AWS::RDS::DBInstance, AWS::RDS::DBSubnetGroup,
 // AWS::RDS::DBParameterGroup, AWS::RDS::DBClusterParameterGroup
