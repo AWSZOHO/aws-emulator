@@ -405,18 +405,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 service_names.push(service.service_name.clone());
             }
         }
-        // The zone this emulator may announce a name of its own in for the request being
-        // served, read once for the whole page rather than per entry.
-        let announced_zone = state::announced_endpoint_zone(ctx);
         Ok(DescribeVpcEndpointServicesOutput {
             service_names: Some(service_names),
             service_details: Some(
                 page.iter()
                     .take(limit)
-                    // Every name a reported entry publishes for a consumer to RESOLVE AND DIAL
-                    // is announced in the zone this emulator answers THIS request in, read once
-                    // for the page ([`crate::state::announced_endpoint_zone`]).
-                    .map(|service| service.to_service_detail(&announced_zone))
+                    // Every DNS name a reported entry carries is the one the SERVICE publishes:
+                    // these members are the service's published identity, which a consumer
+                    // compares against a name and builds an endpoint name from
+                    // ([`crate::state::EndpointServiceRecord::to_service_detail`]).
+                    .map(|service| service.to_service_detail())
                     .collect(),
             ),
             next_token,

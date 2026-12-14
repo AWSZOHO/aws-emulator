@@ -487,18 +487,19 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
 }
 
 /// The PrivateLink endpoint domain an interface endpoint service's base endpoint DNS name is
-/// ANNOUNCED in: the `vpce` label Amazon Web Services publishes those names under, in the zone
-/// this emulator answers the request in ([`super::ec2_query::announced_zone`]). Written out here
-/// rather than read from the code that builds it, so the suite pins the announced form.
+/// PUBLISHED in: the `vpce` label Amazon Web Services publishes those names under, in the DNS
+/// suffix of the partition the asking Region belongs to — every Region this suite asks about
+/// being a commercial one. Written out here rather than read from the code that builds it, so
+/// the suite pins the published form.
 fn endpoint_domain() -> String {
-    format!("vpce.{}", super::ec2_query::announced_zone())
+    "vpce.amazonaws.com".to_string()
 }
 
-/// The domain a GATEWAY endpoint service's one base endpoint DNS name is announced in: the zone
-/// this emulator answers in and no PrivateLink label, there being no PrivateLink name for an
+/// The domain a GATEWAY endpoint service's one base endpoint DNS name is published in: the
+/// partition's DNS suffix and no PrivateLink label, there being no PrivateLink name for an
 /// endpoint that is reached through a prefix list in a route table.
 fn gateway_endpoint_domain() -> String {
-    super::ec2_query::announced_zone().to_string()
+    "amazonaws.com".to_string()
 }
 
 /// The address families a GATEWAY endpoint service of `label` answers on: IPv4, and IPv6 when
@@ -1250,10 +1251,7 @@ fn own_service(region: &str, zones: &[String], tag_value: &str) -> ServiceConfig
         availability_zone_ids: Some(Vec::new()),
         acceptance_required: Some(true),
         manages_vpc_endpoints: Some(false),
-        base_endpoint_dns_names: Some(vec![format!(
-            "{region}.vpce.{}",
-            super::ec2_query::announced_zone()
-        )]),
+        base_endpoint_dns_names: Some(vec![format!("{region}.vpce.amazonaws.com")]),
         private_dns_name: Some(format!("service.{region}.example.com")),
         private_dns_name_configuration: Some(PrivateDnsNameConfiguration {
             state: Some("pendingVerification".to_string()),
@@ -1485,7 +1483,8 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
         );
     }
     // The catalogue's own name is still the name of the SERVICE — the Region's PrivateLink
-    // labels ahead of the zone this emulator answers in — rather than one endpoint's address.
+    // labels in the domain Amazon Web Services publishes them under — rather than one endpoint's
+    // address.
     let suffix = format!("{REGION}.{}", endpoint_domain());
     assert!(
         base.ends_with(&suffix),

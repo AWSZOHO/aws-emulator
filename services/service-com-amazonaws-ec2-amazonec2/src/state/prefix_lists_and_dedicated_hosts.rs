@@ -2474,13 +2474,15 @@ pub const PRIVATE_LINK_DNS_LABEL: &str = "vpce";
 /// base endpoint DNS name of an INTERFACE endpoint service is PUBLISHED in
 /// ([`endpoint_services_in_region`], [`account_endpoint_service_base_dns_name`]).
 ///
-/// The published form of that name, which is announced in the zone this emulator answers in
-/// before it is reported ([`crate::state::announced_dns_name`]): "the DNS names for the
-/// service" (`ServiceDetail$BaseEndpointDnsNames`) is the name the endpoint-specific names of an
-/// endpoint TO the service extend, so a consumer resolves and dials it, and a name in a zone
-/// Amazon Web Services serves resolves nowhere near this process or, worse, at genuine
-/// infrastructure. What the name IDENTIFIES — the service and the Region's PrivateLink domain —
-/// is in the labels ahead of the suffix, which the announcing keeps.
+/// "The DNS names for the service" (`ServiceDetail$BaseEndpointDnsNames`) is the name the
+/// endpoint-specific names of an endpoint TO the service EXTEND — the service's published DNS
+/// identity, which a consumer compares against a name, builds an endpoint name from and reads
+/// the service and its Region out of — so it is reported in the domain Amazon Web Services
+/// publishes the service under, exactly like the service's default public name
+/// (`ServiceDetail$PrivateDnsName`), which the catalogue has always reported as published. What
+/// a client RESOLVES AND DIALS for an endpoint of its own is a different member — the entries
+/// that endpoint announces (`DnsEntry$DnsName`, `crate::ops::create_vpc_endpoint::dns_entries`)
+/// — and that one carries the host this emulator is reached at.
 pub fn private_link_dns_domain(region: &str) -> String {
     format!("{PRIVATE_LINK_DNS_LABEL}.{}", partition_dns_suffix(region))
 }
@@ -3499,10 +3501,10 @@ impl EndpointServiceRecord {
         key
     }
 
-    /// This service as `DescribeVpcEndpointServices` reports it, with every name a consumer
-    /// would RESOLVE AND DIAL announced in `announced_zone` — the zone this emulator answers
-    /// the request in ([`crate::state::announced_endpoint_zone`]).
-    pub fn to_service_detail(&self, announced_zone: &str) -> ServiceDetail {
+    /// This service as `DescribeVpcEndpointServices` reports it: every DNS name of the record as
+    /// the service PUBLISHES it ([`private_link_dns_domain`]), both sources of a reported service
+    /// alike.
+    pub fn to_service_detail(&self) -> ServiceDetail {
         ServiceDetail {
             service_name: Some(self.service_name.clone()),
             service_id: Some(self.service_id.clone()),
@@ -3519,19 +3521,13 @@ impl EndpointServiceRecord {
             availability_zones: Some(self.availability_zones.clone()),
             owner: Some(self.owner.clone()),
             // "The DNS names for the service" (`ServiceDetail$BaseEndpointDnsNames`): the base
-            // name the endpoint-specific names of an endpoint to this service EXTEND, which is
-            // a name a consumer resolves and then dials — so it is announced in the zone this
-            // emulator answers in ([`announced_dns_name`]) rather than in the domain Amazon Web
-            // Services publishes its own endpoints under, exactly as the names an endpoint
-            // itself announces are (`crate::ops::create_vpc_endpoint::dns_entries`). What the
-            // name IDENTIFIES is in its leading labels either way, so the endpoint service it
-            // belongs to, and the Region hosting it, read the same.
-            base_endpoint_dns_names: Some(
-                self.base_endpoint_dns_names
-                    .iter()
-                    .map(|base_name| announced_dns_name(base_name, announced_zone))
-                    .collect(),
-            ),
+            // name the endpoint-specific names of an endpoint to this service EXTEND, reported
+            // as the service PUBLISHES it ([`private_link_dns_domain`]) — the name IDENTIFIES
+            // the endpoint service and the Region hosting it, which is what a consumer reads out
+            // of it and builds an endpoint name under, and it is the member the recorded
+            // catalogue carries in that form. The address an endpoint of this account is dialled
+            // at is `DnsEntry$DnsName` instead.
+            base_endpoint_dns_names: Some(self.base_endpoint_dns_names.clone()),
             private_dns_name: self.private_dns_name.clone(),
             // "The private DNS names assigned to the VPC endpoint service"
             // (`ServiceDetail$PrivateDnsNames`): every name this service answers its API on,
@@ -3633,9 +3629,9 @@ pub fn endpoint_services_in_region(region: &str) -> Vec<EndpointServiceRecord> {
         // entry is. The default public name itself is a different member
         // (`ServiceDetail$PrivateDnsName`), so it is reported there and not here.
         //
-        // This is the PUBLISHED form of the name; a consumer resolves and dials it, so what the
-        // report carries is that name announced in the zone this emulator answers the request in
-        // ([`EndpointServiceRecord::to_service_detail`]).
+        // This is the name as the service PUBLISHES it, which is the form the report carries
+        // ([`EndpointServiceRecord::to_service_detail`]): a consumer reads the service and its
+        // Region out of it and builds an endpoint name under it.
         let base_endpoint_dns_names = vec![if interface {
             format!("{dns_label}.{region}.{}", private_link_dns_domain(region))
         } else {
@@ -4338,24 +4334,16 @@ pub fn account_endpoint_service_name(region: &str, service_id: &str) -> String {
 /// "The DNS names for the service" (`ServiceConfiguration$BaseEndpointDnsNames`) of one the
 /// account offers: the service's own id under its Region, in that Region's PrivateLink endpoint
 /// domain ([`private_link_dns_domain`]) — a service an owner publishes being reached through an
-/// interface or Gateway Load Balancer endpoint, which is a PrivateLink endpoint — ANNOUNCED in
-/// `announced_zone`, the zone this emulator answers the creating request in
-/// ([`crate::state::announced_dns_name`]).
+/// interface or Gateway Load Balancer endpoint, which is a PrivateLink endpoint.
 ///
 /// Built exactly as [`endpoint_services_in_region`] builds the base name of an interface service
-/// of the Region's catalog, and announced by the same reading that one is reported through, so
-/// the name an interface endpoint's own names extend is spelled one way whichever of the two
-/// sources the service came from. It is minted ONCE, when the configuration is created, because
-/// a stored configuration reports the name it was stored with.
-pub fn account_endpoint_service_base_dns_name(
-    region: &str,
-    service_id: &str,
-    announced_zone: &str,
-) -> String {
-    announced_dns_name(
-        &format!("{service_id}.{region}.{}", private_link_dns_domain(region)),
-        announced_zone,
-    )
+/// of the Region's catalog, and reported in the same published form that one is
+/// ([`EndpointServiceRecord::to_service_detail`]), so the name an interface endpoint's own names
+/// extend is spelled one way whichever of the two sources the service came from. It is minted
+/// ONCE, when the configuration is created, because a stored configuration reports the name it
+/// was stored with.
+pub fn account_endpoint_service_base_dns_name(region: &str, service_id: &str) -> String {
+    format!("{service_id}.{region}.{}", private_link_dns_domain(region))
 }
 
 /// The verification record the owner of `private_dns_name` has to publish for the service

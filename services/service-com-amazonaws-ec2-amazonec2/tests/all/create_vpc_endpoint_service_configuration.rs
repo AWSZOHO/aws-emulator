@@ -372,13 +372,11 @@ async fn each_endpoint_service_is_configured_persisted_and_read_back() {
             "case {case:?}: expected the supported address types, got {body}"
         );
         // "The DNS names for the service": the base name an interface endpoint's own names sit
-        // under — announced in the zone this emulator answers in, a name a consumer resolves and
-        // dials — and nothing for a service behind a Gateway Load Balancer.
+        // under — the service's id under its Region, in the PrivateLink domain Amazon Web
+        // Services publishes such names in — and nothing for a service behind a Gateway Load
+        // Balancer. The suffix is written out here rather than read from the code that builds it.
         let expected_base_names: Vec<String> = if row.reported_type == "Interface" {
-            vec![format!(
-                "{service_id}.{REGION}.vpce.{}",
-                super::ec2_query::announced_zone()
-            )]
+            vec![format!("{service_id}.{REGION}.vpce.amazonaws.com")]
         } else {
             Vec::new()
         };

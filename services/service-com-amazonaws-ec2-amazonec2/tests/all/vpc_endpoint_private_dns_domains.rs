@@ -157,8 +157,8 @@ struct ServiceRow {
     private_dns_name: Option<&'static str>,
     /// The leading labels of the base endpoint DNS name an interface endpoint's own names sit
     /// under: the service's label in host form and the Region, which sit ahead of the `vpce`
-    /// label Amazon Web Services publishes PrivateLink names under and of the zone this
-    /// emulator announces the name in.
+    /// label Amazon Web Services publishes PrivateLink names under and of that domain's DNS
+    /// suffix.
     base_dns_host: &'static str,
     /// Whether an endpoint to it takes an endpoint policy.
     policy_supported: bool,
@@ -249,13 +249,9 @@ async fn the_catalogue_reports_each_services_own_domain_and_offering() {
                     .collect()
             })
             .unwrap_or_default();
-        // The base name a consumer resolves and dials: the service's own labels, under the
-        // `vpce` label and the zone this emulator answers in.
-        let expected_base = format!(
-            "{}.vpce.{}",
-            row.base_dns_host,
-            super::ec2_query::announced_zone()
-        );
+        // The base name a consumer builds an endpoint name from: the service's own labels, under
+        // the `vpce` label and the DNS suffix Amazon Web Services publishes those names in.
+        let expected_base = format!("{}.vpce.amazonaws.com", row.base_dns_host);
         assert!(
             base_names.contains(&expected_base),
             "case {case:?}: expected the base endpoint DNS name {expected_base:?} among \

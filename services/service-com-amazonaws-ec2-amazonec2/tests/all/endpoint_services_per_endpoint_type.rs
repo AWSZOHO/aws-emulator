@@ -39,19 +39,18 @@ const ACTION: &str = "DescribeVpcEndpointServices";
 const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
 /// The PrivateLink endpoint domain an INTERFACE endpoint service's base endpoint DNS name is
-/// ANNOUNCED in: the `vpce` label Amazon Web Services publishes those names under, in the zone
-/// this emulator answers the request in ([`super::ec2_query::announced_zone`]) — a base endpoint
-/// DNS name being a name a consumer resolves and then dials. Written out here, independently of
-/// the code that builds it.
+/// PUBLISHED in: the `vpce` label Amazon Web Services publishes those names under, in the DNS
+/// suffix of the partition the asking Region belongs to — every Region of this table being a
+/// commercial one. Written out here, independently of the code that builds it.
 fn endpoint_domain() -> String {
-    format!("vpce.{}", super::ec2_query::announced_zone())
+    "vpce.amazonaws.com".to_string()
 }
 
-/// The domain a GATEWAY endpoint service's base endpoint DNS name is announced in: the zone this
-/// emulator answers in and no PrivateLink label, a gateway endpoint being reached through the
+/// The domain a GATEWAY endpoint service's base endpoint DNS name is published in: the
+/// partition's DNS suffix and no PrivateLink label, a gateway endpoint being reached through the
 /// service's prefix list in a route table rather than through PrivateLink.
 fn gateway_endpoint_domain() -> String {
-    super::ec2_query::announced_zone().to_string()
+    "amazonaws.com".to_string()
 }
 
 /// The `ServiceType` member an interface endpoint service reports.
