@@ -12,7 +12,8 @@ use super::{
     aws_validation_refusal_over_elements,
     aws_validation_refusal_over_elements_stating_withholding, aws_validation_refusal_with,
     aws_validation_refusal_withholding, aws_validation_refusal_withholding_violations,
-    aws_validation_refusal_withholding_with, element_set_requirement, enum_value_bucket,
+    aws_validation_refusal_withholding_with, element_set_requirement, enum_membership_clause,
+    enum_value_bucket,
     enum_value_not_found,
     envelope_over, float_value_text, hashed_enum_order, in_float_value_rendering,
     in_hashed_enum_order, in_member_path_order, in_pattern_first_order, in_stated_enum_order,
@@ -1891,6 +1892,120 @@ fn a_member_named_clause_names_the_member_and_keeps_the_frameworks_requirement()
         "Member status must satisfy its own sentence",
         "an unrecognised requirement is stated whole"
     );
+}
+
+/// RULE: where a service reports an enumerated type's violation as MEMBERSHIP alone, the
+/// clause keeps the framework's member path, value half and constraint marker and states
+/// only that the value is not one of the type's entries — never the entries themselves —
+/// and no other constraint class is restated.
+///
+/// The rows span what that generalises over: how many values the type declares, where the
+/// member sits, a value the walk WITHHELD, an ABSENT member, and the other classes the
+/// rendering must leave alone.
+#[test]
+fn an_enum_membership_clause_states_the_set_was_missed_and_not_the_set() {
+    // (case, the violation, the clause expected)
+    let rows: Vec<(&str, Violation, Option<&str>)> = vec![
+        (
+            "a single-value type, at a top-level member",
+            violation(
+                "status",
+                ViolationKind::EnumValue(vec!["PENDING".to_owned()]),
+                "FINISHED",
+            ),
+            Some(
+                "Value 'FINISHED' at 'status' failed to satisfy constraint: Member is not a \
+                 valid entry in the enum value set",
+            ),
+        ),
+        (
+            "a many-value type, nested in a structure",
+            violation(
+                "configuration.worker.type",
+                ViolationKind::EnumValue(
+                    ["CR.1X", "CR.4X", "CR.16X"]
+                        .iter()
+                        .map(|value| (*value).to_owned())
+                        .collect(),
+                ),
+                "CR.64X",
+            ),
+            Some(
+                "Value 'CR.64X' at 'configuration.worker.type' failed to satisfy constraint: \
+                 Member is not a valid entry in the enum value set",
+            ),
+        ),
+        (
+            "a value the walk withheld",
+            Violation {
+                sensitive: true,
+                value: None,
+                ..violation(
+                    "secretKind",
+                    ViolationKind::EnumValue(vec!["PLAIN".to_owned()]),
+                    "",
+                )
+            },
+            Some(
+                "Value at 'secretKind' failed to satisfy constraint: Member is not a valid \
+                 entry in the enum value set",
+            ),
+        ),
+        (
+            "an absent member",
+            Violation {
+                value: None,
+                ..violation(
+                    "type",
+                    ViolationKind::EnumValue(vec!["LIST".to_owned()]),
+                    "",
+                )
+            },
+            Some(
+                "Value null at 'type' failed to satisfy constraint: Member is not a valid \
+                 entry in the enum value set",
+            ),
+        ),
+        (
+            "a length floor, which is another class",
+            violation("names", ViolationKind::MinLength(1), "[]"),
+            None,
+        ),
+        (
+            "a pattern, which is another class",
+            violation("id", ViolationKind::Pattern("^[0-9a-f]+$".to_owned()), "zz"),
+            None,
+        ),
+        (
+            "an absent required member, which is another class",
+            Violation {
+                value: None,
+                ..violation("names", ViolationKind::MissingRequiredMember, "")
+            },
+            None,
+        ),
+    ];
+
+    for (case, reported, expected) in rows {
+        let stated = enum_membership_clause(&reported);
+        assert_eq!(
+            stated.as_deref(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+        if let Some(stated) = stated {
+            let ViolationKind::EnumValue(declared) = &reported.kind else {
+                unreachable!("only an enumerated type's violation is restated")
+            };
+            for value in declared {
+                assert!(
+                    !stated.contains(value.as_str()),
+                    "case {case:?}: the clause must not publish the admissible value \
+                     {value:?}, got {stated:?}"
+                );
+            }
+        }
+    }
 }
 
 /// RULE: a MAP member over its `@length` maximum is stated as the schema layer's

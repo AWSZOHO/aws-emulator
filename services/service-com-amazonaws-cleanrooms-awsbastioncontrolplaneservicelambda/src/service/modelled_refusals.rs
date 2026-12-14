@@ -37,12 +37,23 @@
 //! The CLAUSE each sentence is built from is the framework's own
 //! (`aws_smithy_schema_server::constraints::Violation::message`), shared with every other
 //! emulated service: what belongs to this service is the envelope those clauses are stated
-//! in and the two structured members beside it. One part of the clause is this API's own
-//! too — a `@pattern` is quoted as the expression a value has to satisfy, without the
-//! `^`/`$` pair a model writes to demand a whole-value match ([`as_stated`], over
-//! `service_common::validation::unanchored`, the tree's one home for that rendering). The
-//! CHECK still runs the model's pattern as written; only the text advertised back drops the
-//! pair.
+//! in and the two structured members beside it. Three parts of the clause are this API's own
+//! too, each taken from the shared home for that rendering rather than spelled here:
+//!
+//! * a `@pattern` is quoted as the expression a value has to satisfy, without the `^`/`$`
+//!   pair a model writes to demand a whole-value match ([`as_stated`], over
+//!   `service_common::validation::unanchored`). The CHECK still runs the model's pattern as
+//!   written; only the text advertised back drops the pair.
+//! * a value outside an enumerated type's set is reported as having MISSED that set —
+//!   `Member is not a valid entry in the enum value set` — rather than beside the values the
+//!   set holds, which is what the framework's own sentence lists ([`stated_clause`], over
+//!   `service_common::validation_message::enum_membership_clause`). This API does not
+//!   publish the admissible set in a refusal.
+//! * a `@length` clause about a COLLECTION quotes the collection the request carried, in the
+//!   form a list or a map is echoed in, rather than a count of what it held: an empty list
+//!   is `[]` and an empty map `{}` ([`as_stated`], over
+//!   `service_common::validation_message::quoting_an_empty_submitted_collection`; a
+//!   collection with elements is already restored by the collecting walk).
 //!
 //! # An expression the boundary declares and cannot apply
 //!
@@ -128,13 +139,16 @@ fn field_name(path: &str) -> &str {
 
 /// `violation` as this service STATES it: the same member, value and failed rule, with a
 /// `@pattern` quoted the way this API advertises one — the expression alone, without the
-/// `^`/`$` pair the model writes around it to demand a whole-value match.
+/// `^`/`$` pair the model writes around it to demand a whole-value match — and a COLLECTION
+/// quoted as the collection the request carried rather than as a count of what it held.
 ///
-/// The drop is `service_common::validation::unanchored`'s, called rather than restated, so
-/// this service cannot read the anchors differently from the services that state the same
-/// rendering. Every other violation class is stated exactly as the walk reported it.
+/// The pattern drop is `service_common::validation::unanchored`'s and the collection quoting
+/// is `service_common::validation_message::quoting_an_empty_submitted_collection`'s, called
+/// rather than restated, so this service cannot read the anchors — or render an empty
+/// collection — differently from the services that state the same renderings. Every other
+/// violation class is stated exactly as the walk reported it.
 fn as_stated(violation: &Violation) -> Violation {
-    match &violation.kind {
+    let stated = match &violation.kind {
         ViolationKind::Pattern(pattern) => Violation {
             kind: ViolationKind::Pattern(service_common::validation::unanchored(pattern)),
             ..violation.clone()
@@ -142,15 +156,29 @@ fn as_stated(violation: &Violation) -> Violation {
         // `ViolationKind` is `#[non_exhaustive]`: a class this service renders no differently
         // keeps the shared clause.
         _ => violation.clone(),
-    }
+    };
+    // A `@length` clause about a list or a map quotes the collection the request carried.
+    // The collecting walk restores that quoting for a collection it recorded elements of
+    // (`service_common::validation::refusing_violations`); an EMPTY one has no element to
+    // record, and its summary determines it completely, so it is quoted here.
+    service_common::validation_message::quoting_an_empty_submitted_collection(stated)
+}
+
+/// The clause this service states `violation` with: [`as_stated`]'s violation under the
+/// framework's own sentence, with the one requirement this API words differently — a value
+/// outside an enumerated type's set, reported as having missed the set rather than beside
+/// the values the set holds
+/// (`service_common::validation_message::enum_membership_clause`, the tree's home for that
+/// requirement).
+fn stated_clause(violation: &Violation) -> String {
+    let stated = as_stated(violation);
+    service_common::validation_message::enum_membership_clause(&stated)
+        .unwrap_or_else(|| stated.message())
 }
 
 /// The clause each of `violations` is stated with, in the order the walk found them.
 fn stated_clauses(violations: &[Violation]) -> Vec<String> {
-    violations
-        .iter()
-        .map(|violation| as_stated(violation).message())
-        .collect()
+    violations.iter().map(stated_clause).collect()
 }
 
 /// The sentence this service states for `clauses`: the fixed opening, the clauses, and the
@@ -272,25 +300,16 @@ where
                 // the request as a value outside a bound. Stated together with the walk's
                 // own clauses, so a request breaking both is ONE counted refusal with a
                 // clause for each, and each clause quotes the member's declared expression.
-                //
-                // The echo beside each violation is the value as submitted, which the
-                // violation itself already carries for the clause this service states.
-                let outside: Vec<Violation> =
+                let outside =
                     service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
                         protocol,
                         req,
                         super::modelled_patterns::applied_class,
                         &[],
-                    )
-                    .into_iter()
-                    .map(|(violation, _)| violation)
-                    .collect();
-                let violations = service_common::unapplied_patterns::stated_together(
-                    O::INPUT_SCHEMA,
-                    walked,
-                    outside,
-                );
-                if let Some(refusal) = validation_exception(protocol, &violations) {
+                    );
+                if let Some(refusal) =
+                    refused_in_envelope(protocol, O::INPUT_SCHEMA, walked, outside)
+                {
                     return refusal;
                 }
             }
@@ -312,6 +331,34 @@ where
 fn served_protocol(svc: &dyn Service) -> &dyn ServerHttpProtocol {
     svc.override_protocol()
         .unwrap_or_else(|| svc.definition().protocol())
+}
+
+/// This service's answer to the two sets of violations one request can earn — the collecting
+/// walk's, and the ones the applied class of this model's own expressions reports — or `None`
+/// when the request is not refused here.
+///
+/// Everything after the two reads: the echo beside an unapplied-pattern violation is dropped
+/// (the violation itself already carries the value this service's clause quotes), the two sets
+/// are stated as ONE counted refusal, and that refusal is serialized in the modelled envelope.
+///
+/// It is a FUNCTION of the input schema rather than of the operation, so this body is compiled
+/// once for the whole service instead of once per operation: this crate's every operation is
+/// wrapped ([`in_modelled_envelope`]), and the one integration-test binary of this workspace
+/// links every service crate unoptimised, where a per-operation copy of a body that does not
+/// depend on the operation is paid for in full.
+fn refused_in_envelope(
+    protocol: &dyn ServerHttpProtocol,
+    input_schema: &'static aws_smithy_schema::Schema,
+    walked: Vec<Violation>,
+    outside: Vec<(Violation, service_common::validation::SubmittedEcho)>,
+) -> Option<RtResponse> {
+    let outside: Vec<Violation> = outside
+        .into_iter()
+        .map(|(violation, _echo)| violation)
+        .collect();
+    let violations =
+        service_common::unapplied_patterns::stated_together(input_schema, walked, outside);
+    validation_exception(protocol, &violations)
 }
 
 /// This service's answer to `violations`: the modelled `ValidationException` at the status
@@ -617,6 +664,117 @@ mod tests {
                 expected_clause,
                 "case {declared:?}: expected {expected_clause:?}, got {:?}",
                 stated.message()
+            );
+        }
+    }
+
+    /// RULE: a value outside an enumerated type's set is reported as having MISSED that
+    /// set, with the values the set holds left unstated, in both the sentence and the
+    /// `fieldList` entry.
+    ///
+    /// The rows span what that generalises over: how many values the type declares, and
+    /// where the member sits.
+    #[test]
+    fn an_enum_refusal_states_that_the_value_set_was_missed() {
+        let rows: [(&str, &str, &[&str]); 3] = [
+            // `ChangeRequestStatus`, as `smithy_query(query="shape",
+            // shape="ChangeRequestStatus")` reports it.
+            (
+                "status",
+                "FINISHED",
+                &["PENDING", "APPROVED", "CANCELLED", "DENIED", "COMMITTED"],
+            ),
+            // `MembershipQueryLogStatus`.
+            ("queryLogStatus", "VERBOSE", &["ENABLED", "DISABLED"]),
+            // An enumerated member of a nested structure.
+            ("computeConfiguration.worker.type", "CR.64X", &["CR.1X"]),
+        ];
+        for (path, sent, declared) in rows {
+            let reported = Violation {
+                path: path.to_owned(),
+                kind: ViolationKind::EnumValue(
+                    declared.iter().map(|value| (*value).to_owned()).collect(),
+                ),
+                value: Some(sent.to_owned()),
+                sensitive: false,
+            };
+            let refused = constraint_validation_exception(std::slice::from_ref(&reported))
+                .expect("one violation is a refusal");
+            let expected = format!(
+                "Value '{sent}' at '{path}' failed to satisfy constraint: Member is not a \
+                 valid entry in the enum value set"
+            );
+            let entries = refused.field_list.clone().unwrap_or_default();
+            let stated: Vec<&str> = entries.iter().map(|entry| entry.message.as_str()).collect();
+            assert_eq!(
+                stated,
+                vec![expected.as_str()],
+                "case {path:?}: expected the membership sentence, got {stated:?}"
+            );
+            let message = refused.message.unwrap_or_default();
+            assert_eq!(
+                message,
+                format!("{INVALID_PARAMETER_OPENING}{expected}{SENTENCE_CLOSE}"),
+                "case {path:?}: expected that sentence inside this API's envelope, got \
+                 {message:?}"
+            );
+            for value in declared {
+                assert!(
+                    !message.contains(value),
+                    "case {path:?}: the refusal must not publish the admissible value \
+                     {value:?}, got {message:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a `@length` clause about a COLLECTION quotes the collection the request
+    /// carried — an empty list as `[]`, an empty map as `{}` — and a clause about a scalar
+    /// keeps the value the walk stored.
+    #[test]
+    fn a_collection_length_clause_quotes_the_collection() {
+        // (case, the value the walk stored, the bound broken, the value the clause quotes)
+        let rows: [(&str, &str, ViolationKind, &str); 4] = [
+            (
+                "an empty list under its floor",
+                "0 items",
+                ViolationKind::MinLength(1),
+                "[]",
+            ),
+            (
+                "an empty map under its floor",
+                "0 entries",
+                ViolationKind::MinLength(1),
+                "{}",
+            ),
+            (
+                "a list the walk already quoted",
+                "[a, b]",
+                ViolationKind::MaxLength(1),
+                "[a, b]",
+            ),
+            (
+                "a string under its floor, which is no collection",
+                "ab",
+                ViolationKind::MinLength(36),
+                "ab",
+            ),
+        ];
+        for (case, stored, kind, quoted) in rows {
+            let reported = Violation {
+                path: "names".to_owned(),
+                kind: kind.clone(),
+                value: Some(stored.to_owned()),
+                sensitive: false,
+            };
+            let clause = stated_clause(&reported);
+            let expected = format!(
+                "Value '{quoted}' at 'names' failed to satisfy constraint: {}",
+                service_common::validation_message::requirement(kind)
+            );
+            assert_eq!(
+                clause, expected,
+                "case {case:?}: expected {expected:?}, got {clause:?}"
             );
         }
     }

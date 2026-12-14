@@ -8,6 +8,17 @@
 //! chain: a resource's members are whatever its create stored, every operation computes
 //! its answer from that record, and the ARN the create minted is the only name any later
 //! call accepts for it.
+//!
+//! One slice of this service's surface lives in its own file BESIDE this one, declared below:
+//! how a request this service's modelled input constraints refuse is WORDED
+//! ([`constraint_refusal_wording`]), which drives the same operations through a router of its
+//! own. It is a module of this suite rather than a suite of its own because `tests/all.rs`
+//! declares the suites of this crate, and a file beneath a suite is declared by that suite.
+
+/// How a request a modelled input constraint refuses is worded: the clause each constraint
+/// class earns, over the operations and members that rule covers.
+#[path = "training_dataset_audience_model_lifecycle/constraint_refusal_wording.rs"]
+mod constraint_refusal_wording;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

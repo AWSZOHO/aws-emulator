@@ -26,6 +26,11 @@
 //!    failure's class, one `fieldList` entry per offending member, and a `message` that
 //!    states those entries' sentences inside this API's "invalid request parameter"
 //!    envelope.
+//! 5. The TEXT of two of those clauses is this API's own rather than the validating
+//!    framework's: a value outside an ENUMERATED type's set is reported as having missed
+//!    the set, with the values the set holds left unstated, and a COLLECTION outside its
+//!    `@length` is quoted as the collection the request carried rather than as a count of
+//!    what it held.
 //!
 //! Every request goes over the wire through the same `MultiServiceRouter` the production
 //! router uses.
@@ -438,6 +443,24 @@ fn must_match(pattern: &str) -> String {
     format!("Member must satisfy regular expression pattern: {pattern}")
 }
 
+/// The requirement half of the clause this API states for a value outside an enumerated
+/// type's set: the value missed the set, with the values the set holds left unstated.
+const NOT_A_VALID_ENUM_ENTRY: &str = "Member is not a valid entry in the enum value set";
+
+/// The requirement half of a `@length` FLOOR clause.
+fn must_be_at_least(min: usize) -> String {
+    format!("Member must have length greater than or equal to {min}")
+}
+
+/// The requirement half of a `@length` CEILING clause.
+fn must_be_at_most(max: usize) -> String {
+    format!("Member must have length less than or equal to {max}")
+}
+
+/// An id in the form `CollaborationIdentifier` declares. No create here mints it: every row
+/// that carries it is refused before a handler could look it up.
+const WELL_FORMED_COLLABORATION_ID: &str = "22222222-2222-2222-2222-222222222222";
+
 /// `AnalysisTemplateArn`'s `@pattern`, as `smithy_query(query="shape",
 /// shape="ProtectedJobParameters")` reports it, and the expression a refusal advertises:
 /// the same text without the `^`/`$` pair the model writes to demand a whole-value match.
@@ -559,7 +582,8 @@ fn constraint_cases() -> Vec<ConstraintCase> {
             )],
         },
         ConstraintCase {
-            // `ProtectedJobType`'s only value is PYSPARK.
+            // `ProtectedJobType`'s only value is PYSPARK, and a refusal states that the
+            // value missed the set rather than what the set holds (rule 5 below).
             label: "a job type outside the modelled value set",
             method: "POST",
             path: jobs.clone(),
@@ -572,7 +596,7 @@ fn constraint_cases() -> Vec<ConstraintCase> {
                 "type",
                 "type",
                 "SQL",
-                "Member must satisfy enum value set: [PYSPARK]".to_string(),
+                NOT_A_VALID_ENUM_ENTRY.to_string(),
             )],
         },
         ConstraintCase {
@@ -775,5 +799,245 @@ async fn a_request_inside_every_modelled_constraint_is_not_an_input_refusal() {
             "ValidationException",
             "case {label:?}: expected no input-validation refusal, got {answer}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Rule 5: the TEXT of the clause each constraint class is refused with
+// ---------------------------------------------------------------------------------------
+
+/// One clause-text row: a request, and the single clause its refusal must state in both
+/// `fieldList[0].message` and `message`.
+struct ClauseCase {
+    label: &'static str,
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+    /// The input parameter the `fieldList` entry names.
+    name: &'static str,
+    /// The member path the clause states.
+    member: String,
+    /// The value the clause quotes.
+    value: String,
+    /// The requirement half of the clause.
+    requirement: String,
+}
+
+impl ClauseCase {
+    fn clause(&self) -> String {
+        format!(
+            "Value '{}' at '{}' failed to satisfy constraint: {}",
+            self.value, self.member, self.requirement
+        )
+    }
+}
+
+/// `count` table aliases inside `TableAlias`'s own constraints, so a list of them breaks its
+/// `@length` and nothing else.
+fn table_aliases(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("t{index}")).collect()
+}
+
+/// `count` analysis template ARNs inside `AnalysisTemplateArn`'s own constraints, each
+/// naming a different template, so a list of them breaks its `@length` and nothing else.
+fn analysis_template_arns(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|index| {
+            format!(
+                "arn:aws:cleanrooms:{REGION}:{}:membership/{WELL_FORMED_MEMBERSHIP_ID}/\
+                 analysistemplate/3333333{index:01}-3333-3333-3333-333333333333",
+                account_id()
+            )
+        })
+        .collect()
+}
+
+/// Rows spanning what the two clause-text rules generalise over: the constraint class (an
+/// enumerated type's value set, a collection `@length` on both ends), the enumerated type
+/// (five values, two values, four values, a nested one), where the member sits (a query
+/// parameter, a URI label, a body member, a member of a nested structure, a list member),
+/// the operation, and the size of the offending collection (empty, and past the maximum).
+fn clause_cases() -> Vec<ClauseCase> {
+    let change_requests = format!("/collaborations/{WELL_FORMED_COLLABORATION_ID}/changeRequests");
+    let batch_schema = format!("/collaborations/{WELL_FORMED_COLLABORATION_ID}/batch-schema");
+    let batch_templates =
+        format!("/collaborations/{WELL_FORMED_COLLABORATION_ID}/batch-analysistemplates");
+    vec![
+        ClauseCase {
+            // `ChangeRequestStatus`: PENDING | APPROVED | CANCELLED | DENIED | COMMITTED.
+            label: "a change-request status outside its set, in a query parameter",
+            method: "GET",
+            path: format!("{change_requests}?status=FINISHED"),
+            body: None,
+            name: "status",
+            member: "status".to_string(),
+            value: "FINISHED".to_string(),
+            requirement: NOT_A_VALID_ENUM_ENTRY.to_string(),
+        },
+        ClauseCase {
+            // `FilterableMemberStatus`: INVITED | ACTIVE.
+            label: "a member status outside its set, in a query parameter",
+            method: "GET",
+            path: "/collaborations?memberStatus=LEFT".to_string(),
+            body: None,
+            name: "memberStatus",
+            member: "memberStatus".to_string(),
+            value: "LEFT".to_string(),
+            requirement: NOT_A_VALID_ENUM_ENTRY.to_string(),
+        },
+        ClauseCase {
+            label: "a member status that differs from an admitted value only in case",
+            method: "GET",
+            path: "/collaborations?memberStatus=active".to_string(),
+            body: None,
+            name: "memberStatus",
+            member: "memberStatus".to_string(),
+            value: "active".to_string(),
+            requirement: NOT_A_VALID_ENUM_ENTRY.to_string(),
+        },
+        ClauseCase {
+            // `MembershipQueryLogStatus`: ENABLED | DISABLED.
+            label: "a query log status outside its set, in a body member",
+            method: "PATCH",
+            path: format!("/memberships/{WELL_FORMED_MEMBERSHIP_ID}"),
+            body: Some(json!({ "queryLogStatus": "VERBOSE" })),
+            name: "queryLogStatus",
+            member: "queryLogStatus".to_string(),
+            value: "VERBOSE".to_string(),
+            requirement: NOT_A_VALID_ENUM_ENTRY.to_string(),
+        },
+        ClauseCase {
+            // `MembershipJobLogStatus`: ENABLED | DISABLED — the same operation, another
+            // member.
+            label: "a job log status outside its set, in a body member",
+            method: "PATCH",
+            path: format!("/memberships/{WELL_FORMED_MEMBERSHIP_ID}"),
+            body: Some(json!({ "jobLogStatus": "TRACE" })),
+            name: "jobLogStatus",
+            member: "jobLogStatus".to_string(),
+            value: "TRACE".to_string(),
+            requirement: NOT_A_VALID_ENUM_ENTRY.to_string(),
+        },
+        ClauseCase {
+            // `AnalysisRuleType`: AGGREGATION | LIST | CUSTOM | ID_MAPPING_TABLE.
+            label: "an analysis rule type outside its set, in a URI label",
+            method: "GET",
+            path: format!(
+                "/collaborations/{WELL_FORMED_COLLABORATION_ID}/schemas/table1/analysisRule/LISTING"
+            ),
+            body: None,
+            name: "type",
+            member: "type".to_string(),
+            value: "LISTING".to_string(),
+            requirement: NOT_A_VALID_ENUM_ENTRY.to_string(),
+        },
+        ClauseCase {
+            // `ProtectedJobWorkerComputeType`: CR.1X | CR.4X, reached through a union.
+            label: "a worker compute type outside its set, nested in a structure",
+            method: "POST",
+            path: format!("/memberships/{WELL_FORMED_MEMBERSHIP_ID}/protectedJobs"),
+            body: Some(json!({
+                "type": "PYSPARK",
+                "jobParameters": { "analysisTemplateArn": passable_analysis_template_arn() },
+                "computeConfiguration": { "worker": { "type": "CR.64X", "number": 4 } },
+            })),
+            name: "type",
+            member: "computeConfiguration.worker.type".to_string(),
+            value: "CR.64X".to_string(),
+            requirement: NOT_A_VALID_ENUM_ENTRY.to_string(),
+        },
+        ClauseCase {
+            // `TableAliasList` is @length(1, 25).
+            label: "an empty names list, under its length floor",
+            method: "POST",
+            path: batch_schema.clone(),
+            body: Some(json!({ "names": [] })),
+            name: "names",
+            member: "names".to_string(),
+            value: "[]".to_string(),
+            requirement: must_be_at_least(1),
+        },
+        ClauseCase {
+            label: "a names list one past its length ceiling",
+            method: "POST",
+            path: batch_schema,
+            body: Some(json!({ "names": table_aliases(26) })),
+            name: "names",
+            member: "names".to_string(),
+            value: format!("[{}]", table_aliases(26).join(", ")),
+            requirement: must_be_at_most(25),
+        },
+        ClauseCase {
+            // `AnalysisTemplateArnList` is @length(1, 10).
+            label: "an empty analysis template ARN list, under its length floor",
+            method: "POST",
+            path: batch_templates.clone(),
+            body: Some(json!({ "analysisTemplateArns": [] })),
+            name: "analysisTemplateArns",
+            member: "analysisTemplateArns".to_string(),
+            value: "[]".to_string(),
+            requirement: must_be_at_least(1),
+        },
+        ClauseCase {
+            label: "an analysis template ARN list one past its length ceiling",
+            method: "POST",
+            path: batch_templates,
+            body: Some(json!({ "analysisTemplateArns": analysis_template_arns(11) })),
+            name: "analysisTemplateArns",
+            member: "analysisTemplateArns".to_string(),
+            value: format!("[{}]", analysis_template_arns(11).join(", ")),
+            requirement: must_be_at_most(10),
+        },
+    ]
+}
+
+/// RULE: the clause a `ValidationException` states for a value outside an ENUMERATED type's
+/// set reports that the value missed the set — with the values that set holds left unstated
+/// — and the clause a COLLECTION's `@length` earns quotes the collection the request
+/// carried, in the form a list is echoed in, rather than a count of what it held.
+#[tokio::test]
+async fn a_constraint_clause_states_the_requirement_this_api_publishes() {
+    let emulator = Emulator::new();
+
+    for case in clause_cases() {
+        let (status, body) = emulator
+            .call(case.method, &case.path, case.body.clone())
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected 400 for a value outside a modelled constraint, got {status} \
+             with {body}",
+            case.label
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {:?}: expected ValidationException, got {body}",
+            case.label
+        );
+        let reported = reported_fields(case.label, &body);
+        assert_eq!(
+            reported,
+            vec![(case.name.to_string(), case.clause())],
+            "case {:?}: expected one fieldList entry stating this API's clause, got {body}",
+            case.label
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("{INVALID_PARAMETER_OPENING}{}.", case.clause()),
+            "case {:?}: the message must state that clause inside the fixed envelope, got {:?}",
+            case.label,
+            error_message(&body)
+        );
+        // Neither rendering AWS never emits survives anywhere in the body: the admissible
+        // set of an enumerated type, and the walk's count summary of a collection.
+        let rendered = body.to_string();
+        for leaked in ["enum value set:", " items'", " entries'"] {
+            assert!(
+                !rendered.contains(leaked),
+                "case {:?}: the refusal must not state {leaked:?}, got {rendered}",
+                case.label
+            );
+        }
     }
 }

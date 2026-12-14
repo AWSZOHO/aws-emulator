@@ -102,6 +102,13 @@
 //! [`crate::validation::unanchored`] passes both of those choices at once to
 //! [`aws_validation_refusal_withholding_violations_with`], which runs that same body.
 //!
+//! One class is stated with a requirement of its own rather than the framework's: a value
+//! outside an enumerated type's set, for a service whose refusals report MEMBERSHIP alone
+//! ([`enum_membership_clause`], over [`ENUM_MEMBERSHIP_REQUIREMENT`]) — the value missed the
+//! set, with the set itself unstated — where the framework's own sentence lists the values
+//! the type admits. Only that half of the clause is restated; the member path, the value
+//! half and the envelope stay the framework's.
+//!
 //! One rendering here is not a sentence but an ORDER: [`in_sorted_enum_order`] states an
 //! enumerated type's value set lexicographically, which is how AWS lists it where a model
 //! declares its members in an order of its own. A service hands its violations through it
@@ -742,6 +749,41 @@ pub fn enum_value_not_found<S: AsRef<str>>(value: &str, permitted: &[S]) -> Stri
         "instance value (\"{value}\") not found in enum (possible values: [{}])",
         quoted.join(",")
     )
+}
+
+/// What a service states in place of the framework's enumerated-type requirement where its
+/// refusals report MEMBERSHIP alone: that the value is not one of the entries the type
+/// admits, with those entries left unstated.
+///
+/// The framework's own sentence LISTS the admissible values
+/// (`aws_smithy_schema_server::constraints::Violation::requirement`), which is what a service
+/// whose recordings show the set takes. A service whose recordings show this one states only
+/// that the value missed the set: the set is the model's, and the refusal does not publish
+/// it.
+pub const ENUM_MEMBERSHIP_REQUIREMENT: &str = "Member is not a valid entry in the enum value set";
+
+/// `violation`'s clause with its enumerated-type requirement restated as
+/// [`ENUM_MEMBERSHIP_REQUIREMENT`], and `None` for every other constraint class.
+///
+/// Only the requirement half is restated: the clause is the framework's own
+/// ([`Violation::message`]) with its requirement sentence replaced, so the member path, the
+/// value half, the `failed to satisfy constraint` marker and the punctuation around them
+/// keep coming from the one place that writes them — and a value the walk WITHHELD stays
+/// withheld. `None` as well when the framework's clause does not end in the requirement this
+/// would replace, which is the fail-safe direction: the clause then stays the framework's
+/// whole.
+///
+/// `pub` for the reason [`requirement`] is: a service that restates this one class has to
+/// restate it from the framework's own sentence, and a second spelling per crate is how two
+/// services come to word one constraint two ways.
+#[must_use]
+pub fn enum_membership_clause(violation: &Violation) -> Option<String> {
+    if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
+        return None;
+    }
+    let stated = requirement(violation.kind.clone());
+    let opening = violation.message().strip_suffix(&stated)?.to_string();
+    Some(format!("{opening}{ENUM_MEMBERSHIP_REQUIREMENT}"))
 }
 
 /// `violation` with an enumerated type's value set stated in LEXICOGRAPHIC order, and any
