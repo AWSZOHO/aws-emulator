@@ -254,12 +254,16 @@ async fn a_created_trail_reports_the_configuration_it_was_given() {
             }),
         ),
         (
-            "every flag turned the other way",
+            // Every flag the other way from its default, except that a multi-Region
+            // trail includes global service events: a request that turned both of
+            // those the other way at once is refused
+            // (`a_multi_region_trail_must_include_global_service_events`).
+            "every flag turned the other way the combination rule admits",
             json!({
                 "Name": "all.flags_set-1",
                 "S3BucketName": "bucket-b",
                 "S3KeyPrefix": "logs/prod",
-                "IncludeGlobalServiceEvents": false,
+                "IncludeGlobalServiceEvents": true,
                 "IsMultiRegionTrail": true,
                 "EnableLogFileValidation": true,
                 "IsOrganizationTrail": true,
@@ -273,7 +277,7 @@ async fn a_created_trail_reports_the_configuration_it_was_given() {
                 "Name": "all.flags_set-1",
                 "S3BucketName": "bucket-b",
                 "S3KeyPrefix": "logs/prod",
-                "IncludeGlobalServiceEvents": false,
+                "IncludeGlobalServiceEvents": true,
                 "IsMultiRegionTrail": true,
                 "LogFileValidationEnabled": true,
                 "IsOrganizationTrail": true,

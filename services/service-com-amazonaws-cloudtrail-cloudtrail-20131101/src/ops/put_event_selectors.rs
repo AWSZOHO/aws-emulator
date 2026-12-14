@@ -463,6 +463,17 @@ fn normalize_event_selectors(selectors: Vec<EventSelector>) -> Result<Vec<EventS
                         resource_type,
                     ));
                 }
+                // Each value has to NAME a resource of that type
+                // ([`names_a_data_resource`]) — the same refusal wording, for the
+                // member that carried the value.
+                for value in resource.values.iter().flatten() {
+                    if !names_a_data_resource(value) {
+                        return Err(crate::state::value_not_valid_message(
+                            DATA_RESOURCE_VALUES_MEMBER,
+                            value,
+                        ));
+                    }
+                }
             }
             for source in selector.exclude_management_event_sources.iter().flatten() {
                 if !crate::state::EXCLUDABLE_MANAGEMENT_EVENT_SOURCES.contains(&source.as_str()) {
@@ -499,6 +510,44 @@ fn normalize_event_selectors(selectors: Vec<EventSelector>) -> Result<Vec<EventS
 /// into one of its entries is not part of the name — the parameter is the same one whichever
 /// entry carried the value.
 const DATA_RESOURCE_TYPE_MEMBER: &str = "DataResources.Type";
+
+/// How that same refusal names `DataResource$Values`, whose entries this handler holds to
+/// the form the member documents ([`names_a_data_resource`]). As with the `Type` member,
+/// the step from `DataResources` into one of its entries and from `Values` into one of its
+/// strings is not part of the name: the parameter is the same one whichever entry carried
+/// the value.
+const DATA_RESOURCE_VALUES_MEMBER: &str = "DataResources.Values";
+
+/// Whether `value` names data resources at all: "an array of Amazon Resource Name (ARN)
+/// strings or partial ARN strings for the specified resource type"
+/// (`smithy_query(query="doc",shape="DataResource",member="Values")`).
+///
+/// A partial ARN is a LEADING PORTION of the ARNs it selects — the doc's own examples run
+/// from a whole service ("arn:aws:s3", "arn:aws:lambda", "arn:aws:dynamodb") through a
+/// bucket ("arn:aws:s3:::amzn-s3-demo-bucket1/") to one object prefix — so a value names
+/// resources exactly when it OPENS an ARN: the ARN scheme, a partition and a service,
+/// with whatever the caller narrows it by after that. A value written in no ARN form (a
+/// bare bucket-and-prefix, a function name, a table name) selects nothing, whatever
+/// resources of that name exist, so it is refused as a value outside what the parameter
+/// admits.
+fn names_a_data_resource(value: &str) -> bool {
+    // How every ARN opens is the shared reading of an ARN's own text
+    // ([`service_common::arn::ARN_PREFIX`]), so a partial ARN is recognised by the same
+    // scheme a whole one carries.
+    let Some(rest) = value.strip_prefix(::service_common::arn::ARN_PREFIX) else {
+        return false;
+    };
+    // The partition and the service the resources belong to; a value that stops inside
+    // either names no resource of any service.
+    let Some((partition, rest)) = rest.split_once(ARN_SEGMENT_SEPARATOR) else {
+        return false;
+    };
+    let service = rest.split(ARN_SEGMENT_SEPARATOR).next().unwrap_or_default();
+    !partition.is_empty() && !service.is_empty()
+}
+
+/// The separator between an ARN's segments.
+const ARN_SEGMENT_SEPARATOR: char = ':';
 
 /// How that same refusal names `EventSelector$ExcludeManagementEventSources`, whose value
 /// set is also a catalogue this handler checks against

@@ -373,6 +373,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which is why both answer the same error for the same value.
         crate::state::parse_trail_identifier(&input.name).map_err(identifier_error)?;
 
+        // A trail that covers every Region delivers global service events, so parameters
+        // that ask for both at once are refused before the trail is located — the same
+        // combination `CreateTrail` refuses, read the same way
+        // (`crate::state::multi_region_excludes_global_service_events`).
+        if crate::state::multi_region_excludes_global_service_events(
+            input.is_multi_region_trail,
+            input.include_global_service_events,
+        ) {
+            return Err(
+                UpdateTrailErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some(
+                            crate::state::MULTI_REGION_NEEDS_GLOBAL_SERVICE_EVENTS_MESSAGE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The documented bounds on the members this request may carry. They are the
         // bounds `CreateTrail` applies, because they come from the same model docs:
         // the maximum length of an S3 key prefix and of an SNS topic name.
@@ -383,11 +404,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(UpdateTrailErrorModeled::InvalidS3PrefixException(
                 InvalidS3PrefixException {
-                    message: Some(format!(
-                        "S3KeyPrefix is {} characters long; the maximum length is {} characters",
-                        prefix.chars().count(),
-                        crate::state::S3_KEY_PREFIX_MAX_LEN
-                    )),
+                    // The same sentence `CreateTrail` words this refusal with
+                    // (`crate::state::s3_prefix_too_long_message`).
+                    message: Some(crate::state::s3_prefix_too_long_message(prefix)),
                 },
             )
             .into());
@@ -658,6 +677,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTrail<Eng> 
                                 &referenced::fully_specified_key_arn(region, key_id),
                             )),
                         })
+                        .into(),
+                    );
+                }
+                referenced::EncryptionKeyVerdict::Malformed => {
+                    // A value no key identifier could be is the malformed PARAMETER the
+                    // model gives its own error, exactly as `CreateTrail` answers it.
+                    return Err(
+                        UpdateTrailErrorModeled::InvalidKmsKeyIdException(
+                            InvalidKmsKeyIdException {
+                                message: Some(referenced::invalid_kms_key_id_message(key_id)),
+                            },
+                        )
                         .into(),
                     );
                 }

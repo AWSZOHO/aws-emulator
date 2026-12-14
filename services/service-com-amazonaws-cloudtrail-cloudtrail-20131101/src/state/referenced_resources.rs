@@ -256,13 +256,32 @@ pub enum EncryptionKeyVerdict {
     /// bucket or KMS key does not have sufficient permissions for the operation" — the
     /// one a caller fixes by creating the key or correcting its key policy.
     EncryptionPolicyInsufficient,
-    /// The identifier names no key of this Region at all: it is in no form a KMS key or
-    /// alias identifier, or it is an ARN pinned to another Region or another account.
+    /// The identifier names no key of this Region at all: a value this Region's endpoint
+    /// could never have served — an ARN pinned to another Region or another account, or a
+    /// value in none of the forms the account's own keys are named by.
     /// `KmsKeyNotFoundException`, "thrown when the KMS key does not exist, when the S3
     /// bucket and the KMS key are not in the same Region" — the one a caller fixes by
     /// naming a key of this Region.
     NotFound,
+    /// The value is longer than a KMS key identifier may be
+    /// ([`KEY_IDENTIFIER_MAX_LEN`]), so no KMS endpoint could resolve it and it names no
+    /// key anywhere: `InvalidKmsKeyIdException`, "thrown when the KMS key ARN is not
+    /// valid" — the one a caller fixes by correcting the REQUEST rather than the account's
+    /// keys ([`invalid_kms_key_id_message`]).
+    Malformed,
 }
+
+/// The longest a `KmsKeyId` may be before it is no key identifier at all: the
+/// `@length(1, 2048)` of the key service's `KeyIdType`, the type every KMS operation takes
+/// a key identifier as (`smithy_query(query="shape",shape="KeyIdType")` of that service's
+/// model).
+///
+/// A longer value is refused by KMS itself wherever it is sent, in every one of the four
+/// forms the member admits, so the trail's own resolution does not reach a store for it
+/// ([`EncryptionKeyVerdict::Malformed`]). It is a bound on the IDENTIFIER rather than a
+/// reading of its form: a value within it that KMS has no key for is a key that is not
+/// there, which is a different refusal.
+pub const KEY_IDENTIFIER_MAX_LEN: usize = 2048;
 
 /// Resolve a trail's `KmsKeyId`, in every form the member documents: "an alias name
 /// prefixed by `alias/`, a fully specified ARN to an alias, a fully specified ARN to a
@@ -288,6 +307,13 @@ pub fn encryption_key_verdict<Eng: Send + Sync + 'static>(
     key_id: &str,
     trail_arn: &str,
 ) -> EncryptionKeyVerdict {
+    // The identifier's LENGTH is read first, with no store consulted at all: a value
+    // longer than a key identifier may be could not be resolved by any KMS endpoint, so it
+    // is a malformed parameter rather than a key that could not be found — and which of
+    // the two a caller is told decides whether they fix the request or the account's keys.
+    if key_id.chars().count() > KEY_IDENTIFIER_MAX_LEN {
+        return EncryptionKeyVerdict::Malformed;
+    }
     let Some(state) = ::service_com_amazonaws_kms_trentservice::state::service_state(engine)
     else {
         return EncryptionKeyVerdict::Accepted { key_arn: None };
@@ -705,6 +731,17 @@ pub fn kms_key_not_found_message(bucket: &str, key_arn: &str) -> String {
         "KMS key ID {key_arn} does not exist, or s3 bucket {bucket} and key are not in \
          the same region."
     )
+}
+
+/// The refusal text for `InvalidKmsKeyIdException` on a trail's `KmsKeyId`, inside the
+/// rule the model states for that error ("thrown when the KMS key ARN is not valid").
+///
+/// The one variable part is the identifier the request sent, VERBATIM — not expanded into
+/// an ARN the way [`kms_key_not_found_message`] names a key, because a value too long to be
+/// a key identifier expands to no key's ARN: what the caller has to correct is the value
+/// they wrote.
+pub fn invalid_kms_key_id_message(key_id: &str) -> String {
+    format!("KMS key ID {key_id} is not valid.")
 }
 
 /// A `KmsKeyId` as the fully specified ARN of the key or alias it names, which is the one

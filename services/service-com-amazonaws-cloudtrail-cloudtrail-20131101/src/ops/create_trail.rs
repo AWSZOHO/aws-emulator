@@ -357,6 +357,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTrail<Eng> 
             })
         })?;
 
+        // A trail that covers every Region delivers global service events, so parameters
+        // that ask for both at once are refused before anything is written
+        // (`crate::state::multi_region_excludes_global_service_events`).
+        if crate::state::multi_region_excludes_global_service_events(
+            input.is_multi_region_trail,
+            input.include_global_service_events,
+        ) {
+            return Err(
+                CreateTrailErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some(
+                            crate::state::MULTI_REGION_NEEDS_GLOBAL_SERVICE_EVENTS_MESSAGE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         if let Some(prefix) = input
             .s3_key_prefix
             .as_deref()
@@ -364,11 +384,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTrail<Eng> 
         {
             return Err(CreateTrailErrorModeled::InvalidS3PrefixException(
                 InvalidS3PrefixException {
-                    message: Some(format!(
-                        "S3KeyPrefix is {} characters long; the maximum length is {} characters",
-                        prefix.chars().count(),
-                        crate::state::S3_KEY_PREFIX_MAX_LEN
-                    )),
+                    // The sentence CloudTrail words a prefix past the bound with, naming
+                    // the prefix the request sent
+                    // (`crate::state::s3_prefix_too_long_message`).
+                    message: Some(crate::state::s3_prefix_too_long_message(prefix)),
                 },
             )
             .into());
@@ -663,6 +682,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTrail<Eng> 
                                 &referenced::fully_specified_key_arn(region, key_id),
                             )),
                         })
+                        .into(),
+                    );
+                }
+                referenced::EncryptionKeyVerdict::Malformed => {
+                    // A value no key identifier could be is a malformed PARAMETER, which
+                    // the model gives its own error ([`InvalidKmsKeyIdException`], "thrown
+                    // when the KMS key ARN is not valid") — so it is answered before any
+                    // key is looked up, and never as a key that does not exist.
+                    return Err(
+                        CreateTrailErrorModeled::InvalidKmsKeyIdException(
+                            InvalidKmsKeyIdException {
+                                message: Some(referenced::invalid_kms_key_id_message(key_id)),
+                            },
+                        )
                         .into(),
                     );
                 }

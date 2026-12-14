@@ -8,12 +8,14 @@
 //! THAT a defective reference is refused — `referenced_resource_validation` covers that
 //! — but how the refusal is reported, because that is all a caller has to act on:
 //!
-//! * the encryption key: an identifier this Region's endpoint could have served that
+//! * the encryption key: a value LONGER than a key identifier may be names no key
+//!   anywhere, so it is a malformed parameter (`InvalidKmsKeyIdException`) naming the
+//!   value as written; an identifier this Region's endpoint could have served that
 //!   resolves to nothing is a key-or-key-policy problem
 //!   (`InsufficientEncryptionPolicyException`), while one it could never serve — a value
 //!   in no key-identifier form, or an ARN of another Region or account — is a key that is
-//!   not there (`KmsKeyNotFoundException`); each names the trail's own destination bucket
-//!   and the identifier as a fully specified ARN;
+//!   not there (`KmsKeyNotFoundException`); the latter two name the trail's own
+//!   destination bucket and the identifier as a fully specified ARN;
 //! * the CloudWatch Logs destination: three fixed sentences, one per way the pair is
 //!   wrong — the log group does not exist, the ARN cannot be read, or only one half of
 //!   the pair was configured — reported as the error of the half at fault;
@@ -28,6 +30,8 @@
 //! written out here rather than read from the handler, so this suite pins the wording.
 
 use serde_json::{json, Value};
+
+use service_com_amazonaws_cloudtrail_cloudtrail_20131101::state::referenced_resources as referenced;
 
 use super::emulator::{Emulator, HOME_REGION};
 
@@ -68,10 +72,23 @@ async fn stored_key(emulator: &Emulator, name: &str, case: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// A `KmsKeyId` that names no key is refused as a KEY-OR-POLICY problem when this
-/// Region's endpoint could have served the identifier, and as a key that is NOT THERE
-/// when it could not — each in the sentence that names the trail's bucket and the
-/// identifier as a fully specified ARN, and neither leaving a key on the trail.
+/// Which class of refusal a `KmsKeyId` that resolves to no key falls in — the three the
+/// module doc states, decided by the FORM of the identifier alone.
+#[derive(Debug, Clone, Copy)]
+enum KeyClass {
+    /// An identifier this Region's endpoint could have served, which resolved to nothing.
+    ServableHere,
+    /// An identifier this Region's endpoint could never serve: an ARN of another Region or
+    /// account, or a value in no form the account's own keys are named by.
+    NotThere,
+    /// A value longer than a key identifier may be.
+    TooLong,
+}
+
+/// A `KmsKeyId` that names no key is refused as a MALFORMED parameter when it is in no
+/// key-identifier form at all, as a KEY-OR-POLICY problem when this Region's endpoint
+/// could have served the identifier, and as a key that is NOT THERE when it could not —
+/// each in its own sentence, and none of them leaving a key on the trail.
 #[tokio::test]
 async fn an_unresolvable_key_identifier_is_refused_as_the_class_its_form_decides() {
     let emulator = Emulator::without_provisioned_destinations();
@@ -83,56 +100,76 @@ async fn an_unresolvable_key_identifier_is_refused_as_the_class_its_form_decides
     let held_id = "33333333-4444-4555-8666-777777777777";
     emulator.provision_kms_key(held_id, HOME_REGION);
 
-    // (case, the KmsKeyId the request carries, whether this Region could have served it)
-    let rows: Vec<(&str, String, bool)> = vec![
+    // (case, the KmsKeyId the request carries, the class its form puts it in)
+    let rows: Vec<(&str, String, KeyClass)> = vec![
         (
             "a fully specified key ARN of this Region naming no key",
             format!(
                 "arn:aws:kms:{HOME_REGION}:{}:key/88888888-9999-4000-8111-222222222222",
                 account()
             ),
-            true,
+            KeyClass::ServableHere,
         ),
         (
             "a bare key id naming no key",
             "88888888-9999-4000-8111-222222222222".to_string(),
-            true,
+            KeyClass::ServableHere,
         ),
-        ("an alias naming no key", "alias/absent-key".to_string(), true),
+        (
+            "an alias naming no key",
+            "alias/absent-key".to_string(),
+            KeyClass::ServableHere,
+        ),
         (
             "an alias ARN of this Region naming no key",
             format!("arn:aws:kms:{HOME_REGION}:{}:alias/absent-key", account()),
-            true,
+            KeyClass::ServableHere,
         ),
         (
             "a multi-Region key id naming no key",
             "mrk-1234567890abcdef1234567890abcdef".to_string(),
-            true,
+            KeyClass::ServableHere,
         ),
         (
             "a key ARN of another Region",
             format!("arn:aws:kms:{OTHER_REGION}:{}:key/{held_id}", account()),
-            false,
+            KeyClass::NotThere,
         ),
         (
             "an alias ARN of another Region",
             format!("arn:aws:kms:{OTHER_REGION}:{}:alias/absent-key", account()),
-            false,
+            KeyClass::NotThere,
         ),
         (
             "a key ARN of another account",
             format!("arn:aws:kms:{HOME_REGION}:999999999999:key/{held_id}"),
-            false,
+            KeyClass::NotThere,
         ),
-        ("a value in no key-id form", "not-a-key-id".to_string(), false),
+        (
+            "a value in no key-id form",
+            "not-a-key-id".to_string(),
+            KeyClass::NotThere,
+        ),
         (
             "an ARN of another service entirely",
             "arn:aws:s3:::not-a-key".to_string(),
-            false,
+            KeyClass::NotThere,
+        ),
+        (
+            "a KMS ARN whose resource is neither a key nor an alias",
+            format!("arn:aws:kms:{HOME_REGION}:{}:grant/abc", account()),
+            KeyClass::NotThere,
+        ),
+        (
+            // One character past the longest a key identifier may be, so no KMS endpoint
+            // could have resolved it (`referenced::KEY_IDENTIFIER_MAX_LEN`).
+            "a value longer than a key identifier may be",
+            "k".repeat(referenced::KEY_IDENTIFIER_MAX_LEN + 1),
+            KeyClass::TooLong,
         ),
     ];
 
-    for (index, (case, key_id, servable_here)) in rows.into_iter().enumerate() {
+    for (index, (case, key_id, class)) in rows.into_iter().enumerate() {
         // The ARN the refusal names the identifier by: an identifier that is already an
         // ARN as given, a bare `alias/<name>` as this Region's alias ARN, anything else
         // as this Region's key ARN.
@@ -149,19 +186,24 @@ async fn an_unresolvable_key_identifier_is_refused_as_the_class_its_form_decides
                 }
             )
         };
-        let (code, message) = if servable_here {
-            (
+        let (code, message) = match class {
+            KeyClass::ServableHere => (
                 "InsufficientEncryptionPolicyException",
                 format!("Insufficient permissions to access S3 bucket {bucket} or KMS key {named}."),
-            )
-        } else {
-            (
+            ),
+            KeyClass::NotThere => (
                 "KmsKeyNotFoundException",
                 format!(
                     "KMS key ID {named} does not exist, or s3 bucket {bucket} and key are \
                      not in the same region."
                 ),
-            )
+            ),
+            // The refusal of a value too long to be an identifier names it AS WRITTEN,
+            // bounded like every other message this service words.
+            KeyClass::TooLong => (
+                "InvalidKmsKeyIdException",
+                referenced::invalid_kms_key_id_message(&key_id),
+            ),
         };
 
         for operation in ["CreateTrail", "UpdateTrail"] {

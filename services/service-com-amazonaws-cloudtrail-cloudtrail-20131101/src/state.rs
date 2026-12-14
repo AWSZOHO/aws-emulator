@@ -83,6 +83,46 @@ pub const TRAIL_NAME_MAX_LEN: usize = 128;
 /// 200 characters."
 pub const S3_KEY_PREFIX_MAX_LEN: usize = 200;
 
+/// The refusal text for `InvalidS3PrefixException` on a key prefix past
+/// [`S3_KEY_PREFIX_MAX_LEN`]: the fixed sentence the recorded refusal carries, followed
+/// by the prefix the request sent.
+///
+/// The one variable part is request-derived — the `S3KeyPrefix` exactly as the caller
+/// wrote it — because that is what the caller shortens to fix the call; the sentence
+/// names neither the member nor the bound. Both operations that set a trail's key prefix
+/// (`CreateTrail` and `UpdateTrail`) refuse it through here, so neither can word the same
+/// refusal differently.
+pub fn s3_prefix_too_long_message(prefix: &str) -> String {
+    format!("S3 prefix is longer than maximum length: {prefix}")
+}
+
+/// How CloudTrail words `InvalidParameterCombinationException` for a trail configuration
+/// that logs every Region while excluding global service events.
+///
+/// Entirely fixed text for this error class: it states the rule and takes nothing from
+/// the request. Global service events (IAM, Organizations, Route 53 and the like) are
+/// delivered to a trail that covers every Region, so a request whose parameters ask for a
+/// multi-Region trail and turn those events off asks for two things at once that cannot
+/// both hold — "the combination of parameters provided is not valid"
+/// (`smithy_query(query="shape",shape="InvalidParameterCombinationException")`).
+pub const MULTI_REGION_NEEDS_GLOBAL_SERVICE_EVENTS_MESSAGE: &str =
+    "Multi-Region trail must include global service events.";
+
+/// Whether the parameters a trail-configuration request PROVIDED ask for a multi-Region
+/// trail that excludes global service events — the combination
+/// [`MULTI_REGION_NEEDS_GLOBAL_SERVICE_EVENTS_MESSAGE`] refuses.
+///
+/// It is read off the two members as the request carried them, because the error is about
+/// the combination of parameters PROVIDED: a member the request leaves out asks for
+/// nothing, so it cannot contradict the one it did carry. `CreateTrail` and `UpdateTrail`
+/// both ask it, so the same pair of values is refused by either call.
+pub fn multi_region_excludes_global_service_events(
+    is_multi_region_trail: Option<bool>,
+    include_global_service_events: Option<bool>,
+) -> bool {
+    is_multi_region_trail == Some(true) && include_global_service_events == Some(false)
+}
+
 /// From the model doc for `CreateTrailRequest$SnsTopicName`: "The maximum length is
 /// 256 characters."
 pub const SNS_TOPIC_NAME_MAX_LEN: usize = 256;
@@ -956,17 +996,49 @@ pub fn s3_bucket_does_not_exist_message(bucket: &str) -> String {
     format!("S3 bucket {bucket} does not exist!")
 }
 
-/// The refusal text for `InvalidS3BucketNameException`: the name the request gave,
-/// inside the fixed sentence the recorded response carries.
+/// The refusal text for `InvalidS3BucketNameException`: the naming rule the value broke,
+/// as the recorded response words it.
 ///
 /// A name outside the Amazon S3 naming rules
 /// ([`service_common::s3_bucket_name::is_well_formed`]) names no bucket anywhere, so it
 /// is refused as a malformed PARAMETER before any store is asked about it — which is
 /// the error the model declares for it ("thrown when the provided S3 bucket name is not
 /// valid"), and not the destination-does-not-exist one.
+///
+/// The sentence states WHICH rule was broken. A name outside the published length bounds
+/// ([`service_common::s3_bucket_name::MIN_BUCKET_NAME_CHARS`]..=[`service_common::s3_bucket_name::MAX_BUCKET_NAME_CHARS`])
+/// is refused with the bound it broke and the length the request sent, the recorded
+/// wording of a name shorter than the minimum and its mirror for one past the maximum;
+/// every other rule of the set (the character set, the first and last character, adjacent
+/// periods, the IP-address form, the reserved prefixes and suffixes) is about the SHAPE of
+/// the name rather than its size, so it names the value instead of a length. Both
+/// operations that set a trail's destination refuse through here, so neither can word the
+/// same refusal differently.
 pub fn invalid_s3_bucket_name_message(bucket: &str) -> String {
-    format!("S3 bucket name {bucket} is not valid")
+    use ::service_common::s3_bucket_name::{MAX_BUCKET_NAME_CHARS, MIN_BUCKET_NAME_CHARS};
+
+    let length = bucket.chars().count();
+    if bucket.is_empty() {
+        S3_BUCKET_NAME_BLANK_MESSAGE.to_string()
+    } else if length < MIN_BUCKET_NAME_CHARS {
+        format!(
+            "S3 bucket name too short. Minimum allowed length: {MIN_BUCKET_NAME_CHARS} \
+             characters. Specified name length: {length} characters."
+        )
+    } else if length > MAX_BUCKET_NAME_CHARS {
+        format!(
+            "S3 bucket name too long. Maximum allowed length: {MAX_BUCKET_NAME_CHARS} \
+             characters. Specified name length: {length} characters."
+        )
+    } else {
+        format!("S3 bucket name {bucket} is not valid")
+    }
 }
+
+/// How CloudTrail words a destination member carrying no name at all, the recorded
+/// refusal of an empty `S3BucketName`: a request that names no bucket has broken no
+/// length rule of a name, it gave none, so the sentence states that instead of a count.
+pub const S3_BUCKET_NAME_BLANK_MESSAGE: &str = "S3 bucket name cannot be blank!";
 
 /// Whether the account's one object store holds a bucket named `bucket`: whether the
 /// log-delivery destination a trail request names resolves to anything.

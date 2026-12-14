@@ -553,6 +553,19 @@ async fn an_encryption_key_is_accepted_only_when_it_resolves_to_a_key() {
             format!("arn:aws:kms:{HOME_REGION}:{}:grant/abc", account()),
             "KmsKeyNotFoundException",
         ),
+        (
+            // One character past the longest a key identifier may be
+            // (`referenced::KEY_IDENTIFIER_MAX_LEN`, the key service's `KeyIdType`
+            // `@length(1, 2048)`), so no KMS endpoint could resolve it.
+            "a value longer than a key identifier may be",
+            "k".repeat(referenced::KEY_IDENTIFIER_MAX_LEN + 1),
+            "InvalidKmsKeyIdException",
+        ),
+        (
+            "a key identifier at the longest a key identifier may be",
+            "k".repeat(referenced::KEY_IDENTIFIER_MAX_LEN),
+            "KmsKeyNotFoundException",
+        ),
         ("the held key by its key id", held_id.to_string(), ""),
         (
             "the held key by its fully specified ARN",
@@ -600,10 +613,12 @@ async fn an_encryption_key_is_accepted_only_when_it_resolves_to_a_key() {
 
         reply.expect_error(case, 400, expected);
         let named = referenced::fully_specified_key_arn(HOME_REGION, &key_id);
-        let wanted = if expected == "KmsKeyNotFoundException" {
-            referenced::kms_key_not_found_message(bucket, &named)
-        } else {
-            referenced::insufficient_encryption_policy_message(bucket, &named)
+        let wanted = match expected {
+            "KmsKeyNotFoundException" => referenced::kms_key_not_found_message(bucket, &named),
+            // A value in no key-identifier form expands to no key's ARN, so this one
+            // refusal names the identifier the request wrote instead.
+            "InvalidKmsKeyIdException" => referenced::invalid_kms_key_id_message(&key_id),
+            _ => referenced::insufficient_encryption_policy_message(bucket, &named),
         };
         assert_eq!(
             reply.message(),
@@ -879,6 +894,14 @@ async fn an_update_holds_every_reference_to_the_same_rule_and_changes_nothing_wh
             json!({"KmsKeyId": "arn:aws:s3:::not-a-key"}),
             400,
             "KmsKeyNotFoundException",
+        ),
+        (
+            // See `an_encryption_key_is_accepted_only_when_it_resolves_to_a_key`: one
+            // character past `referenced::KEY_IDENTIFIER_MAX_LEN`.
+            "a key identifier longer than a key identifier may be",
+            json!({"KmsKeyId": "k".repeat(referenced::KEY_IDENTIFIER_MAX_LEN + 1)}),
+            400,
+            "InvalidKmsKeyIdException",
         ),
         (
             "a log-group ARN naming no log group",

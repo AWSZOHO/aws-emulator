@@ -418,7 +418,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutInsightSelecto
         ) {
             referenced::EncryptionKeyVerdict::Accepted { .. } => None,
             referenced::EncryptionKeyVerdict::EncryptionPolicyInsufficient
-            | referenced::EncryptionKeyVerdict::NotFound => Some(
+            | referenced::EncryptionKeyVerdict::NotFound
+            // A stored `KmsKeyId` was within the key-identifier bound before the trail
+            // kept it, so the malformed verdict is unreachable from here; it joins the
+            // refusal above because this operation models no invalid-parameter error for
+            // the key.
+            | referenced::EncryptionKeyVerdict::Malformed => Some(
                 PutInsightSelectorsErrorModeled::InsufficientEncryptionPolicyException(
                     InsufficientEncryptionPolicyException {
                         message: Some(referenced::insufficient_encryption_policy_message(
