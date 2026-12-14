@@ -22,17 +22,23 @@
 
 use super::*;
 
-/// The bandwidth, in Gbps, a size of these families below its host's dedicated share can
+/// The bandwidth, in Gbps, a size on this host below its dedicated share can
 /// REACH: the one ceiling the `Up to` of such a size's published column names, whatever share
 /// of the host it sustains under it.
-const SIXTH_GENERATION_INTEL_BURST_GBPS: f64 = 12.5;
+///
+/// A figure of the HOST's adapter rather than of one family on it, so the general purpose family
+/// sharing the host reads the same ceiling from here.
+pub(super) const SIXTH_GENERATION_INTEL_BURST_GBPS: f64 = 12.5;
 
-/// The most ENA queues ONE interface of a size of these families may be given
+/// The most ENA queues ONE interface of a size on this host may be given
 /// (`NetworkCardInfo$MaximumEnaQueueCountPerInterface`): the ceiling the adapter publishes,
 /// which the sizes from the `8xlarge` up reach and the narrower ones do not — an interface is
 /// given one queue per vCPU of its instance at most, so a size below the ceiling's own vCPUs
 /// publishes those vCPUs as its ceiling.
-const SIXTH_GENERATION_INTEL_ENA_QUEUE_CEILING_PER_INTERFACE: i32 = 32;
+///
+/// A figure of the HOST's adapter rather than of one family on it, so the general purpose family
+/// sharing the host reads the same ceiling from here.
+pub(super) const SIXTH_GENERATION_INTEL_ENA_QUEUE_CEILING_PER_INTERFACE: i32 = 32;
 
 /// The published hardware facts of the sixth generation Intel compute optimized families'
 /// instance types, one row per type.

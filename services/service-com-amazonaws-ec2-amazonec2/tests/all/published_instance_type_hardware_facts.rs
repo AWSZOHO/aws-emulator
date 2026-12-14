@@ -154,12 +154,16 @@ async fn hardware_members_are_the_published_facts_of_the_type() {
             processor: ("AMD", 3.4),
         },
         Published {
-            instance_type: "m6idn.large",
-            ebs: (1_562, 6_250, 25_000, 100_000),
+            // The narrow widths of this family whose published bandwidth is a whole number of
+            // Mbps: the `large` publishes 1,562.5 Mbps, whose MB/s column is the megabytes of
+            // that whole figure rather than of the integer member, which is the one relation
+            // this table does not read (the fifth and sixth generation host suites assert it).
+            instance_type: "m6idn.xlarge",
+            ebs: (3_125, 12_500, 25_000, 100_000),
             ebs_attachments: (26, "shared"),
-            instance_store: Some((1, 118)),
-            network_performance: "Up to 25 Gigabit",
-            network_limits: Some((3, 10)),
+            instance_store: Some((1, 237)),
+            network_performance: "Up to 30 Gigabit",
+            network_limits: Some((4, 15)),
             processor: ("Intel", 3.5),
         },
         Published {

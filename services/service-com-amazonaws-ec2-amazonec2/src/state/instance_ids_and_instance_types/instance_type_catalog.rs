@@ -27,6 +27,11 @@ use crate::ops::types::{
     InferenceDeviceMemoryInfo, NeuronDeviceCoreInfo, NeuronDeviceInfo, NeuronDeviceMemoryInfo,
     NeuronInfo,
 };
+// The ENA queue ceiling of the 3rd generation Intel Xeon Scalable (Ice Lake) host's adapter,
+// read from the table of the compute optimized families on that host: the general purpose
+// family below sits on the SAME host, so the two read one figure rather than writing it twice.
+use sixth_generation_intel_compute_rows::SIXTH_GENERATION_INTEL_BURST_GBPS as ICE_LAKE_BURST_GBPS;
+use sixth_generation_intel_compute_rows::SIXTH_GENERATION_INTEL_ENA_QUEUE_CEILING_PER_INTERFACE as ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE;
 
 mod amd_epyc_rows;
 mod block_storage_optimized_graviton_compute_rows;
@@ -40,6 +45,7 @@ mod eighth_generation_graviton_storage_rows;
 mod eighth_generation_intel_compute_rows;
 mod eighth_generation_intel_rows;
 mod fifth_generation_intel_compute_rows;
+mod fifth_generation_intel_memory_rows;
 mod fifth_generation_intel_nvme_compute_rows;
 mod fifth_generation_intel_rows;
 mod fifth_generation_network_optimized_rows;
@@ -60,6 +66,7 @@ mod newest_generation_graviton_rows;
 mod newest_generation_graviton_storage_compute_rows;
 mod newest_generation_graviton_storage_memory_rows;
 mod previous_generation_rows;
+mod published_accelerator_inventories;
 mod seventh_generation_graphics_rows;
 mod seventh_generation_graviton_memory_rows;
 mod sixth_generation_graviton_compute_rows;
@@ -69,13 +76,18 @@ mod storage_optimized_graviton_rows;
 mod xen_high_memory_rows;
 mod xen_storage_optimized_rows;
 
+pub use published_accelerator_inventories::*;
+
 /// The EBS-optimized performance AWS publishes for one instance type: the two bandwidth and
 /// the two IOPS figures of its row in "Amazon EBS optimized instance types".
 ///
 /// A size with dedicated bandwidth publishes its sustained figure as both its baseline and
 /// its maximum; a size below the family's dedicated row publishes a baseline it bursts above
 /// up to that maximum.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// Written once in a row, copied out of it and projected into the modelled members, so it carries
+/// `Copy` alone of the derivable traits: nothing formats or compares one.
+#[derive(Clone, Copy)]
 pub struct PublishedEbsPerformance {
     /// The bandwidth the type sustains, in TENTHS of an Mbps.
     ///
@@ -191,176 +203,16 @@ impl PublishedEbsPerformance {
     }
 }
 
-/// The FPGA accelerators of one instance type — "the FPGA accelerator settings for the
-/// instance type" (`InstanceTypeInfo$FpgaInfo`).
-///
-/// The devices of one instance are identical, so the whole inventory is one device
-/// description and a count, and the total memory is that device's memory times the count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PublishedFpgaDevices {
-    /// How many accelerators the instance carries.
-    pub count: i32,
-    /// The accelerator's name, as `FpgaDeviceInfo$Name` publishes it.
-    pub name: &'static str,
-    /// Who makes it (`FpgaDeviceInfo$Manufacturer`).
-    pub manufacturer: &'static str,
-    /// The memory of ONE accelerator, in MiB.
-    pub memory_mib_each: i32,
-}
-
-impl PublishedFpgaDevices {
-    /// This inventory as the modelled `FpgaInfo`.
-    pub fn to_fpga_info(self) -> FpgaInfo {
-        FpgaInfo {
-            fpgas: Some(vec![FpgaDeviceInfo {
-                name: Some(self.name.to_string()),
-                manufacturer: Some(self.manufacturer.to_string()),
-                count: Some(self.count),
-                memory_info: Some(FpgaDeviceMemoryInfo {
-                    size_in_mi_b: Some(self.memory_mib_each),
-                }),
-            }]),
-            total_fpga_memory_in_mi_b: Some(self.memory_mib_each.saturating_mul(self.count)),
-        }
-    }
-}
-
-/// The Inference accelerators of one instance type — "the Inference accelerators for the
-/// instance type" (`InstanceTypeInfo$InferenceAcceleratorInfo`).
-///
-/// Like the FPGA inventory above, the devices of one instance are identical, so the whole
-/// inventory is one device description and a count, and the total memory is that device's
-/// memory times the count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PublishedInferenceDevices {
-    /// How many accelerators the instance carries.
-    pub count: i32,
-    /// The accelerator's name, as `InferenceDeviceInfo$Name` publishes it.
-    pub name: &'static str,
-    /// Who makes it (`InferenceDeviceInfo$Manufacturer`).
-    pub manufacturer: &'static str,
-    /// The memory of ONE accelerator, in MiB.
-    pub memory_mib_each: i32,
-}
-
-impl PublishedInferenceDevices {
-    /// This inventory as the modelled `InferenceAcceleratorInfo`.
-    pub fn to_inference_accelerator_info(self) -> InferenceAcceleratorInfo {
-        InferenceAcceleratorInfo {
-            accelerators: Some(vec![InferenceDeviceInfo {
-                count: Some(self.count),
-                name: Some(self.name.to_string()),
-                manufacturer: Some(self.manufacturer.to_string()),
-                memory_info: Some(InferenceDeviceMemoryInfo {
-                    size_in_mi_b: Some(self.memory_mib_each),
-                }),
-            }]),
-            total_inference_memory_in_mi_b: Some(self.memory_mib_each.saturating_mul(self.count)),
-        }
-    }
-}
-
-/// The Neuron devices of one instance type — "describes the Neuron accelerator settings for
-/// the instance type" (`InstanceTypeInfo$NeuronInfo`).
-///
-/// Like the inventories above, the devices of one instance are identical, so the whole
-/// inventory is one device description and a count. What a Neuron device publishes BESIDE its
-/// memory is the NeuronCores it carries and which version of the core those are
-/// (`NeuronDeviceCoreInfo`), which is the half of the fact an Inference accelerator inventory
-/// does not carry; the total device memory is one device's memory times the count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PublishedNeuronDevices {
-    /// How many Neuron devices the instance carries.
-    pub count: i32,
-    /// The device's name, as `NeuronDeviceInfo$Name` publishes it.
-    pub name: &'static str,
-    /// The NeuronCores ONE device carries (`NeuronDeviceCoreInfo$Count`).
-    pub cores_each: i32,
-    /// The version of those cores (`NeuronDeviceCoreInfo$Version`).
-    pub core_version: i32,
-    /// The memory of ONE device, in MiB.
-    pub memory_mib_each: i32,
-}
-
-impl PublishedNeuronDevices {
-    /// This inventory as the modelled `NeuronInfo`.
-    pub fn to_neuron_info(self) -> NeuronInfo {
-        NeuronInfo {
-            neuron_devices: Some(vec![NeuronDeviceInfo {
-                count: Some(self.count),
-                name: Some(self.name.to_string()),
-                core_info: Some(NeuronDeviceCoreInfo {
-                    count: Some(self.cores_each),
-                    version: Some(self.core_version),
-                }),
-                memory_info: Some(NeuronDeviceMemoryInfo {
-                    size_in_mi_b: Some(self.memory_mib_each),
-                }),
-            }]),
-            total_neuron_device_memory_in_mi_b: Some(
-                self.memory_mib_each.saturating_mul(self.count),
-            ),
-        }
-    }
-}
-
-/// The GPU accelerators of one instance type — "the GPU accelerator settings for the
-/// instance type" (`InstanceTypeInfo$GpuInfo`).
-///
-/// The accelerators of one instance are identical, so the whole inventory is one device
-/// description and a count, and the total memory is that device's memory times the count.
-/// `partition_size` is "the size of each GPU as a fraction of a full GPU"
-/// (`GpuDeviceInfo$GpuPartitionSize`), which is [`WHOLE_GPU_PARTITION`] where the instance
-/// holds whole devices, and `logical_count` is "the total number of GPU devices of this
-/// type" (`$LogicalGpuCount`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PublishedGpuDevices {
-    /// How many accelerators the instance carries (`GpuDeviceInfo$Count`).
-    pub count: i32,
-    /// How many devices of this type the instance holds (`$LogicalGpuCount`).
-    pub logical_count: i32,
-    /// The accelerator's name, as `GpuDeviceInfo$Name` publishes it.
-    pub name: &'static str,
-    /// Who makes it (`$Manufacturer`).
-    pub manufacturer: &'static str,
-    /// The memory of ONE accelerator, in MiB.
-    pub memory_mib_each: i32,
-    /// The fraction of a full GPU each one is (`$GpuPartitionSize`).
-    pub partition_size: f64,
-    /// "A list of workload types this GPU supports" (`$Workloads`).
-    pub workloads: &'static [&'static str],
-}
-
-impl PublishedGpuDevices {
-    /// This inventory as the modelled `GpuInfo`.
-    pub fn to_gpu_info(self) -> GpuInfo {
-        GpuInfo {
-            gpus: Some(vec![GpuDeviceInfo {
-                name: Some(self.name.to_string()),
-                manufacturer: Some(self.manufacturer.to_string()),
-                count: Some(self.count),
-                logical_gpu_count: Some(self.logical_count),
-                gpu_partition_size: Some(self.partition_size),
-                workloads: Some(
-                    self.workloads
-                        .iter()
-                        .map(|workload| (*workload).to_string())
-                        .collect(),
-                ),
-                memory_info: Some(GpuDeviceMemoryInfo {
-                    size_in_mi_b: Some(self.memory_mib_each),
-                }),
-            }]),
-            total_gpu_memory_in_mi_b: Some(self.memory_mib_each.saturating_mul(self.count)),
-        }
-    }
-}
-
 /// The published facts of ONE instance type.
 ///
 /// Every column is optional: `None` means AWS's figure for this type is the one the
 /// derivation above computes for every type, so the row says nothing about it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// A row is written once, read by [`published_instance_type_facts`] and projected into the
+/// modelled members; it is never formatted or compared, so it carries `Copy` alone of the
+/// derivable traits — a `Debug` or a `PartialEq` for a structure this wide is compiled code the
+/// emulator's one integration-test binary would carry for no reader.
+#[derive(Clone, Copy)]
 pub struct PublishedInstanceTypeFacts {
     /// The instance type these facts are about — a value of the modelled `InstanceType`
     /// enum.
@@ -3272,12 +3124,20 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // whole dedicated network share, and the Elastic Fabric Adapter only on the two sizes that
     // hold the whole host. The published core counts go up in twos from the `2xlarge`, the
     // bare metal size publishing every count, and that bare metal size is offered the legacy
-    // BIOS boot mode alone and supports CloudWatch action based recovery.
+    // BIOS boot mode alone and supports CloudWatch action based recovery. Its adapter is the
+    // HOST's, so the queues one of its cards holds, the ceiling one interface may be given and the
+    // interfaces a card takes once those queues are configured are the same published figures the
+    // compute optimized family of each width on this host reports.
     PublishedInstanceTypeFacts::of("m6i.large")
         .previous_generation()
-        .ebs(625, 3_600, 10_000, 40_000)
+        .ebs(650, 3_600, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, ICE_LAKE_BURST_GBPS)
         .flexible_ena_queues(true)
+        // Three interfaces of the two queues this size's adapter hands each of them, and the
+        // two vCPUs of the size as the most one interface may be given.
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(false)
@@ -3286,7 +3146,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .previous_generation()
         .ebs(1_250, 6_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, ICE_LAKE_BURST_GBPS)
         .flexible_ena_queues(true)
+        // Four interfaces of four queues each, and four vCPUs to give them to.
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(false)
@@ -3296,7 +3160,12 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_in_steps_of(2)
         .ebs(2_500, 12_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, ICE_LAKE_BURST_GBPS)
         .flexible_ena_queues(true)
+        // Four interfaces of the eight queues the adapter hands an interface in full, which is
+        // also the eight vCPUs of the size.
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(false)
@@ -3306,7 +3175,13 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_in_steps_of(2)
         .ebs(5_000, 20_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, ICE_LAKE_BURST_GBPS)
         .flexible_ena_queues(true)
+        // Eight interfaces of eight queues each, which is the card's whole queue count from this
+        // size up to the one that takes fifteen interfaces; one interface may be given the
+        // sixteen vCPUs of the size.
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(false)
@@ -3316,7 +3191,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_in_steps_of(2)
         .ebs(10_000, 40_000, 10_000, 40_000)
         .network("12.5 Gigabit")
+        .network_bandwidth(12.5, 12.5)
         .flexible_ena_queues(true)
+        .ena_queue_limits(64, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(true)
@@ -3326,7 +3204,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_in_steps_of(2)
         .ebs(15_000, 60_000, 15_000, 60_000)
         .network("18.75 Gigabit")
+        .network_bandwidth(18.75, 18.75)
         .flexible_ena_queues(true)
+        .ena_queue_limits(64, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(true)
@@ -3336,7 +3217,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_in_steps_of(2)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .network("25 Gigabit")
+        .network_bandwidth(25.0, 25.0)
         .flexible_ena_queues(true)
+        // Fifteen interfaces of eight queues each.
+        .ena_queue_limits(120, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(true)
@@ -3346,7 +3231,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_in_steps_of(2)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .network("37.5 Gigabit")
+        .network_bandwidth(37.5, 37.5)
         .flexible_ena_queues(true)
+        .ena_queue_limits(120, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.5)
         .ena_srd(true)
@@ -3356,7 +3244,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_in_steps_of(2)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
         .flexible_ena_queues(true)
+        .ena_queue_limits(120, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(1)
         .processor("Intel", 3.5)
         .ena_srd(true)
@@ -3364,99 +3255,178 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("m6i.metal")
         .previous_generation()
         .ebs(40_000, 160_000, 40_000, 160_000)
+        // A bare metal instance's volumes come out of the larger attachment pool the whole host
+        // carries, and it has no hypervisor passing anything else through to draw on it.
+        .ebs_attachments(31)
         .network("50 Gigabit")
-        .flexible_ena_queues(true)
+        .network_bandwidth(50.0, 50.0)
+        // A bare metal guest drives the adapter itself, so the ceiling one of its interfaces may
+        // be given is published while the card's own queue total, which no hypervisor is there to
+        // redistribute, is not — and for that same reason the queue count cannot be reconfigured
+        // at all, which is why no `flexible_ena_queues` is published for this size.
+        .ena_queue_limit_per_interface(ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
         .efa(1)
         .processor("Intel", 3.5)
         .ena_srd(true)
         .dedicated_hosts(true)
         .auto_recovery(true)
+        // The move to another host on a user-initiated reboot is the HOST's to make rather than
+        // the hypervisor's a bare metal instance has none of.
+        .host_features(true, false)
         .boot_modes(&["legacy-bios"]),
     // M6idn — general purpose with local NVMe and the enhanced network the family's `n`
     // names, 3rd generation Intel Xeon Scalable (Ice Lake) at a sustained 3.5 GHz. The
     // family carries up to 200 Gigabit of network and 100 Gbps of EBS bandwidth on its
     // largest size, each size taking its share of both, and the Elastic Fabric Adapter is
-    // offered only on that largest size and the bare metal one.
+    // offered only on that largest size and the bare metal one. It sits on the same network
+    // optimized host as the family without local devices, so the two Gbps figures of each size's
+    // card, its adapter's configurable queue count, the private addresses an interface attached
+    // from a secondary network takes — none at all, the family taking no such attachment — and
+    // ENA Express, which is offered from the width that carries the family's whole dedicated
+    // share up, are that host's published facts.
     PublishedInstanceTypeFacts::of("m6idn.large")
-        .ebs(1_562, 6_250, 25_000, 100_000)
+        // The smallest size's published share of its host is 1,562.5 Mbps — 15,625 tenths of an
+        // Mbps — which the integer bandwidth member reports as 1,562 while the throughput member
+        // carries the megabytes of the whole figure.
+        .ebs_in_tenth_mbps(15_625, 6_250, 250_000, 100_000)
         .instance_store(1, 118)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(3.125, 25.0)
+        .flexible_ena_queues(true)
         .interfaces(3)
         .ipv4_per_interface(10)
         .efa(0)
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.xlarge")
         .ebs(3_125, 12_500, 25_000, 100_000)
         .instance_store(1, 237)
         .network("Up to 30 Gigabit")
+        .network_bandwidth(6.25, 30.0)
+        .flexible_ena_queues(true)
         .interfaces(4)
         .ipv4_per_interface(15)
         .efa(0)
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.2xlarge")
         .ebs(6_250, 25_000, 25_000, 100_000)
         .instance_store(1, 474)
         .network("Up to 40 Gigabit")
+        .network_bandwidth(12.5, 40.0)
+        .flexible_ena_queues(true)
         .interfaces(4)
         .ipv4_per_interface(15)
         .efa(0)
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.4xlarge")
         .ebs(12_500, 50_000, 25_000, 100_000)
         .instance_store(1, 950)
         .network("Up to 50 Gigabit")
+        .network_bandwidth(25.0, 50.0)
+        .flexible_ena_queues(true)
         .interfaces(8)
         .ipv4_per_interface(30)
         .efa(0)
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.8xlarge")
         .ebs(25_000, 100_000, 25_000, 100_000)
         .instance_store(1, 1_900)
         .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
+        .flexible_ena_queues(true)
         .interfaces(8)
         .ipv4_per_interface(30)
         .efa(0)
+        .ena_srd(true)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.12xlarge")
         .ebs(37_500, 150_000, 37_500, 150_000)
         .instance_store(2, 1_425)
         .network("75 Gigabit")
+        .network_bandwidth(75.0, 75.0)
+        .flexible_ena_queues(true)
         .interfaces(8)
         .ipv4_per_interface(30)
         .efa(0)
+        .ena_srd(true)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.16xlarge")
         .ebs(50_000, 200_000, 50_000, 200_000)
         .instance_store(2, 1_900)
         .network("100 Gigabit")
+        .network_bandwidth(100.0, 100.0)
+        .flexible_ena_queues(true)
         .interfaces(15)
         .ipv4_per_interface(50)
         .efa(0)
+        .ena_srd(true)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.24xlarge")
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(75_000, 300_000, 75_000, 300_000)
         .instance_store(4, 1_425)
         .network("150 Gigabit")
+        .network_bandwidth(150.0, 150.0)
+        .flexible_ena_queues(true)
         .interfaces(15)
         .ipv4_per_interface(50)
         .efa(0)
+        .ena_srd(true)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.32xlarge")
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(100_000, 400_000, 100_000, 400_000)
         .instance_store(4, 1_900)
         .network("200 Gigabit")
-        .interfaces(15)
+        .network_bandwidth(200.0, 200.0)
+        .flexible_ena_queues(true)
+        .interfaces(16)
         .ipv4_per_interface(50)
-        .efa(1)
+        .efa(2)
+        .ena_srd(true)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.metal")
         .ebs(100_000, 400_000, 100_000, 400_000)
         .instance_store(4, 1_900)
         .network("200 Gigabit")
+        .network_bandwidth(200.0, 200.0)
+        // The bare metal size of this family carries ONE network card where its widest
+        // virtualized size carries two, so it takes that card's interfaces and its one adapter.
         .interfaces(15)
         .ipv4_per_interface(50)
         .efa(1)
-        .host_features(false, false),
+        // A bare metal guest drives the adapter itself, so it carries the adapter's own Scalable
+        // Reliable Datagram transport, and the move to another host on a user-initiated reboot is
+        // the HOST's to make rather than the hypervisor's it has none of.
+        .ena_srd(true)
+        .processor("Intel", 3.5)
+        .ipv4_per_secondary_interface(0)
+        .auto_recovery(true)
+        .host_features(true, false)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE),
     // M7i — general purpose, 4th generation Intel Xeon Scalable (Sapphire Rapids) at a sustained
     // 3.2 GHz, with no local instance store. Its processor runs a hypervisor inside the guest and
     // the same silicon is offered as a bare metal size, so every VIRTUALIZED size publishes
@@ -4725,8 +4695,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// groups — the AMD EPYC families, the accelerated ones, the network optimized ones, the
 /// previous generation ones, the burstable families on Nitro and the one on pre-Nitro
 /// hardware, the dense HDD storage ones, the eighth generation Intel compute optimized ones,
-/// the fifth generation Intel general purpose one, the fifth generation network optimized
-/// ones, those of them that carry local NVMe
+/// the fifth generation Intel general purpose one and the memory optimized family sharing its
+/// host, the fifth generation network optimized ones, those of them that carry local NVMe
 /// devices, the general purpose families with local
 /// NVMe devices, the families whose accelerators are Neuron devices, the compute optimized
 /// families on the newest AWS Graviton hardware, the storage optimized Graviton ones, the
@@ -4774,6 +4744,9 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         .chain(dense_hdd_storage_rows::DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS)
         .chain(eighth_generation_intel_rows::EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS)
         .chain(fifth_generation_intel_rows::FIFTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS)
+        .chain(
+            fifth_generation_intel_memory_rows::FIFTH_GENERATION_INTEL_MEMORY_INSTANCE_TYPE_FACTS,
+        )
         .chain(
             fifth_generation_intel_compute_rows::FIFTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
         )

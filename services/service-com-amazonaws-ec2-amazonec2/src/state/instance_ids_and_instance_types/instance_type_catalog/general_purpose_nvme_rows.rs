@@ -22,57 +22,146 @@ use super::*;
 /// per type.
 pub(super) static GENERAL_PURPOSE_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // M6id — general purpose with local NVMe devices, Intel Xeon 8375C (Ice Lake) at a
-    // sustained 3.5 GHz. Its EBS figures are the sixth-generation Intel ladder's: 1,250 Mbps
-    // per `xlarge` of size, with an IOPS column of its own that starts at 3,600 and reaches
+    // sustained 3.5 GHz. It sits on the SAME 128-vCPU host as the general purpose family
+    // without those devices and as the compute optimized families beside them, so its EBS
+    // figures, its network ladder and the ENA queue figures of its adapter are that host's
+    // published ones: 1,250 Mbps per `xlarge` of size, with an IOPS column of its own that
+    // starts at 3,600 and reaches
     // 160,000 — the sizes below the `8xlarge` publish a baseline they burst above up to 10,000
     // Mbps and 40,000 IOPS, and the figures are dedicated from that size up, 15,000 Mbps and
     // 60,000 IOPS at the `12xlarge`. The local store is ONE device up to the `8xlarge`, two
     // from the `12xlarge` and four from the `24xlarge`, each of the published size of its own
     // row, and the EBS volumes share their attachment pool with those devices. The network
     // figures are the family's share of a 50 Gigabit host, and an Elastic Fabric Adapter is
-    // offered on the size that holds the whole host and on the bare metal one.
+    // offered on the size that holds the whole host and on the bare metal one. Those local
+    // devices are what a reboot migration cannot carry over, so the family is not offered it,
+    // and it carries no local PTP hardware clock either.
     PublishedInstanceTypeFacts::of("m6id.large")
-        .ebs(625, 3_600, 10_000, 40_000)
+        .ebs(650, 3_600, 10_000, 40_000)
         .instance_store(1, 118)
-        .network("Up to 12.5 Gigabit"),
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, ICE_LAKE_BURST_GBPS)
+        .flexible_ena_queues(true)
+        // Three interfaces of the two queues this size's adapter hands each of them, and the
+        // two vCPUs of the size as the most one interface may be given.
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        // ENA Express is offered from the size that carries the family's whole dedicated network
+        // share up: the narrower sizes carry less of it than the Scalable Reliable Datagram
+        // transport needs.
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .instance_store(1, 237)
-        .network("Up to 12.5 Gigabit"),
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, ICE_LAKE_BURST_GBPS)
+        .flexible_ena_queues(true)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.2xlarge")
+        .cores_in_steps_of(2)
         .ebs(2_500, 12_000, 10_000, 40_000)
         .instance_store(1, 474)
-        .network("Up to 12.5 Gigabit"),
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, ICE_LAKE_BURST_GBPS)
+        .flexible_ena_queues(true)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.4xlarge")
+        .cores_in_steps_of(2)
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 950)
-        .network("Up to 12.5 Gigabit"),
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, ICE_LAKE_BURST_GBPS)
+        .flexible_ena_queues(true)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.8xlarge")
+        .cores_in_steps_of(2)
         .ebs(10_000, 40_000, 10_000, 40_000)
         .instance_store(1, 1_900)
-        .network("12.5 Gigabit"),
+        .network("12.5 Gigabit")
+        .network_bandwidth(12.5, 12.5)
+        .flexible_ena_queues(true)
+        .ena_queue_limits(64, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.12xlarge")
+        .cores_in_steps_of(2)
         .ebs(15_000, 60_000, 15_000, 60_000)
         .instance_store(2, 1_425)
-        .network("18.75 Gigabit"),
+        .network("18.75 Gigabit")
+        .network_bandwidth(18.75, 18.75)
+        .flexible_ena_queues(true)
+        .ena_queue_limits(64, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.16xlarge")
+        .cores_in_steps_of(2)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .instance_store(2, 1_900)
-        .network("25 Gigabit"),
+        .network("25 Gigabit")
+        .network_bandwidth(25.0, 25.0)
+        .flexible_ena_queues(true)
+        // Fifteen interfaces of eight queues each.
+        .ena_queue_limits(120, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.24xlarge")
+        .cores_in_steps_of(2)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .instance_store(4, 1_425)
-        .network("37.5 Gigabit"),
+        .network("37.5 Gigabit")
+        .network_bandwidth(37.5, 37.5)
+        .flexible_ena_queues(true)
+        .ena_queue_limits(120, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.32xlarge")
+        .cores_in_steps_of(2)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .instance_store(4, 1_900)
         .network("50 Gigabit")
-        .efa(1),
+        .network_bandwidth(50.0, 50.0)
+        .flexible_ena_queues(true)
+        .ena_queue_limits(120, ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .efa(1)
+        .processor("Intel", 3.5)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6id.metal")
         .ebs(40_000, 160_000, 40_000, 160_000)
+        // A bare metal instance's volumes come out of the larger attachment pool the whole host
+        // carries; its local devices are the host's own hardware rather than attachments.
+        .ebs_attachments(31)
         .instance_store(4, 1_900)
         .network("50 Gigabit")
-        .efa(1),
+        .network_bandwidth(50.0, 50.0)
+        // A bare metal guest drives the adapter itself, so the ceiling one of its interfaces may
+        // be given is published while the card's own queue total, which no hypervisor is there to
+        // redistribute, is not.
+        .ena_queue_limit_per_interface(ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE)
+        .efa(1)
+        // A bare metal guest drives the adapter directly, so it carries the adapter's own
+        // Scalable Reliable Datagram transport rather than a hypervisor's.
+        .ena_srd(true)
+        .processor("Intel", 3.5)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE),
     // M5d — the general purpose family of the first generation of the AWS Nitro System with
     // local NVMe devices, an Intel Xeon Platinum (Skylake) host at a sustained 3.1 GHz. It
     // shares the host of the family without those devices, so it publishes that family's EBS

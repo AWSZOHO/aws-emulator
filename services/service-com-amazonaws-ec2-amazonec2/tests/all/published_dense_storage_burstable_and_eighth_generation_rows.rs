@@ -143,7 +143,7 @@ const ROWS: [Row; 15] = [
     },
     Row {
         instance_type: "m6id.large",
-        ebs: Some((625, 3_600, 10_000, 40_000)),
+        ebs: Some((650, 3_600, 10_000, 40_000)),
         ebs_attachments: (26, "shared"),
         instance_store: Some((1, 118)),
         network_performance: Some("Up to 12.5 Gigabit"),

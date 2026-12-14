@@ -69,24 +69,18 @@ fn every_service_crate_under_services_is_a_workspace_member() {
         root.join("services").display(),
         on_disk.len()
     );
-
     let unassembled: Vec<&String> = on_disk.difference(&declared).collect();
     assert!(
         unassembled.is_empty(),
-        "expected every service crate under services/ to be a member of the workspace, got {} \
-         that the root manifest does not list — nothing builds them, so nothing they serve is \
-         reachable and no test of them runs: {unassembled:#?}",
-        unassembled.len()
+        "expected every service crate on disk to be a member of {}, which these are not: \
+         {unassembled:?}",
+        manifest_path.display()
     );
-
-    let absent: Vec<&String> = declared
-        .difference(&on_disk)
-        .filter(|member| member.starts_with("services/service-"))
-        .collect();
+    let rootless: Vec<&String> = declared.difference(&on_disk).collect();
     assert!(
-        absent.is_empty(),
-        "expected every service member the root manifest lists to be a crate on disk, got {} \
-         that are not: {absent:#?}",
-        absent.len()
+        rootless.is_empty(),
+        "expected every service member of {} to be a crate directory on disk, which these are \
+         not: {rootless:?}",
+        manifest_path.display()
     );
 }

@@ -809,7 +809,7 @@ fn a_size_component_is_read_into_sixteenths_only_within_the_published_ladder() {
 /// The rows span single-vCPU, single-thread (Graviton, Apple silicon) and two-thread
 /// (Intel, AMD-era) types, at sizes from `nano` to `metal`. A family whose published core
 /// counts go up in a step of their own — the fifth generation Intel ladder among them — is
-/// held to that published list by the published-rows suites instead.
+/// held to that published list by the published-rows suites instead, so no row here names one.
 #[tokio::test]
 async fn the_vcpu_options_are_consistent_with_the_default() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -817,8 +817,6 @@ async fn the_vcpu_options_are_consistent_with_the_default() {
         "t3.nano",
         "t2.micro",
         "m5.large",
-        "r5.xlarge",
-        "r5.4xlarge",
         "m5.metal",
         "c6g.medium",
         "m7g.large",

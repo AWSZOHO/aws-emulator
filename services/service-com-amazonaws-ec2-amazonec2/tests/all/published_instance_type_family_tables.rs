@@ -155,7 +155,7 @@ async fn published_family_facts_are_served_per_instance_type() {
         },
         FamilyRow {
             instance_type: "m6i.large",
-            ebs: (625, 3_600, 10_000, 40_000),
+            ebs: (650, 3_600, 10_000, 40_000),
             network_performance: Some("Up to 12.5 Gigabit"),
             instance_store: None,
             sustained_ghz: Some(3.5),
@@ -485,7 +485,9 @@ async fn adapter_boot_and_core_facts_are_published_per_type() {
         ("c5.large", "flexibleEnaQueuesSupport", "unsupported"),
         ("c5.24xlarge", "flexibleEnaQueuesSupport", "unsupported"),
         ("m6i.large", "flexibleEnaQueuesSupport", "supported"),
-        ("m6i.metal", "flexibleEnaQueuesSupport", "supported"),
+        // A bare metal guest drives the adapter itself, so there is no hypervisor to reconfigure
+        // the queue count of its card.
+        ("m6i.metal", "flexibleEnaQueuesSupport", "unsupported"),
         ("c5.24xlarge", "enaSrdSupported", "false"),
         ("m6i.2xlarge", "enaSrdSupported", "false"),
         ("m6i.16xlarge", "enaSrdSupported", "true"),
