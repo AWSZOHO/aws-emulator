@@ -6,8 +6,8 @@
 //! body), so what these tests see is exactly what an SDK client sees.
 //!
 //! 1. `BatchGetInvoiceProfile` answers a profile for every account the requester may be
-//!    answered for — the accounts this service's state LINKS into its organization, the
-//!    account the request is signed for included and admitted on those same terms
+//!    answered for — the account the request is signed for, plus the accounts this service's
+//!    state LINKS into its organization
 //!    — and reserves the modelled 403 `AccessDeniedException` for any other well-formed
 //!    account id, refusing such a request WHOLE.
 //! 2. A `ResourceNotFoundException` of the PROCUREMENT-PORTAL-PREFERENCE plane states a
@@ -155,8 +155,8 @@ async fn create_unit(
 }
 
 /// RULE 1, the positive half: an account a rule names as a linked account resolves to its
-/// invoice profile — the account the caller authenticates as included, once a rule names it
-/// too — with every
+/// invoice profile — and so does the account the caller authenticates as, which needs no rule
+/// naming it — with every
 /// organization shape beside it: alone, repeated, and interleaved with other linked accounts,
 /// in which case the answer is one profile per account asked about in request order.
 #[tokio::test]
@@ -202,18 +202,13 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
 
     for (label, requested, expected) in shapes {
         let router = emulator();
-        // Every id these rows ask about has to be a LINKED account of the organization, the
-        // account the caller authenticates as included: nothing else admits one.
+        // Every id these rows ask about other than the account the caller authenticates as has
+        // to be a LINKED account of the organization: nothing else admits one.
         create_unit(
             &router,
             "profiles-unit",
             &account(9),
-            &[
-                own.clone(),
-                linked[0].clone(),
-                linked[1].clone(),
-                linked[2].clone(),
-            ],
+            &[linked[0].clone(), linked[1].clone(), linked[2].clone()],
         )
         .await;
 
@@ -230,33 +225,23 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
     }
 
     // The bare case: nothing at all in state, which is how a client first meets this
-    // operation — the organization then links no account, so no id is readable at all and
-    // every one of them is refused.
+    // operation — the organization then links no account, so the account the request is signed
+    // for is the only readable id and every other one is refused.
     let router = emulator();
-    // The account the request is signed for, refused against a store holding no
-    // configuration whatsoever: the identity admits no account by itself.
+    // The account the request is signed for, answered against a store holding no
+    // configuration whatsoever: its identity is what admits it.
     let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
     assert_eq!(
-        status, 403,
-        "case empty organization, the caller's own account ({own}): expected HTTP 403, got \
+        status, 200,
+        "case empty organization, the caller's own account ({own}): expected HTTP 200, got \
          {status} {body}"
     );
-    assert!(
-        error_code(&body).contains("AccessDeniedException"),
-        "case empty organization, the caller's own account ({own}): expected an \
-         AccessDeniedException, got {body}"
-    );
-    let refusal = format!("Account {own} is not authorized to access resources for account {own}");
+    let actual = reported_accounts(&body);
     assert_eq!(
-        error_message(&body),
-        refusal,
-        "case empty organization, the caller's own account ({own}): expected message \
-         {refusal:?}, got {body}"
-    );
-    assert!(
-        body.get("Profiles").is_none(),
-        "case empty organization, the caller's own account ({own}): a refused batch reports no \
-         profiles, got {body}"
+        actual,
+        vec![own.clone()],
+        "case empty organization, the caller's own account ({own}): expected its own profile, \
+         got {actual:?}"
     );
     // Ids the organization does not contain, spanning the `AccountIdString` form.
     for (label, refused) in [

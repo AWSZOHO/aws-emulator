@@ -5,16 +5,17 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
 //! `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **an invoicing read is authorized for exactly the accounts this service's state
-//! records as
+//! RULE: **an invoicing read is authorized for the account its request is authenticated for
+//! and for the accounts this service's state records as
 //! LINKED accounts of the requester's organization, and for no other — the operation is
 //! documented "This gets the invoice profile associated with a set of accounts. The accounts
 //! must be linked accounts under the requester management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), so the linkage a stored
-//! configuration records is the WHOLE of the decision and the identity a request is signed
-//! with grants nothing: the account the request is signed for is answered exactly when a
-//! stored configuration links it, like any other id. A request naming an
-//! account outside that set is refused WHOLE with the modelled `AccessDeniedException`
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), so for every account but the
+//! requester's own the linkage a stored
+//! configuration records is the WHOLE of the decision, while the account the request is signed
+//! for is answered whether or not a
+//! stored configuration links it. A request naming an
+//! account outside that union is refused WHOLE with the modelled `AccessDeniedException`
 //! (HTTP 403), naming the requester and the FIRST id in request order it may not read, and
 //! reports no `Profiles` member at all.**
 //!
@@ -276,8 +277,8 @@ const ARRANGEMENTS: [Named; 8] = [
 
 impl Named {
     /// Whether this arrangement leaves the subject a LINKED account of the organization, which
-    /// is the whole of what decides whether an account is readable — the caller's own id
-    /// included.
+    /// is the whole of what decides whether an account OTHER than the one the caller
+    /// authenticates as is readable.
     fn links_the_subject(self) -> bool {
         matches!(
             self,
@@ -389,11 +390,12 @@ fn subject_ids() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: an account id is readable exactly where a stored configuration links it into the
-/// organization — the id the request is signed for included, which the identity admits no more
-/// than any other.
+/// RULE: an account id other than the one the request is signed for is readable exactly where a
+/// stored configuration links it into the organization, while the id the request is signed for
+/// is readable under every arrangement.
 #[tokio::test]
-async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
+async fn an_account_is_readable_where_a_configuration_links_it_or_it_is_the_own_id() {
+    let own = own_account();
     for (subject_label, subject) in subject_ids() {
         // The first row is the id the request is signed for and every other row is an id that
         // is not, so the rows together state that the links decide and the identity does not.
@@ -436,7 +438,7 @@ async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
 
             for (shape, requested) in shapes {
                 let label = format!("{label}, {shape}");
-                if arrangement.links_the_subject() {
+                if arrangement.links_the_subject() || subject == own {
                     assert_reported(&router, &label, &requested).await;
                 } else {
                     // Every other id of these shapes is one the arrangement really linked,
@@ -464,7 +466,7 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
     let own = own_account();
     let linked = [account(1), account(2)];
     // One configuration links two ordinary accounts; the account the request is signed for is
-    // not among them, so it is an outsider like any other unlinked id.
+    // not among them, and is readable through the identity its request carries instead.
     create_unit(&router, "two-linked", &linked[0], &[linked[1].clone()], &[]).await;
     let outsiders = ["111111111111".to_string(), "999999999999".to_string()];
     // The rows below are about ids the configuration does not link: each has to be an id
@@ -490,24 +492,24 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
             None,
         ),
         (
-            "the unlinked signed-for id alone",
+            "the signed-for id alone",
             vec![own.clone()],
-            Some(own.clone()),
+            None,
         ),
         (
-            "the unlinked signed-for id first, an outsider after it",
+            "the signed-for id first, an outsider after it",
             vec![own.clone(), outsiders[0].clone()],
-            Some(own.clone()),
+            Some(outsiders[0].clone()),
         ),
         (
-            "the unlinked signed-for id after an outsider",
+            "the signed-for id after an outsider",
             vec![outsiders[0].clone(), own.clone()],
             Some(outsiders[0].clone()),
         ),
         (
-            "the unlinked signed-for id after the linked accounts",
+            "the signed-for id after the linked accounts",
             vec![linked[0].clone(), linked[1].clone(), own.clone()],
-            Some(own.clone()),
+            None,
         ),
         (
             "two linked ids and an outsider between them",
@@ -515,14 +517,14 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
             Some(outsiders[1].clone()),
         ),
         (
-            "repeats of the unlinked signed-for id before an outsider",
+            "repeats of the signed-for id before an outsider",
             vec![
                 own.clone(),
                 own.clone(),
                 outsiders[0].clone(),
                 linked[0].clone(),
             ],
-            Some(own.clone()),
+            Some(outsiders[0].clone()),
         ),
         (
             "a batch at the modelled list maximum, the outsider last",
@@ -534,9 +536,9 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
             Some(outsiders[1].clone()),
         ),
         (
-            "a batch at the modelled list maximum of the unlinked signed-for id alone",
+            "a batch at the modelled list maximum of the signed-for id alone",
             vec![own.clone(); MAX_ACCOUNT_IDS],
-            Some(own.clone()),
+            None,
         ),
         (
             "a batch at the modelled list maximum of a linked id alone",
@@ -562,15 +564,13 @@ async fn a_refused_read_admits_nothing_and_writes_nothing() {
     let own = own_account();
     let subject = "111111111111".to_string();
 
-    // A freshly booted emulator holds no configuration at all, so NO id is readable — the
-    // account the request is signed for included, which is the state the recorded self-read of
-    // this operation was refused against.
+    // A freshly booted emulator holds no configuration at all, so the only readable id is the
+    // account the request is signed for, which its identity admits.
     let before = ok(&router, "ListInvoiceUnits", &json!({})).await;
-    assert_refused(
+    assert_reported(
         &router,
         "no configuration at all, the signed-for account",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&subject)).await;
@@ -593,24 +593,24 @@ async fn a_refused_read_admits_nothing_and_writes_nothing() {
          {after}"
     );
 
-    // A create is what admits an account, and it admits exactly the ones it names.
+    // A create is what admits another account, and it admits exactly the ones it names.
     create_unit(
         &router,
         "admits-both",
         &account(1),
-        &[own.clone(), subject.clone()],
+        std::slice::from_ref(&subject),
         &[],
     )
     .await;
     assert_reported(
         &router,
-        "after a create links both",
+        "after a create links the other id",
         &[own.clone(), subject.clone()],
     )
     .await;
     assert_refused(
         &router,
-        "after a create links both, an id it does not name",
+        "after a create links the other id, an id it does not name",
         &[own.clone(), account(9)],
         &account(9),
     )

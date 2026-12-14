@@ -594,22 +594,25 @@ impl ComAmazonawsInvoicingInvoicingState {
         }
     }
 
-    /// Every account this service may be answered about: exactly those accounts a stored
-    /// configuration records as a LINKED account of the requester's organization.
+    /// Every account this service may be answered about: the account the request is
+    /// AUTHENTICATED FOR, together with every account a stored configuration records as a
+    /// LINKED account of that requester's organization.
     ///
-    /// `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts under
-    /// the requester management account organization", so the ONLY accounts a requester may
-    /// be answered about are the ones stored configuration links into that organization —
-    /// an organization linkage is a stored fact, never one the requester's identity
-    /// supplies. The requester's own account is no exception: a management account is not a
-    /// linked account of its own organization, and against a store holding no configuration
-    /// at all this service holds no linkage whatsoever, so the set is EMPTY and every
-    /// account id asked about is one the requester may not read, which is what such an
-    /// operation refuses ([`not_authorized_for_account`]). The caller's own id enters the
-    /// set only the way any other does: a stored configuration naming it.
+    /// A requester is always authorized for its OWN account — the one an identity read
+    /// (`sts:GetCallerIdentity`) reports, here [`::engine::emulator_account_id`], the
+    /// account this emulator authenticates every caller as — so the account a request is
+    /// signed for needs no stored configuration to name it first: an authorization check on
+    /// a request's own account is answered by the identity the request carries. Every OTHER
+    /// account has to be linked in by stored configuration, because `BatchGetInvoiceProfile`
+    /// is documented "the accounts must be linked accounts under the requester management
+    /// account organization" and an organization linkage is a stored fact, not one a
+    /// requester's identity supplies. An id outside this union is one the requester may not
+    /// read, which is what such an operation refuses
+    /// ([`not_authorized_for_account`]) — so a store holding no configuration at all answers
+    /// the caller about itself and refuses every other account id.
     ///
-    /// A read never widens the set: membership is what stored configurations link, so
-    /// nothing but a write changes it.
+    /// A read never widens the set: beyond the caller's own id, membership is what stored
+    /// configurations link, so nothing but a write changes it.
     ///
     /// This service's state names a linked account of that organization in exactly two
     /// places: an invoice unit's `InvoiceReceiver` ("the Amazon Web Services account ID
@@ -627,10 +630,11 @@ impl ComAmazonawsInvoicingInvoicingState {
     /// account an update dropped from a rule left that invoice unit, not the
     /// organization. A deleted invoice unit takes its accounts with it.
     pub fn accounts_the_requester_may_read(&self) -> BTreeSet<String> {
-        // Every entry is one a STORED configuration links into the organization, so a
-        // store holding no configuration at all admits no account whatsoever — the
-        // caller's own included.
+        // The account the request is authenticated for, which the requester is authorized
+        // for whatever this store holds, plus every account a STORED configuration links
+        // into its organization.
         let mut accounts = BTreeSet::new();
+        accounts.insert(::engine::emulator_account_id().to_string());
         for unit in self.live_invoice_units() {
             accounts.insert(unit.invoice_receiver.clone());
             for version in std::iter::once(&unit.current).chain(unit.superseded.iter()) {
@@ -2028,7 +2032,8 @@ pub fn resource_tag_list(tags: &BTreeMap<String, String>) -> Vec<ResourceTag> {
         .collect()
 }
 
-/// The invoice profile this service holds for a linked account of its organization.
+/// The invoice profile this service holds for an account the requester may be answered
+/// about.
 ///
 /// Every other member of `InvoiceProfile` describes the invoice RECEIVER itself —
 /// `ReceiverName`, `ReceiverAddress`, `ReceiverEmail`, `Issuer` and

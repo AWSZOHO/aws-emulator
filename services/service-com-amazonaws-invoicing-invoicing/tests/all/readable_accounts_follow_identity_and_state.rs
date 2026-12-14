@@ -6,23 +6,24 @@
 //! `MultiServiceRouter` the production router uses).
 //!
 //! ONE rule, asserted over a table: **the accounts this service answers an invoice profile
-//! for are exactly the accounts a stored configuration
+//! for are the account the request is authenticated for, together with the accounts a stored
+//! configuration
 //! links into the requester's organization — "This gets the invoice profile
 //! associated with a set of accounts. The accounts must be linked accounts under the requester
 //! management account organization"
 //! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`). The caller's own account
-//! is admitted by a configuration and by nothing else, the identity a request is signed with
-//! granting no account at all; any account
+//! is readable through the identity its request carries, needing no configuration to name it,
+//! while any OTHER account
 //! id no configuration puts in the
 //! organization is one the requester holds no access to, and naming it refuses the request
 //! WHOLE with the modelled 403 `AccessDeniedException` naming the first such id in request
 //! order.**
 //!
-//! The INVARIANT each step asserts is that the readable set is exactly `{the accounts state
-//! links}` at that moment: an id becomes readable exactly when a
+//! The INVARIANT each step asserts is that the readable set is exactly `{the caller's own id}
+//! ∪ {the accounts state links}` at that moment: another account becomes readable exactly when a
 //! configuration links it and stops being readable when the configuration that linked it is
-//! gone, the id the request is signed for included — against a bare organization nothing is
-//! readable at all. The steps walk
+//! gone, while the id the request is signed for is readable throughout — against a bare
+//! organization it is the only readable id. The steps walk
 //! state through the writes that change that set — a create that links accounts, an update that
 //! drops one from a rule, a delete that takes a unit's accounts with it, a create that links the
 //! caller's own id — and after each one the
@@ -174,16 +175,16 @@ async fn assert_refused(
     );
 }
 
-/// Assert the readable set at this moment IS `linked`: every id of it is answered alone,
+/// Assert the readable set at this moment IS `readable`: every id of it is answered alone,
 /// repeated and beside the others, and every id outside it refuses the whole batch wherever it
 /// sits in request order.
 async fn assert_readable_set(
     router: &MultiServiceRouter,
     step: &str,
-    linked: &[String],
+    readable: &[String],
     outsiders: &[String],
 ) {
-    let readable: Vec<String> = linked.to_vec();
+    let readable: Vec<String> = readable.to_vec();
 
     for id in &readable {
         assert_reported(router, &format!("{step}, {id} alone"), std::slice::from_ref(id)).await;
@@ -197,7 +198,7 @@ async fn assert_readable_set(
         .await;
     }
     // `AccountIdList` is `@length(1..1000)`, so there is a batch of every readable id to ask
-    // about only while the organization links one.
+    // about only while there is one.
     if !readable.is_empty() {
         assert_reported(router, &format!("{step}, every readable id"), &readable).await;
         let mut reversed = readable.clone();
@@ -236,10 +237,10 @@ async fn assert_readable_set(
     }
 }
 
-/// RULE: an account is readable exactly while a stored configuration links it — the account
-/// the request is signed for no differently from any other.
+/// RULE: an account other than the caller's own is readable exactly while a stored
+/// configuration links it, while the account the request is signed for is readable throughout.
 #[tokio::test]
-async fn the_readable_accounts_are_the_ones_state_links() {
+async fn the_readable_accounts_are_the_own_id_and_the_ones_state_links() {
     let router = emulator();
     let own = own_account();
     let receiver = account(1);
@@ -247,14 +248,13 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     let dropped = account(3);
     let stranger = account(9);
 
-    // A bare organization links nothing at all, so NO id is readable — the one the caller
-    // signs with included, the identity admitting no account by itself.
+    // A bare organization links nothing at all, so the only readable id is the one the caller
+    // signs with, which its identity admits.
     assert_readable_set(
         &router,
         "a bare organization",
-        &[],
+        std::slice::from_ref(&own),
         &[
-            own.clone(),
             receiver.clone(),
             linked.clone(),
             dropped.clone(),
@@ -275,8 +275,13 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     assert_readable_set(
         &router,
         "after a create links three accounts",
-        &[receiver.clone(), linked.clone(), dropped.clone()],
-        &[own.clone(), stranger.clone()],
+        &[
+            own.clone(),
+            receiver.clone(),
+            linked.clone(),
+            dropped.clone(),
+        ],
+        std::slice::from_ref(&stranger),
     )
     .await;
 
@@ -299,13 +304,18 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     assert_readable_set(
         &router,
         "after an update drops one account from the rule",
-        &[receiver.clone(), linked.clone(), dropped.clone()],
-        &[own.clone(), stranger.clone()],
+        &[
+            own.clone(),
+            receiver.clone(),
+            linked.clone(),
+            dropped.clone(),
+        ],
+        std::slice::from_ref(&stranger),
     )
     .await;
 
     // A delete takes the unit's accounts with it: every id the unit named stops being
-    // readable, and no id is readable again until a configuration links
+    // readable, and no id but the caller's own is readable again until a configuration links
     // it.
     let deleted = call(
         &router,
@@ -320,9 +330,8 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     assert_readable_set(
         &router,
         "after the unit is deleted",
-        &[],
+        std::slice::from_ref(&own),
         &[
-            own.clone(),
             receiver.clone(),
             linked.clone(),
             dropped.clone(),
@@ -331,8 +340,8 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     )
     .await;
 
-    // A configuration naming the caller's own id is what admits it — nothing else did — and
-    // the receiver the same create names earns its place through that create.
+    // A configuration naming the caller's own id adds nothing it did not already hold, and the
+    // receiver the same create names earns its place through that create.
     create_unit(
         &router,
         "links-the-callers-own-id",

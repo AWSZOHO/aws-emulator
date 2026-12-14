@@ -6,13 +6,14 @@
 //! awsJson1_0 body, through the same `MultiServiceRouter` the production router uses).
 //!
 //! RULE: **the accounts a requester may be answered an invoice profile for are exactly the
-//! union of the accounts this service's STORED configurations link into its organization — each
-//! live invoice unit's `InvoiceReceiver` and every retained rule's `LinkedAccounts` — and no
+//! union of the account its request is authenticated for and the accounts this service's STORED
+//! configurations link into its organization — each live invoice unit's `InvoiceReceiver` and
+//! every retained rule's `LinkedAccounts` — and no
 //! others. The operation is documented "This gets the invoice profile associated with a set of
 //! accounts. The accounts must be linked accounts under the requester management account
-//! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), so the linkage
-//! is a stored fact and the identity a request is signed with adds nothing to it: the account
-//! the request is signed for is in the set only when a configuration links it. A request naming
+//! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), so for every
+//! account but the requester's own the linkage is a stored fact, while the account the request
+//! is signed for is in the set whether or not a configuration links it. A request naming
 //! an id outside the union is refused WHOLE with the modelled `AccessDeniedException`
 //! (HTTP 403), naming the requester and the first such id in request order, and reports no
 //! `Profiles` member at all.**
@@ -110,10 +111,12 @@ async fn create_unit(
         .to_string()
 }
 
-/// One organization to assert the invariant over: what its writes left LINKED, and the whole
-/// universe of ids the rows probe (the linked ones and the ones no configuration links).
+/// One organization to assert the invariant over: what its writes left LINKED, the accounts a
+/// requester may be READ about (those links plus the account its request is signed for), and the
+/// whole universe of ids the rows probe (the readable ones and the ones outside the union).
 struct World {
     linked: BTreeSet<String>,
+    readable: BTreeSet<String>,
     universe: Vec<String>,
 }
 
@@ -187,14 +190,23 @@ async fn build(router: &MultiServiceRouter, link_the_signing_account: bool) -> W
     for id in linked
         .iter()
         .cloned()
-        .chain([account(7), account(8), account(11), account(12), own])
+        .chain([account(7), account(8), account(11), account(12), own.clone()])
     {
         if !universe.contains(&id) {
             universe.push(id);
         }
     }
 
-    World { linked, universe }
+    // What the requester may be answered about: the stored links, plus the account its request
+    // is authenticated for, which is readable in either world.
+    let mut readable = linked.clone();
+    readable.insert(own);
+
+    World {
+        linked,
+        readable,
+        universe,
+    }
 }
 
 /// Assert `requested` is answered with one profile per account asked about, in the order the
@@ -276,9 +288,10 @@ async fn assert_refused(
     );
 }
 
-/// RULE: the readable set is exactly the union of the accounts stored configurations link, so
+/// RULE: the readable set is exactly the union of the account the request is signed for and the
+/// accounts stored configurations link, so
 /// every id of a world's universe is answered when that union holds it and refused by name when
-/// it does not — the account the request is signed for among them, in the world that links it
+/// it does not — the account the request is signed for being readable in the world that links it
 /// and in the world that does not.
 #[tokio::test]
 async fn the_readable_accounts_are_exactly_the_union_of_the_stored_links() {
@@ -302,7 +315,7 @@ async fn the_readable_accounts_are_exactly_the_union_of_the_stored_links() {
         // Each id of the universe, alone and repeated — `AccountIdList` carries no
         // `@uniqueItems`, so a repeat is admitted and answers one profile per account.
         for id in &world.universe {
-            let member = world.linked.contains(id);
+            let member = world.readable.contains(id);
             for (shape, requested) in [
                 ("alone", vec![id.clone()]),
                 ("repeated", vec![id.clone(); 3]),
@@ -317,7 +330,7 @@ async fn the_readable_accounts_are_exactly_the_union_of_the_stored_links() {
         }
 
         // The whole union in one batch, and reversed: every id of it is readable together.
-        let union: Vec<String> = world.linked.iter().cloned().collect();
+        let union: Vec<String> = world.readable.iter().cloned().collect();
         assert_reported(&router, &format!("{world_label}, the whole union"), &union).await;
         let mut reversed = union.clone();
         reversed.reverse();
@@ -330,7 +343,11 @@ async fn the_readable_accounts_are_exactly_the_union_of_the_stored_links() {
 
         // Every id the union does NOT hold refuses the batch it travels in, wherever it sits:
         // the refusal names the first id in request order the requester may not read.
-        for outsider in world.universe.iter().filter(|id| !world.linked.contains(*id)) {
+        for outsider in world
+            .universe
+            .iter()
+            .filter(|id| !world.readable.contains(*id))
+        {
             let mut after = union.clone();
             after.push(outsider.clone());
             assert_refused(
