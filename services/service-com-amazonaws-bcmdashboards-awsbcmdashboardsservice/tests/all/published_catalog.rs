@@ -788,9 +788,10 @@ struct RecordedPanel {
 /// the SageMaker and EC2-Instance commitment panels of the Savings Plans entry, the
 /// OpenSearch cost and reservation-coverage panels of the reservation entry, the EC2
 /// running-hours cost and by-Availability-Zone panels of the compute entry, the
-/// purchase-option panel of the Savings Plans entry, and the MemoryDB and ElastiCache cost
-/// panels of the reservation entry beside its MemoryDB coverage panel.
-const RECORDED_PANELS: [RecordedPanel; 54] = [
+/// purchase-option panel of the Savings Plans entry, the MemoryDB and ElastiCache cost
+/// panels of the reservation entry beside its MemoryDB coverage panel, and the compute
+/// entry's by-linked-account EC2 table.
+const RECORDED_PANELS: [RecordedPanel; 55] = [
     RecordedPanel {
         label: "the overview forecast panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
@@ -1303,6 +1304,30 @@ const RECORDED_PANELS: [RecordedPanel; 54] = [
         filter: None,
         absent: &[],
         graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The other compound-scoped compute panel: the discounted EC2 bill read account by
+        // account, drawn as a wide table. Its prose is published data like every other
+        // member of it, so it is pinned here beside its layout and its query.
+        label: "the compute by-account panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "064adb1bb9690bf0fa1c85e9876c9ae4",
+        title: Some("EC2 Savings Per Account"),
+        description: Some(
+            "Monthly amortized EC2 Savings Plans and Spot cost attributed per linked account.",
+        ),
+        width: Some(4),
+        query_member: "costAndUsage",
+        metrics: Some(&["AmortizedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["LINKED_ACCOUNT"]),
+        range: Some(("-P12M", "P0M")),
+        // Scoped by a compound `and` of the three EC2 charges and the two discounted purchase
+        // types, which this row's single-dimension `filter` cannot state; that scope is
+        // pinned by [`COMPOUND_SCOPED_PANELS`].
+        filter: None,
+        absent: &[],
+        graph: None,
     },
     RecordedPanel {
         // The database panel that reads the bill engine by engine, over the WHOLE bill: the

@@ -22,14 +22,12 @@
 //! Three of its panels are the EC2 and commitment panels the catalog also publishes on
 //! another entry, so they are defined once in [`super::shared_panels`].
 //!
-//! The one panel whose prose the record does not disclose is the by-account table. Its scope
-//! IS recorded, and it is not the compute family the entry's other panels report: a compound
+//! The by-account table is recorded in full too: its published title and description beside
+//! its scope, which is not the compute family the entry's other panels report but a compound
 //! `and` of the three EC2 charges, in the order its own filter lists them
 //! ([`super::scopes::EC2_SERVICES_BY_ACCOUNT`]), and of the two discounted purchase types a
 //! bill files compute capacity under ([`super::scopes::PURCHASE_TYPE_SAVINGS_PLANS_AND_SPOT`]),
-//! reported as amortized cost grouped by `LINKED_ACCOUNT` and drawn as a table. Only its
-//! title and description are this emulator's, written to that reading, since the model merely
-//! bounds that text.
+//! reported as amortized cost grouped by `LINKED_ACCOUNT` and drawn as a table.
 
 use crate::ops::types::Widget;
 
@@ -157,13 +155,12 @@ pub(super) fn widgets() -> Vec<Widget> {
         // The discounted EC2 bill read account by account: the record scopes this panel by a
         // compound `and` of the three EC2 charges, in its own order, and the two discounted
         // purchase types — NOT the whole compute family the entry's other panels report — and
-        // reports it amortized, as a table. Its prose is this emulator's, written to that
-        // reading; the record's own title and description for it are not disclosed, and the
-        // model only bounds them (`WidgetTitle` 2..50, `Description` 1..200).
+        // reports it amortized, as a table. Its title and description are the prose its own
+        // recorded detail read publishes, as every other member of it is.
         wide_panel(
             WIDGET_ID_COST_PER_ACCOUNT,
-            "EC2 Savings Plans And Spot Cost By Account",
-            "Monthly amortized EC2 cost bought as Savings Plans or Spot, by linked account.",
+            "EC2 Savings Per Account",
+            "Monthly amortized EC2 Savings Plans and Spot cost attributed per linked account.",
             PANEL_WIDTH_WIDE,
             monthly_cost(
                 METRIC_AMORTIZED_COST,
