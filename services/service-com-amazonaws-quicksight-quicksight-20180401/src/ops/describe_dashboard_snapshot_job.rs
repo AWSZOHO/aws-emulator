@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDashboardSnapshotJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDashboardSnapshotJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDashboardSnapshotJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one stored snapshot job: the configuration its start was given and the status the
+//! clock has made due, with the delivery that status owes made before it answers.
 //!
 //! ## Shape of an operation
 //!
@@ -184,18 +177,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDashboardSnapshotJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDashboardSnapshotJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDashboardSnapshotJob"))
+        // A report on a stored job: the status it reports is the one the clock has already
+        // made due, computed from the stored due instants. The one write it makes is the
+        // delivery that clock owed — the files were due to be in the destination bucket from
+        // the instant the job's completion fell due, whether or not anybody polled — so the
+        // status this read reports is the status of a delivery that really was attempted.
+        let request_id = crate::state::next_request_id();
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeDashboardSnapshotJobErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the QuickSight store is unavailable".to_string()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+        crate::state::deliver_due_snapshot_files(
+            &*self.engine,
+            ctx.callback(),
+            &input.aws_account_id,
+            &input.dashboard_id,
+            &input.snapshot_job_id,
+        )
+        .await;
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = std::time::SystemTime::now();
+        let store = state.lock();
+
+        let Some(record) = store.dashboard_snapshot_job(
+            &input.aws_account_id,
+            &input.dashboard_id,
+            &input.snapshot_job_id,
+        ) else {
+            return Err(
+                DescribeDashboardSnapshotJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::arn_not_found_message(
+                            crate::state::DASHBOARD_SNAPSHOT_JOB,
+                            &crate::state::dashboard_snapshot_job_arn(
+                                &region,
+                                &input.aws_account_id,
+                                &input.dashboard_id,
+                                &input.snapshot_job_id,
+                            ),
+                        )),
+                        // `ExceptionResourceType` declares no member for a snapshot job, so
+                        // this refusal reports none rather than an unmodelled value.
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(DescribeDashboardSnapshotJobOutput {
+            aws_account_id: Some(record.aws_account_id.clone()),
+            dashboard_id: Some(record.dashboard_id.clone()),
+            snapshot_job_id: Some(record.snapshot_job_id.clone()),
+            // The read's own shape carries the row-level permission tag KEYS of each
+            // anonymous user and never the values the start was given.
+            user_configuration: record.redacted_user_configuration(),
+            snapshot_configuration: Some(record.snapshot_configuration.clone()),
+            arn: Some(record.arn.clone()),
+            job_status: Some(record.job_status_at(now).to_string()),
+            created_time: Some(record.created_time),
+            last_updated_time: Some(record.last_updated_time),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartDashboardSnapshotJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartDashboardSnapshotJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartDashboardSnapshotJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts a snapshot job of one dashboard: the files the request asks for are rendered out
+//! of the stored dashboard and recorded under `(AwsAccountId, DashboardId, SnapshotJobId)`,
+//! and land in the S3 destination the request named once the job's completion falls due.
 //!
 //! ## Shape of an operation
 //!
@@ -219,18 +213,256 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartDashboardSnapshotJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartDashboardSnapshotJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartDashboardSnapshotJob"))
+        let request_id = crate::state::next_request_id();
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the QuickSight store is unavailable".to_string()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let arn = crate::state::dashboard_snapshot_job_arn(
+            &region,
+            &input.aws_account_id,
+            &input.dashboard_id,
+            &input.snapshot_job_id,
+        );
+        let now = std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The files are rendered out of the dashboard this account holds, so a job can only
+        // be started for a dashboard there is one of.
+        let Some(dashboard) = store.dashboard(&input.aws_account_id, &input.dashboard_id) else {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::dashboard_not_found_message(
+                            &region,
+                            &input.aws_account_id,
+                            &input.dashboard_id,
+                        )),
+                        // `ExceptionResourceType` declares no member for a dashboard, so this
+                        // refusal reports none rather than an unmodelled value.
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The model documents the user configuration as describing "the users that the
+        // dashboard snapshot is generated for", and the snapshot is generated for an
+        // anonymous user: a request that names none asks for a snapshot for nobody.
+        let names_an_anonymous_user = input
+            .user_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.anonymous_users.as_ref())
+            .is_some_and(|users| !users.is_empty());
+        if !names_an_anonymous_user {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::snapshot_user_configuration_message()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A snapshot is of the sheets the dashboard presents, so every sheet a file selects
+        // has to be one of them. The version the snapshot is taken from is the dashboard's
+        // published version — the one a read that selects none reports.
+        let Some(version) = dashboard.published_version() else {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the dashboard holds no published version".to_string()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+        let sheet_ids: Vec<String> = version
+            .sheets()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|sheet| sheet.sheet_id)
+            .collect();
+        let selected_sheets = input
+            .snapshot_configuration
+            .file_groups
+            .iter()
+            .flat_map(|group| group.files.as_deref().unwrap_or_default())
+            .flat_map(|file| file.sheet_selections.iter());
+        if let Some(unknown) =
+            selected_sheets.into_iter().find(|selection| !sheet_ids.contains(&selection.sheet_id))
+        {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::snapshot_sheet_not_found_message(
+                            &input.dashboard_id,
+                            &unknown.sheet_id,
+                        )),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let key = (
+            input.aws_account_id.clone(),
+            input.dashboard_id.clone(),
+            input.snapshot_job_id.clone(),
+        );
+
+        // The model documents the job id as "unique to the dashboard while the job is
+        // running. You can reuse this ID for another job 24 hours after the current job is
+        // completed" — so a job of that id still inside that window is what this conflicts
+        // with, and one past it is replaced by the job this call starts.
+        if store
+            .dashboard_snapshot_job(
+                &input.aws_account_id,
+                &input.dashboard_id,
+                &input.snapshot_job_id,
+            )
+            .is_some_and(|record| !record.id_is_reusable_at(now))
+        {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::ResourceExistsException(
+                    ResourceExistsException {
+                        message: Some(crate::state::snapshot_job_exists_message()),
+                        // `ExceptionResourceType` declares no member for a snapshot job, so
+                        // this refusal reports none rather than an unmodelled value.
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The model documents the allowance: 12 jobs can run simultaneously in one account,
+        // and a new job started while that many are RUNNING is refused.
+        if store.running_dashboard_snapshot_jobs(&input.aws_account_id, now)
+            >= crate::state::MAX_CONCURRENT_DASHBOARD_SNAPSHOT_JOBS
+        {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(crate::state::snapshot_job_limit_message(
+                            &input.aws_account_id,
+                            crate::state::MAX_CONCURRENT_DASHBOARD_SNAPSHOT_JOBS,
+                        )),
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Every part of the store key comes from the request, so the total-records ceiling
+        // is what bounds this process, and it is charged only by a job that takes a key no
+        // job holds yet.
+        if !store.dashboard_snapshot_jobs.contains_key(&key)
+            && store.dashboard_snapshot_jobs.len() >= crate::state::MAX_DASHBOARD_SNAPSHOT_JOBS
+        {
+            return Err(
+                StartDashboardSnapshotJobErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "This QuickSight emulator holds the maximum of {} dashboard snapshot \
+                             jobs.",
+                            crate::state::MAX_DASHBOARD_SNAPSHOT_JOBS
+                        )),
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The files are rendered NOW, out of the dashboard as it stands: the job is a
+        // snapshot of what it was asked to render, so a later change to the dashboard does
+        // not reach a job already started.
+        let destination = input
+            .snapshot_configuration
+            .destination_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.s3_destinations.as_deref())
+            .and_then(<[_]>::first)
+            .cloned();
+        let bucket_prefix = destination
+            .as_ref()
+            .map(|destination| destination.bucket_configuration.bucket_prefix.clone())
+            .unwrap_or_default();
+        let mut files = Vec::new();
+        for (file_group_index, group) in input.snapshot_configuration.file_groups.iter().enumerate()
+        {
+            for file in group.files.as_deref().unwrap_or_default() {
+                let rendered = crate::state::render_snapshot_file(&crate::state::SnapshotFileRendering {
+                    dashboard,
+                    version,
+                    snapshot_job_id: &input.snapshot_job_id,
+                    file,
+                });
+                files.push(crate::state::RenderedSnapshotFile {
+                    file_group_index,
+                    file: file.clone(),
+                    key: crate::state::snapshot_object_key(
+                        &bucket_prefix,
+                        &input.dashboard_id,
+                        &input.snapshot_job_id,
+                        files.len() + 1,
+                        rendered.extension,
+                    ),
+                    media_type: rendered.media_type,
+                    document: rendered.document,
+                });
+            }
+        }
+
+        let created_time = crate::state::now_timestamp(now);
+        store.dashboard_snapshot_jobs.insert(
+            key,
+            crate::state::DashboardSnapshotJobRecord {
+                arn: arn.clone(),
+                snapshot_job_id: input.snapshot_job_id.clone(),
+                aws_account_id: input.aws_account_id.clone(),
+                dashboard_id: input.dashboard_id.clone(),
+                created_time,
+                last_updated_time: created_time,
+                snapshot_configuration: crate::state::recorded_snapshot_configuration(
+                    input.snapshot_configuration,
+                ),
+                user_configuration: input.user_configuration,
+                files,
+                starts_at: now + crate::state::DASHBOARD_SNAPSHOT_JOB_QUEUE_SPAN,
+                completes_at: now + crate::state::DASHBOARD_SNAPSHOT_JOB_SPAN,
+                delivery: match destination {
+                    Some(destination) => crate::state::SnapshotDelivery::Owed(destination),
+                    None => crate::state::SnapshotDelivery::NoDestination,
+                },
+            },
+        );
+
+        Ok(StartDashboardSnapshotJobOutput {
+            arn: Some(arn),
+            snapshot_job_id: Some(input.snapshot_job_id),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

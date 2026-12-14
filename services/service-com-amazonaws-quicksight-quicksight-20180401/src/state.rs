@@ -17,6 +17,7 @@ mod asset_bundle_import_apply;
 mod authorization;
 mod connection_target;
 mod connection_test;
+mod dashboard_snapshot_jobs;
 mod dashboards;
 mod data_source_kind;
 mod external_login;
@@ -27,6 +28,7 @@ mod group_members;
 mod identity_store;
 mod refusals;
 mod role_memberships;
+mod snapshot_documents;
 mod tagged_resource;
 mod user_deletions;
 mod users;
@@ -38,6 +40,7 @@ pub use asset_bundle_import_apply::*;
 pub use authorization::*;
 pub use connection_target::*;
 pub use connection_test::*;
+pub use dashboard_snapshot_jobs::*;
 pub use dashboards::*;
 pub use data_source_kind::*;
 pub use external_login::*;
@@ -45,6 +48,7 @@ pub use folder_members::*;
 pub use group_members::*;
 pub use refusals::*;
 pub use role_memberships::*;
+pub use snapshot_documents::*;
 pub use tagged_resource::*;
 pub use user_deletions::*;
 pub use users::*;
@@ -175,6 +179,15 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// held as the assets themselves, in the maps above, which is what makes an imported
     /// asset the asset every later read of this account reports.
     pub asset_bundle_import_jobs: HashMap<(String, String), AssetBundleImportJobRecord>,
+    /// Dashboard snapshot jobs by `(AwsAccountId, DashboardId, SnapshotJobId)`.
+    ///
+    /// A snapshot job is a child of the dashboard it snapshots, and its `SnapshotJobId` is
+    /// only unique inside that dashboard, so the dashboard is part of its key. The files the
+    /// job rendered travel on its own record, so a read of the job, a read of its result and
+    /// the objects its delivery stores all answer from the one record this key reaches; see
+    /// [`DashboardSnapshotJobRecord`].
+    pub dashboard_snapshot_jobs:
+        HashMap<(String, String, String), DashboardSnapshotJobRecord>,
 }
 
 impl ComAmazonawsQuicksightQuicksight20180401State {

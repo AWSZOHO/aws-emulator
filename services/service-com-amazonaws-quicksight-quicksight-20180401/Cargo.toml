@@ -35,6 +35,17 @@ hex = { workspace = true }
 # The archive an asset bundle export job assembles: a `QUICKSIGHT_JSON` bundle is a zip of
 # one JSON definition per exported asset.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The three formats a dashboard snapshot file is rendered in, each written by a maintained
+# writer for it rather than by hand: a PDF document, a CSV file and an Excel workbook.
+pdf-writer = "0.13"
+csv = "1"
+rust_xlsxwriter = "0.102"
+# The AWS SDK for Amazon S3, driven over the in-process callback
+# (`OperationContext::callback`): a dashboard snapshot job stores the files it rendered in
+# the bucket its `SnapshotConfiguration` names, so a client reads them back through the
+# service that owns them. Only the generated client is needed — the emulator supplies the
+# transport, so the SDK's own HTTPS stack and runtime are left out.
+aws-sdk-s3 = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -48,6 +59,10 @@ hex = { workspace = true }
 percent-encoding = "2.3"
 # Generates the seeded addresses a property-based refusal case is driven with.
 rand = "0.9"
+# The bucket a dashboard snapshot job's files land in is a bucket of THIS object store, so
+# the suite that drives a snapshot end to end mounts Amazon S3 beside this service on ONE
+# engine and reads the stored objects back through S3's own API.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 
 [lints]
 workspace = true
