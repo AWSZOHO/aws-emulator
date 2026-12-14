@@ -24,8 +24,12 @@ use super::*;
 pub const PRIVATE_IP_ADDRESS_LIMIT_EXCEEDED: &str = "PrivateIpAddressLimitExceeded";
 
 /// Refuse an assignment that would leave a network interface holding more private IPv4
-/// addresses than one may hold ([`MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE`]): HTTP 400
-/// [`PRIVATE_IP_ADDRESS_LIMIT_EXCEEDED`], carrying the sentence AWS publishes for that code.
+/// addresses than one may hold
+/// ([`ComAmazonawsEc2Amazonec2State::private_ipv4_ceiling_of_interface`]): HTTP 400
+/// [`PRIVATE_IP_ADDRESS_LIMIT_EXCEEDED`], carrying the sentence AWS answers for that code.
+///
+/// The sentence is ENTIRELY fixed text — it names neither the interface, the limit nor the
+/// addresses the request asked for — so this takes no argument.
 ///
 /// The ONE wording site for that refusal, so every path that assigns private IPv4 addresses
 /// to an existing interface answers it the same way.
@@ -33,8 +37,7 @@ pub fn private_ip_address_limit_exceeded<E>() -> Scaffolded<E> {
     Scaffolded::service_error(
         PRIVATE_IP_ADDRESS_LIMIT_EXCEEDED,
         400,
-        "You've reached the limit on the number of private IP addresses that you can \
-         assign to the specified network interface for that type of instance",
+        "Number of private addresses will exceed limit.",
     )
 }
 
@@ -151,6 +154,34 @@ pub fn primary_private_ip_is_not_unassignable<E>(private_ip_address: &str) -> Sc
 pub const PRIVATE_IP_ADDRESS_PARAMETER: &str = "privateIpAddress";
 
 impl ComAmazonawsEc2Amazonec2State {
+    /// How many private IPv4 addresses the interface `network_interface_id` may hold, the
+    /// PRIMARY address counted among them.
+    ///
+    /// A READ ONLY. "The number of secondary IP addresses that you can assign to an instance
+    /// varies by instance type" (`AssignPrivateIpAddressesRequest$SecondaryPrivateIpAddressCount`),
+    /// and the figure it varies by is the attached instance type's
+    /// `NetworkInfo$Ipv4AddressesPerInterface` ([`private_ipv4_address_limit`], read off the one
+    /// derivation `DescribeInstanceTypes` reports) — so an interface ATTACHED to an instance is
+    /// held to the ceiling of that instance's type, and the two cannot disagree.
+    ///
+    /// An interface attached to nothing is held to the widest ceiling any instance type has
+    /// ([`MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE`]): no instance type decides for it yet, and the
+    /// addresses it holds are still bounded by what any interface may hold. So are an interface
+    /// whose attachment has reached `detached`, one attached to an instance this store no longer
+    /// holds, and one whose type this service derives no facts for.
+    #[must_use]
+    pub fn private_ipv4_ceiling_of_interface(&self, network_interface_id: &str) -> usize {
+        self.network_interfaces
+            .get(network_interface_id)
+            .and_then(|interface| interface.attachment.as_ref())
+            .filter(|attachment| !attachment_is_detached(attachment))
+            .and_then(|attachment| attachment.instance_id.as_deref())
+            .and_then(|instance_id| self.instances.get(instance_id))
+            .and_then(|instance| private_ipv4_address_limit(&instance.instance_type))
+            .and_then(|limit| usize::try_from(limit).ok())
+            .unwrap_or(MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE)
+    }
+
     /// Which network interface OF THE VPC `vpc_id` names holds `address` as a private IPv4
     /// address, and whether it holds it as its PRIMARY one — `None` when no interface of
     /// that VPC does.

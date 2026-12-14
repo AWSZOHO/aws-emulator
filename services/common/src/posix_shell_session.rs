@@ -418,6 +418,18 @@ pub struct ShellSession {
     /// written with `!`, which is the other place that option does not end the program: the
     /// status of such a pipeline is one the program itself is reading.
     negated_pipeline: bool,
+    /// Whether the status answered a moment ago is one [`ShellOption::ErrExit`] PASSES OVER: the
+    /// status of a command of an and-or list other than the last, which the list itself tested.
+    ///
+    /// That option ends the program for "a simple command [that] fails … and is not a part of an
+    /// AND or OR list" (POSIX, `set`), so the status it reads is the status OF A COMMAND rather
+    /// than of whatever answered one: a compound command — a loop, a group, a branch — answers
+    /// "the exit status of the last command executed" in it, so a loop whose last iteration ended
+    /// on a command this option passes over answers a status it passes over too. Carried here, so
+    /// the check at the and-or list around that compound command reads the same question the
+    /// check inside it did; a SIMPLE command clears it, its status being its own
+    /// ([`Self::run_command`]).
+    status_passed_over: bool,
     /// Set for a caller that reports standard output and standard ERROR as members of its own,
     /// which keeps a diagnostic off the console this session keeps
     /// ([`Self::reporting_both_streams`]).
@@ -714,6 +726,7 @@ impl ShellSession {
             options: ShellOptions::default(),
             tested_status: 0,
             negated_pipeline: false,
+            status_passed_over: false,
             separate_errors: false,
             console_stream: false,
             compound_depth: 0,
@@ -1225,6 +1238,11 @@ impl ShellSession {
         }
         if from_last {
             self.exit_on_failure(status);
+        } else {
+            // The status is one the LIST tested rather than one a command of the program
+            // answered for itself, so it is one that option passes over — here and at every
+            // compound command that goes on to answer with it ([`Self::status_passed_over`]).
+            self.status_passed_over = true;
         }
         status
     }
@@ -1232,14 +1250,16 @@ impl ShellSession {
     /// End the program on `status` when [`ShellOption::ErrExit`] is on and this list's status
     /// is not one the program itself is reading: "when any command fails … the shell
     /// immediately shall exit", other than inside the condition of an `if`, a `while` or an
-    /// `until` ([`Self::tested_status`]) and other than a pipeline written with `!`
-    /// ([`Self::negated_pipeline`]).
+    /// `until` ([`Self::tested_status`]), other than a pipeline written with `!`
+    /// ([`Self::negated_pipeline`]) and other than a status this option passes over
+    /// ([`Self::status_passed_over`]).
     ///
     /// A program that has already ended keeps the status it ended with.
     fn exit_on_failure(&mut self, status: i32) {
         if !self.options.errexit
             || self.tested_status > 0
             || self.negated_pipeline
+            || self.status_passed_over
             || self.exit_status.is_some()
             || status == self.config.statuses.success
         {
@@ -1373,7 +1393,16 @@ impl ShellSession {
         }
         self.commands_left = self.commands_left.saturating_sub(1);
         match command {
-            ::brush_parser::ast::Command::Simple(simple) => self.run_simple_command(simple),
+            ::brush_parser::ast::Command::Simple(simple) => {
+                let status = self.run_simple_command(simple);
+                // A SIMPLE command's status is its OWN, so whether [`ShellOption::ErrExit`]
+                // passes over it is decided by the and-or list this command stands in and by
+                // nothing a command inside it did — a function INVOCATION included, which is a
+                // simple command of the program whatever its body's own commands answered
+                // ([`Self::status_passed_over`]).
+                self.status_passed_over = false;
+                status
+            }
             ::brush_parser::ast::Command::Compound(compound, redirections)
                 if self.works_over_a_tree() =>
             {

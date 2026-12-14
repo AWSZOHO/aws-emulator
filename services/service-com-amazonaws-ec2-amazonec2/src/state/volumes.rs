@@ -130,6 +130,23 @@ pub fn network_interface_limit(instance_type: &str) -> Option<i32> {
         .maximum_network_interfaces
 }
 
+/// How many private IPv4 addresses ONE network interface of an instance of `instance_type` may
+/// hold — the primary address counted among them — or `None` for a type this service derives no
+/// facts for.
+///
+/// "The number of secondary IP addresses that you can assign to an instance varies by instance
+/// type" (`AssignPrivateIpAddressesRequest$SecondaryPrivateIpAddressCount`), and the figure that
+/// variation is published as is `NetworkInfo$Ipv4AddressesPerInterface`. Read off the ONE
+/// derivation of an instance type's facts ([`instance_type_info`], which is what
+/// `DescribeInstanceTypes` reports) the way [`network_interface_limit`] beside it reads the
+/// interface limit, so the ceiling an assignment is refused by and the ceiling the describe
+/// publishes cannot disagree.
+pub fn private_ipv4_address_limit(instance_type: &str) -> Option<i32> {
+    instance_type_info(instance_type)?
+        .network_info?
+        .ipv4_addresses_per_interface
+}
+
 /// The volume type `CreateVolume` uses when the request names none: "Default: gp2"
 /// (`CreateVolumeRequest$VolumeType`).
 pub const DEFAULT_VOLUME_TYPE: &str = "gp2";

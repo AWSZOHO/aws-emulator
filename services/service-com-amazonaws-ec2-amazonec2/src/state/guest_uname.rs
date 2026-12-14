@@ -340,6 +340,9 @@ mod tests {
             metadata_token_required: false,
             instance_profile: None,
             block_devices: Vec::new(),
+            // A machine whose guest presents the one device every machine has, this slice not
+            // being about its interfaces.
+            network_devices: vec![crate::state::GuestNetworkDevice::loopback()],
             managed_ssh_keys: Vec::new(),
             user_data: None,
             placement_group_name: None,

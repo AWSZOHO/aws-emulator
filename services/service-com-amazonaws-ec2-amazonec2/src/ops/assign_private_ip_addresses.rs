@@ -38,7 +38,10 @@
 //!   already holds, or one the request itself named twice: there is no interface to move it
 //!   off, so no opt-in admits it.
 //! * `PrivateIpAddressLimitExceeded` (400) — the assignment would leave the interface
-//!   holding more private IPv4 addresses than one may hold.
+//!   holding more private IPv4 addresses than one may hold: the
+//!   `NetworkInfo.Ipv4AddressesPerInterface` of the instance type it is ATTACHED to, counting
+//!   the primary address, and the widest ceiling any type has for an interface attached to
+//!   nothing.
 //! * `InsufficientFreeAddressesInSubnet` (400) — the subnet has fewer free addresses than
 //!   the request asked the service to choose.
 //!
@@ -403,13 +406,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The number of secondary IP addresses that you can assign to an instance varies by
-        // instance type" (`SecondaryPrivateIpAddressCount`), held here at the one
-        // per-interface ceiling this crate publishes — asked of what the interface would
-        // HOLD after the call, so the addresses it already has count towards it.
+        // instance type" (`SecondaryPrivateIpAddressCount`): the ceiling is the
+        // `Ipv4AddressesPerInterface` of the type the interface is ATTACHED to, counting the
+        // primary address ([`crate::state::ComAmazonawsEc2Amazonec2State::private_ipv4_ceiling_of_interface`]),
+        // and an interface attached to nothing is held to the widest ceiling any type has. It is
+        // asked of what the interface would HOLD after the call, counted off the addresses it
+        // holds NOW — so an `UnassignPrivateIpAddresses` frees exactly one slot and the next
+        // assignment of one address fits again.
+        let holds_at_most = store.private_ipv4_ceiling_of_interface(network_interface_id);
         let holds_after = held_here
             .saturating_add(to_record.len())
             .saturating_add(wanted_count);
-        if holds_after > state::MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE {
+        if holds_after > holds_at_most {
             return Err(state::private_ip_address_limit_exceeded());
         }
 

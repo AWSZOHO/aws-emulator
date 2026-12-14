@@ -278,6 +278,16 @@ pub struct GuestRuntime {
     /// an earlier boot started is gone with that boot, and the units the init system brings up
     /// again are ones this emulator holds.
     pub unperformed_program: bool,
+    /// The addresses a program of THIS BOOT configured on each of the machine's network devices,
+    /// by device name, in the order they were configured and written as the invocation stated
+    /// them (`ADDRESS/PREFIX`) — what `ip addr add` records and `ip addr show` reports
+    /// ([`super::guest_network_configuration`]).
+    ///
+    /// A fact of the BOOT, so it does not survive one ([`Self::restarted`]): the addresses a
+    /// kernel holds are configured again when the machine comes up, which is what makes a
+    /// secondary private address configured by hand one a client has to configure again after a
+    /// restart.
+    pub configured_addresses: BTreeMap<String, Vec<String>>,
     /// What a program of this guest asked the MACHINE ITSELF to do — power off, or restart —
     /// and `None` for a machine nothing asked to go anywhere
     /// ([`super::guest_power`], which is where the programs that ask for it live).
@@ -327,6 +337,9 @@ impl GuestRuntime {
             // earlier boot's program left was carried out by that boot
             // ([`super::guest_power`]).
             power_request: None,
+            // The addresses a program of the earlier boot configured are gone with that boot: a
+            // kernel's addresses are configured again when the machine comes up.
+            configured_addresses: BTreeMap::new(),
         };
         for unit in &self.enabled {
             if let Some(package) = package_named(unit) {
@@ -1128,6 +1141,15 @@ pub fn installed_programs(
     // machine with any attached, asked after both for the same reason.
     let own = match super::guest_block_devices::block_device_programs(machine) {
         Some(devices) => ::service_common::posix_shell_session::layered(own, devices),
+        None => own,
+    };
+    // ... and the ones that CONFIGURE the addresses of its own network devices and report them
+    // ([`super::guest_network_configuration`]), for a machine this store holds a device of, asked
+    // after the programs above so nothing here can shadow one of them.
+    let own = match super::guest_network_configuration::network_configuration_programs(
+        machine, services,
+    ) {
+        Some(network) => ::service_common::posix_shell_session::layered(own, network),
         None => own,
     };
     // ... and the one it queries its own PACKAGE DATABASE with

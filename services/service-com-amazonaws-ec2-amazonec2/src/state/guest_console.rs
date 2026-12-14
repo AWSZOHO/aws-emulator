@@ -274,6 +274,12 @@ pub struct GuestMachine {
     /// ([`super::guest_block_devices`]). Empty for a machine with nothing attached, which is a
     /// guest with no device to list.
     pub block_devices: Vec<super::guest_block_devices::GuestBlockDevice>,
+    /// The NETWORK DEVICES this machine's guest presents: its loopback, then one per network
+    /// interface attached to the instance, each carrying the MAC address the interface record
+    /// holds and `DescribeNetworkInterfaces` reports
+    /// ([`super::guest_network_devices`]). That is what lets a program inside the machine join
+    /// its own devices to the account's interfaces.
+    pub network_devices: Vec<super::guest_network_devices::GuestNetworkDevice>,
     /// The SSH public keys pushed at this instance, which its metadata service publishes to
     /// the guest under the OS user each was pushed for
     /// ([`super::guest_managed_ssh_keys`]). Carried with the instant each stops being usable,
@@ -455,6 +461,11 @@ impl ComAmazonawsEc2Amazonec2State {
             // off the one record of an attachment this store holds, so the guest's own `lsblk`
             // and `DescribeVolumes` cannot disagree about what it holds.
             block_devices: self.guest_block_devices(instance, ::std::time::Instant::now()),
+            // The network interfaces attached to it, as its guest's kernel presents them: read
+            // off the one record of such an attachment, so the MAC address the guest publishes
+            // for a device and the one `DescribeNetworkInterfaces` reports for that interface
+            // are one value ([`super::guest_network_devices`]).
+            network_devices: self.guest_network_devices(&instance.instance_id),
         }
     }
 
@@ -1014,16 +1025,13 @@ fn guest_uptime(machine: &GuestMachine, booted_at: SystemTime, now: SystemTime) 
     format!("{up:.2} {idle:.2}\n", idle = up * f64::from(processors))
 }
 
-/// The MAC address of this machine's primary network interface, derived from its own private
-/// address — a locally administered address, which is what a virtualised interface carries.
+/// The MAC address of this machine's primary network interface: the one the interface record
+/// carries and `DescribeNetworkInterfaces` reports for it
+/// ([`super::guest_network_devices::guest_primary_mac_address`], the one reading of that question
+/// in this crate), so the address the boot log writes, the one the metadata service publishes and
+/// the one the kernel publishes under `/sys/class/net` are one value.
 pub(super) fn guest_mac_address(machine: &GuestMachine) -> String {
-    let mixed = ::service_common::stable_hex_id(&["mac", &machine.private_ip]);
-    // Five pairs read out of the mixed hex without indexing it, so a shorter value is
-    // rendered short rather than panicking.
-    let pairs: Vec<&str> = (0..5)
-        .filter_map(|index| mixed.get(index * 2..index * 2 + 2))
-        .collect();
-    format!("02:{}", pairs.join(":"))
+    super::guest_network_devices::guest_primary_mac_address(machine)
 }
 
 /// A UUID derived from `parts`: the form a filesystem or a machine identity carries, mixed
@@ -1382,7 +1390,10 @@ fn directories_above(path: &str) -> Vec<String> {
 /// Beside them stand the two facts of the SYSTEM rather than of the hardware: the release
 /// metadata the machine's own operating system publishes ([`GUEST_OS_RELEASE_PATH`], for a
 /// machine whose image publishes any) and what the kernel publishes about its networking
-/// ([`super::guest_network_paths::published_network_sysctl_files`]).
+/// ([`super::guest_network_paths::published_network_sysctl_files`]) — and, per NETWORK DEVICE of
+/// the machine, what the kernel publishes about that device
+/// ([`super::guest_network_devices::published_network_device_files`]), the MAC address it
+/// presents among it.
 ///
 /// The ONE listing of that seed, so every program a guest runs reads the same published
 /// values and the budget above is computed from exactly what is seeded.
@@ -1453,6 +1464,12 @@ fn guest_published_files(
     ));
     published.extend(super::guest_disk_io::published_device_files(
         &machine.block_devices,
+    ));
+    // ... and what it publishes about this machine's NETWORK devices
+    // ([`super::guest_network_devices`]): the MAC address of each of them, which is what a
+    // program inside the guest resolves its own interface by.
+    published.extend(super::guest_network_devices::published_network_device_files(
+        &machine.network_devices,
     ));
     published
 }
@@ -1531,6 +1548,21 @@ mod tests {
                 major_minor: (259, 0),
                 kind: super::super::guest_block_devices::GuestDeviceKind::Ebs,
             }],
+            // The one interface the launch attached, as its guest's kernel presents it: the MAC
+            // address the interface record carries is the one the device publishes.
+            network_devices: vec![
+                super::super::guest_network_devices::GuestNetworkDevice::loopback(),
+                super::super::guest_network_devices::GuestNetworkDevice {
+                    name: "eth0".to_string(),
+                    mac_address: "0a:1b:2c:3d:4e:5f".to_string(),
+                    network_interface_id: "eni-0123456789abcdef0".to_string(),
+                    device_number: 0,
+                    addresses: vec!["10.0.1.23".to_string()],
+                    subnet_id: Some("subnet-0123456789abcdef0".to_string()),
+                    vpc_id: Some("vpc-0123456789abcdef0".to_string()),
+                    subnet_ipv4_cidr_block: Some("10.0.1.0/24".to_string()),
+                },
+            ],
             // Nothing has pushed a key at this machine.
             managed_ssh_keys: Vec::new(),
             // A machine launched with no user data, which is what the rows below report on.

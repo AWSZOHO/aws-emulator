@@ -3093,6 +3093,19 @@ pub use security_group_admission::*;
 pub mod guest_network_paths;
 pub use guest_network_paths::*;
 
+/// The NETWORK DEVICES one instance's guest presents — one per network interface attached to it,
+/// each carrying the MAC address `DescribeNetworkInterfaces` reports for that interface, so a
+/// program inside the machine can join its own devices to the account's interfaces. A SUBMODULE
+/// for the same reason [`image_usage_reports`] is one.
+pub mod guest_network_devices;
+pub use guest_network_devices::*;
+
+/// How a program inside one instance's guest CONFIGURES the addresses of those devices and reads
+/// them back — the `ip` utility a client's bootstrap script configures a secondary private address
+/// with. A SUBMODULE for the same reason [`image_usage_reports`] is one.
+pub mod guest_network_configuration;
+pub use guest_network_configuration::*;
+
 /// The AWS CLI an instance's guest provides — the `aws ec2 create-tags` a boot program records
 /// what it computed with, performed against this service's own resources as the instance's
 /// role. A SUBMODULE for the same reason [`image_usage_reports`] is one.

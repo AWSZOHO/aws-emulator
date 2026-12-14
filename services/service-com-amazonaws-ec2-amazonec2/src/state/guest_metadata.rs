@@ -111,6 +111,40 @@ pub const PLACEMENT_GROUP_NAME_PATH: &str = "/latest/meta-data/placement/group-n
 pub const PLACEMENT_PARTITION_NUMBER_PATH: &str =
     "/latest/meta-data/placement/partition-number";
 
+/// The prefix the instance's own NETWORK INTERFACES are published under, one category per
+/// interface, keyed by the MAC address of that interface: "network/interfaces/macs/mac/local-ipv4s
+/// — the private IPv4 addresses associated with the interface" (Amazon EC2 User Guide, "Instance
+/// metadata categories"), which is where a program inside the guest reads back the addresses the
+/// control plane assigned its interface.
+///
+/// The MAC is the key because it is the one identity the API and the guest's own kernel share for
+/// one interface ([`super::guest_network_devices`]).
+pub const NETWORK_INTERFACE_MACS_PREFIX: &str = "/latest/meta-data/network/interfaces/macs";
+
+/// The paths published UNDER one interface's MAC, each read off the device that interface is: the
+/// MAC itself, the interface's own id, the addresses it holds, the position it is attached at, and
+/// the subnet and VPC it sits in with that subnet's own IPv4 block.
+const NETWORK_INTERFACE_DEVICE_NUMBER: &str = "device-number";
+const NETWORK_INTERFACE_ID: &str = "interface-id";
+const NETWORK_INTERFACE_LOCAL_IPV4S: &str = "local-ipv4s";
+const NETWORK_INTERFACE_MAC: &str = "mac";
+const NETWORK_INTERFACE_SUBNET_ID: &str = "subnet-id";
+const NETWORK_INTERFACE_SUBNET_IPV4_CIDR_BLOCK: &str = "subnet-ipv4-cidr-block";
+const NETWORK_INTERFACE_VPC_ID: &str = "vpc-id";
+
+/// Those paths in the order the listing of one interface's category names them (alphabetically, as
+/// a directory listing is). A path the interface has no value for is left out of the listing by
+/// the reader below, exactly as every other category here is.
+const NETWORK_INTERFACE_CATEGORIES: &[&str] = &[
+    NETWORK_INTERFACE_DEVICE_NUMBER,
+    NETWORK_INTERFACE_ID,
+    NETWORK_INTERFACE_LOCAL_IPV4S,
+    NETWORK_INTERFACE_MAC,
+    NETWORK_INTERFACE_SUBNET_ID,
+    NETWORK_INTERFACE_SUBNET_IPV4_CIDR_BLOCK,
+    NETWORK_INTERFACE_VPC_ID,
+];
+
 /// The path the signed identity document of the instance is published at
 /// (`RegisterContainerInstanceRequest$instanceIdentityDocument`).
 pub const IDENTITY_DOCUMENT_PATH: &str = "/latest/dynamic/instance-identity/document";
@@ -228,6 +262,14 @@ impl PublishedInstanceMetadata for GuestPrograms {
             }
             "/latest/meta-data/public-ipv4" => machine.public_ip.clone().map(|ip| vec![ip]),
             "/latest/meta-data/mac" => one(guest_mac_address(machine)),
+            // The interfaces of this instance, keyed by the MAC each of them presents: the
+            // listing names one category per interface, as a directory listing names the
+            // directories under it.
+            NETWORK_INTERFACE_MACS_PREFIX => Some(
+                self.interface_devices()
+                    .map(|device| format!("{}{CATEGORY_SEPARATOR}", device.mac_address))
+                    .collect(),
+            ),
             "/latest/meta-data/placement/availability-zone" => {
                 one(machine.availability_zone.clone())
             }
@@ -300,12 +342,85 @@ impl PublishedInstanceMetadata for GuestPrograms {
                     let published =
                         super::guest_managed_ssh_keys::keys_of_user(&keys, os_user, now);
                     (!published.is_empty()).then_some(published)
-                }),
+                })
+                // ... and what one INTERFACE of the instance publishes about itself, read under
+                // the MAC address that interface presents: a MAC no interface of this machine
+                // carries publishes nothing, which is the metadata service's own 404 for a
+                // category this machine has no value for.
+                .or_else(|| self.published_interface_path(other)),
         }
     }
 }
 
 impl GuestPrograms {
+    /// The devices of this machine that are INTERFACES OF THE ACCOUNT, which are the ones the
+    /// `network/interfaces/macs/` categories are published for: the machine's loopback is a device
+    /// of the guest and no interface of the account, so nothing is published for it.
+    fn interface_devices(
+        &self,
+    ) -> impl Iterator<Item = &super::guest_network_devices::GuestNetworkDevice> {
+        self.machine
+            .network_devices
+            .iter()
+            .filter(|device| device.is_network_interface())
+    }
+
+    /// What `path` publishes about ONE interface of this machine, or `None` when it is no path
+    /// under [`NETWORK_INTERFACE_MACS_PREFIX`], names a MAC no interface of this machine carries,
+    /// or names a value that interface has none of.
+    ///
+    /// The category of one interface LISTS the paths under it, and each of those paths is read off
+    /// the device that interface is ([`super::guest_network_devices::GuestNetworkDevice`]) — so
+    /// the addresses the guest reads back here are the ones the interface record holds and
+    /// `DescribeNetworkInterfaces` reports.
+    fn published_interface_path(&self, path: &str) -> Option<Vec<String>> {
+        let under = path
+            .strip_prefix(NETWORK_INTERFACE_MACS_PREFIX)?
+            .strip_prefix(CATEGORY_SEPARATOR)?;
+        let (mac_address, category) = match under.split_once(CATEGORY_SEPARATOR) {
+            Some((mac_address, category)) => (mac_address, Some(category)),
+            None => (under, None),
+        };
+        let device = self
+            .interface_devices()
+            .find(|device| device.mac_address == mac_address)?;
+        let Some(category) = category else {
+            // The interface's own category, which LISTS the paths under it: one that this
+            // interface has no value for is left out, as it is for every other listing here.
+            return Some(
+                NETWORK_INTERFACE_CATEGORIES
+                    .iter()
+                    .filter(|under| {
+                        self.published(&format!(
+                            "{NETWORK_INTERFACE_MACS_PREFIX}{CATEGORY_SEPARATOR}{mac_address}\
+                             {CATEGORY_SEPARATOR}{under}"
+                        ))
+                        .is_some()
+                    })
+                    .map(|under| (*under).to_string())
+                    .collect(),
+            );
+        };
+        let one = |value: String| Some(vec![value]);
+        match category {
+            NETWORK_INTERFACE_DEVICE_NUMBER => one(device.device_number.to_string()),
+            NETWORK_INTERFACE_ID => one(device.network_interface_id.clone()),
+            // "The private IPv4 addresses associated with the interface": one per line, the
+            // interface's primary address first, which is the order the device holds them in.
+            NETWORK_INTERFACE_LOCAL_IPV4S => {
+                (!device.addresses.is_empty()).then(|| device.addresses.clone())
+            }
+            NETWORK_INTERFACE_MAC => one(device.mac_address.clone()),
+            NETWORK_INTERFACE_SUBNET_ID => device.subnet_id.clone().map(|value| vec![value]),
+            NETWORK_INTERFACE_SUBNET_IPV4_CIDR_BLOCK => device
+                .subnet_ipv4_cidr_block
+                .clone()
+                .map(|value| vec![value]),
+            NETWORK_INTERFACE_VPC_ID => device.vpc_id.clone().map(|value| vec![value]),
+            _ => None,
+        }
+    }
+
     /// The keys pushed at this machine that are still usable, with the instant they were read
     /// as of — and `None` when the machine has none, which is a category it publishes nothing
     /// of at all.
@@ -377,6 +492,7 @@ const METADATA_CATEGORIES: &[&str] = &[
     "local-ipv4",
     "mac",
     "managed-ssh-keys",
+    "network/interfaces/macs",
     "placement/availability-zone",
     "placement/group-name",
     "placement/partition-number",

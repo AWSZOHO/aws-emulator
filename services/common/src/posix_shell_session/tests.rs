@@ -3376,6 +3376,89 @@ fn the_options_a_program_sets_hold_for_the_commands_after_it() {
     );
 }
 
+/// RULE: `set -e` ends the program for A COMMAND that fails — "if a simple command fails …
+/// and is not a part of an AND or OR list … the shell shall immediately exit" (POSIX, `set`)
+/// — so a status that option PASSES OVER is passed over wherever it is answered from: a
+/// compound command answers "the exit status of the last command executed" in it, so a loop,
+/// a group or a branch whose last command was one the option passes over answers a status it
+/// passes over too, while a command that really failed still ends the program.
+///
+/// The rows differ along what the rule generalises over: which compound command answers the
+/// status (a loop, a group, a branch), whether the status came from a command the option
+/// passes over or from one that simply failed, and whether what answered it is a compound
+/// command of the program or a FUNCTION invocation — which is a simple command of the
+/// program whatever its body ended on, and so ends the program.
+#[test]
+fn errexit_passes_over_a_status_it_passes_over_wherever_it_is_answered_from() {
+    let statuses = Statuses::default();
+    // (case, the program, the status it ended on, the lines it wrote)
+    let rows: [(&str, &str, i32, &[&str]); 6] = [
+        (
+            // The idiom a boot script scans a directory with: the test of the LAST entry
+            // fails, which is a status the list itself tested.
+            "a loop whose last iteration ended on a status the list tested",
+            "for d in a b; do\n [ $d = a ] && echo hit\ndone\necho after",
+            statuses.success,
+            &["hit", "after"],
+        ),
+        (
+            "a brace group ending on one",
+            "{ false && echo taken; }\necho after",
+            statuses.success,
+            &["after"],
+        ),
+        (
+            "a branch ending on one",
+            "if true; then false && echo taken; fi\necho after",
+            statuses.success,
+            &["after"],
+        ),
+        (
+            "a case branch ending on one",
+            "case x in x) false && echo taken;; esac\necho after",
+            statuses.success,
+            &["after"],
+        ),
+        (
+            // The other half of the rule: a command that simply FAILED inside a loop ends the
+            // program at that command, so nothing after it runs.
+            "a loop whose body failed outright",
+            "for d in a b; do\n echo before\n false\ndone\necho after",
+            statuses.failure,
+            &["before"],
+        ),
+        (
+            // A function INVOCATION is a simple command of the program, so the status it
+            // answers is its own: the program ends on it, whatever the body ended on.
+            "a function invocation answering such a status",
+            "f() { false && echo taken; }\nf\necho after",
+            statuses.failure,
+            &[],
+        ),
+    ];
+    for (case, program, expected_status, expected_output) in rows {
+        // A compound command is a form a session working over a TREE performs, so every row is
+        // driven on one of those.
+        let mut held = in_volume();
+        held.run("set -e");
+        let mut status = held.run(program);
+        if let Some(exited) = held.exit_status() {
+            status = exited;
+        }
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected status {expected_status}, got {status} with output {:?}",
+            held.output()
+        );
+        assert_eq!(
+            held.output(),
+            expected_output,
+            "case {case:?}: expected {expected_output:?}, got {:?}",
+            held.output()
+        );
+    }
+}
+
 /// RULE: a caller that reports the two streams as members of its own reads them apart, so a
 /// diagnostic is not part of what the program wrote — while the console of a machine's
 /// session, which carries one stream, keeps both.

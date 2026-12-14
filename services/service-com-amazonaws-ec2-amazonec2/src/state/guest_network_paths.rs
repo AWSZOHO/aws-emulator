@@ -744,7 +744,24 @@ impl ComAmazonawsEc2Amazonec2State {
             .map(|instance| {
                 let subnet = instance.subnet_id.clone().unwrap_or_default();
                 let vpc = self.subnet_vpc(&subnet).unwrap_or_default();
-                let mut addresses = vec![instance.private_ip.clone()];
+                // Every address that machine's own interfaces answer at: a private IPv4 address
+                // an interface holds is one the network delivers to the instance it is attached
+                // to, the SECONDARY addresses of that interface among them — "when you move a
+                // secondary private IP address to another network interface" the traffic for it
+                // moves with it (`AssignPrivateIpAddresses`) — so a peer reaches a secondary
+                // address exactly while the interface holds it, and reaches it no longer once an
+                // unassignment has taken it off. Read off the ONE reading of what a machine's
+                // interfaces present ([`super::guest_network_devices`]), so the addresses a peer
+                // can reach and the ones the machine's own guest holds cannot disagree.
+                let mut addresses: Vec<String> = self
+                    .guest_network_devices(&instance.instance_id)
+                    .into_iter()
+                    .filter(|device| device.is_network_interface())
+                    .flat_map(|device| device.addresses)
+                    .collect();
+                if addresses.is_empty() {
+                    addresses.push(instance.private_ip.clone());
+                }
                 addresses.extend(instance.public_ip.clone());
                 let endpoints_on_path = self.endpoints_between(
                     (&source_subnet, &source_vpc, &source.private_ip),
