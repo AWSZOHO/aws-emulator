@@ -1850,10 +1850,17 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// Approving releases the step — it reports [`STEP_COMPLETED`], the execution
     /// [`IN_PROGRESS`], and the clock owes the next step after [`EXECUTION_START_SPAN`],
     /// so a caller reading straight after the approval still sees the execution between
-    /// steps. Declining stops the execution: the step reached a negative outcome OF ITS
+    /// steps. An execution the OPERATOR paused keeps its pause — the decision records the
+    /// step, and the `resume` is what drives the workflow on from it; what that resume is
+    /// owed is rewritten with the step, because the wait the pause interrupted was the
+    /// decided step's approval window and that step is now finished, so the resume puts
+    /// the execution between steps with [`EXECUTION_START_SPAN`] owed.
+    ///
+    /// Declining stops the execution: the step reached a negative outcome OF ITS
     /// OWN, so it reports [`STEP_FAILED`] while the execution reports [`CANCELED`], and
-    /// the plan is released. [`STEP_CANCELED`] stays what it says — a step stopped from
-    /// outside itself rather than by an outcome of its own.
+    /// the plan is released — a paused execution included, which then has nothing left to
+    /// resume to. [`STEP_CANCELED`] stays what it says — a step stopped from outside
+    /// itself rather than by an outcome of its own.
     pub fn apply_approval(
         &mut self,
         key: &(String, String),
@@ -1891,20 +1898,33 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             return ApprovalOutcome::NotAwaitingApproval { status };
         }
 
+        let held_by_operator = execution.execution_state == PAUSED_BY_OPERATOR;
+
         let at = reported_instant(now);
         if approved {
             let name = self.mark_step(key, index, STEP_COMPLETED, at, true);
             if let Some(execution) = self.executions.get_mut(key) {
-                execution.execution_state = IN_PROGRESS.to_string();
                 execution.updated_at = at;
-                // The decision is what the step was waiting for, so it takes the execution
-                // on itself: nothing is waiting on a resume any more, and the remainder a
-                // pause had recorded for that wait is gone with the step.
-                execution.resumes_to = None;
-                execution.owed_on_resume = None;
+                if held_by_operator {
+                    // The decision is recorded, and the pause still holds: the step it
+                    // interrupted is decided, so the resume puts the execution between
+                    // steps rather than back into the wait for that decision.
+                    execution.resumes_to = Some(IN_PROGRESS.to_string());
+                    execution.owed_on_resume = Some(EXECUTION_START_SPAN);
+                } else {
+                    execution.execution_state = IN_PROGRESS.to_string();
+                    // The decision is what the step was waiting for, so it takes the
+                    // execution on itself: nothing is waiting on a resume any more, and
+                    // the remainder a pause had recorded for that wait is gone with the
+                    // step.
+                    execution.resumes_to = None;
+                    execution.owed_on_resume = None;
+                }
             }
             self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, name, comment, None, at);
-            self.schedule(key, Some(now + EXECUTION_START_SPAN));
+            if !held_by_operator {
+                self.schedule(key, Some(now + EXECUTION_START_SPAN));
+            }
         } else {
             // The decline is the step's OWN negative outcome: the step failed, and the
             // execution it was holding is canceled. Two distinct modelled `StepStatus`
@@ -1915,6 +1935,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 execution.execution_state = CANCELED.to_string();
                 execution.updated_at = at;
                 execution.end_time = Some(at);
+                // A paused execution that ends has nothing left to resume to.
+                execution.resumes_to = None;
+                execution.owed_on_resume = None;
             }
             self.push_detailed_event(key, EVENT_EXECUTION_CANCELED, name, comment, None, at);
             self.finish_execution(key);

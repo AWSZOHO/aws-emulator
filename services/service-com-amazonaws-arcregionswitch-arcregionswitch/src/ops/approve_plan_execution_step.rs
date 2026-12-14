@@ -8,7 +8,10 @@
 //! An `approve` releases the step — it reports `completed`, the execution moves to
 //! `inProgress`, and the clock owes it the next step after
 //! [`crate::state::EXECUTION_START_SPAN`] — while a `decline` stops the execution:
-//! the step is `canceled`, the execution is `canceled` and the plan is released. Only the
+//! the step is `canceled`, the execution is `canceled` and the plan is released. An
+//! execution an operator paused with `UpdatePlanExecution(pause)` keeps its pause: the
+//! decision is recorded on the step and the operator's `resume` is what drives the
+//! workflow on from it. Only the
 //! step the execution is actually waiting on can be decided; any other step of it is the
 //! modelled `IllegalStateException` (HTTP 400), and a step the execution does not run at
 //! all, or an execution this plan never started, is the modelled
