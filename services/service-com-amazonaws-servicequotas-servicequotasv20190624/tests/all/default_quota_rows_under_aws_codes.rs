@@ -235,8 +235,8 @@ const PUBLISHED_ROWS: &[Row] = &[
         metric: None,
     },
     // s3 — a plane measured in `Terabytes` (and in a FRACTION of one), a rate measured
-    // in `Gigabits` per second, and the bucket plane, which is counted per Region like
-    // the rest of this service's rows.
+    // in `Gigabits`, and the S3 Glacier random-restore-request plane, which the service
+    // publishes as a hard limit.
     Row {
         service_code: "s3",
         quota_code: "L-89BABEE8",
@@ -269,11 +269,11 @@ const PUBLISHED_ROWS: &[Row] = &[
     },
     Row {
         service_code: "s3",
-        quota_code: "L-DC2B2D3D",
-        quota_name: "General purpose buckets",
-        value: 10_000.0,
+        quota_code: "L-BB883139",
+        quota_name: "S3 Glacier: Number of random restore requests.",
+        value: 35.0,
         unit: "None",
-        adjustable: true,
+        adjustable: false,
         period: None,
         metric: None,
     },

@@ -120,7 +120,7 @@ fn rows() -> Vec<Row> {
         },
         // redshift — the SNAPSHOT plane of the account, the one plane of this set the
         // service publishes as adjustable, with the sentence it words a plane of the
-        // account's Region in.
+        // account's Region in: the USER snapshots it holds, not every snapshot.
         Row {
             service_code: "redshift",
             quota_code: "L-2E428669",
@@ -129,12 +129,14 @@ fn rows() -> Vec<Row> {
             unit: "None",
             adjustable: true,
             sentence: Sentence::Published(
-                "The maximum number of snapshots for this account in the current AWS Region.",
+                "The maximum number of user snapshots for this account in the current AWS \
+                 Region.",
             ),
         },
         // redshift — a plane MEASURED in megabytes rather than counted, and the TABLE planes
         // of two further cluster node types: hard limits of the load path and of the node
-        // type whose sentences this catalog words after their sourced siblings.
+        // type, the first with the sentence the recorded listing states for it and the
+        // others' worded after their sourced siblings.
         Row {
             service_code: "redshift",
             quota_code: "L-4D30B127",
@@ -142,7 +144,9 @@ fn rows() -> Vec<Row> {
             value: 4.0,
             unit: "Megabytes",
             adjustable: false,
-            sentence: Sentence::Unsourced,
+            sentence: Sentence::Published(
+                "The maximum size of a single row when loading by using the COPY command.",
+            ),
         },
         Row {
             service_code: "redshift",

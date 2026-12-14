@@ -372,7 +372,7 @@ async fn a_request_that_allows_a_support_case_passes_through_case_opened_with_a_
         Row {
             why: "explicitly allowed on an account-wide quota",
             service_code: "s3",
-            quota_name: "General purpose buckets",
+            quota_name: "Access Points",
             desired: 20_000.0,
             support_case_allowed: Some(true),
             context_id: None,

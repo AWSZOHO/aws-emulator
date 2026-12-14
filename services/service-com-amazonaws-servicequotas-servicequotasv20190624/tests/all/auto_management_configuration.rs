@@ -291,7 +291,7 @@ async fn the_exclusion_list_is_reported_with_the_catalogs_quota_names() {
             exclusions: &[
                 ("ec2", &["L-1216C47A"]),
                 ("lambda", &["L-2ACBD22F"]),
-                ("s3", &["L-DC2B2D3D"]),
+                ("s3", &["L-FAABEEBA"]),
             ],
         },
         ExclusionCase {

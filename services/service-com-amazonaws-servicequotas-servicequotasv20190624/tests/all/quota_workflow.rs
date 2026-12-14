@@ -1000,7 +1000,7 @@ async fn an_approved_increase_changes_the_applied_value_and_never_the_aws_defaul
         ("lambda", "L-B99A9384", 2_000.0),
         ("lambda", "L-2ACBD22F", 150.0),
         ("dynamodb", "L-F98FE922", 5_000.0),
-        ("s3", "L-DC2B2D3D", 20_000.0),
+        ("s3", "L-FAABEEBA", 20_000.0),
     ];
 
     let mut minted = Vec::new();
@@ -1116,13 +1116,15 @@ async fn an_approved_increase_changes_the_applied_value_and_never_the_aws_defaul
         minted.push((service_code, quota_code, desired, before, id));
     }
 
-    // Let the decision the clock owes come due. The emulator never sleeps: it stores
-    // the due instant and settles on the next call past it.
-    tokio::time::sleep(PAST_DECISION).await;
-
     for (service_code, quota_code, desired, before, id) in minted {
         let case = format!("{service_code}/{quota_code} -> {desired}");
         let pair = json!({"ServiceCode": service_code, "QuotaCode": quota_code});
+
+        // Let the decision the clock owes come due: READ the value in force until the
+        // approved one is in force, rather than assume how long the host takes to get
+        // there. The emulator never sleeps either — it stores the due instant and settles
+        // on the next call past it.
+        await_value_in_force(&client, &pair, desired, &case).await;
 
         let decided = client
             .ok("GetRequestedServiceQuotaChange", json!({"RequestId": id}))

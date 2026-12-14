@@ -15,7 +15,7 @@ use super::*;
 /// left to the default-quota-set gap rather than published under a guessed binding
 /// (see [`super::descriptive_quota_code`]).
 ///
-/// That listing does state eight further quotas of this service: the PART plane of one
+/// That listing does state ten further quotas of this service: the PART plane of one
 /// multipart upload (`L-DEBF781C`, with the sentence it states for it and as NOT
 /// adjustable), the MINIMUM and the MAXIMUM size a part of such an upload may have
 /// (`L-CD1053C4`, published in megabytes, and `L-2A85EAC1`, published in gigabytes, each
@@ -23,13 +23,22 @@ use super::*;
 /// with that sentence too) and of one BUCKET (`L-55BA2C6C`, at the limit it states and as
 /// NOT adjustable), the MULTI-REGION ACCESS POINT planes of the account and of one such
 /// access point (`L-881EA1F4`, published as NOT adjustable, and `L-2431D3AF`, each with the
-/// sentence it states) and the EVENT-NOTIFICATION plane of one bucket (`L-3E24E5F9`, with
-/// the sentence it states for it), so those are published here under those codes. A
-/// sentence that listing does not state is worded in this service's own voice rather than
-/// cited, and the part-size and tag planes are published as NOT adjustable: each is a
+/// sentence it states), the EVENT-NOTIFICATION plane of one bucket (`L-3E24E5F9`, with the
+/// sentence it states for it) and the two S3 GLACIER planes of the storage class — the
+/// RANDOM RESTORE REQUESTS it serves per stored petabyte per day (`L-BB883139`) and the
+/// PROVISIONED CAPACITY UNITS an account may buy (`L-DEDCCF9D`), each at the limit, with the
+/// adjustability and with the sentence it states — so those are published here under those
+/// codes. A sentence that listing does not state is worded in this service's own voice rather
+/// than cited, and the part-size and tag planes are published as NOT adjustable: each is a
 /// property of the multipart-upload and tagging APIs rather than an account allowance. The
 /// tag plane of a RESOURCE the object-tag binding displaced is left with no code of its own,
 /// so this catalog publishes no row for it (see the module header).
+///
+/// The GENERAL-PURPOSE-BUCKET plane of the account is in the same position: the recorded
+/// listing of this service code publishes NO row under the code this catalog had bound that
+/// plane to, and names no other code for it, so the plane is left with no code of its own and
+/// no row is published for it. A row under a code the service answers nothing for would make
+/// a quota-drift audit of this code report a quota AWS does not publish here.
 pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
     vec![
         // The lifecycle-rule plane of a bucket, which AWS publishes as fixed: its
@@ -51,6 +60,18 @@ pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
             .fixed()
             .describe(
                 "The maximum number of retrieval requests per second allowed per account.",
+            ),
+        // The RANDOM RESTORE REQUESTS the S3 Glacier storage class serves, published under
+        // the code, at the limit, with the adjustability and with the sentence the recorded
+        // listing states for it. The plane is a RATE per stored petabyte per day, which that
+        // sentence carries in its own words rather than in a `Period`: the listing publishes
+        // the row with no window of its own, so none is named here.
+        quota("S3 Glacier: Number of random restore requests.", 35.0)
+            .code("L-BB883139")
+            .fixed()
+            .describe(
+                "The number of random restore requests from S3 Glacier storage class per PiB \
+                 stored per day.",
             ),
         quota("Replication Destinations", 28.0)
             .code("L-1A9B467F")
@@ -184,9 +205,17 @@ pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
                 "The minimum size (in MB) of an Amazon S3 object part in a Multipart upload \
                  using the API. The last part uploaded can be less than the stated minimum",
             ),
-        quota("General purpose buckets", 10_000.0)
-            .code("L-DC2B2D3D")
-            .describe("The maximum number of general purpose buckets."),
+        // The PROVISIONED CAPACITY UNITS of the S3 Glacier storage class an account may buy,
+        // published under the code, at the limit, with the adjustability and with the
+        // sentence the recorded listing states for it: a plane of the ACCOUNT, worded as the
+        // units available TO PURCHASE rather than as units held.
+        quota("S3 Glacier: Provisioned capacity units", 2.0)
+            .code("L-DEDCCF9D")
+            .fixed()
+            .describe(
+                "The maximum number of S3 Glacier storage class provisioned capacity units \
+                 available to purchase per account.",
+            ),
         // The PART plane of ONE multipart upload, published under the code, the limit, the
         // sentence and the adjustability the recorded listing states for it: how many parts
         // an upload may be made of is a property of the API rather than an account

@@ -396,9 +396,9 @@ fn entry_rows() -> Vec<EntryRow> {
             desired: 20.0,
         },
         EntryRow {
-            why: "a quota AWS counts account-wide",
+            why: "a quota of a service whose planes are counted per Region",
             service_code: "s3",
-            quota_code: "L-DC2B2D3D",
+            quota_code: "L-FAABEEBA",
             aws_region: "us-west-2",
             desired: 20_000.0,
         },

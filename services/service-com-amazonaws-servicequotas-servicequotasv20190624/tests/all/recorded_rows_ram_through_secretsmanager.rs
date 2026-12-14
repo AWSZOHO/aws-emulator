@@ -24,7 +24,7 @@
 //! five minutes, a per-API rate metered over one second, a rate published over several
 //! operations at once that no call count meters, hard and adjustable rows, a sentence
 //! with the service's adjustment guidance appended and one without, and rows this suite's
-//! issue never cited (`ram`'s resource-share plane, `s3`'s bucket plane).
+//! issue never cited (`ram`'s resource-share plane, `s3`'s provisioned-capacity plane).
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of
 //! each of these service codes, which states for each code the quota published under it
@@ -412,12 +412,13 @@ const PUBLISHED_ROWS: &[Row] = &[
     },
     Row {
         service_code: "s3",
-        quota_code: "L-DC2B2D3D",
-        quota_name: "General purpose buckets",
-        description: "The maximum number of general purpose buckets.",
-        value: 10_000.0,
+        quota_code: "L-DEDCCF9D",
+        quota_name: "S3 Glacier: Provisioned capacity units",
+        description: "The maximum number of S3 Glacier storage class provisioned capacity \
+                      units available to purchase per account.",
+        value: 2.0,
         unit: "None",
-        adjustable: true,
+        adjustable: false,
         period: None,
         metric: None,
     },

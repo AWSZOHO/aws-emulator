@@ -57,7 +57,7 @@ const RAISEABLE: &[(&str, &str, f64)] = &[
     ("lambda", "L-B99A9384", 2_000.0),
     ("lambda", "L-2ACBD22F", 150.0),
     ("dynamodb", "L-F98FE922", 5_000.0),
-    ("s3", "L-DC2B2D3D", 20_000.0),
+    ("s3", "L-FAABEEBA", 20_000.0),
 ];
 
 /// Every `RequestStatus` the model declares

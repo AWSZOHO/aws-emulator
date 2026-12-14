@@ -345,7 +345,7 @@ async fn growing_rows(caller: &Client) -> Vec<Growing> {
                 Increase::account("lambda", "L-B99A9384", 2_000.0),
                 Increase::account("dynamodb", "L-F98FE922", 5_000.0),
             ],
-            mutation: Increase::account("s3", "L-DC2B2D3D", 20_000.0),
+            mutation: Increase::account("s3", "L-FAABEEBA", 20_000.0),
             page_size: 1,
         },
         Growing {

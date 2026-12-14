@@ -23,10 +23,8 @@ fn account_region_sentence(counted: &str) -> String {
 /// Guide), and the recorded default-quota listing of that code for which `QuotaCode`
 /// names which quota. Redshift publishes planes of the CLUSTER and of the database
 /// inside it beside the account's own, which is why the rows are named for the thing
-/// the quota counts rather than for a resource type. The rest of the service's
-/// published catalog names no quota this catalog can cite under the remaining codes
-/// that listing reports, so those rows are left to the default-quota-set gap rather
-/// than published under a guessed binding (see [`super::descriptive_quota_code`]).
+/// the quota counts rather than for a resource type. Every `QuotaCode` that listing
+/// reports carries a row here.
 ///
 /// That listing does state ten further quotas of this service: the RA3 node plane of a
 /// cluster (`L-93AC8AE6`, published as adjustable, with the sentence it states for it), the
@@ -41,18 +39,19 @@ fn account_region_sentence(counted: &str) -> String {
 /// as NOT adjustable and with the sentence it states for it), so those are published here
 /// under those codes.
 ///
-/// It states four further planes of this service, with the limit each is published at: the
-/// SNAPSHOTS of the account (`L-2E428669`, published as adjustable), the SIZE one row may
-/// reach when it is loaded by `COPY` (`L-4D30B127`, measured in megabytes) and the TABLE
-/// planes of two more cluster node types (`L-986F545D` and `L-7438E5E3`), so each is
-/// published below under its own code at that limit. The sentence of each is the wording
-/// this service publishes the plane's own CLASS in — the table planes as their sourced
-/// 4xlarge and 16xlarge siblings word theirs, the snapshot plane through
-/// [`account_region_sentence`] — and is marked where the row is built, as is the
-/// adjustability of a row whose own the listing does not state. The sentence of a plane of the ACCOUNT is published through
-/// [`account_region_sentence`], the form that listing states for those planes; a sentence it
-/// does not state at all is worded around the plane's own counted phrase and marked where the
-/// row is built.
+/// It states nine further planes of this service, with the limit, the adjustability and the
+/// sentence each is published with: the SNAPSHOTS OF THE USER the account holds (`L-2E428669`,
+/// published as adjustable), the SIZE one row may reach when it is loaded by `COPY`
+/// (`L-4D30B127`, measured in megabytes), the NODE plane of the account across every database
+/// instance it holds (`L-F9D462EE`, published as adjustable), the IAM ROLES one cluster may
+/// carry so this service may reach other AWS services with them (`L-7C6A532D`, published as
+/// NOT adjustable) and the TABLE planes of five more cluster node types and cluster shapes
+/// (`L-986F545D`, `L-A4D89F59`, `L-01DE90DD`, `L-7438E5E3` and `L-D8ECCA81`, each published as
+/// NOT adjustable), so each is published below under its own code at that limit. The sentence
+/// of a plane of the ACCOUNT is published through [`account_region_sentence`], the form that
+/// listing states for those planes; a sentence it does not state at all is worded around the
+/// plane's own counted phrase and marked where the row is built, as is the adjustability of a
+/// row whose own the listing does not state.
 pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
     vec![
         // The STORED-PROCEDURE plane of a database, which the recorded listing publishes
@@ -115,27 +114,45 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
             .code("L-7CB1CC00")
             .fixed()
             .describe("The maximum number of connections to an RA3 cluster."),
-        // The SNAPSHOT plane of the account, published under the code, at the limit and with
-        // the adjustability the recorded listing states for it, in the voice this service
-        // words a plane of the account's Region with.
+        // The snapshot plane of the account, published under the code, at the limit, with the
+        // adjustability and with the sentence the recorded listing states for it, in the voice
+        // this service words a plane of the account's Region with. The plane it counts is the
+        // USER snapshots — the ones taken by hand — rather than every snapshot the account
+        // holds, which is the qualifier that listing's sentence carries and the one that tells
+        // this plane from the automated snapshots of a cluster.
         quota("Snapshots", 700.0)
             .code("L-2E428669")
-            .describe(&account_region_sentence("snapshots")),
+            .describe(&account_region_sentence("user snapshots")),
         // The SIZE one row may reach when it is loaded by `COPY`, published under the code,
-        // at the limit and in the megabytes the recorded listing states for the plane: a
-        // MEASURED plane rather than a counted one. How large a single loaded row may be is
-        // a property of the load path rather than an account allowance, so the row is
-        // published as a hard limit, and its sentence is worded as this service words its
-        // other measured planes (`L-D236BDB3` below); both are this catalog's choice rather
-        // than a published fact and are replaced the moment the service's own can be sourced.
+        // at the limit, in the megabytes and with the sentence the recorded listing states for
+        // the plane: a MEASURED plane rather than a counted one, worded as the size the row
+        // may reach rather than as a count. How large a single loaded row may be is a property
+        // of the load path rather than an account allowance, so the row is published as a hard
+        // limit; that adjustability is this catalog's reading rather than a published fact and
+        // is replaced the moment the service's own can be sourced.
         quota("Single row size when loading by COPY", 4.0)
             .code("L-4D30B127")
             .unit("Megabytes")
             .fixed()
             .describe(
-                "The maximum allowed size of a single row when loading by using the COPY \
-                 command.",
+                "The maximum size of a single row when loading by using the COPY command.",
             ),
+        // The IAM ROLES one CLUSTER may carry, so this service may reach other AWS services
+        // with them: published under the code, at the limit, with the adjustability — a hard
+        // limit of the cluster — and with the sentence the recorded listing states for it,
+        // which words the plane as the roles that may be ASSOCIATED WITH a cluster by the
+        // caller that owns both.
+        quota(
+            "Cluster IAM roles for Amazon Redshift to access other AWS services",
+            50.0,
+        )
+        .code("L-7C6A532D")
+        .fixed()
+        .describe(
+            "The maximum number of IAM roles that you can associate with a cluster to \
+             authorize Amazon Redshift to access other AWS services for the user that owns \
+             the cluster and IAM roles.",
+        ),
         // The SECURITY-GROUP plane of the account, published under the code, at the limit,
         // with the adjustability and with the sentence the recorded listing states for it —
         // the form it states for this service's planes of the account.
@@ -202,22 +219,40 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
             .code("L-A3830BB3")
             .fixed()
             .describe(&account_region_sentence("parameter groups")),
-        // The two TABLE planes of a cluster node type, and the node plane of a
-        // cluster: AWS publishes all three as NOT adjustable, so no increase can be
-        // asked for them.
+        // The TABLE planes of a cluster node type, and the node plane of a cluster: AWS
+        // publishes each of them as NOT adjustable, so no increase can be asked for them.
         quota("Tables for 4xlarge cluster node type", 200_000.0)
             .code("L-99F53FC8")
             .fixed()
             .describe("The maximum number of tables for the 4xlarge cluster node type."),
-        // The TABLE planes of two FURTHER cluster node types, published under the codes and
-        // at the limits the recorded listing states for them. Their sentences and their
-        // adjustability are the form the SOURCED 4xlarge and 16xlarge rows of the same class
-        // are published in — a hard limit of the node type, worded as the tables that type
-        // allows — rather than a cited fact, and are marked here as such.
+        // The TABLE planes of the REMAINING cluster node types, each published under its own
+        // code, at its own limit, as a hard limit of the node type and with the sentence the
+        // recorded listing states for it: the one wording this service publishes the class in,
+        // the tables THAT TYPE allows, with the type (and, where the type's limit depends on
+        // it, the cluster's node count) named in it. The limits are not one figure per class —
+        // a node type with more memory per node carries far more tables — so each row carries
+        // its own.
         quota("Tables for large cluster node type", 9900.0)
             .code("L-986F545D")
             .fixed()
             .describe("The maximum number of tables for the large cluster node type."),
+        quota("Tables for xlarge cluster node type", 9900.0)
+            .code("L-A4D89F59")
+            .fixed()
+            .describe("The maximum number of tables for the xlarge cluster node type."),
+        // The xlplus node type publishes TWO table planes, one per cluster shape: a
+        // single-node cluster of that type carries the same tables a large one does, a
+        // multiple-node cluster rather more.
+        quota(
+            "Tables for xlplus cluster node type with a single-node cluster",
+            9900.0,
+        )
+        .code("L-01DE90DD")
+        .fixed()
+        .describe(
+            "The maximum number of tables for the xlplus cluster node type with a \
+             single-node cluster.",
+        ),
         quota(
             "Tables for xlplus cluster node type with a multiple-node cluster",
             20_000.0,
@@ -228,6 +263,22 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
             "The maximum number of tables for the xlplus cluster node type with a \
              multiple-node cluster.",
         ),
+        quota("Tables for 8xlarge cluster node type", 200_000.0)
+            .code("L-D8ECCA81")
+            .fixed()
+            .describe("The maximum number of tables for the 8xlarge cluster node type."),
+        // The NODE plane of the ACCOUNT — the nodes it may hold across every database
+        // instance in one Region, which is a different plane from the per-cluster node count
+        // below: published under the code, at the limit, with the adjustability and with the
+        // sentence the recorded listing states for it, in the voice this service words a plane
+        // of the account's Region with.
+        quota("Nodes", 200.0)
+            .code("L-F9D462EE")
+            .describe(&account_region_sentence(
+                "nodes across all database instances",
+            )),
+        // The node plane of ONE cluster, the per-cluster companion of the account plane
+        // above, which AWS publishes as a hard limit of the cluster's node type.
         quota("Nodes in a cluster", 128.0)
             .code("L-BB966966")
             .fixed()
