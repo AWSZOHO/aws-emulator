@@ -241,21 +241,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-        // A version the caller names has to be one the catalogue holds for this
+        // A version the caller names has to be one the catalogue HOLDS for this
         // deployment's workload and pattern: naming one it does not is a resource that
-        // cannot be found rather than a setting that is merely odd. A refusal carries
-        // the message of the KIND of resource that is missing, which for a name below
-        // the pattern (resolved one statement above) is the kind that name identifies
-        // and never the enclosing pattern's: a deployment pattern VERSION is its own
-        // resource, with its own read operations, so it has its own message, while the
-        // model publishes no workload-version resource and a workload version that is
-        // not published is a workload the catalogue does not hold at that version. Both
-        // messages are the fixed, identifier-free ones a catalogue lookup carries, so
-        // the version asked about is not reflected back.
+        // cannot be found rather than a setting that is merely odd. "Holds" is
+        // MEMBERSHIP in the published version line, never equality with its newest
+        // entry: the catalogue publishes a workload at each entry of that line and
+        // publishes each of its deployment patterns at those same entries (the line is
+        // `state::catalogue_pattern_versions`, which is what builds both
+        // `DeploymentPattern::workload_version_name` — merely its FIRST entry, the one
+        // every catalogue view reports today — and `DeploymentPattern::versions`), so
+        // every published entry is a version the catalogue holds for this workload, and
+        // the version reads report with 200 cannot be a version this operation answers
+        // as missing. Both version members are therefore judged against that one list
+        // (`DeploymentPattern::version`), so one and the same published name cannot be
+        // held on one member and absent on the other.
+        //
+        // A refusal carries the message of the KIND of resource that is missing, which
+        // for a name below the pattern (resolved one statement above) is the kind that
+        // name identifies and never the enclosing pattern's: a deployment pattern
+        // VERSION is its own resource, with its own read operations, so it has its own
+        // message, while the model publishes no workload-version resource and a workload
+        // version that is not published is a workload the catalogue does not hold at
+        // that version. Both messages are the fixed, identifier-free ones a catalogue
+        // lookup carries, so the version asked about is not reflected back.
         if input
             .workload_version_name
-            .as_ref()
-            .is_some_and(|requested| *requested != pattern.workload_version_name)
+            .as_deref()
+            .is_some_and(|requested| pattern.version(requested).is_none())
         {
             return Err(UpdateDeploymentErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

@@ -64,7 +64,7 @@ const AT_REST: &str = "COMPLETED";
 
 /// Every version `ListDeploymentPatternVersions` reports for one pattern when no filter
 /// narrows the page — the published set the rule selects from.
-async fn published_versions(
+pub(crate) async fn published_versions(
     harness: &Harness,
     case: &str,
     workload: &str,

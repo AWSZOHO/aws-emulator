@@ -442,7 +442,12 @@ impl DeploymentPattern {
     ///
     /// The lookup is over the published list, so "a version this pattern has" means the
     /// same thing to every caller — the reads that report a version and the update that
-    /// moves a deployment onto one.
+    /// moves a deployment onto one. A workload is published AT each entry of that line
+    /// and each of its patterns at those same entries (see
+    /// [`catalogue_pattern_versions`]), so this is also what answers whether the
+    /// catalogue holds a WORKLOAD version: `UpdateDeployment` judges both of its version
+    /// members here rather than one of them against the single entry
+    /// [`DeploymentPattern::workload_version_name`] carries.
     pub fn version(&self, version_name: &str) -> Option<&PatternVersion> {
         self.versions
             .iter()
