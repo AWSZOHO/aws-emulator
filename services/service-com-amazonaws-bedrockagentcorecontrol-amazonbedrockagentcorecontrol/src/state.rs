@@ -247,6 +247,32 @@ pub fn field_validation_failed(member: &str, why: &str) -> ValidationException {
     }
 }
 
+/// How the token vault's credential-provider listings word a pagination token
+/// they did not issue.
+///
+/// A `nextToken` is the cursor the listing itself minted, so one outside that
+/// codec resumes nothing and the plane says so in ONE fixed sentence: nothing of
+/// the token is echoed back, a token this service never issued being no part of
+/// its state, and nothing of the request is named beyond the member the modelled
+/// `fieldList` carries. The same sentence whichever provider plane of the vault
+/// was listed, which is why it lives here rather than in one `ops/` file.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Pagination token is invalid";
+
+/// The modelled validation error a credential-provider listing of the token vault
+/// answers for a pagination token it did not issue: HTTP 400 `ValidationException`
+/// carrying [`INVALID_PAGINATION_TOKEN_MESSAGE`], with the pagination member named
+/// in the `fieldList` the shape declares for exactly the member at fault.
+pub fn invalid_pagination_token(member: &str) -> ValidationException {
+    ValidationException {
+        message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: member.to_string(),
+            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+        }]),
+    }
+}
+
 /// The modelled validation error for a request that did not DEFINE a member
 /// this service needs, in the form this service's recorded refusals take
 /// ("Credential provider configurations is not defined").

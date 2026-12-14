@@ -40,8 +40,9 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    CreateApiKeyCredentialProviderOutput, GetApiKeyCredentialProviderOutput,
-    ResourceNotFoundException, Secret, SecretReference, UpdateApiKeyCredentialProviderOutput,
+    ApiKeyCredentialProviderItem, CreateApiKeyCredentialProviderOutput,
+    GetApiKeyCredentialProviderOutput, ResourceNotFoundException, Secret, SecretReference,
+    UpdateApiKeyCredentialProviderOutput,
 };
 
 use super::{timestamp, DEFAULT_REGION};
@@ -323,6 +324,23 @@ impl ApiKeyCredentialProviderRecord {
             credential_provider_arn: read.credential_provider_arn,
             created_time: read.created_time,
             last_updated_time: read.last_updated_time,
+        }
+    }
+
+    /// This provider as `ListApiKeyCredentialProviders` reports it: the members
+    /// `ApiKeyCredentialProviderItem` declares — the name, the ARN and the two
+    /// instants — off the same record the create answered from, so a listing and
+    /// a read cannot report one provider two ways.
+    ///
+    /// The secret the key lives in is NOT among them: the listing's own item
+    /// shape declares no secret member
+    /// (`smithy_query shape=ApiKeyCredentialProviderItem`).
+    pub fn item(&self) -> ApiKeyCredentialProviderItem {
+        ApiKeyCredentialProviderItem {
+            name: self.name.clone(),
+            credential_provider_arn: self.credential_provider_arn.clone(),
+            created_time: timestamp(self.created_at),
+            last_updated_time: timestamp(self.updated_at),
         }
     }
 }

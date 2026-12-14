@@ -155,21 +155,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // The token is opaque on the wire: it carries the name the previous page
-        // ended on, hex-encoded, and the next page starts strictly after it.
+        // ended on, hex-encoded, and the next page starts strictly after it. A
+        // token outside that codec was not issued by this service, which is the
+        // modelled `ValidationException` the credential-provider listings of this
+        // vault share.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListOauth2CredentialProvidersErrorModeled::ValidationException(
-                    ValidationException {
-                        message: "nextToken is not a token this service issued".to_string(),
-                        reason: "FieldValidationFailed".to_string(),
-                        field_list: Some(vec![ValidationExceptionField {
-                            name: "nextToken".to_string(),
-                            message: "must be a nextToken returned by a previous \
-                                      ListOauth2CredentialProviders call"
-                                .to_string(),
-                        }]),
-                    },
+                    crate::state::invalid_pagination_token(NEXT_TOKEN_MEMBER),
                 )
             })?),
         };
@@ -195,6 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The modeled upper bound of `maxResults` (range 1..20).
 const MAX_PAGE_SIZE: i32 = 20;
+
+/// The pagination member a refused token is reported against.
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
 
 // The opaque `nextToken` codec is `crate::state`'s
 // (`encode_page_token`/`decode_page_token`): every `@paginated` listing in this
