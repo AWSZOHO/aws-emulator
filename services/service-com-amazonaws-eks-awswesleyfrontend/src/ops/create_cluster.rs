@@ -211,9 +211,7 @@
 use super::types::*;
 use crate::state::{
     self, CertificateAuthorityRecord, ClusterRecord, CLUSTER_ACTIVATION_DELAY,
-    DEFAULT_AUTHENTICATION_MODE,
-    DEFAULT_KUBERNETES_VERSION, DEFAULT_PUBLIC_ACCESS_CIDR_V4, DEFAULT_PUBLIC_ACCESS_CIDR_V6,
-    DEFAULT_SUPPORT_TYPE, IP_FAMILY_IPV4,
+    DEFAULT_AUTHENTICATION_MODE, DEFAULT_KUBERNETES_VERSION, DEFAULT_SUPPORT_TYPE, IP_FAMILY_IPV4,
     IP_FAMILY_IPV6, MAX_CLUSTERS, MAX_STORED_CLUSTERS, PLATFORM_VERSION, STATUS_CREATING,
 };
 use std::time::SystemTime;
@@ -703,13 +701,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "By default, public access is enabled, and private access is disabled."
         let vpc_request = input.resources_vpc_config;
-        let public_access_cidrs = vpc_request.public_access_cidrs.clone().unwrap_or_else(|| {
-            let mut defaults = vec![DEFAULT_PUBLIC_ACCESS_CIDR_V4.to_string()];
-            if is_ipv6 {
-                defaults.push(DEFAULT_PUBLIC_ACCESS_CIDR_V6.to_string());
-            }
-            defaults
-        });
+        // The allow-list of the cluster's PUBLIC endpoint, which a cluster that has
+        // no such endpoint does not have at all
+        // ([`state::reported_public_access_cidrs`]).
+        let public_access_cidrs = state::reported_public_access_cidrs(&vpc_request, is_ipv6);
         // The group Amazon EKS creates for the cluster is minted below, once the
         // cluster is in the store and the lock this runs under is released; until
         // EC2 answers with its id there is none to record, and a cluster whose

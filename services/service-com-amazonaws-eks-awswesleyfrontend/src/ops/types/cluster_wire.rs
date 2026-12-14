@@ -5,8 +5,9 @@
 //!
 //! WHY. An Amazon EKS cluster answer carries one member beyond the thirty-one the on-disk
 //! model declares for this structure — `vendedLogs`, a boolean reported beside `logging` on
-//! every cluster — so a client that reads it to decide whether this cluster's logs are
-//! delivered as vended logs finds an explicit boolean rather than an absent member.
+//! every cluster Amazon EKS runs the control plane of — so a client that reads it to decide
+//! whether this cluster's logs are delivered as vended logs finds an explicit boolean rather
+//! than an absent member.
 //! `#[smithy_macros::smithy(shape = ...)]` derives a structure's `Schema`, its serializer
 //! and its deserializer from the model's member list and admits EXACTLY that list (a Rust
 //! field with no member behind it is a compile error), so a member the service reports and
@@ -108,9 +109,11 @@ pub struct Cluster {
     pub kube_scheduler_config: Option<KubeSchedulerConfigResponse>,
     pub kube_controller_manager_config: Option<KubeControllerManagerConfigResponse>,
     /// `vendedLogs`: the member an Amazon EKS cluster answer carries and the model does not
-    /// declare. Not an `Option`, because the service reports it on every cluster it answers
-    /// with, beside the `logging` configuration the model does declare.
-    pub vended_logs: bool,
+    /// declare, beside the `logging` configuration the model does declare. An `Option`
+    /// like every other member, because a cluster that runs no Amazon EKS control plane
+    /// reports no vended log delivery setting at all
+    /// ([`crate::state::ClusterRecord::is_connected`]).
+    pub vended_logs: Option<bool>,
 }
 
 #[allow(non_upper_case_globals)]
@@ -500,7 +503,9 @@ impl ::aws_smithy_schema::serde::SerializableStruct for Cluster {
         if let ::std::option::Option::Some(value) = self.kube_controller_manager_config.as_ref() {
             s.write_struct(&Self::M_KUBE_CONTROLLER_MANAGER_CONFIG, value)?;
         }
-        s.write_boolean(&Self::M_VENDED_LOGS, self.vended_logs)?;
+        if let ::std::option::Option::Some(value) = self.vended_logs.as_ref() {
+            s.write_boolean(&Self::M_VENDED_LOGS, *value)?;
+        }
         Ok(())
     }
 }
@@ -660,7 +665,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for Cluster {
                     );
                 }
                 ::std::option::Option::Some(31) => {
-                    cluster.vended_logs = d.read_boolean(member)?;
+                    cluster.vended_logs = ::std::option::Option::Some(d.read_boolean(member)?);
                 }
                 _ => {}
             }

@@ -10,9 +10,14 @@
 //!
 //! A connected cluster has no Amazon EKS control plane behind it, so the record it writes
 //! leaves `endpoint`, `roleArn`, `resourcesVpcConfig`, `version`, `platformVersion`,
-//! `identity` and `certificateAuthority` unset: what the caller gets back is the
+//! `identity` and `certificateAuthority` unset, and carries none of that control plane's
+//! settings either (its deletion protection and its vended log delivery —
+//! [`crate::state::ClusterRecord::is_connected`]): what the caller gets back is the
 //! registration (`activationId`, `activationCode`, `activationExpiry`, `provider`,
-//! `roleArn`), which is what the connector manifest is built from.
+//! `roleArn`), which is what the connector manifest is built from. The `activationCode` is
+//! THIS call's own: the one-time secret of the activation pair, which is handed to the
+//! caller and not stored, so no later read of the cluster serves it again
+//! ([`crate::state::ClusterRecord::to_registered_cluster`]).
 //!
 //! It is reported `PENDING`, because the cluster only becomes visible to Amazon EKS once
 //! the manifest is applied in the external cluster through its native provider — an act
@@ -364,9 +369,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the activation expires one window after the registration, and that instant is
         // both what the caller is told and when the lapse falls due.
         let activation_expiry = now + CONNECTOR_ACTIVATION_WINDOW;
+        // "A unique code associated with the cluster for registration purposes": the
+        // secret half of the activation pair, minted for THIS call to hand to the
+        // caller building the connector manifest. It is not part of the stored
+        // cluster — see [`crate::state::ClusterRecord::to_registered_cluster`] — so
+        // the record below carries the activation's id, expiry, provider and role and
+        // no code, and only this call's own answer carries one.
+        let activation_code = state::derive_activation_code(&arn, now);
         let connector_config = ConnectorConfigResponse {
             activation_id: Some(state::derive_activation_id(&arn, now)),
-            activation_code: Some(state::derive_activation_code(&arn, now)),
+            activation_code: None,
             activation_expiry: Some(state::reported_instant(activation_expiry)),
             provider: Some(provider),
             role_arn: Some(role_arn),
@@ -407,6 +419,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports what the CREATE of an Amazon EKS cluster decided, and this
             // is not one.
             bootstrap_cluster_creator_admin_permissions: None,
+            // Deletion protection is a setting of an Amazon EKS control plane
+            // ("This setting only applies to clusters in an active state"), and a
+            // connected cluster runs none, so it carries nothing to protect and
+            // reports no such setting at all
+            // ([`crate::state::ClusterRecord::is_connected`]).
             deletion_protection: false,
             client_request_token: input.client_request_token.clone(),
             outpost_config: None,
@@ -445,8 +462,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A connected cluster has no Amazon EKS control plane to export logs from,
             // and no `logging` configuration either, so it owes CloudWatch Logs nothing.
             exported_log_types: Vec::new(),
-            // Nothing in this API configures vended log delivery for a cluster, so
-            // a cluster this registration stores has none (see
+            // Nothing in this API configures vended log delivery for a cluster, and a
+            // connected cluster has no Amazon EKS control plane whose logs could be
+            // delivered, so it reports no such setting either (see
             // [`crate::state::ClusterRecord::vended_logs`]).
             vended_logs: false,
             // A registration installs nothing into the external cluster: Amazon EKS
@@ -455,7 +473,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bootstrapped_addons: ::std::collections::BTreeSet::new(),
         };
 
-        let cluster = record.to_cluster();
+        let cluster = record.to_registered_cluster(activation_code);
         guard
             .arn_index
             .insert(arn, (region.clone(), input.name.clone()));

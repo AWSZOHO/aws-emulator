@@ -27,7 +27,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{create, describe, list, minimal_request, names_of, REGION};
-use crate::wire::{call, emulator, Answer};
+use crate::wire::{call, emulator, encode_label, Answer};
 
 /// A connector role ARN of the form the rule accepts: an IAM role in the single
 /// account this emulator serves (`engine::emulator_account_id`, which every ARN
@@ -67,6 +67,19 @@ pub(crate) async fn register(router: &MultiServiceRouter, body: &serde_json::Val
     .await
 }
 
+/// `DELETE /cluster-registrations/{name}` — `DeregisterCluster`, which answers with
+/// the `Cluster` it removed. Shared for the same reason [`register`] is.
+pub(crate) async fn deregister(router: &MultiServiceRouter, name: &str) -> Answer {
+    call(
+        router,
+        REGION,
+        "DELETE",
+        &format!("/cluster-registrations/{}", encode_label(name)),
+        "",
+    )
+    .await
+}
+
 /// The smallest request `RegisterCluster` accepts: the name and the connector
 /// configuration, which are its only required members. See [`PASSABLE_ROLE`] for why
 /// this is shared.
@@ -80,6 +93,17 @@ pub(crate) fn minimal_registration(name: &str, provider: &str) -> serde_json::Va
 /// The epoch seconds of a restJson1 timestamp member.
 fn epoch_seconds(value: &serde_json::Value) -> f64 {
     value.as_f64().unwrap_or(f64::NAN)
+}
+
+/// A registration's answer as a later READ of the same cluster reports it: without the
+/// one-time activation code, which belongs to the registration call rather than to the
+/// cluster (`crate::connected_cluster_reported_members`).
+pub(crate) fn without_activation_code(cluster: &serde_json::Value) -> serde_json::Value {
+    let mut cluster = cluster.clone();
+    if let Some(connector) = cluster["connectorConfig"].as_object_mut() {
+        connector.remove("activationCode");
+    }
+    cluster
 }
 
 /// Whether `value` has the hyphenated 8-4-4-4-12 lowercase-hex form an activation
@@ -256,17 +280,21 @@ async fn a_registered_cluster_reads_back_exactly_as_stored() {
             cluster["tags"]
         );
 
-        // THE ROUND TRIP: the describe is the same object. No clock-owed move
-        // falls due within the test — the activation window is three days — so
-        // even the status is identical.
+        // THE ROUND TRIP: the describe is the same object, minus the one member
+        // that belongs to the REGISTRATION rather than to the cluster — the
+        // one-time activation code, which only the registration's own answer
+        // carries (`crate::connected_cluster_reported_members`). No clock-owed
+        // move falls due within the test — the activation window is three days —
+        // so even the status is identical.
         let described = describe(&router, name).await;
         assert_eq!(
             described.status, 200,
             "case {case:?}: expected 200 from DescribeCluster, got {described:?}"
         );
+        let expected_read = without_activation_code(registered.cluster());
         assert_eq!(
             described.cluster(),
-            registered.cluster(),
+            &expected_read,
             "case {case:?}: DescribeCluster must return what RegisterCluster stored"
         );
     }
@@ -569,7 +597,7 @@ async fn a_second_registration_of_a_name_is_refused_whatever_the_token() {
         let described = describe(&router, &name).await;
         assert_eq!(
             described.cluster(),
-            registered.cluster(),
+            &without_activation_code(registered.cluster()),
             "case {case:?}: expected the refused replay to have changed nothing, got \
              {described:?}"
         );

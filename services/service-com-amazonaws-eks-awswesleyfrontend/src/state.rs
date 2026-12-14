@@ -2150,14 +2150,15 @@ pub struct ClusterRecord {
     /// second copy.
     pub insights_refresh: Option<InsightsRefreshRecord>,
     /// Whether this cluster's logs are delivered through vended log delivery,
-    /// which `Cluster$vendedLogs` reports on every cluster this service answers
-    /// with.
+    /// which `Cluster$vendedLogs` reports on every cluster Amazon EKS runs the
+    /// control plane of (a connected cluster runs none, so it reports no such
+    /// setting — [`ClusterRecord::is_connected`]).
     ///
     /// A delivery is not configured through this API at all — no member of any
     /// request here names one, and no operation of this service writes this flag —
-    /// so a cluster stored by `CreateCluster` or `RegisterCluster` holds `false`
-    /// and reports it, which is what tells a client that reads it that this
-    /// cluster's logs are not being vended. It is stored rather than computed per
+    /// so a cluster stored by `CreateCluster` holds `false` and reports it, which
+    /// is what tells a client that reads it that this cluster's logs are not being
+    /// vended. It is stored rather than computed per
     /// read for the reason every other reported member is
     /// ([`ClusterRecord::to_cluster`] reports the record as it stands), so the one
     /// place a delivery would be recorded is the record itself.

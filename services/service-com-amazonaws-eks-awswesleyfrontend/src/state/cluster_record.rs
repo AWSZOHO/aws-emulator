@@ -60,6 +60,10 @@ pub fn reported_logging(requested: Option<&Logging>) -> Logging {
 /// creates while it provisions the control plane, so the create writes it onto
 /// the record once EC2 answers with its id and [`ClusterRecord::to_cluster`]
 /// reports it from then on.
+///
+/// `publicAccessCidrs` is handed in as the allow-list the cluster HAS, which is
+/// the EMPTY list for a cluster that allows nothing there — see
+/// [`reported_public_access_cidrs`].
 pub fn reported_vpc_config(
     requested: &VpcConfigRequest,
     vpc_id: Option<String>,
@@ -81,6 +85,37 @@ pub fn reported_vpc_config(
                 .unwrap_or_else(|| CONTROL_PLANE_EGRESS_AWS_MANAGED.to_string()),
         ),
     }
+}
+
+/// The public access allow-list a cluster reports, for the `resourcesVpcConfig` a
+/// request asked for — the EMPTY list for a cluster that allows nothing through a
+/// public endpoint.
+///
+/// `publicAccessCidrs` is "The CIDR blocks that are allowed access to your
+/// cluster's public Kubernetes API server endpoint", so it is the allow-list OF
+/// that endpoint and is reported by every cluster that has a VPC configuration,
+/// exactly as the cross-account security groups beside it are. A request that
+/// names the blocks itself is reported as it named them, whichever way the
+/// endpoint switches stand. A request that names none gets the documented default
+/// ("The default value is `0.0.0.0/0` and additionally `::/0` for dual-stack
+/// `IPv6` clusters", [`DEFAULT_PUBLIC_ACCESS_CIDR_V4`] and
+/// [`DEFAULT_PUBLIC_ACCESS_CIDR_V6`]) only when its public endpoint is ENABLED:
+/// the default opens that endpoint to the internet, and a cluster whose public
+/// endpoint is disabled reaches that state by allowing NO block through it, so it
+/// reports an allow-list with no entries rather than one standing open.
+pub fn reported_public_access_cidrs(requested: &VpcConfigRequest, is_ipv6: bool) -> Vec<String> {
+    if let Some(requested_cidrs) = requested.public_access_cidrs.clone() {
+        return requested_cidrs;
+    }
+    // "By default, public access is enabled, and private access is disabled."
+    if !requested.endpoint_public_access.unwrap_or(true) {
+        return Vec::new();
+    }
+    let mut defaults = vec![DEFAULT_PUBLIC_ACCESS_CIDR_V4.to_string()];
+    if is_ipv6 {
+        defaults.push(DEFAULT_PUBLIC_ACCESS_CIDR_V6.to_string());
+    }
+    defaults
 }
 
 /// The load balancing capability a cluster reports, for the
@@ -578,6 +613,11 @@ impl ClusterRecord {
     /// writes on afterwards.
     fn reported_cluster(&self, compute_config: Option<ComputeConfigResponse>) -> Cluster {
         let provisioned = self.control_plane_provisioned;
+        // The settings of an Amazon EKS control plane are reported only by a
+        // cluster that HAS one: an external cluster a registration connected
+        // carries none of them, so they are absent from its answers rather than
+        // reported as switched off ([`Self::is_connected`]).
+        let control_plane_setting = |value: bool| (!self.is_connected()).then_some(value);
         Cluster {
             name: Some(self.name.clone()),
             arn: Some(self.arn.clone()),
@@ -624,7 +664,7 @@ impl ClusterRecord {
             encryption_config: (!self.encryption_config.is_empty())
                 .then(|| self.encryption_config.clone()),
             access_config: self.access_config.clone(),
-            deletion_protection: Some(self.deletion_protection),
+            deletion_protection: control_plane_setting(self.deletion_protection),
             outpost_config: self.outpost_config.clone(),
             upgrade_policy: self.upgrade_policy.clone(),
             zonal_shift_config: self.zonal_shift_config.clone(),
@@ -641,10 +681,10 @@ impl ClusterRecord {
             // cluster insights.
             id: None,
             health: None,
-            // Reported on every cluster, from the record: whether this cluster's
-            // logs are delivered through vended log delivery
-            // ([`ClusterRecord::vended_logs`]).
-            vended_logs: self.vended_logs,
+            // Reported by every cluster that runs an Amazon EKS control plane,
+            // from the record: whether this cluster's logs are delivered through
+            // vended log delivery ([`ClusterRecord::vended_logs`]).
+            vended_logs: control_plane_setting(self.vended_logs),
         }
     }
 
@@ -671,6 +711,23 @@ impl ClusterRecord {
         if let Some(access_config) = cluster.access_config.as_mut() {
             access_config.bootstrap_cluster_creator_admin_permissions =
                 self.bootstrap_cluster_creator_admin_permissions;
+        }
+        cluster
+    }
+
+    /// This record as the `Cluster` the call that REGISTERED it answers with: the
+    /// connected cluster plus the one-time activation code that call minted.
+    ///
+    /// `connectorConfig.activationCode` is "A unique code associated with the
+    /// cluster for registration purposes" — the secret half of the pair an agent
+    /// activates the registration with, which exists for the caller of the
+    /// registration to put into the connector manifest. It belongs to that CALL
+    /// rather than to the cluster, so it is never stored on the record and no
+    /// later read of the cluster can report one; only this projection carries it.
+    pub fn to_registered_cluster(&self, activation_code: String) -> Cluster {
+        let mut cluster = self.to_cluster();
+        if let Some(connector_config) = cluster.connector_config.as_mut() {
+            connector_config.activation_code = Some(activation_code);
         }
         cluster
     }
